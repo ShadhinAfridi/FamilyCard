@@ -43,14 +43,18 @@
 
   function normalizeBn(str) {
     if (!str) return '';
-    return String(str)
+    let s = String(str)
       .normalize('NFC')
-      .replace(/[\u200B-\u200D\uFEFF]/g, '')
       .replace(/\u09A1\u09BC/g, '\u09DC')
       .replace(/\u09A2\u09BC/g, '\u09DD')
       .replace(/\u09AF\u09BC/g, '\u09DF')
-      .replace(/\s+/g, ' ')
-      .trim();
+      .replace(/[\u200B-\u200D\uFEFF]/g, '');
+    for (let _p = 0; _p < 3; _p++) {
+      const _next = s.replace(/(^|[\s(\["'‘“\-–—/:;,।\u0985-\u0994\u09BE-\u09CC\u09D7\u0981-\u0983\u09CE0-9০-৯])([\u09BF\u09C7\u09C8])([\u0995-\u09B9\u09DC-\u09DF](?:\u09CD[\u0995-\u09B9\u09DC-\u09DF])*)/g, '$1$3$2');
+      if (_next === s) break;
+      s = _next;
+    }
+    return s.replace(/\u09C7\u09BE/g, '\u09CB').replace(/\u09C7\u09D7/g, '\u09CC').replace(/\s+/g, ' ').trim();
   }
 
   const GENDER_ALIAS_MAP = {
@@ -97,50 +101,72 @@
   }
 
   const BN_NAME_WORD_MAP = {
-    'মোঃ': 'MD.', 'মো:': 'MD.', 'মো.': 'MD.', 'মোহাম্মদ': 'MOHAMMAD', 'মোহাম্মাদ': 'MOHAMMAD', 'মুহাম্মদ': 'MUHAMMAD',
-    'মোছাঃ': 'MST.', 'মোছা:': 'MST.', 'মোছা.': 'MST.', 'মোসাম্মাৎ': 'MOSAMMAT', 'মোসাম্মৎ': 'MOSAMMAT', 'মোসাম্মত': 'MOSAMMAT', 'মোসাঃ': 'MOSA.', 'মোসা:': 'MOSA.',
-    'শ্রী': 'SRI', 'শ্রীমতী': 'SRIMOTI', 'শেখ': 'SHEIKH', 'সৈয়দ': 'SYED', 'সৈয়দ': 'SYED',
-    'খন্দকার': 'KHANDAKER', 'চৌধুরী': 'CHOWDHURY', 'মজুমদার': 'MAJUMDER', 'তালুকদার': 'TALUKDER',
-    'সরকার': 'SARKAR', 'মন্ডল': 'MONDAL', 'মণ্ডল': 'MONDAL', 'বিশ্বাস': 'BISWAS', 'ভূঁইয়া': 'BHUIYAN', 'ভুঁইয়া': 'BHUIYAN',
-    'হোসেন': 'HOSSAIN', 'হোসাইন': 'HOSSAIN', 'ইসলাম': 'ISLAM', 'আহমেদ': 'AHMED',
-    'আহম্মেদ': 'AHMED', 'আহমদ': 'AHMED', 'রহমান': 'RAHMAN', 'করিম': 'KARIM',
-    'রহিম': 'RAHIM', 'আলী': 'ALI', 'আলি': 'ALI', 'খাতুন': 'KHATUN', 'বেগম': 'BEGUM',
+    'মোঃ': 'MD.', 'মো:': 'MD.', 'মো.': 'MD.', 'মোহাম্মদ': 'MOHAMMAD', 'মোহাম্মাদ': 'MOHAMMAD', 'মুহাম্মদ': 'MUHAMMAD', 'মুহাম্মাদ': 'MUHAMMAD',
+    'মোছাঃ': 'MST.', 'মোছা:': 'MST.', 'মোছা.': 'MST.', 'মোসাম্মাৎ': 'MOSAMMAT', 'মোসাম্মৎ': 'MOSAMMAT', 'মোসাম্মত': 'MOSAMMAT', 'মোসাঃ': 'MOSA.', 'মোসা.': 'MOSA.', 'মোসা:': 'MOSA.',
+    'শ্রী': 'SRI', 'শ্রীমতী': 'SRIMOTI', 'মৃত': 'LATE', 'লেট': 'LATE', 'হাজী': 'HAJI', 'হাজি': 'HAJI',
+    'সাগর': 'SAGAR', 'গঞ্জ': 'GANJ', 'পুর': 'PUR', 'বাজার': 'BAZAR', 'ব্রাহ্মণবাড়িয়া': 'BRAHMANBARIA', 'ময়মনসিংহ': 'MYMENSINGH', 'উত্তর': 'UTTAR',
+    'শেখ': 'SHEIKH', 'সৈয়দ': 'SYED', 'সৈয়দ': 'SYED', 'কাজী': 'KAZI', 'কাজি': 'KAZI', 'মির্জা': 'MIRZA', 'গাজী': 'GAZI', 'গাজি': 'GAZI',
+    'খন্দকার': 'KHANDAKER', 'খোন্দকার': 'KHONDKER', 'চৌধুরী': 'CHOWDHURY', 'মজুমদার': 'MAJUMDER', 'তালুকদার': 'TALUKDER',
+    'সরকার': 'SARKAR', 'মন্ডল': 'MONDAL', 'মণ্ডল': 'MONDAL', 'বিশ্বাস': 'BISWAS', 'শিকদার': 'SHIKDER', 'সিকদার': 'SIKDER',
+    'ভূঁইয়া': 'BHUIYAN', 'ভুইয়া': 'BHUIYAN', 'ভূইয়া': 'BHUIYAN', 'ভূঁইয়া': 'BHUIYAN', 'ভুঁইয়া': 'BHUIYAN', 'পাটোয়ারী': 'PATWARY', 'পাটোয়ারী': 'PATWARY',
+    'মোল্লা': 'MOLLA', 'বেপারী': 'BEPARI', 'ব্যাপারী': 'BEPARI', 'মাতুব্বর': 'MATUBBAR', 'সাহা': 'SAHA', 'বড়ুয়া': 'BARUA', 'বড়ুয়া': 'BARUA',
+    'হোসেন': 'HOSSAIN', 'হোসাইন': 'HOSSAIN', 'হোসনে': 'HOSNE', 'ইসলাম': 'ISLAM', 'আহমেদ': 'AHMED',
+    'আহম্মেদ': 'AHMED', 'আহমদ': 'AHMED', 'আহম্মদ': 'AHMED', 'রহমান': 'RAHMAN', 'করিম': 'KARIM',
+    'রহিম': 'RAHIM', 'আলী': 'ALI', 'আলি': 'ALI', 'খাতুন': 'KHATUN', 'বেগম': 'BEGUM', 'বিবি': 'BIBI', 'বানু': 'BANU', 'নেছা': 'NESSA', 'নেসা': 'NESA',
     'আক্তার': 'AKTER', 'আখতার': 'AKHTAR', 'সুলতানা': 'SULTANA', 'জাহান': 'JAHAN',
     'ইয়াসমিন': 'YASMIN', 'ইয়াসমিন': 'YASMIN', 'পারভীন': 'PARVIN', 'পারভিন': 'PARVIN',
-    'নাহার': 'NAHAR', 'রফিকুল': 'RAFIQUL', 'রফিক': 'RAFIQ', 'শফিকুল': 'SHAFIQUL', 'শফিক': 'SHAFIQ',
-    'তরিকুল': 'TARIQUL', 'তৌহিদুল': 'TOUHIDUL', 'সাইফুল': 'SAIFUL', 'নজরুল': 'NAZRUL', 'সিরাজুল': 'SIRAJUL',
+    'নাহার': 'NAHAR', 'রফিকুল': 'RAFIQUL', 'শফিকুল': 'SHAFIQUL', 'তরিকুল': 'TARIQUL', 'তৌহিদুল': 'TOUHIDUL', 'সিরাজুল': 'SIRAJUL', 'রফিক': 'RAFIQ', 'শফিক': 'SHAFIQ',
     'আব্দুল': 'ABDUL', 'আবদুল': 'ABDUL', 'আব্দুর': 'ABDUR', 'আবদুর': 'ABDUR', 'আব্দুস': 'ABDUS', 'আবুল': 'ABUL',
     'আব্দুল্লাহ': 'ABDULLAH', 'আবদুল্লাহ': 'ABDULLAH', 'আবু': 'ABU', 'হাসান': 'HASAN', 'হাছান': 'HASAN',
-    'হাবিব': 'HABIB', 'হাবিবুর': 'HABIBUR', 'কবির': 'KABIR', 'হুমায়ুন': 'HUMAYUN', 'হুমায়ুন': 'HUMAYUN',
-    'কামাল': 'KAMAL', 'জামাল': 'JAMAL', 'আলম': 'ALAM', 'মিয়া': 'MIA', 'মিয়া': 'MIA', 'মিঞা': 'MIA',
-    'মুন্সি': 'MUNSHI', 'মুন্সী': 'MUNSHI', 'মোস্তফা': 'MOSTAFA', 'সালাম': 'SALAM', 'মজিদ': 'MAJID',
+    'হাবিব': 'HABIB', 'হাবিবুর': 'HABIBUR', 'কবির': 'KABIR', 'হুমায়ুন': 'HUMAYUN', 'হুমায়ুন': 'HUMAYUN', 'নজরুল': 'NAZRUL', 'কামাল': 'KAMAL',
+    'জামাল': 'JAMAL', 'আলম': 'ALAM', 'মিয়া': 'MIA', 'মিয়া': 'MIA', 'মিঞা': 'MIA', 'মুন্সি': 'MUNSHI',
+    'মুন্সী': 'MUNSHI', 'মোস্তফা': 'MOSTAFA', 'সালাম': 'SALAM', 'মজিদ': 'MAJID',
     'হাকিম': 'HAKIM', 'হালিম': 'HALIM', 'রশিদ': 'RASHID', 'লতিফ': 'LATIF', 'খালিদ': 'KHALID', 'খালেদ': 'KHALED',
     'জব্বার': 'JABBAR', 'সাত্তার': 'SATTAR', 'গফুর': 'GAFUR', 'মান্নান': 'MANNAN',
     'হান্নান': 'HANNAN', 'মনির': 'MONIR', 'মনিরুল': 'MONIRUL', 'নূর': 'NUR', 'নুর': 'NUR', 'নূরুল': 'NURUL', 'নুরুল': 'NURUL',
     'রুহুল': 'RUHUL', 'আমিন': 'AMIN', 'আমিনুল': 'AMINUL', 'শহীদ': 'SHAHID', 'শহিদ': 'SHAHID', 'শহীদুল': 'SHAHIDUL', 'শহিদুল': 'SHAHIDUL',
-    'মাহমুদ': 'MAHMUD', 'মাহমুদুল': 'MAHMUDUL', 'রাসেল': 'RASEL', 'রিপন': 'RIPON', 'সজীব': 'SAJIB', 'সজিব': 'SAJIB', 'সুজন': 'SUJAN',
+    'মাহমুদ': 'MAHMUD', 'মাহমুদুল': 'MAHMUDUL', 'রাসেল': 'RASEL', 'রিপন': 'RIPON', 'সজীব': 'SAJIB', 'সজিব': 'SAJIB',
     'তানভীর': 'TANVIR', 'তানভির': 'TANVIR', 'সাকিব': 'SAKIB', 'শাকিব': 'SAKIB', 'শাকিল': 'SHAKIL',
     'আরিফ': 'ARIF', 'আরিফুল': 'ARIFUL', 'আশরাফ': 'ASHRAF', 'আশরাফুল': 'ASHRAFUL', 'ফারুক': 'FARUK', 'ফজলুল': 'FAZLUL',
-    'মশিউর': 'MOSHIUR', 'মাহবুব': 'MAHBUB', 'মিজানুর': 'MIZANUR', 'মজিবুর': 'MUJIBUR', 'আনিছুর': 'ANISUR', 'আনিসুর': 'ANISUR',
-    'আজিজ': 'AZIZ', 'আজিজুল': 'AZIZUL', 'রেজাউল': 'REZAUL', 'শামসুল': 'SHAMSUL', 'জহিরুল': 'ZAHIRUL', 'জাহিদ': 'ZAHID', 'জাহিদুল': 'ZAHIDUL',
-    'আনোয়ার': 'ANOWAR', 'আনোয়ার': 'ANOWAR', 'দেলোয়ার': 'DELOWAR', 'দেলোয়ার': 'DELOWAR', 'মনোয়ার': 'MONOWAR', 'মনোয়ার': 'MONOWAR',
+    'মশিউর': 'MOSHIUR', 'মাহবুব': 'MAHBUB', 'মাহবুবুর': 'MAHBUBUR', 'আনোয়ার': 'ANOWAR', 'আনোয়ার': 'ANOWAR',
+    'দেলোয়ার': 'DELOWAR', 'দেলোয়ার': 'DELOWAR', 'মনোয়ার': 'MONOWAR', 'মনোয়ার': 'MONOWAR',
     'সরোয়ার': 'SAROWAR', 'সরোয়ার': 'SAROWAR', 'জাহাঙ্গীর': 'JAHANGIR', 'জাহাংগীর': 'JAHANGIR',
-    'আলমগীর': 'ALAMGIR', 'শাহীন': 'SHAHIN', 'শাহিন': 'SHAHIN', 'শাহজাহান': 'SHAHJAHAN', 'সোহাগ': 'SOHAG', 'সোহেল': 'SOHEL',
-    'ইব্রাহিম': 'IBRAHIM', 'ইব্রাহীম': 'IBRAHIM', 'ইসমাইল': 'ISMAIL', 'ইউসুফ': 'YUSUF', 'ইউনুস': 'YUNUS',
-    'ইয়াকুব': 'YAKUB', 'ইয়াকুব': 'YAKUB', 'সোলাইমান': 'SULAIMAN', 'হক': 'HAQUE', 'বেলাল': 'BELAL', 'জালাল': 'JALAL', 'হেলাল': 'HELAL', 'দুলাল': 'DULAL',
+    'আলমগীর': 'ALAMGIR', 'শাহীন': 'SHAHIN', 'শাহিন': 'SHAHIN', 'শাহজাহান': 'SHAHJAHAN', 'সোহাগ': 'SOHAG',
+    'ইব্রাহিম': 'IBRAHIM', 'ইব্রাহীম': 'IBRAHIM', 'ইসমাইল': 'ISMAIL', 'ইউসুফ': 'YUSUF',
+    'ইউনুস': 'YUNUS', 'ইয়াকুব': 'YAKUB', 'ইয়াকুব': 'YAKUB', 'সোলাইমান': 'SULAIMAN', 'হক': 'HAQUE',
+    'বেলাল': 'BELAL', 'জালাল': 'JALAL', 'দুলাল': 'DULAL',
     'ফাতেমা': 'FATEMA', 'আয়েশা': 'AYESHA', 'আয়েশা': 'AYESHA', 'খাদিজা': 'KHADIJA',
     'মরিয়ম': 'MARIYAM', 'মরিয়ম': 'MARIYAM', 'সুমাইয়া': 'SUMAIYA', 'সুমাইয়া': 'SUMAIYA',
     'তাসনিম': 'TASNIM', 'নুসরাত': 'NUSRAT', 'শারমিন': 'SHARMIN', 'রোকসানা': 'ROKSANA', 'ফারজানা': 'FARZANA', 'তানিয়া': 'TANIA', 'তানিয়া': 'TANIA',
-    'সালমা': 'SALMA', 'হালিমা': 'HALIMA', 'সখিনা': 'SAKHINA', 'সকিনা': 'SAKINA', 'জামিলা': 'JAMILA', 'রোকেয়া': 'ROKEYA', 'রোকেয়া': 'ROKEYA',
-    'আনোয়ারা': 'ANOWARA', 'আনোয়ারা': 'ANOWARA', 'মনোয়ারা': 'MONOWARA', 'মনোয়ারা': 'MONOWARA', 'জাহানারা': 'JAHANARA', 'সাহারা': 'SAHARA',
-    'রেহানা': 'REHANA', 'শাহানা': 'SHAHANA', 'রুবিনা': 'RUBINA', 'শিরিন': 'SHIRIN', 'নাজমা': 'NAZMA', 'নাসরিন': 'NASRIN',
-    'তাহমিনা': 'TAHMINA', 'তাসলিমা': 'TASLIMA', 'বিলকিস': 'BILKIS', 'রাবেয়া': 'RABEYA', 'রাবেয়া': 'RABEYA', 'সালেহা': 'SALEHA',
-    'লায়লা': 'LAYLA', 'লায়লা': 'LAYLA', 'নূরজাহান': 'NURJAHAN', 'নুরজাহান': 'NURJAHAN', 'রানী': 'RANI', 'রাণী': 'RANI', 'দেবী': 'DEVI', 'বিবি': 'BIBI', 'নেছা': 'NESSA', 'বানু': 'BANU',
+    'সালমা': 'SALMA', 'হালিমা': 'HALIMA', 'সখিনা': 'SAKHINA', 'সকিনা': 'SAKINA', 'জামিলা': 'JAMILA', 'জাহানারা': 'JAHANARA', 'সাহারা': 'SAHARA',
+    'আনোয়ারা': 'ANOWARA', 'আনোয়ারা': 'ANOWARA', 'মনোয়ারা': 'MONOWARA', 'মনোয়ারা': 'MONOWARA',
+    'রেহানা': 'REHANA', 'শাহানা': 'SHAHANA', 'রুবিনা': 'RUBINA', 'শিরিন': 'SHIRIN',
+    'তাসলিমা': 'TASLIMA', 'বিলকিস': 'BILKIS', 'রাবেয়া': 'RABEYA', 'রাবেয়া': 'RABEYA', 'সালেহা': 'SALEHA', 'নূরজাহান': 'NURJAHAN', 'নুরজাহান': 'NURJAHAN',
+    'লায়লা': 'LAYLA', 'লায়লা': 'LAYLA', 'রানী': 'RANI', 'রাণী': 'RANI', 'দেবী': 'DEVI',
     'দাস': 'DAS', 'দাশ': 'DAS', 'পাল': 'PAL', 'রায়': 'ROY', 'রায়': 'ROY', 'সেন': 'SEN', 'ঘোষ': 'GHOSH', 'বসু': 'BASU', 'বর্মন': 'BARMAN',
     'দত্ত': 'DUTTA', 'হালদার': 'HALDER', 'মল্লিক': 'MALLICK', 'প্রামাণিক': 'PRAMANIK', 'শর্মা': 'SHARMA', 'চক্রবর্তী': 'CHAKRABORTY', 'চন্দ্র': 'CHANDRA',
-    'ফকির': 'FAKIR', 'মৃধা': 'MRIDHA', 'হাওলাদার': 'HOWLADER', 'সরদার': 'SARDAR', 'সিকদার': 'SIKDER', 'পাটোয়ারী': 'PATWARY', 'পাটোয়ারী': 'PATWARY',
-    'মোল্লা': 'MOLLA', 'কাজী': 'KAZI', 'গাজী': 'GAZI', 'ব্যাপারী': 'BEPARI', 'তরফদার': 'TARAFDAR',
-    'খান': 'KHAN', 'উদ্দিন': 'UDDIN', 'উদ্দীন': 'UDDIN', 'আহসান': 'AHSAN', 'সাঈদ': 'SAID'
+    'ফকির': 'FAKIR', 'মৃধা': 'MRIDHA', 'হাওলাদার': 'HOWLADER', 'সরদার': 'SARDAR', 'তরফদার': 'TARAFDAR',
+    'খান': 'KHAN', 'খাঁ': 'KHAN', 'উদ্দিন': 'UDDIN', 'উদ্দীন': 'UDDIN', 'আহসান': 'AHSAN', 'সাঈদ': 'SAID',
+    'বাচ্চু': 'BACHCHU', 'বাবুল': 'BABUL', 'মিজানুর': 'MIZANUR', 'মজিবুর': 'MUJIBUR', 'আনিছুর': 'ANISUR', 'আনিসুর': 'ANISUR', 'সাইফুল': 'SAIFUL',
+    'নাজমুল': 'NAZMUL', 'কামরুল': 'KAMRUL', 'জহিরুল': 'ZAHIRUL', 'জহির': 'ZAHIR',
+    'আজিজ': 'AZIZ', 'আজিজুল': 'AZIZUL', 'তৌহিদ': 'TOWHID',
+    'হামিদ': 'HAMID', 'হামিদুল': 'HAMIDUL', 'খালেক': 'KHALEQ', 'মালেক': 'MALEK',
+    'সিদ্দিক': 'SIDDIK', 'সিদ্দিকুর': 'SIDDIQUR', 'মোতালেব': 'MOTALEB', 'মোশাররফ': 'MOSHARRAF',
+    'সেলিম': 'SELIM', 'সোহেল': 'SOHEL', 'সুমন': 'SUMON', 'মাসুদ': 'MASUD', 'জসিম': 'JASIM', 'হেলাল': 'HELAL',
+    'সুজন': 'SUJAN', 'পলাশ': 'PALASH', 'জহুরুল': 'ZAHURUL', 'আকবর': 'AKBAR', 'আসাদ': 'ASAD', 'আসলাম': 'ASLAM',
+    'বোরহান': 'BORHAN', 'বশির': 'BASHIR', 'কাদের': 'KADER', 'রেজা': 'REZA', 'রেজাউল': 'REZAUL',
+    'রবিউল': 'RABIUL', 'শামীম': 'SHAMIM', 'শামিম': 'SHAMIM', 'শরীফ': 'SHARIF', 'শরিফ': 'SHARIF', 'শরিফুল': 'SHARIFUL',
+    'জিয়া': 'ZIA', 'জিয়া': 'ZIA', 'জিয়াউর': 'ZIAUR', 'জিয়াউর': 'ZIAUR', 'খলিল': 'KHALIL', 'খলিলুর': 'KHALILUR',
+    'ফয়সাল': 'FAISAL', 'ফয়সাল': 'FAISAL', 'ইমরান': 'IMRAN', 'মেহেদী': 'MEHEDI', 'মেহেদি': 'MEHEDI',
+    'রাকিব': 'RAKIB', 'রাকিবুল': 'RAKIBUL', 'মামুন': 'MAMUN', 'সোহান': 'SOHAN', 'সোহানুর': 'SOHANUR',
+    'ফারহানা': 'FARHANA', 'রুমানা': 'RUMANA', 'সাবিনা': 'SABINA', 'তাহমিনা': 'TAHMINA', 'রাজিয়া': 'RAZIA', 'রাজিয়া': 'RAZIA',
+    'নাজমা': 'NAZMA', 'সাজিদা': 'SAJIDA', 'ফরিদা': 'FARIDA', 'মাহফুজা': 'MAHFUZA', 'নাসরিন': 'NASRIN', 'নাসরীন': 'NASRIN',
+    'জোহরা': 'ZOHRA', 'মমতাজ': 'MOMTAZ', 'আমেনা': 'AMENA', 'হাজেরা': 'HAJERA', 'খোদেজা': 'KHODEJA', 'রাহেলা': 'RAHELA', 'শামসুল': 'SHAMSUL',
+    'শামসুন্নাহার': 'SHAMSUNNAHAR', 'রোকেয়া': 'ROKEYA', 'রোকেয়া': 'ROKEYA', 'জান্নাত': 'JANNAT', 'জান্নাতুল': 'JANNATUL',
+    'ফেরদৌস': 'FERDOUS', 'ফেরদৌসী': 'FERDOUSI', 'আসমা': 'ASMA', 'নাসিমা': 'NASIMA', 'হাসিনা': 'HASINA',
+    'জাকির': 'ZAKIR', 'জাহিদ': 'ZAHID', 'জাহিদুল': 'ZAHIDUL', 'জোনায়েদ': 'ZUNAID', 'জুনায়েদ': 'ZUNAID',
+    'খায়রুল': 'KHAYRUL', 'খায়রুল': 'KHAYRUL', 'বদরুল': 'BADRUL', 'মফিজ': 'MAFIZ', 'মফিজুল': 'MAFIZUL',
+    'চাকমা': 'CHAKMA', 'মারমা': 'MARMA', 'ত্রিপুরা': 'TRIPURA', 'তঞ্চঙ্গ্যা': 'TANCHANGYA'
   };
 
   const EN_NAME_WORD_MAP = {
@@ -191,13 +217,18 @@
 
   function transliterateBnWordToEn(word) {
     if (!word) return '';
-    const nfc = String(word)
+    let nfc = String(word)
       .normalize('NFC')
       .replace(/ড\u09BC/g, 'ড়')
       .replace(/ঢ\u09BC/g, 'ঢ়')
       .replace(/য\u09BC/g, 'য়')
-      .replace(/[\u200B-\u200D\uFEFF]/g, '')
-      .trim();
+      .replace(/[\u200B-\u200D\uFEFF]/g, '');
+    for (let _p = 0; _p < 3; _p++) {
+      const _next = nfc.replace(/(^|[\s(\["'‘“\-–—/:;,।\u0985-\u0994\u09BE-\u09CC\u09D7\u0981-\u0983\u09CE0-9০-৯])([\u09BF\u09C7\u09C8])([\u0995-\u09B9\u09DC-\u09DF](?:\u09CD[\u0995-\u09B9\u09DC-\u09DF])*)/g, '$1$3$2');
+      if (_next === nfc) break;
+      nfc = _next;
+    }
+    nfc = nfc.replace(/\u09C7\u09BE/g, '\u09CB').replace(/\u09C7\u09D7/g, '\u09CC').trim();
     if (!nfc) return '';
     if (BN_NAME_WORD_MAP[nfc]) return BN_NAME_WORD_MAP[nfc];
     const bare = nfc.replace(/[।,;:!?'"()\[\]]+/g, '');
@@ -553,7 +584,18 @@
 
   function cleanOcrFieldText(val) {
     if (val === null || val === undefined) return '';
-    let s = String(val).normalize('NFC').replace(/ড\u09BC/g, 'ড়').replace(/ঢ\u09BC/g, 'ঢ়').replace(/য\u09BC/g, 'য়').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    let s = String(val)
+      .normalize('NFC')
+      .replace(/ড\u09BC/g, 'ড়')
+      .replace(/ঢ\u09BC/g, 'ঢ়')
+      .replace(/য\u09BC/g, 'য়')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '');
+    for (let _p = 0; _p < 3; _p++) {
+      const _next = s.replace(/(^|[\s(\["'‘“\-–—/:;,।\u0985-\u0994\u09BE-\u09CC\u09D7\u0981-\u0983\u09CE0-9০-৯])([\u09BF\u09C7\u09C8])([\u0995-\u09B9\u09DC-\u09DF](?:\u09CD[\u0995-\u09B9\u09DC-\u09DF])*)/g, '$1$3$2');
+      if (_next === s) break;
+      s = _next;
+    }
+    s = s.replace(/\u09C7\u09BE/g, '\u09CB').replace(/\u09C7\u09D7/g, '\u09CC').replace(/\s+/g, ' ').trim();
     if (!s || /^(?:null|none|nil|n\/a|na|undefined|unknown|unreadable|illegible|blurry|unclear|blank|empty|missing|redacted|sample|example|placeholder|dummy|not\s+(?:available|printed|found|visible|clear|legible|applicable|provided|specified)|[-—–_.?*]+|x{3,}|নেই|নাই|অজানা|অস্পষ্ট|খালি|পা[ওো](?:য়া|য\u09BCা)\s*যা(?:য়|য\u09BC)নি|প(?:ড়|ড\u09BC|র)া\s*যা(?:য়|য\u09BC)নি|প্রযোজ্য\s*ন(?:য়|য\u09BC|য))$/i.test(s)) {
       return '';
     }
@@ -644,6 +686,9 @@
     } else {
       out.confidence = String(out.confidence).toLowerCase();
     }
+    if (out.needs_review !== undefined && out.needs_review !== null) {
+      out.needs_review = out.needs_review === true || String(out.needs_review).toLowerCase() === 'true';
+    }
     return out;
   }
 
@@ -656,7 +701,7 @@
       ['spouse_name_bn', 'spouse_name_en']
     ].some(([bnK, enK]) => {
       const bn = cleanOcrFieldText(data[bnK] || '');
-      const en = cleanOcrFieldText(data[enK] || '');
+      const en = normalizeDigits(cleanOcrFieldText(data[enK] || ''));
       const hasValidBn = Boolean(bn && hasBengaliScript(bn));
       const hasValidEn = Boolean(en && !hasBengaliScript(en));
       return (hasValidBn && !hasValidEn) || (hasValidEn && !hasValidBn);
@@ -1177,6 +1222,7 @@
     if (data.spouse_name_bn) data.spouse_name_bn = normalizeBn(cleanText(data.spouse_name_bn));
     if (data.spouse_name_en) data.spouse_name_en = cleanUpper(data.spouse_name_en);
 
+    const bnDigitMap = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
     for (const [bnK, enK] of [
       ['name_bn', 'name_en'],
       ['father_name_bn', 'father_name_en'],
@@ -1184,17 +1230,18 @@
       ['spouse_name_bn', 'spouse_name_en']
     ]) {
       let bnV = cleanText(data[bnK] || '');
-      let enV = cleanText(data[enK] || '');
+      let enV = normalizeDigits(cleanText(data[enK] || ''));
+      if (enV !== cleanText(data[enK] || '')) data[enK] = enV;
       if (bnV && !hasBengaliScript(bnV) && /[A-Za-z]/.test(bnV) && enV && hasBengaliScript(enV)) {
-        data[bnK] = enV;
+        data[bnK] = normalizeBn(enV);
         data[enK] = bnV.toUpperCase();
         bnV = data[bnK];
         enV = data[enK];
       } else {
         if (!bnV && hasBengaliScript(enV)) {
-          data[bnK] = enV;
+          data[bnK] = normalizeBn(enV);
           data[enK] = '';
-          bnV = enV;
+          bnV = data[bnK];
           enV = '';
         }
         if (bnV && !hasBengaliScript(bnV) && /[A-Za-z]/.test(bnV)) {
@@ -1203,9 +1250,12 @@
           bnV = '';
         }
         if (enV && hasBengaliScript(enV)) {
-          if (!bnV) data[bnK] = enV;
+          if (!bnV) data[bnK] = normalizeBn(enV);
           data[enK] = '';
         }
+      }
+      if (data[bnK] && hasBengaliScript(data[bnK])) {
+        data[bnK] = String(data[bnK]).replace(/[0-9]/g, d => bnDigitMap[Number(d)]);
       }
     }
 
@@ -1398,7 +1448,8 @@
       spouse_name_en: { type: 'string' },
       relation_suggestion: { type: 'string' },
       marital_status_suggestion: { type: 'string' },
-      confidence: { type: 'string', enum: ['high', 'medium', 'low'] }
+      confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+      needs_review: { type: 'boolean' }
     },
     required: ['doc_type']
   };
@@ -1411,38 +1462,36 @@
         : 'Detect automatically whether this is a Bangladeshi NID Card or a Birth Registration Certificate.';
 
     return `
-You are a high-precision bilingual (Bangla and English) document OCR and data-extraction assistant specializing in Bangladeshi identity documents:
+You are a deterministic bilingual (Bangla and English) document OCR and structured extraction engine for Bangladeshi official documents:
 1. Bangladeshi National Identity (NID) Cards (Smart Cards and classic laminated paper NID cards).
 2. Bangladeshi Birth Registration Certificates (জন্ম নিবন্ধন সনদপত্র / BRC — bilingual, Bangla-only, or English-only).
 
 ${hintLine}
 
-STRICT EXTRACTION & PRESERVATION RULES (CRITICAL):
-1. PRESERVE EXISTING VALUES (NEVER OVERWRITE):
-   - Extract ONLY characters, spellings, names, and numbers physically visible in the document image.
-   - If a field ALREADY contains BOTH English and Bangla values printed on the document (e.g., Applicant Name on an NID, or a bilingual BRC), keep BOTH exact OCR-extracted values verbatim as-is. NEVER translate, transliterate, rewrite, or alter either existing value!
-   - Keep exact printed Bengali spellings unchanged ("মন্ডল" vs "মণ্ডল", "মোসাঃ" vs "মোছাঃ", "আঃ", "নুর" vs "নূর", "আলী" vs "আলি", "হোসেন" vs "হোসাইন") and exact printed English unchanged ("MOHAMMAD", "MOSAMMAT", etc.).
-2. CONDITIONAL BILINGUAL EXTRACTION (MISSING LANGUAGE ONLY):
-   - If a field has ONLY a Bangla value printed on the document (e.g., Father's Name, Mother's Name, or Husband's Name on an NID, or Bangla-only BRC) and NO English value is printed: keep the exact Bangla OCR text in *_bn and return "" for *_en (missing English will be transliterated separately without touching existing fields).
-   - If a field has ONLY an English value printed on the document (e.g., English-only BRC) and NO Bangla value is printed: keep the exact English OCR text in *_en and return "" for *_bn.
-   - NEVER invent, fabricate, guess, pad, or synthesize ANY field or digit! If a field is not printed, cut off, or unreadable, return "".
-   - If the image is blank, dark, blurry, or NOT a Bangladeshi NID / Birth Registration Certificate, return "" for all person/number/date fields and set "confidence": "low".
+1. VISUAL & RAW-OCR REPAIR RULES (CRITICAL):
+   - UNREADABLE OR OCCLUDED TEXT: If any character, digit, or field is blurred, stamped over, or cut off, return "" (or null) for that value and set "needs_review": true and "confidence": "low". NEVER guess, pad, or autocomplete missing NID/BRC digits or names!
+   - If the image is blank, dark, blurry, or NOT a Bangladeshi NID / Birth Registration Certificate, return "" for all person/number/date fields and set "confidence": "low", "needs_review": true.
    - NEVER output placeholder strings like "unknown", "unreadable", "N/A", "null", or sequential dummy digits.
+   - UNICODE NFC NORMALIZATION: Merge decomposed nukta pairs (ড+় -> ড়, ঢ+় -> ঢ়, য+় -> য়), merge split two-part vowel signs (ে+া -> ো, ে+ৗ -> ৌ), and keep pre-base signs (ি, ে, ৈ) in logical Unicode order after their consonant or Juktoborno.
+   - STRICT BANGLA GLYPH & JUKTOBORNO (যুক্তবর্ণ) INTEGRITY:
+     * Preserve all 11 vowels (অ–ঔ), 10 dependent kar signs (া–ৌ), 39 consonants (ক–ঁ), Fola modifiers (্য, ্র, ্ল, ্ব, ্ম, ্ন), রেফ (র্), and Hasanta (্) inside conjuncts (ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, ঞ্ছ, ঙ্গ, ঙ্ক, ঙ্ঘ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, দ্র, ব্দ, শ্র, প্র, স্ত, স্থ, স্প, স্ম, স্ব, স্ত্র, ন্ত্র, ন্দ্র, ক্ত, ষ্ট, ষ্ঠ, ষ্ণ, ণ্ড, ন্ড, ন্ত, ন্দ, ন্ধ, ন্ন, ন্স, ম্প, ম্ব, ম্ভ, ম্ম, ল্ল, ল্প, শ্চ, চ্ছ, জ্জ, ট্ট, ত্ম, দ্ভ).
+     * Disambiguate visually similar pairs using Bangladeshi administrative context: ক্ষ vs হ্ম (e.g., ব্রাহ্মণবাড়িয়া), জ্ঞ vs ঞ্জ vs ঙ্গ (e.g., গঞ্জ, ময়মনসিংহ), ত্ত vs ত্থ vs ঙ (e.g., উত্তর), ব vs র vs ক (e.g., রহমান), ঘ vs ধ, and Khanda Ta (ৎ) vs ত্.
+   - STRICT SCRIPT ISOLATION: Keep Bangla digits (০–৯) ONLY inside Bangla fields (*_bn) and ASCII digits (0–9) ONLY inside English (*_en), ID, and Date fields. Never mix ০/0 or ৪/8. NEVER put Bengali characters inside *_en fields, NEVER put English letters inside *_bn fields.
+2. PRESERVE EXISTING VALUES & CONDITIONAL BILINGUAL EXTRACTION:
+   - BOTH LANGUAGES PRINTED: If a field ALREADY contains BOTH Bangla and English on the document (e.g., Applicant Name on an NID or bilingual BRC), keep BOTH exact OCR-extracted values verbatim as-is (fixing only broken Unicode artifacts). NEVER overwrite, translate, or alter either value ("মন্ডল" vs "মণ্ডল", "মোসাঃ" vs "মোছাঃ", "আঃ", "নুর" vs "নূর", "MOHAMMAD", "MOSAMMAT").
+   - ONLY BANGLA PRINTED (e.g., Father, Mother, Spouse on an NID, or Bangla-only BRC): Extract exact Bangla verbatim into *_bn and return "" for *_en (missing English will be generated separately without touching existing fields).
+   - ONLY ENGLISH PRINTED (e.g., English-only BRC): Extract exact English verbatim into *_en and return "" for *_bn.
    - Set "detected_language" strictly to "bilingual", "bn_only", "en_only", or "unknown".
-   - NEVER put Bengali characters inside *_en fields, NEVER put English letters inside *_bn fields.
-3. STRICT CHARACTER, DIGIT & JUKTOBORNO (যুক্তবর্ণ) ACCURACY:
-   - Accurately recognize and preserve ALL Bangla vowels (স্বরবর্ণ: অ, আ, ই, ঈ, উ, ঊ, ঋ, এ, ঐ, ও, ঔ), consonants (ব্যঞ্জনবর্ণ: ক–হ, ড়, ঢ়, য়), diacritics/signs (কার: া ি ী ু ূ ৃ ে ৈ ো ৌ; ফলা: ্য ্র ্ব ্ল ্ম ্ন ্ণ; রেফ: র্; ং ঃ ঁ ৎ), Bangla digits (০–৯), English alphanumerics (A–Z, 0–9), and complex Bangla conjunct consonants (যুক্তবর্ণ: ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, ঞ্ছ, ঙ্গ, ঙ্ক, ঙ্ঘ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, দ্র, ব্দ, শ্র, প্র, স্ত, স্থ, স্প, স্ম, স্ব, স্ত্র, ন্ত্র, ন্দ্র, ক্ত, ষ্ট, ষ্ঠ, ষ্ণ, ণ্ড, ন্ড, ন্ত, ন্দ, ন্ধ, ন্ন, ন্স, ম্প, ম্ব, ম্ভ, ম্ম, ল্ল, ল্প, শ্চ, চ্ছ, জ্জ, ট্ট, ত্ম, দ্ভ) without breaking or substituting characters.
-   - Always use standard phonetic transliteration (NEVER literal meaning translation) for personal names, villages, and addresses.
-4. DOCUMENT NUMBERS, DATES, GENDER & SPOUSE:
-   - Birth Registration Certificates: strictly 17 digits starting with the 4-digit birth year (YYYY...). Put Father's/Mother's NID ONLY into "father_nid" and "mother_nid", NEVER into "birth_reg_no"/"doc_number".
-   - NID Cards: 10 digits (Smart NID) or 13/17 digits (Classic NID). Extract ONLY clearly visible digits; NEVER pad or guess missing digits.
+3. NON-TRANSLITERABLE FIELDS (DOCUMENT NUMBERS, DATES, GENDER & SPOUSE):
+   - Birth Registration Certificates: strictly 17 ASCII digits starting with the 4-digit birth year (YYYY...). Put Father's/Mother's NID ONLY into "father_nid" and "mother_nid", NEVER into "birth_reg_no"/"doc_number".
+   - NID Cards: 10 ASCII digits (Smart NID) or 13/17 ASCII digits (Classic NID). Extract ONLY clearly visible digits.
    - Extract "dob" strictly in DD/MM/YYYY ASCII digits. On Birth Certificates, extract "জন্ম তারিখ / Date of Birth" into "dob", and extract "নিবন্ধনের তারিখ / Date of Registration" into "registration_date" (NEVER put registration date into "dob").
    - Set "gender" to "পুরুষ", "নারী", or "হিজড়া" ONLY if printed or clearly evident; otherwise return "".
    - If classic laminated NID prints "স্বামী:" (Husband), put that name into "spouse_name_bn" (and "spouse_name_en" only if printed). NEVER copy husband's name into father fields!
    - Leave "relation_suggestion" and "marital_status_suggestion" as "" unless directly evidenced on the document (e.g. "স্বামী:" implies "বিবাহিত").
    - "confidence": "low" if blurry/glare/cropped/uncertain digits; "medium" if minor uncertainty; "high" if crystal clear.
 
-Return ONLY a single valid JSON object with keys: doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, relation_suggestion, marital_status_suggestion, confidence.
+Return ONLY a single valid JSON object with keys: doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, relation_suggestion, marital_status_suggestion, confidence, needs_review.
 `;
   }
 
@@ -2535,8 +2584,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     const comp = data.ocr_completeness && typeof data.ocr_completeness === 'object' ? data.ocr_completeness : null;
     const compPct = comp ? Number(comp.scorePct || 0) : null;
     const compBadge = compPct !== null
-      ? `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:999px; background:${compPct >= 85 ? '#dcfce7' : '#fef3c7'}; color:${compPct >= 85 ? '#166534' : '#92400e'};">${toBnDigits(compPct)}% সম্পূর্ণ${data.deepseek_en_completed ? ' • DS' : ''}</span>`
-      : '';
+      ? `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:999px; background:${(data.needs_review === true || compPct < 85) ? '#fef3c7' : '#dcfce7'}; color:${(data.needs_review === true || compPct < 85) ? '#92400e' : '#166534'};">${toBnDigits(compPct)}% সম্পূর্ণ${data.deepseek_en_completed ? ' • DS' : ''}${data.needs_review === true ? ' • ⚠️ যাচাই' : ''}</span>`
+      : (data.needs_review === true ? `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:999px; background:#fef3c7; color:#92400e;">⚠️ যাচাই প্রয়োজন</span>` : '');
     elLastPreview.style.display = 'flex';
     elLastPreview.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
@@ -3532,7 +3581,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     if (!parsed || typeof parsed !== 'object') return true;
     if (parsed.confidence === 'low') return true;
     const nb = String(parsed.name_bn || '').trim();
-    const ne = String(parsed.name_en || '').trim();
+    const ne = normalizeDigits(String(parsed.name_en || '').trim());
     const lang = String(parsed.detected_language || '').toLowerCase();
     if (!nb && !ne) return true;
     if (lang !== 'en_only' && (!nb || !hasBengaliScript(nb))) return true;
@@ -3576,8 +3625,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       return e || p;
     };
     const pickEn = (escV, priV) => {
-      const e = cleanOcrFieldText(escV || '');
-      const p = cleanOcrFieldText(priV || '');
+      const e = normalizeDigits(cleanOcrFieldText(escV || ''));
+      const p = normalizeDigits(cleanOcrFieldText(priV || ''));
       if (e && !hasBengaliScript(e)) return e;
       if (p && !hasBengaliScript(p)) return p;
       return e || p;
@@ -3588,6 +3637,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     for (const f of ['name_en', 'father_name_en', 'mother_name_en', 'spouse_name_en']) {
       merged[f] = pickEn(escalated[f], primary[f]);
     }
+    delete merged.field_sources;
+    merged.needs_review = Boolean(escalated.needs_review === true);
     for (const f of ['relation_suggestion', 'marital_status_suggestion', 'father_nid', 'mother_nid', 'registration_date']) {
       merged[f] = cleanOcrFieldText(escalated[f] || '') || cleanOcrFieldText(primary[f] || '');
     }
@@ -3719,24 +3770,35 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   function applyBilingualCompletionResult(partialData, completed, addCost = null, completionTag = '') {
     const out = { ...partialData };
+    const fieldSources = (out.field_sources && typeof out.field_sources === 'object') ? { ...out.field_sources } : {};
     // Strictly transliterate ONLY when the opposite-language source field already exists from Vision OCR
-    for (const [bnK, enK] of [
-      ['name_bn', 'name_en'],
-      ['father_name_bn', 'father_name_en'],
-      ['mother_name_bn', 'mother_name_en'],
-      ['spouse_name_bn', 'spouse_name_en']
+    for (const [baseKey, bnK, enK] of [
+      ['name', 'name_bn', 'name_en'],
+      ['father_name', 'father_name_bn', 'father_name_en'],
+      ['mother_name', 'mother_name_bn', 'mother_name_en'],
+      ['spouse_name', 'spouse_name_bn', 'spouse_name_en']
     ]) {
       const curBn = cleanOcrFieldText(out[bnK] || '');
-      const curEn = cleanOcrFieldText(out[enK] || '');
+      const curEn = normalizeDigits(cleanOcrFieldText(out[enK] || ''));
+      if (curEn && !hasBengaliScript(curEn)) out[enK] = curEn;
       const candEn = cleanOcrFieldText(completed[enK] || '');
       const candBn = cleanOcrFieldText(completed[bnK] || '');
+      const prev = fieldSources[baseKey] || {};
+      const entry = {
+        bn_source: prev.bn_source || (curBn && hasBengaliScript(curBn) ? 'ocr' : null),
+        en_source: prev.en_source || (curEn && !hasBengaliScript(curEn) ? 'ocr' : null)
+      };
       if (curBn && hasBengaliScript(curBn) && (!curEn || hasBengaliScript(curEn)) && candEn && !hasBengaliScript(candEn)) {
-        out[enK] = candEn.toUpperCase();
+        out[enK] = normalizeDigits(candEn).toUpperCase();
+        entry.en_source = 'generated';
       }
       if (curEn && !hasBengaliScript(curEn) && (!curBn || !hasBengaliScript(curBn)) && candBn && hasBengaliScript(candBn)) {
         out[bnK] = candBn;
+        entry.bn_source = 'generated';
       }
+      fieldSources[baseKey] = entry;
     }
+    out.field_sources = fieldSources;
     if (addCost) {
       if (out.ocr_usage) {
         out.ocr_usage = {
@@ -3766,7 +3828,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       ['spouse_name_bn', 'spouse_name_en']
     ]) {
       const bn = cleanOcrFieldText(partialData[bnK] || '');
-      const en = cleanOcrFieldText(partialData[enK] || '');
+      const en = normalizeDigits(cleanOcrFieldText(partialData[enK] || ''));
       const hasValidBn = Boolean(bn && hasBengaliScript(bn));
       const hasValidEn = Boolean(en && !hasBengaliScript(en));
       if (hasValidBn && hasValidEn) continue; // Already bilingual: never send or alter!
@@ -3779,11 +3841,14 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       }
     }
     if (!missingTargets.length) return '';
-    return `You are a high-precision bilingual (Bangla and English) phonetic transliteration assistant for Bangladeshi identity documents.
+    return `You are a deterministic bilingual (Bangla and English) phonetic transliteration engine for Bangladeshi official documents.
 STRICT RULES:
 1. GENERATE ONLY THE MISSING TARGET KEYS: ${missingTargets.join(', ')}. Already-complete bilingual fields are intentionally excluded — never invent or return unrequested keys.
-2. BANGLA -> ENGLISH (*_bn to *_en): Keep source Bangla untouched and output ONLY standard ALL-CAPS Bangladeshi phonetic English transliteration ("মোছাঃ" -> "MST.", "মোঃ" -> "MD.", "মোসাঃ" -> "MOSA."). NEVER do literal meaning translation (e.g. "আকাশ" -> "AKASH", not "SKY"; "মুক্তা" -> "MUKTA", not "PEARL").
-3. ENGLISH -> BANGLA (*_en to *_bn): Keep source English untouched and output ONLY accurate Bangladeshi Bengali Unicode phonetic transliteration preserving proper vowels (স্বরবর্ণ), consonants (ব্যঞ্জনবর্ণ, ড়, ঢ়, য়), diacritics (কার/ফলা/রেফ), digits (০–৯), and conjuncts (যুক্তবর্ণ: ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, ব্দ, শ্র, স্ত্র, ন্দ্র, ষ্ণ, ষ্ট, ষ্ঠ, ণ্ড, ন্ড, ন্ত, ন্দ, ম্প, ম্ব, স্ত, স্ব, ল্ল).
+2. BANGLA -> ENGLISH (*_bn to *_en): Keep source Bangla untouched and output ONLY standard ALL-CAPS Bangladeshi phonetic English transliteration — NEVER literal meaning translation (e.g. "সাগর" -> "SAGAR" not "SEA", "আকাশ" -> "AKASH" not "SKY", "মুক্তা" -> "MUKTA" not "PEARL").
+   - Standard prefixes: "মোঃ"/"মো:" -> "MD.", "মোছাঃ" -> "MST.", "মোসাঃ" -> "MOSA.", "মৃত"/"লেট" -> "LATE".
+   - Standard local spellings: আব্দুল -> ABDUL, হোসেন -> HOSSAIN, রহমান -> RAHMAN, ইসলাম -> ISLAM, আক্তার -> AKTER, বেগম -> BEGUM, চৌধুরী -> CHOWDHURY, ভূঁইয়া -> BHUIYAN, উদ্দিন -> UDDIN, গঞ্জ -> GANJ, পুর -> PUR, বাজার -> BAZAR.
+   - Use strictly ASCII digits (0-9) inside *_en.
+3. ENGLISH -> BANGLA (*_en to *_bn): Keep source English untouched and output ONLY accurate Bangladeshi Bengali Unicode (NFC, precomposed ড়/ঢ়/য়, single-codepoint ো/ৌ) phonetic transliteration preserving proper vowels, consonants, diacritics (কার/ফলা/রেফ), Bangla digits (০–৯), and conjuncts (যুক্তবর্ণ: ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, ব্দ, শ্র, স্ত্র, ন্দ্র, ষ্ণ, ষ্ট, ষ্ঠ, ণ্ড, ন্ড, ন্ত, ন্দ, ম্প, ম্ব, স্ত, স্ব, ল্ল).
 4. Return strictly ONE valid JSON object containing ONLY these keys: ${missingTargets.join(', ')}.
 Source fields (READ-ONLY):
 ${JSON.stringify(sourceOnly)}`;
@@ -4224,7 +4289,8 @@ ${JSON.stringify(sourceOnly)}`;
       ['spouse_name_bn', 'spouse_name_en']
     ]) {
       let bnV = String(data[bnKey] || '').trim();
-      let enV = String(data[enKey] || '').trim();
+      let enV = normalizeDigits(String(data[enKey] || '').trim());
+      if (enV !== String(data[enKey] || '').trim()) data[enKey] = enV;
       if (bnV && !hasBengaliScript(bnV) && /[A-Za-z]/.test(bnV) && enV && hasBengaliScript(enV)) {
         data[bnKey] = enV;
         data[enKey] = bnV.toUpperCase();
@@ -4348,27 +4414,45 @@ ${JSON.stringify(sourceOnly)}`;
 
     const enAutoFilled = [];
     const bnAutoFilled = [];
-    for (const [bnKey, enKey] of [
-      ['name_bn', 'name_en'],
-      ['father_name_bn', 'father_name_en'],
-      ['mother_name_bn', 'mother_name_en'],
-      ['spouse_name_bn', 'spouse_name_en']
+    const bnDigitMap = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+    if (!data.field_sources || typeof data.field_sources !== 'object') {
+      data.field_sources = {};
+    }
+    for (const [baseKey, bnKey, enKey] of [
+      ['name', 'name_bn', 'name_en'],
+      ['father_name', 'father_name_bn', 'father_name_en'],
+      ['mother_name', 'mother_name_bn', 'mother_name_en'],
+      ['spouse_name', 'spouse_name_bn', 'spouse_name_en']
     ]) {
       const bnVal = String(data[bnKey] || '').trim();
       const enVal = String(data[enKey] || '').trim();
+      const existingSrc = data.field_sources[baseKey] || {};
+      const srcEntry = {
+        bn_source: existingSrc.bn_source || (bnVal && hasBengaliScript(bnVal) ? 'ocr' : null),
+        en_source: existingSrc.en_source || (enVal && !hasBengaliScript(enVal) ? 'ocr' : null)
+      };
       if (bnVal && (!enVal || hasBengaliScript(enVal))) {
         const tr = transliterateBnToEn(bnVal);
         if (tr && !hasBengaliScript(tr)) {
           data[enKey] = tr;
           enAutoFilled.push(enKey);
+          srcEntry.en_source = 'generated';
         }
       } else if (enVal && (!bnVal || !hasBengaliScript(bnVal))) {
         const trBn = transliterateEnToBn(enVal);
         if (trBn && hasBengaliScript(trBn)) {
           data[bnKey] = trBn;
           bnAutoFilled.push(bnKey);
+          srcEntry.bn_source = 'generated';
         }
       }
+      if (data[bnKey] && hasBengaliScript(data[bnKey])) {
+        data[bnKey] = String(data[bnKey]).replace(/[0-9]/g, d => bnDigitMap[Number(d)]);
+      }
+      if (data[enKey] && !hasBengaliScript(data[enKey])) {
+        data[enKey] = normalizeDigits(data[enKey]);
+      }
+      data.field_sources[baseKey] = srcEntry;
     }
     if (enAutoFilled.length > 0) {
       data.auto_transliterated_en = true;
@@ -4434,6 +4518,12 @@ ${JSON.stringify(sourceOnly)}`;
     };
 
     data.ocr_warnings = warnings;
+    data.needs_review = Boolean(
+      data.needs_review === true ||
+      data.confidence === 'low' ||
+      missingFields.length > 0 ||
+      warnings.some(w => /যাচাই|পড়া যায়নি|স্পষ্ট নয়|ঝাপসা|মিলছে না/.test(w))
+    );
     return data;
   }
 
@@ -4521,7 +4611,11 @@ ${JSON.stringify(sourceOnly)}`;
       });
       if (window.__fcScanHistory.length > 20) window.__fcScanHistory.length = 20;
 
-      showModalOcrWarnings(data.ocr_warnings);
+      const bmWarnings = Array.isArray(data.ocr_warnings) ? [...data.ocr_warnings] : [];
+      if (data.needs_review === true && !bmWarnings.some(w => /যাচাই|Needs Review|পড়া যায়নি|ঝাপসা/i.test(w))) {
+        bmWarnings.unshift('যাচাই প্রয়োজন (Needs Review): ডকুমেন্টের কিছু অংশ অস্পষ্ট বা অসম্পূর্ণ — সাবমিটের আগে তথ্য মিলিয়ে নিন।');
+      }
+      showModalOcrWarnings(bmWarnings);
 
       if (activeScanTarget.type === 'member') {
         let targetCard = activeScanTarget.card;

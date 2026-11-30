@@ -2040,7 +2040,7 @@ test('Bilingual preserve-existing rules, missing-only API completion & Bangla ju
   ]) {
     const src = readRepoFile(rel);
     const code = extractDeclCode(src, [
-      'hasBengaliScript', 'cleanOcrFieldText', 'needsIntelligentCompletion',
+      'normalizeDigits', 'hasBengaliScript', 'cleanOcrFieldText', 'needsIntelligentCompletion',
       'buildBilingualCompletionPrompt', 'applyBilingualCompletionResult', 'buildGeminiPrompt',
     ], sourceType);
     const ctx = createSandbox();
@@ -2252,4 +2252,375 @@ test('Bilingual preserve-existing rules, missing-only API completion & Bangla ju
   assert.equal(webOut.data.name_en, 'MOHAMMAD KARIM UDDIN', 'app.js must preserve printed MOHAMMAD KARIM UDDIN verbatim');
   assert.equal(webOut.data.father_name_en, 'ABDUL JABBAR', 'app.js must fill missing father_name_en');
   assert.equal(webOut.data.mother_name_en, 'MANJUARA KHATUN', 'app.js must fill missing mother_name_en');
+});
+
+test('Deterministic Bangla Unicode repair, strict digit isolation, field_sources provenance & needs_review across all modules', async () => {
+  // 1. Unicode NFC repair: decomposed nukta (ড়/ঢ়/য়), split two-part vowel signs (ে+া->ো, ে+ৗ->ৌ), and reversed pre-base signs (ি, ে, ৈ)
+  const repairCases = [
+    ['ব্রাহ্মণবাড\u09BC\u09BFয\u09BCা', 'ব্রাহ্মণবাড়িয়া'],
+    ['আষ\u09BEঢ\u09BC', 'আষাঢ়'],
+    ['ক\u09C7\u09BEল', 'কোল'],
+    ['চ\u09C7\u09D7ধুরী', 'চৌধুরী'],
+    ['\u09C7ম\u09BEঃ', 'মোঃ'],
+    ['\u09C7ম\u09BEছ\u09BEঃ', 'মোছাঃ'],
+    ['\u09C7ক\u09D7শিক', 'কৌশিক'],
+    ['\u09BFপ্রয়\u09BE', 'প্রিয়া'],
+    ['\u09C8সয়দ', 'সৈয়দ'],
+    ['\u09C7বগম', 'বেগম'],
+    ['আ\u09C7য়শ\u09BE', 'আয়েশা'],
+    ['র\u09BE\u09BFহ', 'রাহি'],
+    // Zero false positives on already-valid logical Unicode
+    ['মোছাঃ মঞ্জুয়ারা খাতুন', 'মোছাঃ মঞ্জুয়ারা খাতুন'],
+    ['সৈয়দ ব্রাহ্মণবাড়িয়া', 'সৈয়দ ব্রাহ্মণবাড়িয়া'],
+    ['রেহানা বেগম', 'রেহানা বেগম'],
+    ['ময়মনসিংহ উত্তর', 'ময়মনসিংহ উত্তর'],
+  ];
+
+  for (const [rel, sourceType] of [
+    ['cloudflare/worker.js', 'module'],
+    ['server/server.js', 'module'],
+    ['extension/background.js', 'script'],
+    ['bookmarklet/bookmarklet.js', 'script'],
+  ]) {
+    const src = readRepoFile(rel);
+    const code = extractDeclCode(src, ['cleanOcrFieldText', 'normalizeDigits', 'hasBengaliScript', 'BN_NAME_WORD_MAP', 'transliterateBnWordToEn'], sourceType);
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    for (const [broken, expected] of repairCases) {
+      assert.equal(ctx.cleanOcrFieldText(broken), expected, `${rel}: cleanOcrFieldText(${JSON.stringify(broken)}) -> ${expected}`);
+    }
+    // Bangladeshi transliteration standards (never literal meaning translation)
+    assert.equal(ctx.transliterateBnWordToEn('সাগর'), 'SAGAR', `${rel}: সাগর -> SAGAR`);
+    assert.equal(ctx.transliterateBnWordToEn('লেট'), 'LATE', `${rel}: লেট -> LATE`);
+    assert.equal(ctx.transliterateBnWordToEn('মৃত'), 'LATE', `${rel}: মৃত -> LATE`);
+    assert.equal(ctx.transliterateBnWordToEn('গঞ্জ'), 'GANJ', `${rel}: গঞ্জ -> GANJ`);
+    assert.equal(ctx.transliterateBnWordToEn('পুর'), 'PUR', `${rel}: পুর -> PUR`);
+    assert.equal(ctx.transliterateBnWordToEn('বাজার'), 'BAZAR', `${rel}: বাজার -> BAZAR`);
+    assert.equal(ctx.transliterateBnWordToEn('ব্রাহ্মণবাড়িয়া'), 'BRAHMANBARIA', `${rel}: ব্রাহ্মণবাড়িয়া -> BRAHMANBARIA`);
+    assert.equal(ctx.transliterateBnWordToEn('ময়মনসিংহ'), 'MYMENSINGH', `${rel}: ময়মনসিংহ -> MYMENSINGH`);
+    assert.equal(ctx.transliterateBnWordToEn('উত্তর'), 'UTTAR', `${rel}: উত্তর -> UTTAR`);
+  }
+
+  // 2. Provenance tracking (bn_source / en_source: 'ocr' vs 'generated'), strict digit isolation, and needs_review on server.js
+  const srv = loadServerOcrSandbox();
+  const nidWithMixedDigitsAndBrokenBn = {
+    doc_type: 'nid',
+    nid_number: '৫৫৫১২৩৪৫৬৭',
+    name_bn: '\u09C7ম\u09BEঃ সাগর ওয়ার্ড 05',
+    name_en: 'MD. SAGAR WARD ০৫',
+    father_name_bn: 'আব্দুল রহমান',
+    father_name_en: '',
+    mother_name_bn: 'রেহানা বেগম',
+    mother_name_en: '',
+    spouse_name_bn: '',
+    spouse_name_en: '',
+    dob: '১২/০৫/১৯৮৮',
+    gender: 'পুরুষ',
+    confidence: 'high',
+  };
+  const completedNid = srv.applyBilingualCompletionResult(nidWithMixedDigitsAndBrokenBn, {
+    father_name_en: 'ABDUL RAHMAN',
+    mother_name_en: 'REHANA BEGUM',
+  }, null, 'gemini');
+  const validatedNid = srv.validateAndNormalizeOcrData(completedNid, { docType: 'nid' });
+  assert.equal(validatedNid.name_bn, 'মোঃ সাগর ওয়ার্ড ০৫', 'Bangla field must repair reversed ে+া and convert ASCII 05 -> ০৫');
+  assert.equal(validatedNid.name_en, 'MD. SAGAR WARD 05', 'English field must convert Bangla ০৫ -> ASCII 05');
+  assert.equal(validatedNid.nid_number, '5551234567', 'NID number must be ASCII digits');
+  assert.equal(validatedNid.dob, '12/05/1988', 'DOB must be ASCII DD/MM/YYYY');
+  assert.deepEqual({ ...validatedNid.field_sources.name }, { bn_source: 'ocr', en_source: 'ocr' });
+  assert.deepEqual({ ...validatedNid.field_sources.father_name }, { bn_source: 'ocr', en_source: 'generated' });
+  assert.deepEqual({ ...validatedNid.field_sources.mother_name }, { bn_source: 'ocr', en_source: 'generated' });
+  assert.deepEqual({ ...validatedNid.field_sources.spouse_name }, { bn_source: null, en_source: null });
+  assert.equal(validatedNid.needs_review, false, 'Complete clean NID with AI-completed parents must have needs_review=false');
+
+  // Occluded/unreadable document with null fields must NOT guess values and MUST set needs_review=true
+  const occludedDoc = srv.validateAndNormalizeOcrData({
+    doc_type: 'nid',
+    nid_number: null,
+    name_bn: 'সাগর',
+    name_en: null,
+    dob: null,
+    father_name_bn: null,
+    mother_name_bn: null,
+    needs_review: true,
+    confidence: 'low',
+  }, { docType: 'nid' });
+  assert.equal(occludedDoc.nid_number, '', 'Occluded null NID must remain empty, never guessed');
+  assert.equal(occludedDoc.dob, '', 'Occluded null DOB must remain empty, never guessed');
+  assert.equal(occludedDoc.needs_review, true, 'Occluded/low-confidence document must set needs_review=true');
+
+  // 3. app.js runDirectWebBrowserOcrFallback repairs reversed Unicode, enforces script digit isolation, and populates field_sources + needs_review
+  const appSrc = readRepoFile('app.js');
+  const appCode = extractDeclCode(appSrc, [
+    'normalizeDigits', 'DEFAULT_GEMINI_MODEL', 'normalizeDirectWebPrefix',
+    'standardizeWebDate', 'runDirectWebBrowserOcrFallback',
+  ], 'script');
+  let callNum = 0;
+  const appCtx = createSandbox({
+    fetch: async () => {
+      callNum++;
+      if (callNum === 1) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({
+              doc_type: 'nid',
+              nid_number: '৫৫৫১২৩৪৫৬৭',
+              name_bn: '\u09C7ম\u09BEঃ সাগর 05',
+              name_en: 'MD. SAGAR ০৫',
+              father_name_bn: 'আব্দুল রহমান',
+              father_name_en: '',
+              dob: '12/05/1988',
+              confidence: 0.95,
+              needs_review: false,
+            }) }] } }],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({
+            father_name_en: 'ABDUL RAHMAN',
+          }) }] } }],
+        }),
+      };
+    },
+  });
+  vm.runInContext(appCode, appCtx, { filename: 'app.js' });
+  const webRes = await appCtx.runDirectWebBrowserOcrFallback({
+    imageBase64: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    apiKey: 'AIza-web-test',
+  });
+  assert.equal(webRes.data.name_bn, 'মোঃ সাগর ০৫');
+  assert.equal(webRes.data.name_en, 'MD. SAGAR 05');
+  assert.deepEqual({ ...webRes.data.field_sources.name }, { bn_source: 'ocr', en_source: 'ocr' });
+  assert.deepEqual({ ...webRes.data.field_sources.father_name }, { bn_source: 'ocr', en_source: 'generated' });
+  assert.equal(webRes.data.needs_review, false);
+});
+
+test('Adversarial OCR audit: 5-file BN_NAME_WORD_MAP parity, Juktoborno reversal idempotency, mixed digits, 10/13/17 NIDs, DeepSeek null fallback & UI review alerts', async () => {
+  // 1. Strict 5-file BN_NAME_WORD_MAP parity (zero drift across worker, server, background, content, bookmarklet)
+  const mapFiles = [
+    ['cloudflare/worker.js', 'module'],
+    ['server/server.js', 'module'],
+    ['extension/background.js', 'script'],
+    ['extension/content.js', 'script'],
+    ['bookmarklet/bookmarklet.js', 'script'],
+  ];
+  const loadedMaps = mapFiles.map(([rel, st]) => {
+    const code = extractDeclCode(readRepoFile(rel), ['BN_NAME_WORD_MAP'], st);
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    return [rel, { ...ctx.BN_NAME_WORD_MAP }];
+  });
+  const baseMap = loadedMaps[0][1];
+  for (const [rel, mapObj] of loadedMaps.slice(1)) {
+    assert.deepEqual(mapObj, baseMap, `${rel}: BN_NAME_WORD_MAP must match cloudflare/worker.js with zero drift`);
+  }
+  assert.equal(baseMap['ভূঁইয়া'], 'BHUIYAN', 'Precomposed ভূঁইয়া must exist in all 5 word maps');
+  assert.equal(baseMap['মোসাঃ'], 'MOSA.');
+  assert.equal(baseMap['মোছাঃ'], 'MST.');
+  assert.equal(baseMap['মোঃ'], 'MD.');
+  assert.equal(baseMap['মৃত'], 'LATE');
+  assert.equal(baseMap['লেট'], 'LATE');
+
+  // 2. Adversarial Juktoborno pre-base reversal & idempotency (clean(clean(x)) === clean(x))
+  const advCases = [
+    ['\u09BFপ্রয\u09BC\u09BE', 'প্রিয়া'],        // িপ্রয়া (decomposed য় + conjunct প্র)
+    ['\u09BFষ্ণ\u09C1', 'ষ্ণিু'],                 // িষ্ণু (conjunct ষ্ণ)
+    ['\u09BFবষ্ণ\u09C1', 'বিষ্ণু'],               // িবষ্ণু -> বিষ্ণু
+    ['\u09C7ক্ষত্র', 'ক্ষেত্র'],                  // েক্ষত্র -> ক্ষেত্র
+    ['\u09C7ক\u09D7শিক', 'কৌশিক'],                // েকৗশিক -> কৌশিক
+    ['\u09C7ম\u09BEঃ', 'মোঃ'],                    // েমাঃ -> মোঃ
+    ['ইসলাম', 'ইসলাম'],                           // valid initial ই
+    ['একতা', 'একতা'],                             // valid initial এ
+    ['ঐক্য', 'ঐক্য'],                             // valid initial ঐ
+    ['আয\u09BC\u09C7শ\u09BE', 'আয়েশা'],          // আয়েশা -> আয়েশা
+    ['কৌশিক', 'কৌশিক'],                           // already valid
+    ['প্রিয\u09BC\u09BE', 'প্রিয়া'],              // already logical with decomposed য়
+  ];
+  for (const [rel, st] of [
+    ['cloudflare/worker.js', 'module'],
+    ['server/server.js', 'module'],
+    ['extension/background.js', 'script'],
+    ['bookmarklet/bookmarklet.js', 'script'],
+  ]) {
+    const code = extractDeclCode(readRepoFile(rel), ['cleanOcrFieldText'], st);
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    for (const [input, expected] of advCases) {
+      const once = ctx.cleanOcrFieldText(input);
+      const twice = ctx.cleanOcrFieldText(once);
+      assert.equal(once, expected, `${rel}: cleanOcrFieldText(${JSON.stringify(input)}) -> ${expected}`);
+      assert.equal(twice, once, `${rel}: cleanOcrFieldText must be idempotent on ${JSON.stringify(input)}`);
+    }
+  }
+  for (const rel of ['extension/content.js', 'bookmarklet/bookmarklet.js']) {
+    const code = extractDeclCode(readRepoFile(rel), ['normalizeBn'], 'script');
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    for (const [input, expected] of advCases) {
+      const once = ctx.normalizeBn(input);
+      assert.equal(once, expected, `${rel}: normalizeBn(${JSON.stringify(input)}) -> ${expected}`);
+      assert.equal(ctx.normalizeBn(once), once, `${rel}: normalizeBn must be idempotent`);
+    }
+  }
+
+  // 3. Mixed Bangla/ASCII digits in English fields MUST NOT trigger false completion/escalation or overwrite!
+  const mixedDigitDoc = {
+    doc_type: 'nid',
+    detected_language: 'bilingual',
+    nid_number: '২৬৯৪৫০১২৩৪৫৬৭', // 13-digit Bangla NID
+    name_bn: 'বাড়ি-12/A, ওয়ার্ড 05: রোড-3.',
+    name_en: 'HOUSE ১২/A, WARD ০৫',
+    father_name_bn: 'আব্দুল রহমান',
+    father_name_en: 'ABDUL RAHMAN',
+    mother_name_bn: 'রেহানা বেগম',
+    mother_name_en: 'REHANA BEGUM',
+    dob: '১২/০৫/১৯৮৫',
+    gender: 'পুরুষ',
+    confidence: 'high',
+  };
+  for (const [rel, st] of [
+    ['cloudflare/worker.js', 'module'],
+    ['server/server.js', 'module'],
+    ['extension/background.js', 'script'],
+    ['bookmarklet/bookmarklet.js', 'script'],
+  ]) {
+    const decls = ['normalizeDigits', 'hasBengaliScript', 'cleanOcrFieldText', 'needsIntelligentCompletion'];
+    const code = extractDeclCode(readRepoFile(rel), decls, st);
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    assert.equal(
+      ctx.needsIntelligentCompletion(mixedDigitDoc),
+      false,
+      `${rel}: English field with stray Bangla digits ("HOUSE ১২/A, WARD ০৫") must NOT trigger unnecessary completion API`,
+    );
+  }
+
+  // Server validation: 13-digit Bangla NID + DOB -> 17 digits; Bangla punctuation preserved; English kept intact; invalid length -> needs_review=true
+  const srv = loadServerOcrSandbox();
+  assert.equal(srv.needsAccurateEscalation(mixedDigitDoc, 'nid'), false, 'Mixed Bangla digits in English name must NOT trigger 2nd Vision escalation');
+  const normMixed = srv.validateAndNormalizeOcrData({ ...mixedDigitDoc }, { docType: 'nid' });
+  assert.equal(normMixed.name_bn, 'বাড়ি-১২/A, ওয়ার্ড ০৫: রোড-৩.', 'Bangla digits isolated while preserving punctuation (-, /, :, , .)');
+  assert.equal(normMixed.name_en, 'HOUSE 12/A, WARD 05', 'Mixed-digit English text must be preserved intact, not re-transliterated');
+  assert.equal(normMixed.nid_number, '19852694501234567', '13-digit Bangla NID + 1985 DOB must convert cleanly to 17 digits');
+  assert.equal(normMixed.nid_converted_to_17, true);
+  assert.equal(normMixed.needs_review, false);
+
+  const thirteenNoDob = srv.validateAndNormalizeOcrData({
+    doc_type: 'nid', nid_number: '২৬৯৪৫০১২৩৪৫৬৭', name_bn: 'সাগর', name_en: 'SAGAR',
+    father_name_bn: 'রহমান', father_name_en: 'RAHMAN', mother_name_bn: 'বেগম', mother_name_en: 'BEGUM', dob: '', gender: 'পুরুষ',
+  }, { docType: 'nid' });
+  assert.equal(thirteenNoDob.nid_number, '2694501234567', '13-digit NID without DOB must NOT guess a birth year');
+  assert.equal(thirteenNoDob.needs_review, true, '13-digit NID without DOB must set needs_review=true');
+
+  const truncatedNid = srv.validateAndNormalizeOcrData({
+    doc_type: 'nid', nid_number: '555123456', name_bn: 'সাগর', name_en: 'SAGAR',
+    father_name_bn: 'রহমান', father_name_en: 'RAHMAN', mother_name_bn: 'বেগম', mother_name_en: 'BEGUM', dob: '12/05/1985', gender: 'পুরুষ',
+  }, { docType: 'nid' });
+  assert.equal(truncatedNid.nid_number, '', 'Invalid 9-digit NID must NOT be padded or guessed');
+  assert.equal(truncatedNid.needs_review, true, 'Invalid 9-digit NID must set needs_review=true');
+
+  // Extension content.js normalizeApplicantPayload must NOT wipe mixed-digit English field
+  const contentSrc = readRepoFile('extension/content.js');
+  const normCode = extractDeclCode(contentSrc, [
+    'normalizeDigits', 'normalizeBn', 'GENDER_ALIAS_MAP', 'normalizeGenderValue',
+    'hasBengaliScript', 'BN_NAME_WORD_MAP', 'EN_NAME_WORD_MAP', 'transliterateBnWordToEn',
+    'normalizeEnglishHonorificPrefix', 'transliterateBnToEn', 'transliterateEnWordToBn',
+    'transliterateEnToBn', 'stripPersonPrefixes', 'isValidCalendarDate', 'standardizeDate',
+    'normalizeMobileNumber', 'normalizeApplicantPayload',
+  ], 'script');
+  const cCtx = createSandbox();
+  vm.runInContext(normCode, cCtx, { filename: 'extension/content.js' });
+  const cOut = cCtx.normalizeApplicantPayload({ ...mixedDigitDoc });
+  assert.equal(cOut.name_en, 'HOUSE 12/A, WARD 05', 'extension/content.js normalizeApplicantPayload must preserve mixed-digit English verbatim');
+  assert.equal(cOut.name_bn, 'বাড়ি-১২/A, ওয়ার্ড ০৫: রোড-৩.', 'extension/content.js normalizeApplicantPayload must isolate Bangla digits');
+
+  // 4. End-to-end DeepSeek missing-metadata fallback & occluded null fields in cloudflare/worker.js
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'var __workerExport = {');
+  const dsCalls = [];
+  const wCtx = createSandbox({
+    fetch: async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('firestore.googleapis.com')) return new Response('{}', { status: 200 });
+      const body = JSON.parse(init.body);
+      dsCalls.push(body);
+      if (dsCalls.length === 1) {
+        // DeepSeek raw OCR response: omits field_sources & needs_review, returns null for occluded fields
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                doc_type: 'nid',
+                nid_number: null,
+                name_bn: '\u09C7ম\u09BEঃ সাগর',
+                name_en: 'MD. SAGAR WARD ০৫',
+                father_name_bn: 'আব্দুল রহমান',
+                father_name_en: null,
+                mother_name_bn: null,
+                mother_name_en: null,
+                dob: null,
+              }),
+            },
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      // 2nd call: DeepSeek missing-only completion (should ONLY receive father_name_bn!)
+      return new Response(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              name_en: 'SHOULD NOT OVERWRITE',
+              father_name_en: 'ABDUL RAHMAN',
+              mother_name_bn: 'IMAGINARY MOTHER',
+              mother_name_en: 'IMAGINARY MOTHER',
+            }),
+          },
+        }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+    Request,
+    Response,
+    Headers,
+  });
+  vm.runInContext(modBody, wCtx);
+
+  const dsReq = new Request('https://familycard-10n.pages.dev/api/ocr-nid', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageBase64: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+      deepseekApiKey: 'sk-test-deepseek',
+      aiProvider: 'deepseek',
+      docType: 'nid',
+    }),
+  });
+  const dsRes = await wCtx.__workerExport.fetch(dsReq, {}, { waitUntil() {} });
+  const dsJson = await dsRes.json();
+  assert.equal(dsJson.success, true);
+  assert.equal(dsCalls.length, 2, 'DeepSeek path must make 1 Vision call + 1 missing-only completion call');
+  const dsCompUserPrompt = dsCalls[1].messages.find(m => m.role === 'user').content;
+  assert.ok(!dsCompUserPrompt.includes('"name_bn"') && !dsCompUserPrompt.includes('"name_en"') && !dsCompUserPrompt.includes('WARD'), 'DeepSeek completion must NOT re-send already-bilingual name with stray Bangla digits');
+  assert.ok(dsCompUserPrompt.includes('"father_name_bn":"আব্দুল রহমান"'), 'DeepSeek completion must send Bangla-only father_name_bn');
+  assert.equal(dsJson.data.name_bn, 'মোঃ সাগর', 'Reversed েমাঃ must be repaired to মোঃ');
+  assert.equal(dsJson.data.name_en, 'MD. SAGAR WARD 05', 'Mixed-digit printed English must be preserved verbatim (never overwritten)');
+  assert.equal(dsJson.data.father_name_en, 'ABDUL RAHMAN');
+  assert.equal(dsJson.data.mother_name_bn, '', 'Occluded null mother_name_bn must NOT be hallucinated');
+  assert.equal(dsJson.data.mother_name_en, '', 'Occluded null mother_name_en must NOT be hallucinated');
+  assert.equal(dsJson.data.nid_number, '', 'Occluded null nid_number must remain empty');
+  assert.equal(dsJson.data.dob, '', 'Occluded null dob must remain empty');
+  assert.deepEqual({ ...dsJson.data.field_sources.name }, { bn_source: 'ocr', en_source: 'ocr' });
+  assert.deepEqual({ ...dsJson.data.field_sources.father_name }, { bn_source: 'ocr', en_source: 'generated' });
+  assert.deepEqual({ ...dsJson.data.field_sources.mother_name }, { bn_source: null, en_source: null });
+  assert.equal(dsJson.data.needs_review, true, 'Missing/occluded NID & DOB must force needs_review=true even if DeepSeek omitted it');
+
+  // 5. UI needs_review alert wiring assertions across app.js, extension/content.js, and bookmarklet/bookmarklet.js
+  assert.match(readRepoFile('app.js'), /if\s*\(\s*data\.needs_review\s*===\s*true/, 'app.js showResult must alert operator on needs_review=true');
+  assert.match(contentSrc, /data\.needs_review\s*===\s*true/, 'extension/content.js must alert operator on needs_review=true');
+  assert.match(readRepoFile('bookmarklet/bookmarklet.js'), /data\.needs_review\s*===\s*true/, 'bookmarklet/bookmarklet.js must alert operator on needs_review=true');
 });

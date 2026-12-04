@@ -2948,10 +2948,13 @@ let mapSearchQuery = '';
 // DOM Elements for Navigation & View
 const navTabScanner = document.getElementById('navTabScanner');
 const navTabMap = document.getElementById('navTabMap');
+const navTabObserver = document.getElementById('navTabObserver');
 const btnOpenQuickCheck = document.getElementById('btnOpenQuickCheck');
 const viewScanner = document.getElementById('viewScanner');
 const viewMap = document.getElementById('viewMap');
+const viewObserver = document.getElementById('viewObserver');
 const mapHouseCountBadge = document.getElementById('mapHouseCountBadge');
+const observerQueueBadge = document.getElementById('observerQueueBadge');
 
 // DOM Elements for Map View
 const statTotalHouses = document.getElementById('statTotalHouses');
@@ -4236,12 +4239,14 @@ async function saveHouseSurveyRecord(forceEligible = false) {
 
 // View Switching Logic
 function switchView(target) {
-  if (target === 'map') {
-    navTabScanner.classList.remove('active');
-    navTabMap.classList.add('active');
-    viewScanner.style.display = 'none';
-    viewMap.style.display = 'flex';
+  if (navTabScanner) navTabScanner.classList.toggle('active', target === 'scanner');
+  if (navTabMap) navTabMap.classList.toggle('active', target === 'map');
+  if (navTabObserver) navTabObserver.classList.toggle('active', target === 'observer');
+  if (viewScanner) viewScanner.style.display = target === 'scanner' ? 'flex' : 'none';
+  if (viewMap) viewMap.style.display = target === 'map' ? 'flex' : 'none';
+  if (viewObserver) viewObserver.style.display = target === 'observer' ? 'flex' : 'none';
 
+  if (target === 'map') {
     initLeafletMap();
     setTimeout(() => {
       if (leafletMap) {
@@ -4259,11 +4264,111 @@ function switchView(target) {
         renderMyLocationMarker(currentLiveGps);
       }
     }, 150);
-  } else {
-    navTabMap.classList.remove('active');
-    navTabScanner.classList.add('active');
-    viewMap.style.display = 'none';
-    viewScanner.style.display = 'flex';
+  } else if (target === 'observer') {
+    fetchTeamObserverApplications();
+  }
+}
+
+// Live Team Observer Module (Survey Applications Queue & Collector Monitor)
+const EDGE_APPLICATIONS_API = 'https://familycard-10n.pages.dev/api/applications';
+let observerAppsList = [];
+let observerFilterStatus = 'all';
+
+function renderTeamObserverUI() {
+  const feed = document.getElementById('obsApplicationsFeed');
+  const breakdownEl = document.getElementById('obsCollectorBreakdown');
+  const qEl = document.getElementById('obsSearchInput');
+  const query = normalizeDigits((qEl?.value || '').trim().toLowerCase());
+
+  const filtered = observerAppsList.filter((a) => {
+    if (observerFilterStatus !== 'all' && a.queueStatus !== observerFilterStatus) return false;
+    if (!query) return true;
+    const hay = normalizeDigits(`${a.applicantNameBn} ${a.applicantNameEn} ${a.canonicalDocNumber} ${a.mobileNumber} ${a.collectorName} ${a.govFamilyId} ${a.village}`).toLowerCase();
+    return hay.includes(query);
+  });
+
+  const stCounts = { total: observerAppsList.length, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0 };
+  const byCollector = {};
+  for (const a of observerAppsList) {
+    if (stCounts[a.queueStatus] !== undefined) stCounts[a.queueStatus] += 1;
+    const c = a.collectorName || 'অজানা';
+    if (!byCollector[c]) byCollector[c] = { total: 0, submitted: 0 };
+    byCollector[c].total += 1;
+    if (a.queueStatus === 'submitted') byCollector[c].submitted += 1;
+  }
+
+  const setNum = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = toBnDigits(v); };
+  setNum('obsStatTotal', stCounts.total);
+  setNum('obsStatQueued', stCounts.queued);
+  setNum('obsStatProgress', stCounts.in_progress);
+  setNum('obsStatFix', stCounts.needs_fix);
+  setNum('obsStatSubmitted', stCounts.submitted);
+  if (observerQueueBadge) observerQueueBadge.textContent = toBnDigits(stCounts.queued + stCounts.in_progress + stCounts.needs_fix);
+
+  if (breakdownEl) {
+    const parts = Object.entries(byCollector).map(([name, info]) =>
+      `👤 ${escapeHtml(name)}: ${toBnDigits(info.total)}টি (সাবমিট ${toBnDigits(info.submitted)})`
+    );
+    breakdownEl.innerHTML = parts.length ? parts.join(' • ') : 'এখনো কোনো আবেদন জমা হয়নি।';
+  }
+
+  if (!feed) return;
+  if (filtered.length === 0) {
+    feed.innerHTML = '<div class="empty-state">এই ফিল্টারে কোনো আবেদন পাওয়া যায়নি।</div>';
+    return;
+  }
+
+  const stMap = {
+    queued: { label: '⏳ কিউতে অপেক্ষমাণ', bg: '#e0f2fe', fg: '#0369a1' },
+    in_progress: { label: '✍️ এন্ট্রি চলছে', bg: '#fef3c7', fg: '#b45309' },
+    needs_fix: { label: '⚠️ সংশোধন বাকি', bg: '#fee2e2', fg: '#b91c1c' },
+    submitted: { label: '✅ সরকারি পোর্টালে সম্পন্ন', bg: '#dcfce7', fg: '#15803d' },
+    draft: { label: '📝 ড্রাফট', bg: '#f1f5f9', fg: '#475569' }
+  };
+
+  feed.innerHTML = filtered.map((a) => {
+    const st = stMap[a.queueStatus] || stMap.queued;
+    const updStr = a.updatedAtMs ? new Date(a.updatedAtMs).toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }) : '';
+    return `
+      <div class="house-card" style="border-left:4px solid ${st.fg};">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:0.95rem;">👩 ${escapeHtml(a.applicantNameBn || a.applicantNameEn || 'নাম নেই')}</strong>
+            <span style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800; background:${st.bg}; color:${st.fg}; margin-left:4px;">${st.label}</span>
+            <div style="font-size:0.78rem; color:#475569; margin-top:3px;">
+              🪪 <b>${escapeHtml(a.canonicalDocNumber || '-')}</b> • 📱 ${escapeHtml(a.mobileNumber || '-')} • 👨‍👩‍👧 সদস্য: ${toBnDigits(a.memberCount || 0)}জন
+            </div>
+            <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">
+              👤 সংগ্রহ: <b>${escapeHtml(a.collectorName || '-')}</b> ${a.village ? `• 📍 ${escapeHtml(a.village)}` : ''} ${a.govFamilyId ? `• 🏛️ Gov ID: <b>${escapeHtml(a.govFamilyId)}</b>` : ''} ${updStr ? `• 🕒 ${escapeHtml(updStr)}` : ''}
+            </div>
+            ${a.fixNote ? `<div style="font-size:0.76rem; color:#b91c1c; font-weight:700; margin-top:3px;">⚠️ নোট: ${escapeHtml(a.fixNote)}</div>` : ''}
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <a href="/online-application-family-card?edit=${encodeURIComponent(a.appId)}" class="btn btn-outline btn-sm" style="text-decoration:none;">✏️ ফর্ম দেখুন</a>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function fetchTeamObserverApplications() {
+  const room = normalizeRoomCode(roomInput?.value || 'FC-101');
+  const endpoints = [
+    `${window.location.origin}/api/applications?room=${encodeURIComponent(room)}&limit=200`,
+    `${EDGE_APPLICATIONS_API}?room=${encodeURIComponent(room)}&limit=200`
+  ];
+  for (const ep of endpoints) {
+    try {
+      const res = await fetch(ep, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const json = await res.json().catch(() => null);
+      if (json && json.success && Array.isArray(json.applications)) {
+        observerAppsList = json.applications;
+        renderTeamObserverUI();
+        return;
+      }
+    } catch (_) {}
   }
 }
 
@@ -4271,6 +4376,18 @@ function switchView(target) {
 function setupSurveyMapEventListeners() {
   if (navTabScanner) navTabScanner.addEventListener('click', () => switchView('scanner'));
   if (navTabMap) navTabMap.addEventListener('click', () => switchView('map'));
+  if (navTabObserver) navTabObserver.addEventListener('click', () => switchView('observer'));
+  const btnRefreshObs = document.getElementById('btnRefreshObserver');
+  if (btnRefreshObs) btnRefreshObs.addEventListener('click', fetchTeamObserverApplications);
+  const obsSearch = document.getElementById('obsSearchInput');
+  if (obsSearch) obsSearch.addEventListener('input', renderTeamObserverUI);
+  document.querySelectorAll('#obsFilterBar [data-obs-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      observerFilterStatus = btn.getAttribute('data-obs-filter') || 'all';
+      document.querySelectorAll('#obsFilterBar [data-obs-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderTeamObserverUI();
+    });
+  });
   if (btnOpenQuickCheck) btnOpenQuickCheck.addEventListener('click', () => openQuickHouseModal());
   if (btnMapNewHouse) btnMapNewHouse.addEventListener('click', () => openQuickHouseModal());
 
@@ -4433,6 +4550,10 @@ setupWebSurveyTimer();
 // Initial Map Module Boot
 setupSurveyMapEventListeners();
 fetchAllSurveyHouses();
+fetchTeamObserverApplications();
+setInterval(() => {
+  if (!document.hidden) fetchTeamObserverApplications();
+}, 12000);
 
 // Boot up
 initSocket();

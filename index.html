@@ -26,6 +26,11 @@
     <!-- Top View Switcher & Action Tabs -->
     <nav class="main-nav-tabs">
       <button type="button" id="navTabScanner" class="nav-tab-btn active">📸 NID স্ক্যানার</button>
+      <a href="/online-application-family-card" class="nav-tab-btn" style="text-decoration:none; background:linear-gradient(135deg,#0f766e,#059669); color:#fff; border-color:#059669;">📝 নতুন আবেদন (১২ ধাপ)</a>
+      <button type="button" id="navTabObserver" class="nav-tab-btn">
+        📡 টিম অবজারভার
+        <span id="observerQueueBadge" class="nav-tab-badge">0</span>
+      </button>
       <button type="button" id="navTabMap" class="nav-tab-btn">
         🗺️ হাউজ ম্যাপ ও সার্ভে নোট
         <span id="mapHouseCountBadge" class="nav-tab-badge">0</span>
@@ -446,6 +451,64 @@
         </div>
       </section>
     </div> <!-- End of #viewMap -->
+
+    <!-- Live Team Observer & Queue Monitor View Container -->
+    <div id="viewObserver" class="view-panel" style="display: none;">
+      <section class="card map-stats-card">
+        <div class="stats-row">
+          <div class="stat-box">
+            <span class="stat-num" id="obsStatTotal">0</span>
+            <span class="stat-lbl">মোট আবেদন</span>
+          </div>
+          <div class="stat-box" style="background:#e0f2fe; border-color:#7dd3fc;">
+            <span class="stat-num" id="obsStatQueued" style="color:#0369a1;">0</span>
+            <span class="stat-lbl">⏳ কিউতে বাকি</span>
+          </div>
+          <div class="stat-box stat-fixable">
+            <span class="stat-num" id="obsStatProgress">0</span>
+            <span class="stat-lbl">✍️ এন্ট্রি চলছে</span>
+          </div>
+          <div class="stat-box stat-blocked">
+            <span class="stat-num" id="obsStatFix">0</span>
+            <span class="stat-lbl">⚠️ সংশোধন</span>
+          </div>
+          <div class="stat-box stat-done">
+            <span class="stat-num" id="obsStatSubmitted">0</span>
+            <span class="stat-lbl">✅ সাবমিট শেষ</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0; font-size:1rem;">📡 সজীব ও টিমের লাইভ সার্ভে অবজারভার</h3>
+            <div id="obsCollectorBreakdown" style="font-size:0.78rem; color:#475569; margin-top:3px;">তথ্য লোড হচ্ছে...</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <a href="/online-application-family-card" class="btn btn-secondary btn-sm" style="text-decoration:none;">➕ নতুন আবেদন</a>
+            <button type="button" id="btnRefreshObserver" class="btn btn-outline btn-sm">🔄 রিফ্রেশ</button>
+          </div>
+        </div>
+
+        <div class="search-input-wrap" style="margin-bottom:8px;">
+          <span class="search-icon">🔍</span>
+          <input type="text" id="obsSearchInput" placeholder="নাম, NID/BRC, মোবাইল বা সংগ্রহকারীর নাম খুঁজুন...">
+        </div>
+
+        <div class="filter-chips-bar" id="obsFilterBar" style="margin-bottom:10px;">
+          <button type="button" class="filter-chip active" data-obs-filter="all">সব</button>
+          <button type="button" class="filter-chip" data-obs-filter="queued">⏳ কিউতে</button>
+          <button type="button" class="filter-chip" data-obs-filter="in_progress">✍️ এন্ট্রি চলছে</button>
+          <button type="button" class="filter-chip" data-obs-filter="needs_fix">⚠️ সংশোধন</button>
+          <button type="button" class="filter-chip chip-done" data-obs-filter="submitted">✅ সম্পন্ন</button>
+        </div>
+
+        <div id="obsApplicationsFeed" class="house-list-feed">
+          <div class="empty-state">লাইভ কিউ ডাটা লোড হচ্ছে...</div>
+        </div>
+      </section>
+    </div> <!-- End of #viewObserver -->
 
     <!-- Quick House Check & Location Tagger Modal -->
     <div id="quickHouseModal" class="fc-modal-overlay" style="display: none;">

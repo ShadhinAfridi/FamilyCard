@@ -5,7 +5,7 @@ const ORIGIN_BASE = 'https://binary-ict.web.app';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization'
 };
 
@@ -1586,6 +1586,124 @@ async function syncWorkerToFirestore(data = {}, body = {}) {
   } catch (_) {}
 }
 
+const FIRESTORE_APPLICATIONS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
+const ALLOWED_APPLICATION_STATUSES = new Set(['draft', 'queued', 'in_progress', 'needs_fix', 'submitted']);
+
+function canonicalizeApplicationDocNumber(rawDocNumber = '', dob = '', docType = 'auto') {
+  let digits = normalizeDigits(rawDocNumber || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (docType !== 'birth_certificate' && digits.length === 13) {
+    const stdDob = standardizeDate(dob || '');
+    const ym = stdDob.match(/(\d{4})$/) || stdDob.match(/^(\d{4})-/);
+    if (ym && !digits.startsWith(ym[1])) {
+      digits = ym[1] + digits;
+    }
+  }
+  return digits.slice(0, 20);
+}
+
+function makeApplicationId(canonicalDocNumber = '', fallbackId = '') {
+  const cleanDoc = normalizeDigits(canonicalDocNumber || '').replace(/[^0-9]/g, '');
+  if (cleanDoc.length >= 10) return `APP_${cleanDoc}`;
+  const cleanFallback = String(fallbackId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  if (cleanFallback) return cleanFallback;
+  return `DRAFT_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function parseSurveyApplicationDoc(doc = {}) {
+  const f = doc?.fields || {};
+  const str = (k) => String(f[k]?.stringValue || '');
+  const num = (k) => Number(f[k]?.integerValue ?? f[k]?.doubleValue ?? 0) || 0;
+  const bool = (k) => Boolean(f[k]?.booleanValue);
+  let payload = {};
+  const rawPayload = str('payload_json');
+  if (rawPayload) {
+    try { payload = JSON.parse(rawPayload); } catch (_) { payload = {}; }
+  }
+  const appId = str('app_id') || (doc.name ? doc.name.split('/').pop() : '');
+  return {
+    appId,
+    app_id: appId,
+    canonicalDocNumber: str('canonical_doc_number'),
+    canonical_doc_number: str('canonical_doc_number'),
+    docType: str('doc_type') || 'nid',
+    doc_type: str('doc_type') || 'nid',
+    applicantNameBn: str('applicant_name_bn'),
+    name_bn: str('applicant_name_bn'),
+    applicantNameEn: str('applicant_name_en'),
+    name_en: str('applicant_name_en'),
+    dob: str('dob'),
+    mobileNumber: str('mobile_number'),
+    mobile_number: str('mobile_number'),
+    queueStatus: str('queue_status') || 'queued',
+    queue_status: str('queue_status') || 'queued',
+    collectorName: str('collector_name'),
+    collector_name: str('collector_name'),
+    collectorId: str('collector_id'),
+    collector_id: str('collector_id'),
+    roomCode: str('room_code') || 'FC-101',
+    room_code: str('room_code') || 'FC-101',
+    claimedBy: str('claimed_by'),
+    claimed_by: str('claimed_by'),
+    claimedAtMs: num('claimed_at_ms'),
+    submittedAtMs: num('submitted_at_ms'),
+    govFamilyId: str('gov_family_id'),
+    gov_family_id: str('gov_family_id'),
+    fixNote: str('fix_note'),
+    fix_note: str('fix_note'),
+    readinessPct: num('readiness_pct'),
+    readiness_pct: num('readiness_pct'),
+    memberCount: num('member_count'),
+    member_count: num('member_count'),
+    hasPhotos: bool('has_photos'),
+    has_photos: bool('has_photos'),
+    photoFlags: str('photo_flags'),
+    photo_flags: str('photo_flags'),
+    village: str('village'),
+    lat: f.lat?.doubleValue !== undefined ? Number(f.lat.doubleValue) : null,
+    lng: f.lng?.doubleValue !== undefined ? Number(f.lng.doubleValue) : null,
+    plusCode: str('plus_code'),
+    createdAtMs: num('created_at_ms'),
+    updatedAtMs: num('updated_at_ms'),
+    payload
+  };
+}
+
+function buildSurveyApplicationFields(app) {
+  const fields = {
+    app_id: { stringValue: String(app.app_id || '').slice(0, 96) },
+    canonical_doc_number: { stringValue: String(app.canonical_doc_number || '').slice(0, 32) },
+    doc_type: { stringValue: String(app.doc_type || 'nid').slice(0, 32) },
+    applicant_name_bn: { stringValue: String(app.applicant_name_bn || '').slice(0, 160) },
+    applicant_name_en: { stringValue: String(app.applicant_name_en || '').slice(0, 160) },
+    dob: { stringValue: String(app.dob || '').slice(0, 24) },
+    mobile_number: { stringValue: String(app.mobile_number || '').slice(0, 24) },
+    queue_status: { stringValue: String(app.queue_status || 'queued').slice(0, 24) },
+    collector_name: { stringValue: String(app.collector_name || 'সজীব').slice(0, 64) },
+    collector_id: { stringValue: String(app.collector_id || '').slice(0, 64) },
+    room_code: { stringValue: normalizeWorkerRoomCode(app.room_code || 'FC-101') },
+    claimed_by: { stringValue: String(app.claimed_by || '').slice(0, 64) },
+    claimed_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.claimed_at_ms) || 0))) },
+    submitted_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.submitted_at_ms) || 0))) },
+    gov_family_id: { stringValue: String(app.gov_family_id || '').slice(0, 64) },
+    fix_note: { stringValue: String(app.fix_note || '').slice(0, 400) },
+    readiness_pct: { integerValue: String(Math.max(0, Math.min(100, Math.round(Number(app.readiness_pct) || 0)))) },
+    member_count: { integerValue: String(Math.max(0, Math.round(Number(app.member_count) || 0))) },
+    has_photos: { booleanValue: Boolean(app.has_photos) },
+    photo_flags: { stringValue: String(app.photo_flags || '').slice(0, 80) },
+    village: { stringValue: String(app.village || '').slice(0, 120) },
+    plus_code: { stringValue: String(app.plus_code || '').slice(0, 32) },
+    created_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.created_at_ms) || Date.now()))) },
+    updated_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.updated_at_ms) || Date.now()))) },
+    payload_json: { stringValue: JSON.stringify(app.payload || {}).slice(0, 180000) }
+  };
+  if (Number.isFinite(Number(app.lat)) && Number.isFinite(Number(app.lng)) && !(Number(app.lat) === 0 && Number(app.lng) === 0)) {
+    fields.lat = { doubleValue: Number(app.lat) };
+    fields.lng = { doubleValue: Number(app.lng) };
+  }
+  return fields;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -2715,6 +2833,330 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    // Multi-Device Application Queue API (Web Clone Form <-> Bookmarklet Top Queue Bar)
+    if (path === '/api/applications') {
+      const APP_HEADERS = {
+        ...CORS_HEADERS,
+        'Cache-Control': 'no-store, no-cache, must-revalidate'
+      };
+
+      if (request.method === 'GET') {
+        try {
+          const singleId = String(url.searchParams.get('id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+          const nidCheck = normalizeDigits(url.searchParams.get('nid') || '').replace(/[^0-9]/g, '');
+          const includeMedia = url.searchParams.get('includeMedia') === '1';
+
+          if (singleId) {
+            const docRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(singleId)}?t=${Date.now()}`).catch(() => null);
+            if (!docRes || !docRes.ok) {
+              return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+            }
+            const docJson = await docRes.json().catch(() => null);
+            const application = parseSurveyApplicationDoc(docJson);
+            let media = null;
+            if (includeMedia) {
+              const mRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(singleId)}/media/bundle?t=${Date.now()}`).catch(() => null);
+              if (mRes && mRes.ok) {
+                const mDoc = await mRes.json().catch(() => null);
+                const mf = mDoc?.fields || {};
+                media = {
+                  photoData: mf.photo_data?.stringValue || '',
+                  signatureData: mf.signature_data?.stringValue || '',
+                  houseData: mf.house_data?.stringValue || '',
+                  nidFrontData: mf.nid_front_data?.stringValue || '',
+                  nidBackData: mf.nid_back_data?.stringValue || ''
+                };
+              }
+            }
+            return Response.json({ success: true, application, media }, { headers: APP_HEADERS });
+          }
+
+          if (nidCheck) {
+            const candidateAppId = `APP_${nidCheck}`;
+            const docRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(candidateAppId)}?t=${Date.now()}`).catch(() => null);
+            if (docRes && docRes.ok) {
+              const docJson = await docRes.json().catch(() => null);
+              return Response.json({
+                success: true,
+                exists: true,
+                application: parseSurveyApplicationDoc(docJson)
+              }, { headers: APP_HEADERS });
+            }
+            return Response.json({ success: true, exists: false, application: null }, { headers: APP_HEADERS });
+          }
+
+          const limit = Math.min(300, Math.max(1, parseInt(url.searchParams.get('limit') || '120', 10)));
+          const statusFilter = String(url.searchParams.get('status') || 'all').trim().toLowerCase();
+          const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
+          const collectorFilter = String(url.searchParams.get('collector') || '').trim();
+
+          let allApps = [];
+          let pageToken = '';
+          for (let page = 0; page < 8; page++) {
+            const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+            const fsRes = await fetch(pageUrl).catch(() => null);
+            if (!fsRes || !fsRes.ok) break;
+            const j = await fsRes.json().catch(() => ({}));
+            const docs = Array.isArray(j.documents) ? j.documents : [];
+            for (const d of docs) {
+              allApps.push(parseSurveyApplicationDoc(d));
+            }
+            if (!j.nextPageToken) break;
+            pageToken = j.nextPageToken;
+          }
+
+          if (roomFilter) {
+            allApps = allApps.filter((a) => !a.roomCode || a.roomCode === roomFilter);
+          }
+
+          const summary = {
+            total: allApps.length,
+            draft: 0,
+            queued: 0,
+            in_progress: 0,
+            needs_fix: 0,
+            submitted: 0,
+            byCollector: {}
+          };
+          for (const a of allApps) {
+            const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
+            summary[st] = (summary[st] || 0) + 1;
+            const cName = a.collectorName || 'অজানা';
+            if (!summary.byCollector[cName]) {
+              summary.byCollector[cName] = { total: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0 };
+            }
+            summary.byCollector[cName].total += 1;
+            if (summary.byCollector[cName][st] !== undefined) summary.byCollector[cName][st] += 1;
+          }
+
+          let filtered = allApps;
+          if (statusFilter && statusFilter !== 'all') {
+            filtered = filtered.filter((a) => a.queueStatus === statusFilter);
+          }
+          if (collectorFilter) {
+            filtered = filtered.filter((a) => a.collectorName === collectorFilter);
+          }
+          filtered.sort((a, b) => (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0));
+
+          return Response.json({
+            success: true,
+            applications: filtered.slice(0, limit),
+            summary
+          }, { headers: APP_HEADERS });
+        } catch (err) {
+          return Response.json({ success: false, error: err.message, applications: [] }, { status: 500, headers: APP_HEADERS });
+        }
+      }
+
+      if (request.method === 'POST' || request.method === 'PATCH') {
+        try {
+          const raw = await request.json();
+          const action = String(raw.action || 'upsert').trim().toLowerCase();
+          const now = Date.now();
+
+          if (['claim', 'release', 'needs_fix', 'submitted', 'link_family_id'].includes(action)) {
+            const targetId = String(raw.appId || raw.app_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+            if (!targetId) {
+              return Response.json({ success: false, error: 'appId প্রয়োজন।' }, { status: 400, headers: APP_HEADERS });
+            }
+            const curRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?t=${now}`).catch(() => null);
+            if (!curRes || !curRes.ok) {
+              return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+            }
+            const existing = parseSurveyApplicationDoc(await curRes.json().catch(() => ({})));
+            const patchFields = { updated_at_ms: { integerValue: String(now) } };
+
+            if (action === 'claim') {
+              const actor = String(raw.claimedBy || raw.claimed_by || 'operator').slice(0, 64);
+              const lockAgeMs = now - (existing.claimedAtMs || 0);
+              if (
+                !raw.force
+                && existing.queueStatus === 'in_progress'
+                && existing.claimedBy
+                && existing.claimedBy !== actor
+                && lockAgeMs < 20 * 60 * 1000
+              ) {
+                return Response.json({
+                  success: false,
+                  locked: true,
+                  error: `এই আবেদনটি ইতিমধ্যেই অন্য ডিভাইসে (${existing.claimedBy}) চলমান আছে।`,
+                  application: existing
+                }, { status: 409, headers: APP_HEADERS });
+              }
+              patchFields.queue_status = { stringValue: 'in_progress' };
+              patchFields.claimed_by = { stringValue: actor };
+              patchFields.claimed_at_ms = { integerValue: String(now) };
+              patchFields.fix_note = { stringValue: '' };
+            } else if (action === 'release') {
+              patchFields.queue_status = { stringValue: 'queued' };
+              patchFields.claimed_by = { stringValue: '' };
+              patchFields.claimed_at_ms = { integerValue: '0' };
+            } else if (action === 'needs_fix') {
+              patchFields.queue_status = { stringValue: 'needs_fix' };
+              patchFields.claimed_by = { stringValue: '' };
+              patchFields.fix_note = { stringValue: String(raw.fixNote || raw.fix_note || 'তথ্য সংশোধন প্রয়োজন').slice(0, 400) };
+            } else if (action === 'link_family_id') {
+              const gfid = normalizeDigits(raw.govFamilyId || raw.gov_family_id || '').replace(/[^0-9]/g, '').slice(0, 64);
+              if (gfid) patchFields.gov_family_id = { stringValue: gfid };
+            } else if (action === 'submitted') {
+              const gfid = normalizeDigits(raw.govFamilyId || raw.gov_family_id || existing.govFamilyId || '').replace(/[^0-9]/g, '').slice(0, 64);
+              patchFields.queue_status = { stringValue: 'submitted' };
+              patchFields.submitted_at_ms = { integerValue: String(now) };
+              if (gfid) patchFields.gov_family_id = { stringValue: gfid };
+            }
+
+            const mask = Object.keys(patchFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+            const pRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?${mask}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ fields: patchFields })
+            });
+            if (!pRes.ok) {
+              return Response.json({ success: false, error: `Firestore HTTP ${pRes.status}` }, { status: 502, headers: APP_HEADERS });
+            }
+            const updatedDoc = parseSurveyApplicationDoc(await pRes.json().catch(() => ({})));
+            return Response.json({ success: true, application: updatedDoc }, { headers: APP_HEADERS });
+          }
+
+          // Upsert full application payload (from Web Clone Form / Scanner)
+          const payload = (raw.payload && typeof raw.payload === 'object') ? raw.payload : raw;
+          const step1 = payload.step1 || {};
+          const step2 = payload.step2 || {};
+          const step4 = payload.step4 || {};
+          const members = Array.isArray(payload.step9_members) ? payload.step9_members : (Array.isArray(payload.members) ? payload.members : []);
+
+          const docType = String(step1.docType || raw.doc_type || payload.doc_type || 'nid') === 'birth_certificate' ? 'birth_certificate' : 'nid';
+          const dob = standardizeDate(step1.dob || raw.dob || payload.dob || '');
+          const canonicalDoc = canonicalizeApplicationDocNumber(
+            step1.docNumber || raw.canonical_doc_number || raw.doc_number || raw.nid_number || raw.birth_reg_no || payload.doc_number || '',
+            dob,
+            docType
+          );
+
+          const requestedStatus = String(raw.queue_status || raw.queueStatus || 'queued').toLowerCase();
+          const queueStatus = ALLOWED_APPLICATION_STATUSES.has(requestedStatus) ? requestedStatus : 'queued';
+          if (queueStatus !== 'draft' && canonicalDoc.length < 10) {
+            return Response.json({
+              success: false,
+              error: 'কিউতে পাঠাতে সঠিক ১০ বা ১৭ ডিজিটের NID / জন্ম নিবন্ধন নম্বর দিন (অথবা ১৩ ডিজিট হলে জন্ম তারিখ দিন)।'
+            }, { status: 400, headers: APP_HEADERS });
+          }
+
+          const appId = makeApplicationId(canonicalDoc, raw.appId || raw.app_id);
+          const existingRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?t=${now}`).catch(() => null);
+          let existingApp = null;
+          if (existingRes && existingRes.ok) {
+            existingApp = parseSurveyApplicationDoc(await existingRes.json().catch(() => ({})));
+          }
+
+          if (raw.checkDuplicateOnly) {
+            return Response.json({ success: true, exists: Boolean(existingApp), application: existingApp }, { headers: APP_HEADERS });
+          }
+
+          if (existingApp && existingApp.queueStatus === 'submitted' && !raw.forceOverwrite) {
+            return Response.json({
+              success: false,
+              duplicate: true,
+              error: `এই NID/BRC (${canonicalDoc}) ইতিমধ্যেই সরকারি পোর্টালে সাবমিট করা হয়েছে (Family ID: ${existingApp.govFamilyId || 'সংরক্ষিত'})।`,
+              application: existingApp
+            }, { status: 409, headers: APP_HEADERS });
+          }
+
+          const media = raw.media && typeof raw.media === 'object' ? raw.media : null;
+          const photoFlagsList = [];
+          if (media?.photoData || existingApp?.photoFlags?.includes('photo')) photoFlagsList.push('photo');
+          if (media?.signatureData || existingApp?.photoFlags?.includes('signature')) photoFlagsList.push('signature');
+          if (media?.houseData || existingApp?.photoFlags?.includes('house')) photoFlagsList.push('house');
+          const photoFlags = photoFlagsList.join(',');
+
+          const nameBn = String(step2.nameBn || raw.applicant_name_bn || raw.name_bn || payload.name_bn || '').trim();
+          const nameEn = String(step2.nameEn || raw.applicant_name_en || raw.name_en || payload.name_en || '').trim().toUpperCase();
+          const mobileNumber = normalizeDigits(step2.mobile || raw.mobile_number || payload.mobile_number || '').replace(/[^0-9]/g, '').slice(0, 15);
+          const village = String(step4.village || raw.village || '').trim();
+
+          const normalizedPayload = {
+            ...payload,
+            app_id: appId,
+            canonical_doc_number: canonicalDoc,
+            doc_type: docType,
+            dob,
+            step1: { ...step1, docType, docNumber: canonicalDoc, dob },
+            step2: { ...step2, nameBn, nameEn, mobile: mobileNumber },
+            step9_members: members
+          };
+
+          const appRecord = {
+            app_id: appId,
+            canonical_doc_number: canonicalDoc,
+            doc_type: docType,
+            applicant_name_bn: nameBn,
+            applicant_name_en: nameEn,
+            dob,
+            mobile_number: mobileNumber,
+            queue_status: queueStatus,
+            collector_name: String(raw.collector_name || raw.collectorName || existingApp?.collectorName || 'সজীব').trim().slice(0, 64),
+            collector_id: String(raw.collector_id || raw.collectorId || existingApp?.collectorId || '').trim().slice(0, 64),
+            room_code: normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existingApp?.roomCode || 'FC-101'),
+            claimed_by: queueStatus === 'queued' ? '' : (existingApp?.claimedBy || ''),
+            claimed_at_ms: queueStatus === 'queued' ? 0 : (existingApp?.claimedAtMs || 0),
+            submitted_at_ms: existingApp?.submittedAtMs || 0,
+            gov_family_id: String(raw.gov_family_id || raw.govFamilyId || existingApp?.govFamilyId || '').trim(),
+            fix_note: queueStatus === 'queued' ? '' : (existingApp?.fixNote || ''),
+            readiness_pct: Number(raw.readiness_pct ?? raw.readinessPct ?? existingApp?.readinessPct ?? 0) || 0,
+            member_count: members.length,
+            has_photos: photoFlagsList.length > 0,
+            photo_flags: photoFlags,
+            village,
+            lat: raw.lat ?? existingApp?.lat ?? null,
+            lng: raw.lng ?? existingApp?.lng ?? null,
+            plus_code: String(raw.plus_code || raw.plusCode || existingApp?.plusCode || '').trim(),
+            created_at_ms: existingApp?.createdAtMs || now,
+            updated_at_ms: now,
+            payload: normalizedPayload
+          };
+
+          const fields = buildSurveyApplicationFields(appRecord);
+          const mask = Object.keys(fields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+          const saveRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?${mask}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fields })
+          });
+          if (!saveRes.ok) {
+            const errTxt = await saveRes.text().catch(() => '');
+            return Response.json({ success: false, error: `ডাটাবেসে সেভ ব্যর্থ (HTTP ${saveRes.status}): ${errTxt.slice(0, 140)}` }, { status: 502, headers: APP_HEADERS });
+          }
+
+          if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
+            const mediaFields = {
+              app_id: { stringValue: appId },
+              updated_at_ms: { integerValue: String(now) }
+            };
+            if (media.photoData) mediaFields.photo_data = { stringValue: String(media.photoData).slice(0, 260000) };
+            if (media.signatureData) mediaFields.signature_data = { stringValue: String(media.signatureData).slice(0, 160000) };
+            if (media.houseData) mediaFields.house_data = { stringValue: String(media.houseData).slice(0, 260000) };
+            if (media.nidFrontData) mediaFields.nid_front_data = { stringValue: String(media.nidFrontData).slice(0, 240000) };
+            if (media.nidBackData) mediaFields.nid_back_data = { stringValue: String(media.nidBackData).slice(0, 240000) };
+            const mMask = Object.keys(mediaFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+            await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}/media/bundle?${mMask}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ fields: mediaFields })
+            }).catch(() => null);
+          }
+
+          const savedParsed = parseSurveyApplicationDoc(await saveRes.json().catch(() => ({})));
+          return Response.json({
+            success: true,
+            updatedExisting: Boolean(existingApp),
+            application: savedParsed
+          }, { headers: APP_HEADERS });
+        } catch (err) {
+          return Response.json({ success: false, error: err.message }, { status: 400, headers: APP_HEADERS });
+        }
+      }
+    }
+
     // Health check endpoint
     if (path === '/api/info') {
       return Response.json({
@@ -2724,7 +3166,7 @@ ${JSON.stringify(sourceOnly)}`;
         bdtPerUsd: BDT_PER_USD,
         deepSeekPeakNow: isDeepSeekPeakUtc(),
         pricing: AI_MODEL_CATALOG,
-        features: ['room_messaging', 'cloud_room_sync', 'nid_data_share', 'summary_share', 'survey_timer'],
+        features: ['room_messaging', 'cloud_room_sync', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue'],
         upstream: ORIGIN_BASE
       }, { headers: CORS_HEADERS });
     }
@@ -2733,12 +3175,15 @@ ${JSON.stringify(sourceOnly)}`;
     if (path === '/' || path === '') targetPath = '/index.html';
     else if (path === '/bookmarklet' || path === '/bookmarklet/') targetPath = '/bookmarklet/index.html';
     else if (path === '/bookmarklet.min.js') targetPath = '/bookmarklet/bookmarklet.min.js';
+    else if (path === '/online-application-family-card' || path === '/online-application-family-card/') targetPath = '/online-application-family-card/index.html';
 
     const shouldNoCache = (
       path === '/' ||
       path === '' ||
       path === '/bookmarklet' ||
+      path.startsWith('/online-application-family-card') ||
       targetPath.startsWith('/bookmarklet/') ||
+      targetPath.startsWith('/online-application-family-card/') ||
       targetPath === '/index.html' ||
       targetPath === '/app.js' ||
       targetPath === '/style.css'
@@ -2748,7 +3193,9 @@ ${JSON.stringify(sourceOnly)}`;
       // Cloudflare Pages ASSETS.fetch redirects /index.html -> 308 /, so keep directory paths canonical
       const assetsPath = path === '/bookmarklet.min.js'
         ? '/bookmarklet/bookmarklet.min.js'
-        : (path === '/bookmarklet' ? '/bookmarklet/' : (path || '/'));
+        : (path === '/bookmarklet'
+          ? '/bookmarklet/'
+          : (path === '/online-application-family-card' ? '/online-application-family-card/' : (path || '/')));
       const assetReq = new Request(new URL(assetsPath + url.search, request.url), request);
       const assetRes = await env.ASSETS.fetch(assetReq);
       if (assetRes && assetRes.status !== 404) {

@@ -2624,3 +2624,1597 @@ test('Adversarial OCR audit: 5-file BN_NAME_WORD_MAP parity, Juktoborno reversal
   assert.match(contentSrc, /data\.needs_review\s*===\s*true/, 'extension/content.js must alert operator on needs_review=true');
   assert.match(readRepoFile('bookmarklet/bookmarklet.js'), /data\.needs_review\s*===\s*true/, 'bookmarklet/bookmarklet.js must alert operator on needs_review=true');
 });
+
+test('Multi-device Application Queue (/online-application-family-card, /api/applications, firestore.rules & bookmarklet zero-mismatch guard)', async () => {
+  // 1. Syntax check & parity for new web clone page
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public/online-application-family-card/app.js')], { stdio: 'pipe' });
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  assert.match(oaHtml, /id="oaCollectorName"/);
+  assert.match(oaHtml, /id="s1DocNumber"/);
+  assert.match(oaHtml, /id="btnSendToQueue"/);
+  assert.match(readRepoFile('index.html'), /id="navTabObserver"/);
+  assert.match(readRepoFile('index.html'), /href="\/online-application-family-card"/);
+
+  // 2. Firestore rules expose survey_applications and media subcollection
+  const rules = readRepoFile('firestore.rules');
+  assert.match(rules, /match\s+\/survey_applications\/\{appId\}/);
+  assert.match(rules, /match\s+\/media\/\{mediaId\}/);
+
+  // 3. Cloudflare Worker /online-application-family-card canonical routing & /api/applications lifecycle
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const fsStore = new Map();
+  const wCtx = createSandbox({
+    fetch: async (url, init = {}) => {
+      const u = String(url);
+      const method = (init.method || 'GET').toUpperCase();
+      if (u.includes('/documents/survey_applications')) {
+        const cleanUrl = u.split('?')[0];
+        const parts = cleanUrl.split('/documents/survey_applications')[1] || '';
+        if (!parts || parts === '/') {
+          return new Response(JSON.stringify({ documents: Array.from(fsStore.values()).filter(d => !d.name.includes('/media/')) }), { status: 200 });
+        }
+        const docPath = `survey_applications${parts}`;
+        if (method === 'GET') {
+          const doc = fsStore.get(docPath);
+          if (!doc) return new Response(JSON.stringify({ error: 'NOT_FOUND' }), { status: 404 });
+          return new Response(JSON.stringify(doc), { status: 200 });
+        }
+        if (method === 'PATCH') {
+          const body = JSON.parse(init.body || '{}');
+          const prev = fsStore.get(docPath) || { name: `projects/p/databases/(default)/documents/${docPath}`, fields: {} };
+          const merged = { ...prev, fields: { ...(prev.fields || {}), ...(body.fields || {}) } };
+          fsStore.set(docPath, merged);
+          return new Response(JSON.stringify(merged), { status: 200 });
+        }
+      }
+      return new Response('ok', { status: 200 });
+    },
+    Request,
+    Response,
+    Headers,
+  });
+  vm.runInContext(modBody, wCtx);
+
+  // 3a. Canonical ASSETS path for /online-application-family-card (no 308 loop)
+  let requestedAssetsPath = '';
+  const fakeEnv = {
+    ASSETS: {
+      fetch: async (req) => {
+        requestedAssetsPath = new URL(req.url).pathname;
+        return new Response('<html>ok</html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+      },
+    },
+  };
+  const routeRes = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/online-application-family-card'), fakeEnv, { waitUntil() {} });
+  assert.equal(routeRes.status, 200);
+  assert.equal(requestedAssetsPath, '/online-application-family-card/');
+
+  // 3b. Upsert 13-digit NID -> canonicalizes to 17-digit APP_YYYY+13 + saves media bundle
+  const upsertRes = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      collector_name: 'সজীব',
+      room_code: 'FC-101',
+      queue_status: 'queued',
+      payload: {
+        step1: { docType: 'nid', docNumber: '2611234567890', dob: '1986-04-12', gender: 'নারী' },
+        step2: { nameBn: 'মোছাঃ নুরজাহান নেছা', nameEn: 'MST. NURJAHAN NESA', mobile: '01711223344' },
+        step4: { village: 'বসাকুষ্টিয়া', postcode: '7721' },
+        step9_members: [{ nameBn: 'নুরজাহান', docNum: '19862611234567890' }],
+      },
+      media: { photoData: 'data:image/jpeg;base64,AAAA' },
+    }),
+  }), {}, { waitUntil() {} });
+  const upsertJson = await upsertRes.json();
+  assert.equal(upsertJson.success, true);
+  assert.equal(upsertJson.application.appId, 'APP_19862611234567890');
+  assert.equal(upsertJson.application.canonicalDocNumber, '19862611234567890');
+  assert.equal(upsertJson.application.hasPhotos, true);
+
+  // 3c. Claim lock conflict protection across devices
+  const claim1 = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'claim', appId: 'APP_19862611234567890', claimedBy: 'bm_operator_1' }),
+  }), {}, { waitUntil() {} });
+  assert.equal((await claim1.json()).application.queueStatus, 'in_progress');
+
+  const claimConflict = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'claim', appId: 'APP_19862611234567890', claimedBy: 'bm_other_device' }),
+  }), {}, { waitUntil() {} });
+  assert.equal(claimConflict.status, 409);
+
+  // 3d. Link govFamilyId & mark submitted -> blocks accidental duplicate overwrite
+  await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'submitted', appId: 'APP_19862611234567890', govFamilyId: '99887766' }),
+  }), {}, { waitUntil() {} });
+
+  const dupSubmitRes = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      queue_status: 'queued',
+      payload: { step1: { docType: 'nid', docNumber: '19862611234567890', dob: '1986-04-12' }, step2: { nameBn: 'মোছাঃ নুরজাহান নেছা' } },
+    }),
+  }), {}, { waitUntil() {} });
+  assert.equal(dupSubmitRes.status, 409);
+
+  // 3e. Fetch single application with includeMedia=1
+  const mediaRes = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications?id=APP_19862611234567890&includeMedia=1'), {}, { waitUntil() {} });
+  const mediaJson = await mediaRes.json();
+  assert.equal(mediaJson.media.photoData, 'data:image/jpeg;base64,AAAA');
+
+  // 4. Bookmarklet zero-mismatch identity guard verification
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /fc-bm-top-queue-bar/);
+  assert.match(bmSrc, /function verifyPortalMatchesActiveApp\(/);
+  assert.match(bmSrc, /function setPortalMultiCheckboxes\(/);
+  assert.match(bmSrc, /'house_image'/);
+  assert.match(bmSrc, /if \(typeof activeLockedApp !== 'undefined' && activeLockedApp && activeLockedApp\.appId\)/);
+  assert.match(oaHtml, /id="s8Children"/);
+  assert.match(oaHtml, /id="s8HeadEdu"/);
+  assert.match(oaHtml, /id="s8TotalLand"/);
+  assert.match(oaHtml, /id="s6Email"/);
+
+  const bmGuardCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'normOptionText',
+    'FC_FIELD_SPECS',
+    'verifyPortalMatchesActiveApp',
+    'setPortalMultiCheckboxes',
+  ]);
+  let mockFid = '';
+  let mockVisibleNid = '1111111111';
+  const bmSandbox = createSandbox({
+    activeLockedApp: {
+      appId: 'APP_19862611234567890',
+      canonicalDocNumber: '19862611234567890',
+      applicantNameBn: 'মোছাঃ নুরজাহান নেছা',
+      govFamilyId: '',
+      _claimedOnEmptyFid: true,
+    },
+    activeAppMismatchMsg: '',
+    lastExtractedData: null,
+    scrapeFamilyId: () => mockFid,
+    collectTabFieldEntries: () => (mockVisibleNid ? [{ label: 'জাতীয় পরিচয়পত্র নম্বর', value: mockVisibleNid }] : []),
+    findEntryByKeywords: (entries) => entries[0] || null,
+    saveActiveLockedApp: () => {},
+    callAppsApi: async () => ({ ok: true, json: {} }),
+    renderTopQueueBar: () => {},
+    Event: class Event { constructor(t, o) { this.type = t; this.opts = o; } },
+    document: {
+      querySelector: (sel) => (sel.includes('"0"') ? {} : null),
+    },
+  });
+  vm.runInContext(bmGuardCode, bmSandbox);
+
+  // Mismatched NID on portal MUST return false and set activeAppMismatchMsg
+  assert.equal(bmSandbox.verifyPortalMatchesActiveApp(), false);
+  assert.match(bmSandbox.activeAppMismatchMsg, /মিসম্যাচ/);
+
+  // Hijack guard: if claimed when fid already existed and visible NID is empty, MUST block
+  mockVisibleNid = '';
+  mockFid = '88887777';
+  bmSandbox.activeLockedApp._claimedOnEmptyFid = false;
+  assert.equal(bmSandbox.verifyPortalMatchesActiveApp(), false);
+  bmSandbox.activeLockedApp._claimedOnEmptyFid = true;
+
+  // Matching NID + newly linked govFamilyId succeeds, then a different govFamilyId is blocked
+  mockVisibleNid = '19862611234567890';
+  mockFid = '55443322';
+  assert.equal(bmSandbox.verifyPortalMatchesActiveApp(), true);
+  assert.equal(bmSandbox.activeLockedApp.govFamilyId, '55443322');
+  assert.equal(bmSandbox.activeAppMismatchMsg, '');
+
+  mockFid = '99999999';
+  assert.equal(bmSandbox.verifyPortalMatchesActiveApp(), false);
+  assert.match(bmSandbox.activeAppMismatchMsg, /মিসম্যাচ/);
+
+  // 5. Multi-checkbox exact match check: 'মাটি' must NOT match 'ঢালাই (...পোড়ামাটি)'
+  const mkBox = (text) => {
+    const cb = { checked: false, getAttribute: () => 'false', click() { this.checked = !this.checked; }, dispatchEvent() {} };
+    return {
+      cb,
+      querySelector: (sel) => (sel === 'label' ? { textContent: text } : (sel === 'input[type="checkbox"]' ? cb : null)),
+    };
+  };
+  const dhalaiBox = mkBox('ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)');
+  const matiBox = mkBox('মাটি');
+  const fakeFloorCol = {
+    closest: () => null,
+    querySelector: (sel) => (sel === 'label' ? { textContent: 'মেঝে বা ফ্লোর কি দিয়ে তৈরী' } : null),
+    querySelectorAll: () => [dhalaiBox, matiBox],
+  };
+  const fakePanel = { querySelectorAll: () => [fakeFloorCol] };
+  bmSandbox.setPortalMultiCheckboxes(fakePanel, ['মেঝে বা ফ্লোর'], ['মাটি'], true);
+  assert.equal(dhalaiBox.cb.checked, false, 'মাটি must NEVER falsely check ঢালাই (...পোড়ামাটি)');
+  assert.equal(matiBox.cb.checked, true, 'মাটি must check মাটি');
+});
+
+test('Post-verification Step 0 readonly NID guard, Step 5/8 option parity & option normalization', () => {
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  assert.match(oaHtml, /value="নিরক্ষর"/);
+  assert.match(oaHtml, /value="স্বামী নেই\/ প্রযোজ্য নয়"/);
+  assert.match(oaHtml, /value="০\.৫০ একর বা তার কম"/);
+  assert.match(oaHtml, /value="পিট\/গর্ত"/);
+
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /function getVisiblePortalDocDigits\(/);
+  assert.match(bmSrc, /step8ValAliases/);
+  assert.match(bmSrc, /selectVuetifyRadio\(accRadioGroup, targetKeywords, \{ force: true \}\)/);
+
+  const code = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'normalizeLabelForMatch',
+    'resolveFieldSpec',
+    'matchesLabelSpec',
+    'isFillableTextInput',
+    'collectTabFieldEntries',
+    'findEntryByKeywords',
+    'normOptionText',
+    'FC_FIELD_SPECS',
+    'getVisiblePortalDocDigits',
+  ]);
+  const sandbox = createSandbox({
+    document: { getElementById: () => null },
+  });
+  vm.runInContext(code, sandbox);
+
+  // 'হ্যাঁ' (with chandrabindu) and 'হ্যা' (portal Step 5 DOM) must normalize equally
+  assert.equal(sandbox.normOptionText('হ্যাঁ'), sandbox.normOptionText('হ্যা'));
+
+  // Simulate post-verification tab="0" where #input-1148 has readonly="readonly" inside .v-input--is-readonly
+  const readonlyNidInput = {
+    type: 'text',
+    disabled: false,
+    readOnly: true,
+    value: '7804207358',
+    placeholder: '',
+    getAttribute: () => '',
+    closest: (sel) => (sel.includes('v-input--is-readonly') ? {} : null),
+  };
+  const labelNid = {
+    htmlFor: 'input-1148',
+    textContent: 'জাতীয় পরিচিতি নম্বর*',
+    closest: () => null,
+  };
+  const nidVInput = {
+    classList: { contains: (cls) => cls === 'v-input--is-readonly' },
+    closest: (sel) => (sel.includes('v-radio') ? null : {}),
+    querySelectorAll: (sel) => (sel === 'label' ? [labelNid] : (sel === 'input, textarea' ? [readonlyNidInput] : [])),
+    querySelector: () => null,
+  };
+  const fakeTab0 = {
+    contains: () => true,
+    querySelectorAll: (sel) => (sel === '.v-input' ? [nidVInput] : []),
+  };
+  sandbox.document.getElementById = (id) => (id === 'input-1148' ? readonlyNidInput : null);
+
+  assert.equal(sandbox.getVisiblePortalDocDigits(fakeTab0), '7804207358');
+});
+
+test('Step 2 (ব্যক্তিগত তথ্য / tab="1") 9-field detection, quirk-safe matching & default override', () => {
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  assert.match(oaHtml, /id="s2Nationality"/);
+  assert.match(oaHtml, /id="s2Age"/);
+  assert.match(oaHtml, /পিতার নাম \(ইংরেজি ALL CAPS\)\*/);
+  assert.match(oaHtml, /মাতার নাম \(ইংরেজি ALL CAPS\)\*/);
+
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /respectUserOnly: true/);
+  assert.match(bmSrc, /const nationality = val\(\['জাতীয়তা', 'জাতীয়তা'\]\);/);
+
+  const code = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'normalizeMobileNumber',
+    'normalizeLabelForMatch',
+    'resolveFieldSpec',
+    'matchesLabelSpec',
+    'isFillableTextInput',
+    'collectTabFieldEntries',
+    'findEntryByKeywords',
+    'FC_FIELD_SPECS',
+    'readStep2FieldState',
+  ]);
+  const elementsById = new Map();
+  const sandbox = createSandbox({
+    document: { getElementById: (id) => elementsById.get(id) || null },
+  });
+  vm.runInContext(code, sandbox);
+
+  const makeTextCol = (id, labelText, val, readonly = false) => {
+    const inp = {
+      type: 'text',
+      disabled: false,
+      readOnly: readonly,
+      value: val,
+      placeholder: '',
+      getAttribute: () => '',
+      closest: (sel) => (readonly && sel.includes('v-input--is-readonly') ? {} : null),
+    };
+    elementsById.set(id, inp);
+    const lbl = { htmlFor: id, textContent: labelText, closest: () => null };
+    const vi = {
+      classList: { contains: (cls) => readonly && cls === 'v-input--is-readonly' },
+      closest: (sel) => (sel.includes('v-radio') ? null : col),
+      querySelectorAll: (sel) => (sel === 'input, textarea' ? [inp] : []),
+      querySelector: () => null,
+    };
+    const col = {
+      contains: () => true,
+      querySelectorAll: (sel) => (sel === '.v-input' ? [vi] : (sel === 'label' ? [lbl] : [])),
+    };
+    return vi;
+  };
+
+  const makeSelectCol = (id, labelText, selectedText) => {
+    const inp = { type: 'text', disabled: false, readOnly: true, value: '', placeholder: '', getAttribute: () => '', closest: (sel) => (sel.includes('v-select') && !sel.includes('v-autocomplete') ? {} : null) };
+    const lbl = { textContent: labelText, closest: () => null };
+    const selValEl = { textContent: selectedText };
+    const vi = {
+      classList: { contains: (cls) => cls === 'v-select' },
+      closest: (sel) => (sel.includes('v-radio') ? null : col),
+      querySelectorAll: (sel) => (sel === 'input, textarea' ? [inp] : []),
+      querySelector: (sel) => (sel === '.v-select__selection' ? selValEl : null),
+    };
+    const col = {
+      contains: () => true,
+      querySelectorAll: (sel) => (sel === '.v-input' ? [vi] : (sel === 'label' ? [lbl] : [])),
+    };
+    return vi;
+  };
+
+  const tab1VInputs = [
+    makeTextCol('input-1175', 'পিতার নাম (বাংলা)', 'আবুল কালাম'),
+    makeTextCol('input-1177', 'পিতার নাম (ইংরেজি)', 'ABUL KALAM'),
+    makeTextCol('input-1179', 'মাতার নাম (বাংলা)', 'আমেনা বেগম'),
+    makeTextCol('input-1181', 'মাতার নাম (ইংরেজি)', 'AMENA BEGUM'),
+    makeTextCol('input-1183', 'মোবাইল নম্বর ', '01712345678'),
+    makeSelectCol('input-1517', 'বৈবাহিক অবস্থা', 'বিবাহিত'),
+    makeSelectCol('input-1185', 'ধর্ম', 'ইসলাম'),
+    makeTextCol('input-1189', 'জাতীয়তা', 'বাংলাদেশী', true),
+    makeTextCol('input-1191', 'বয়স', '২৬', true),
+  ];
+  const fakeTab1 = {
+    contains: () => true,
+    querySelectorAll: (sel) => (sel === '.v-input' ? tab1VInputs : []),
+  };
+
+  const st = sandbox.readStep2FieldState(fakeTab1);
+  assert.equal(st.fatherBn, 'আবুল কালাম');
+  assert.equal(st.fatherEn, 'ABUL KALAM');
+  assert.equal(st.motherBn, 'আমেনা বেগম');
+  assert.equal(st.motherEn, 'AMENA BEGUM');
+  assert.equal(st.mobile, '01712345678');
+  assert.equal(st.marital, 'বিবাহিত');
+  assert.equal(st.religion, 'ইসলাম');
+  assert.equal(st.nationality, 'বাংলাদেশী');
+  assert.equal(st.age, '২৬');
+  assert.equal(st.doneCount, 7);
+  assert.equal(st.totalDetected, 9);
+});
+
+test('Step 3 (ছবি ও সনাক্তকরণ / tab="9") 3-slot inspection, auto-attach & 600x400/200KB guards', async () => {
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  assert.match(oaHtml, /id="prevPhotoMeta"/);
+  assert.match(oaHtml, /id="prevSignatureMeta"/);
+  assert.match(oaHtml, /id="prevHouseMeta"/);
+  assert.match(oaHtml, /accept="image\/jpeg,image\/jpg,image\/png,\.jpg,\.jpeg,\.png"/);
+
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /function fitDataUrlForPortalSlot\(/);
+  assert.match(bmSrc, /function attachActiveAppMediaToTab9\(/);
+  assert.match(bmSrc, /id: 'house_image'.*maxW: 600, maxH: 400/);
+
+  const code = extractDeclCode(bmSrc, [
+    'toBnDigits',
+    'inspectMediaSlot',
+    'inspectSection3Media',
+    'attachActiveAppMediaToTab9',
+  ]);
+
+  const mkSlot = (previewCls, remoteUrl, pct, inputId) => {
+    const inp = { id: inputId, files: [] };
+    const imgDiv = { style: { backgroundImage: remoteUrl ? `url("${remoteUrl}")` : '' } };
+    const progBar = { getAttribute: (a) => (a === 'aria-valuenow' ? String(pct) : null) };
+    const col = {
+      textContent: previewCls,
+      querySelector: (sel) => {
+        if (sel === '.v-image__image') return imgDiv;
+        if (sel.includes('aria-valuenow')) return progBar;
+        return null;
+      },
+    };
+    inp.closest = () => col;
+    const preview = {
+      querySelector: (sel) => (sel === '.v-image__image' ? imgDiv : null),
+      closest: (sel) => (sel === '.fc-pmt-multi-grid' ? null : col),
+    };
+    return { inp, preview };
+  };
+
+  const sPhoto = mkSlot('.fc-photo-preview', 'https://familycard-api.bhata.gov.bd/cloud/a.jpg', 100, 'image');
+  const sSig = mkSlot('.fc-signature-preview', 'https://familycard-api.bhata.gov.bd/cloud/b.jpg', 100, 'signature');
+  const sHouse = mkSlot('.fc-house-preview', '', 0, 'house_image');
+  const slotById = { image: sPhoto, signature: sSig, house_image: sHouse };
+
+  const attachedCalls = [];
+  const sandbox = createSandbox({
+    activeLockedMedia: {
+      photoData: 'data:image/jpeg;base64,AAA',
+      signatureData: 'data:image/jpeg;base64,BBB',
+      houseData: 'data:image/jpeg;base64,CCC',
+    },
+    applyDataUrlToFileInput: async (target, _url, fname, opts) => {
+      attachedCalls.push({ id: target.id, fname, opts });
+      return true;
+    },
+    document: {
+      getElementById: (id) => slotById[id]?.inp || null,
+      querySelector: () => null,
+    },
+  });
+  vm.runInContext(code, sandbox);
+
+  const fakeTab9 = {
+    querySelector: (sel) => {
+      if (sel === '#image') return sPhoto.inp;
+      if (sel === '#signature') return sSig.inp;
+      if (sel === '#house_image') return sHouse.inp;
+      if (sel === '.fc-photo-preview') return sPhoto.preview;
+      if (sel === '.fc-signature-preview') return sSig.preview;
+      if (sel === '.fc-house-preview') return sHouse.preview;
+      return null;
+    },
+    querySelectorAll: (sel) => (sel === 'input[type="file"]' ? [sPhoto.inp, sSig.inp, sHouse.inp] : []),
+  };
+
+  const state = sandbox.inspectSection3Media(fakeTab9);
+  assert.equal(state.photo.ok, true);
+  assert.equal(state.signature.ok, true);
+  assert.equal(state.house.status, 'missing');
+  assert.equal(state.completedCount, 2);
+
+  // Non-force auto-attach MUST skip already-uploaded #image & #signature and ONLY attach missing #house_image with 600x400 limits
+  const attachedCount = await sandbox.attachActiveAppMediaToTab9(fakeTab9, { force: false });
+  assert.equal(attachedCount, 1);
+  assert.equal(attachedCalls.length, 1);
+  assert.equal(attachedCalls[0].id, 'house_image');
+  assert.equal(attachedCalls[0].opts.maxW, 600);
+  assert.equal(attachedCalls[0].opts.maxH, 400);
+});
+
+test('Step 4 (যোগাযোগের তথ্য / tab="2") 19-field detection, Same-as-Collection default ON/OFF & full permanent mirroring', async () => {
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  ['s4PermDivision', 's4PermDistrict', 's4PermUpazila', 's4PermUnion', 's4PermWard', 's4PermPostcode', 's4PermVillage', 's4PermModeBadge'].forEach((id) => {
+    assert.match(oaHtml, new RegExp(`id="${id}"`), `Clone missing ${id}`);
+  });
+
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /fc_s4_perm_same_default/);
+  assert.match(bmSrc, /async function syncPermanentAddressFromCollection\(/);
+  assert.match(bmSrc, /data-s4-act="toggle-perm-same"/);
+
+  const code = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'safeJsonParse',
+    'isPanelActiveVisible',
+    'getSavedAddressConfig',
+    'saveAddressConfig',
+    'updateVillageSelectDropdown',
+    'isNodeBetweenInOrder',
+    'getSection4AddressElements',
+    'syncPermanentAddressFromCollection',
+  ]);
+
+  const storage = {};
+  let permPostVal = '';
+  let permVilVal = '';
+  let permChecked = false;
+  let permDistrictSel = '';
+
+  const chipCollection = { textContent: 'ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা', children: [] };
+  const chipPerm = { textContent: 'স্থায়ী ঠিকানা', children: [] };
+
+  const mkSelCol = (lbl, val, isDst = false) => ({
+    children: [],
+    _lbl: lbl,
+    _val: val,
+    _isDst: isDst,
+    querySelector: (sel) => {
+      if (sel === 'label') return { textContent: lbl };
+      if (sel === '.v-select') return {};
+      if (sel === '.v-select__selection') return { textContent: isDst ? permDistrictSel : val };
+      return null;
+    },
+  });
+
+  const colPostInp = {
+    type: 'text', disabled: false, readOnly: false, value: '৭৭২১',
+    closest: (sel) => (sel.includes('.col') ? { querySelector: () => ({ textContent: 'পোস্ট কোড *' }) } : null),
+  };
+  const colVilInp = {
+    type: 'text', disabled: false, readOnly: false, value: 'চর কলিমহর',
+    closest: (sel) => (sel.includes('.col') ? { querySelector: () => ({ textContent: 'গ্রাম/বাড়ি নং, রোড নং, ব্লক নং, সেকশন *' }) } : null),
+  };
+  const permCb = {
+    type: 'checkbox',
+    get checked() { return permChecked; },
+    getAttribute: () => (permChecked ? 'true' : 'false'),
+    click() { permChecked = !permChecked; },
+    dispatchEvent() {},
+    closest: () => null,
+  };
+  const permPostInp = {
+    type: 'number', disabled: false, readOnly: false,
+    get value() { return permPostVal; },
+    set value(v) { permPostVal = v; },
+    closest: (sel) => (sel.includes('.col') ? { querySelector: () => ({ textContent: 'পোস্ট কোড *' }) } : null),
+  };
+  const permVilInp = {
+    type: 'text', disabled: false, readOnly: false,
+    get value() { return permVilVal; },
+    set value(v) { permVilVal = v; },
+    closest: (sel) => (sel.includes('.col') ? { querySelector: () => ({ textContent: 'গ্রাম/বাড়ি নং, রোড নং, ব্লক নং, সেকশন *' }) } : null),
+  };
+
+  const colDist = mkSelCol('জেলা *', 'রাজবাড়ী', false);
+  const permDist = mkSelCol('জেলা *', '', true);
+  const orderedNodes = [chipCollection, colDist, colPostInp, colVilInp, chipPerm, permCb, permDist, permPostInp, permVilInp];
+
+  const fakeTab2 = {
+    children: orderedNodes,
+    classList: { contains: () => true },
+    getAttribute: () => 'true',
+    style: {},
+    querySelectorAll: (sel) => {
+      if (sel.includes('.v-chip')) return [chipCollection, chipPerm];
+      if (sel.includes('input:not([type="hidden"])')) return [colPostInp, colVilInp, permCb, permPostInp, permVilInp];
+      if (sel.includes('.col')) return [colDist, permDist];
+      return [];
+    },
+    querySelector: (sel) => (sel === 'input[type="checkbox"]' ? permCb : null),
+  };
+
+  const sandbox = createSandbox({
+    savedVillageList: [],
+    savedDefaultVillage: '',
+    savedPostcode: '7721',
+    inputPostcode: null,
+    selectVillage: null,
+    updateBmQuickChips: () => {},
+    isElementVisible: () => true,
+    localStorage: {
+      getItem: (k) => (k in storage ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+    },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    document: {
+      body: { children: [fakeTab2] },
+      getElementById: () => null,
+      querySelector: (sel) => (sel.includes('"2"') ? fakeTab2 : null),
+      querySelectorAll: () => [],
+    },
+    setReactiveValue: (el, val) => { el.value = val; return true; },
+    selectSingleVuetifyOption: async (col, cands) => {
+      if (col._isDst) permDistrictSel = cands[0];
+      return true;
+    },
+    Event: class Event { constructor(t) { this.type = t; } },
+  });
+  vm.runInContext(code, sandbox);
+
+  // Default permSameDefault MUST be ON (true) even before user toggles anything
+  assert.equal(sandbox.getSavedAddressConfig().permSameDefault, true);
+
+  // User can turn OFF & back ON
+  sandbox.saveAddressConfig({ permSameDefault: false });
+  assert.equal(sandbox.getSavedAddressConfig().permSameDefault, false);
+  sandbox.saveAddressConfig({ permSameDefault: true });
+  assert.equal(sandbox.getSavedAddressConfig().permSameDefault, true);
+
+  // syncPermanentAddressFromCollection MUST check permSame, normalize Bengali digits -> ASCII 7721 for type="number", mirror village & copy dropdowns
+  await sandbox.syncPermanentAddressFromCollection(fakeTab2, { force: true });
+  assert.equal(permChecked, true);
+  assert.equal(permPostVal, '7721');
+  assert.equal(permVilVal, 'চর কলিমহর');
+  assert.equal(permDistrictSel, 'রাজবাড়ী');
+});
+
+test('Step 5 (ফ্যামিলি কার্ড অনুযায়ী বিস্তারিত / tab="3"): detects all 8 live fields, supports abroadTrans & না MFS option', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const htmlSrc = readRepoFile('public/online-application-family-card/index.html');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+
+  const code = extractDeclCode(bmSrc, [
+    'SECTION5_FIELD_SPECS',
+    'getSection5Elements',
+    'NEGATIVE_MFS_OPTIONS',
+    'resolveMfsCandidates',
+  ]);
+
+  const labels = [
+    'পরিবারে পুরুষ সদস্য সংখ্যা *',
+    'পরিবারে  নারী সদস্য সংখ্যা *',
+    'পরিবারে হিজড়া সদস্য সংখ্যা *',
+    'সমাজসেবা অধিদপ্তর থেকে কোন প্রশিক্ষণ বা আর্থিক সুবিধা গ্রহণ করেছেন *',
+    'খানা প্রধানের প্রদত্ত মোবাইল নাম্বারটি  নিম্নবর্ণিত মোবাইল ব্যাংকিং-এ কোন হিসাব নম্বর আছে কি? *',
+    'বিদেশে বসবাসরত পরিবারের পুরুষ সদস্য সংখ্যা *',
+    'বিদেশে বসবাসরত পরিবারের মহিলা সদস্য সংখ্যা *',
+    'বিদেশে বসবাসরত পরিবারের হিজড়া সদস্য সংখ্যা *',
+  ];
+
+  const cols = labels.map((lbl, idx) => {
+    const inp = { id: `input-${1543 + idx * 4}`, value: '', type: 'text', getAttribute: (a) => (a === 'readonly' ? 'readonly' : null) };
+    const col = {
+      _label: lbl,
+      querySelector: (sel) => {
+        if (sel.includes('label')) return { innerText: lbl, textContent: lbl };
+        if (sel.includes('.v-select__selection')) return null;
+        if (sel.includes('input')) return inp;
+        return null;
+      },
+      closest: (sel) => (sel === '.fc-pmt-multi-grid' ? null : col),
+    };
+    return col;
+  });
+
+  const fakeTab3 = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('.col') || sel.includes('.v-input')) return cols;
+      return [];
+    },
+  };
+
+  const sandbox = createSandbox({
+    isElementVisible: () => true,
+    isPanelActiveVisible: () => true,
+    normalizeBn: (s) => String(s || '').replace(/\s+/g, ' ').trim(),
+    document: {
+      querySelector: (sel) => (sel.includes('"3"') ? fakeTab3 : null),
+      querySelectorAll: () => [],
+    },
+  });
+  vm.runInContext(code, sandbox);
+
+  const detected = sandbox.getSection5Elements();
+  assert.deepEqual(
+    Object.keys(detected.cols).sort(),
+    ['abroadFemale', 'abroadMale', 'abroadTrans', 'female', 'male', 'mfs', 'training', 'trans']
+  );
+
+  // 'না' MUST be in NEGATIVE_MFS_OPTIONS and resolveMfsCandidates('না') should include 'না' first
+  assert.equal(sandbox.NEGATIVE_MFS_OPTIONS.includes('না'), true);
+  assert.equal(sandbox.resolveMfsCandidates('না')[0], 'না');
+
+  // applyActiveAppForVisibleTabs tab="3" MUST forward abroadTrans in overrides
+  assert.match(bmSrc, /abroadTrans:\s*p\.step5\.abroadTrans\s*\?\?\s*0/);
+
+  // Clone form index.html and app.js MUST include Step 5 abroadTrans (#s5AbroadTrans) and 'না' MFS option
+  assert.match(htmlSrc, /id="s5AbroadTrans"/);
+  assert.match(htmlSrc, /<option value="না">না<\/option>/);
+  assert.match(appSrc, /abroadTrans:\s*Number\(\$\('s5AbroadTrans'\)\?\.value \|\| 0\)/);
+  assert.match(appSrc, /'s5AbroadTrans'/);
+});
+
+test('Step 6 (ব্যাংক/এমএফএস তথ্য / tab="4"): detects all 5 live elements, v-autocomplete branch & bank default parity', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const htmlSrc = readRepoFile('public/online-application-family-card/index.html');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+
+  const code = extractDeclCode(bmSrc, [
+    'DEFAULT_BANK_BRANCH',
+    'getDefaultBankBranch',
+    'looseBranchKey',
+    'branchMatches',
+    'getSection6BankElements',
+    'readSection6BranchState',
+    'isSelectedBranchMatch',
+    'inspectSection6Bank',
+  ]);
+
+  const radioBank = {
+    querySelector: (sel) => (sel === 'label' ? { textContent: 'ব্যাংক অ্যাকাউন্ট' } : null),
+    textContent: 'ব্যাংক অ্যাকাউন্ট',
+  };
+  const accGroup = {
+    id: 'account_type',
+    querySelectorAll: (sel) => (sel.includes('.v-radio') ? [radioBank] : []),
+  };
+  const ownSelect = {
+    querySelector: (sel) => (sel.includes('.v-select__selection') ? { textContent: 'নিজ' } : null),
+  };
+  const bankSelect = {
+    classList: { contains: (c) => c === 'v-input--is-disabled' },
+    querySelector: (sel) => {
+      if (sel.includes('input[disabled]')) return { disabled: true };
+      if (sel.includes('.v-select__selection')) return { textContent: 'সোনালী ব্যাংক' };
+      return null;
+    },
+  };
+  const branchAutocomplete = {
+    classList: { contains: (c) => c === 'v-autocomplete' || c === 'v-input--is-dirty' },
+    dataset: {},
+    querySelector: (sel) => {
+      if (sel.includes('.v-select__selection')) return null;
+      if (sel.includes('input[type="hidden"]')) return { value: '7680' };
+      if (sel.includes('input:not([type="hidden"])') || sel === 'input') return { id: 'input-1523', value: 'মাছপাড়া শাখা' };
+      return null;
+    },
+  };
+  const emailInp = { id: 'input-1315', type: 'email', value: '' };
+
+  const cols = [
+    { querySelector: () => null, querySelectorAll: () => [] },
+    { querySelector: (sel) => (sel === 'label' ? { textContent: 'অ্যাকাউন্টের মালিকানা *' } : sel === '.v-select' ? ownSelect : null) },
+    { querySelector: (sel) => (sel === 'label' ? { textContent: 'ব্যাংকের নাম *' } : sel === '.v-select' ? bankSelect : null) },
+    { querySelector: (sel) => (sel === 'label' ? { textContent: 'ব্যাংক শাখার নাম *' } : sel.includes('.v-autocomplete') ? branchAutocomplete : null) },
+    { querySelector: (sel) => (sel === 'label' ? { textContent: 'ইমেইল (যদি থাকে)' } : sel.includes('input') ? emailInp : null) },
+  ];
+
+  const fakeTab4 = {
+    querySelector: (sel) => {
+      if (sel === '#account_type') return accGroup;
+      if (sel.includes('.v-radio.v-item--active')) return { textContent: 'ব্যাংক অ্যাকাউন্ট' };
+      return null;
+    },
+    querySelectorAll: (sel) => (sel.includes('.col') ? cols : []),
+  };
+
+  const sandbox = createSandbox({
+    normalizeBn: (s) => String(s || '').replace(/[\u09DC\u09DD\u09DF]/g, (ch) => ({ 'ড়': 'ড়', 'ঢ়': 'ঢ়', 'য়': 'য়' }[ch] || ch)).replace(/\s+/g, ' ').trim(),
+    localStorage: { getItem: () => null, setItem: () => {} },
+    document: {
+      querySelector: (sel) => (sel.includes('"4"') ? fakeTab4 : null),
+      querySelectorAll: () => [],
+    },
+  });
+  vm.runInContext(code, sandbox);
+
+  const elems = sandbox.getSection6BankElements();
+  assert.ok(elems);
+  assert.equal(elems.hasBankRadio, true);
+  assert.equal(elems.hasMfsRadio, false);
+  assert.equal(elems.bankNameDisabled, true);
+  assert.equal(elems.ownershipSelect, ownSelect);
+  assert.equal(elems.bankNameSelect, bankSelect);
+  assert.equal(elems.branchSelect, branchAutocomplete);
+  assert.equal(elems.emailInput, emailInp);
+
+  const status = sandbox.inspectSection6Bank();
+  assert.equal(status.isBankAccount, true);
+  assert.equal(status.ownershipOk, true);
+  assert.equal(status.branchOk, true);
+  assert.equal(status.branchHidden, '7680');
+  assert.equal(status.allValid, true);
+
+  // When MFS radio is absent on portal, applyActiveAppForVisibleTabs must still fill bank branch
+  assert.match(bmSrc, /const shouldUseBank = p\.step6\.isBankAccount \|\| !elems\?\.hasMfsRadio/);
+
+  // Clone form index.html and app.js default s6AccountType to 'ব্যাংক অ্যাকাউন্ট'
+  assert.match(htmlSrc, /<select id="s6AccountType">\s*<option value="ব্যাংক অ্যাকাউন্ট">/);
+  assert.match(appSrc, /\$\('s6AccountType'\)\.value = 'ব্যাংক অ্যাকাউন্ট';/);
+  assert.match(appSrc, /function updateStep6Badge\(\)/);
+});
+
+test('Step 7 (যোগ্যতার অন্যান্য তথ্য / tab="5"): covers all 21 fillable dropdowns, 2 multi-grids & smart cross-field rules', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+
+  const code = extractDeclCode(bmSrc, [
+    'standardizeDate',
+    'normOptionText',
+    'countMinorMembers',
+    'resolveSmartSpouseEducation',
+    'getSection7Rules',
+    'selectSingleVuetifyOption',
+    'inspectSection7Eligibility',
+  ]);
+
+  const sandbox = createSandbox({
+    normalizeDigits: (s) => String(s || '').replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)),
+    toBnDigits: (n) => String(n).replace(/[0-9]/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]),
+    normalizeBn: (s) => String(s || '').replace(/\s+/g, ' ').trim(),
+    safeJsonParse: (s, d) => { try { return s ? JSON.parse(s) : d; } catch { return d; } },
+    trackSection5Data: () => ({ totalCount: 5, abroadMale: 1, abroadFemale: 0, abroadTrans: 0, filledCount: 8 }),
+    localStorage: { getItem: () => null },
+    document: { querySelector: () => null, querySelectorAll: () => [] },
+  });
+  vm.runInContext(code, sandbox);
+
+  const rules = sandbox.getSection7Rules(
+    { totalCount: 5, abroadMale: 1, abroadFemale: 0, abroadTrans: 0 },
+    { maritalStatus: 'বিধবা', minorCount: 2 }
+  );
+  assert.equal(rules.length, 21);
+
+  const byKey = Object.fromEntries(rules.map((r) => [r.key, r]));
+  assert.equal(byKey.household_members.candidates[0], '৫');
+  assert.equal(byKey.children_count.candidates[0], '২');
+  assert.equal(byKey.spouse_education.candidates[0], 'স্বামী নেই/ প্রযোজ্য নয়');
+  assert.equal(byKey.toilet_type.candidates[0], 'পিট/গর্ত');
+  assert.equal(byKey.total_land.candidates[0], '০.৫০ একর বা তার কম');
+  assert.equal(byKey.rooms_val.candidates[0], '৩');
+  assert.equal(byKey.foreign_remittance.candidates[0], 'হ্যা');
+
+  // Disabled field (e.g. খানার প্রধানের বয়স) MUST be skipped safely
+  const disabledCol = {
+    classList: { contains: (c) => c === 'v-input--is-disabled' },
+    querySelector: () => ({ disabled: true }),
+    dataset: {},
+  };
+  assert.equal(await sandbox.selectSingleVuetifyOption(disabledCol, ['২৫-৩০ বছর']), false);
+
+  // inspectSection7Eligibility detects fuel vs LPG mismatch when non-LPG fuel has non-zero LPG kg
+  const makeSelectCol = (lbl, val) => ({
+    closest: (s) => (s === '.fc-pmt-multi-grid' ? null : this),
+    querySelector: (sel) => {
+      if (sel === 'label') return { textContent: lbl };
+      if (sel === '.v-select') return {};
+      if (sel === '.v-select__selection') return { textContent: val };
+      return null;
+    },
+  });
+  const fakeTab5 = {
+    querySelectorAll: () => [
+      makeSelectCol('রান্নার জ্বালানির প্রধান উপকরণ কি *', 'খড়/পাতা/তুষ/ভূষি'),
+      makeSelectCol('এলপিজি গ্যাস ব্যবহারের পরিমান *', '১২ কেজি'),
+    ],
+  };
+  const insp = sandbox.inspectSection7Eligibility(fakeTab5);
+  assert.equal(insp.issues.some((x) => x.includes('এলপিজি না হলে')), true);
+
+  // tab="5" queue sync MUST override default portal values cleanly (respectNonEmpty: false) & app.js includes smart sync helpers
+  assert.match(bmSrc, /respectNonEmpty:\s*false,\s*ignoreUserGuard:\s*forceRefill/);
+  assert.match(appSrc, /function syncSmartStep8Marital\(\)/);
+  assert.match(appSrc, /function syncSmartStep8Children\(\)/);
+  assert.match(appSrc, /function updateStep8Badge\(\)/);
+});
+
+test('Step 8 (ফ্যামিলি সদস্য / tab="6"): safe education label matching, infant vs school-age rules, self-card sync & age scanning', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+
+  const code = extractDeclCode(bmSrc, [
+    'standardizeDate',
+    'normOptionText',
+    'computeExactAgeFromDob',
+    'scanFamilyMembers',
+  ]);
+
+  const selfCard = {
+    classList: { contains: (c) => c === 'fm-member-card--self' },
+    textContent: 'সদস্য - ১ (নিজ)',
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  };
+  const makeDepCard = (rel, gender, age) => ({
+    classList: { contains: () => false },
+    textContent: 'সদস্য - ২',
+    _rel: rel,
+    _gender: gender,
+    _age: age,
+    querySelectorAll: (sel) => {
+      if (sel === '.v-select') {
+        const sRel = {
+          closest: () => ({ querySelector: () => ({ textContent: 'সম্পর্ক *' }) }),
+          querySelector: () => ({ textContent: rel }),
+        };
+        const sGen = {
+          closest: () => ({ querySelector: () => ({ textContent: 'লিঙ্গ *' }) }),
+          querySelector: () => ({ textContent: gender }),
+        };
+        return [sRel, sGen];
+      }
+      return [];
+    },
+    querySelector: () => null,
+  });
+
+  const depChild = makeDepCard('পুত্র', 'পুরুষ', '১০');
+  const cards = [selfCard, depChild];
+
+  const sandbox = createSandbox({
+    lastExtractedData: { gender: 'নারী' },
+    normalizeDigits: (s) => String(s || '').replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)),
+    normalizeBn: (s) => String(s || '').replace(/\s+/g, ' ').trim(),
+    findLabelVal: (sc, kws) => {
+      if (sc === depChild && kws.some((k) => k.includes('বয়স') || k.includes('বয়স'))) return '১০';
+      return '';
+    },
+    document: {
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel.includes('.fm-member-card') ? cards : []),
+    },
+  });
+  vm.runInContext(code, sandbox);
+
+  const scanned = sandbox.scanFamilyMembers();
+  assert.equal(scanned.totalMembers, 2);
+  assert.equal(scanned.actualFemale, 1);
+  assert.equal(scanned.actualMale, 1);
+  assert.equal(scanned.membersDetail[1].age, 10);
+
+  // Verify bugfixes & smart automation rules in bookmarklet.js and app.js
+  assert.match(bmSrc, /selectCardDropdown\(\['শিক্ষাগত', 'শিক্ষা'\], eduAliasCandidates\(data\.education\), \{ exclude: \['শিক্ষার্থী', 'শিক্ষক'\] \}\)/);
+  assert.match(bmSrc, /isInfant = sig\.age !== null && sig\.age < 5/);
+  assert.match(bmSrc, /isSchoolAge = sig\.age !== null && sig\.age >= 5 && sig\.age <= 18/);
+  assert.match(bmSrc, /const selfMember = p\.step9_members\.find\(isSelfMemberEntry\) \|\| null/);
+  assert.match(bmSrc, /religion: m\.religion \|\| p\.step2\?\.religion \|\| 'ইসলাম'/);
+  assert.match(appSrc, /function smartSyncMemberEntry\(m, changedField\)/);
+});
+
+test('Step 9 (অর্থ ব্যবহার / tab="10"): detects 9 money fields, guarantees 2500 exact balancing on overflow & smart AI distribution', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+  const htmlSrc = readRepoFile('public/online-application-family-card/index.html');
+
+  const moneyCode = extractDeclCode(bmSrc, [
+    'MONEY_BUCKET_KEYS',
+    'balanceMoneyDistributionTo2500',
+    'computeAIDemandDistribution',
+    'getSection9MoneyElements',
+  ]);
+
+  const mkRow = (labelText, value = '0') => {
+    const inp = { type: 'number', value, dataset: {} };
+    const row = {
+      querySelector: (sel) => (sel.includes('input') ? inp : null),
+    };
+    const lbl = {
+      textContent: labelText,
+      closest: (sel) => (sel === '.row' ? row : null),
+    };
+    return { lbl, inp };
+  };
+
+  const rows = [
+    mkRow('খাদ্য ও ভরণপোষণ'),
+    mkRow('স্বাস্থ্য / চিকিৎসা'),
+    mkRow('সন্তানের শিক্ষা'),
+    mkRow('বাসস্থান / মেরামত'),
+    mkRow('পোশাক / বস্ত্র'),
+    mkRow('আয়বর্ধক কর্মসূচি'),
+    mkRow('সঞ্চয়'),
+    mkRow('ঋণ পরিশোধ'),
+    mkRow('অন্যান্য'),
+    mkRow('মোট বরাদ্দ', '2500'),
+  ];
+
+  const tab10Panel = {
+    querySelectorAll: () => rows.map((r) => r.lbl),
+  };
+
+  const sandbox = createSandbox({
+    Event: function Event(t) { this.type = t; },
+    normalizeBn: (s) => String(s || '').replace(/\s+/g, ' ').trim(),
+    normalizeDigits: (s) => String(s || '').replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)),
+    document: {
+      querySelector: (sel) => (sel.includes('data-family-card-tab="10"') ? tab10Panel : null),
+      querySelectorAll: () => [],
+    },
+  });
+  vm.runInContext(moneyCode, sandbox);
+
+  const detected = sandbox.getSection9MoneyElements();
+  assert.ok(detected && detected.fields);
+  assert.equal(detected.fields.food, rows[0].inp);
+  assert.equal(detected.fields.health, rows[1].inp);
+  assert.equal(detected.fields.education, rows[2].inp);
+  assert.equal(detected.fields.housing, rows[3].inp);
+  assert.equal(detected.fields.clothing, rows[4].inp);
+  assert.equal(detected.fields.income, rows[5].inp);
+  assert.equal(detected.fields.savings, rows[6].inp);
+  assert.equal(detected.fields.debt, rows[7].inp);
+  assert.equal(detected.fields.other, rows[8].inp);
+
+  // Balancing down when income is 0 and total exceeds 2500
+  const balancedOverflow = sandbox.balanceMoneyDistributionTo2500({
+    food: 1500, health: 700, education: 500, housing: 0, clothing: 300, income: 0, savings: 200, debt: 0, other: 100,
+  });
+  const overflowSum = Object.values(balancedOverflow).reduce((a, b) => a + b, 0);
+  assert.equal(overflowSum, 2500);
+  assert.equal(balancedOverflow.other, 0);
+  assert.equal(balancedOverflow.savings, 0);
+  assert.equal(balancedOverflow.clothing, 0);
+
+  // Smart AI distribution across family conditions always equals 2500
+  const distBase = sandbox.computeAIDemandDistribution({ totalMembers: 4, hasStudents: false, hasDisabledOrElderly: false });
+  assert.equal(distBase.education, 0);
+  assert.equal(distBase.food, 600);
+  assert.equal(distBase.income, 1200);
+  assert.equal(Object.values(distBase).reduce((a, b) => a + b, 0), 2500);
+
+  const distHeavy = sandbox.computeAIDemandDistribution({
+    totalMembers: 8, studentCount: 3, hasStudents: true, hasDisabledOrElderly: true, isAgriLabor: true, hasRemittance: false,
+  });
+  assert.equal(distHeavy.education, 400);
+  assert.equal(distHeavy.health, 700);
+  assert.equal(distHeavy.food, 700);
+  assert.equal(Object.values(distHeavy).reduce((a, b) => a + b, 0), 2500);
+
+  // Verify queue sync respects user edit unless forced, and clone UI has balance button
+  assert.match(bmSrc, /applyMoneyDistribution\(s9Elems\.fields, balancedDist, false, \{[\s\S]*forceOverwrite: forceRefill,[\s\S]*silent: !forceRefill/);
+  assert.match(appSrc, /function balanceStep10To2500\(/);
+  assert.match(htmlSrc, /id="btnBalanceStep10"/);
+});
+
+test('Step 10 (এন্ট্রি ব্যবহারকারীর তথ্য / tab="7"): sibling-label Vuetify inspection, sidebar title map & smart enumerator auto-fill', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+  const htmlSrc = readRepoFile('public/online-application-family-card/index.html');
+
+  const s10Code = extractDeclCode(bmSrc, [
+    'classifyS10FieldRole',
+    'resolveS10BoxLabel',
+    'inspectSection10EntryUser',
+    'getEnumeratorDefaultsForS10',
+  ]);
+
+  const mkSiblingField = (labelText, opts = {}) => {
+    const inp = {
+      value: opts.value || '',
+      type: opts.type || 'text',
+      tagName: opts.tagName || 'INPUT',
+      disabled: Boolean(opts.disabled),
+      readOnly: Boolean(opts.readonly),
+      required: Boolean(opts.required),
+      getAttribute: () => (opts.required ? 'true' : null),
+      closest: () => null,
+    };
+    const lbl = {
+      textContent: labelText,
+    };
+    const vInput = {
+      classList: { contains: (c) => (opts.disabled ? c === 'v-input--is-disabled' : false) },
+      getAttribute: () => null,
+      contains: (node) => node === inp,
+      querySelector: (sel) => (sel.includes('input') ? inp : null),
+      closest: () => null,
+    };
+    const wrapper = {
+      querySelector: (sel) => (sel.includes('label') ? lbl : null),
+    };
+    vInput.parentElement = wrapper;
+    return { vInput, inp };
+  };
+
+  const fName = mkSiblingField('ব্যবহারকারীর নাম *', { value: 'Afridi Hasan Shadhin', readonly: true, disabled: true });
+  const fDesig = mkSiblingField('পদবি *', { value: '' });
+  const fNote = mkSiblingField('অতিরিক্ত মন্তব্য', { tagName: 'TEXTAREA', value: '' });
+  const fDate = mkSiblingField('সংগ্রহের তারিখ *', { value: '' });
+
+  const tab7Panel = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('[role="radiogroup"]')) return [];
+      if (sel.includes('.v-input')) return [fName.vInput, fDesig.vInput, fNote.vInput, fDate.vInput];
+      return [];
+    },
+  };
+
+  const sandbox = createSandbox({
+    Event: function Event(t) { this.type = t; },
+    normalizeBn: (s) => String(s || '').replace(/\s+/g, ' ').trim(),
+    safeJsonParse: (s, fb) => { try { return s ? JSON.parse(s) : fb; } catch { return fb; } },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    isFreshPortalGps: (loc) => Boolean(loc && typeof loc.lat === 'number'),
+    lastCapturedHouseGps: { lat: 23.751234, lng: 89.423456, accuracy: 8 },
+    activeLockedApp: { payload: { step11_notes: { notes: 'মাঠ যাচাই সম্পন্ন' } } },
+    document: {
+      querySelector: (sel) => {
+        if (sel.includes('data-family-card-tab="7"')) return tab7Panel;
+        if (sel === '.fc-bar__profile-name') return { textContent: 'Afridi Hasan Shadhin' };
+        if (sel === '.family-card-sidebar__footer span:last-child') return { textContent: 'ইনুমারেটর' };
+        return null;
+      },
+      querySelectorAll: () => [],
+    },
+  });
+  vm.runInContext(s10Code, sandbox);
+
+  const inspected = sandbox.inspectSection10EntryUser();
+  assert.equal(inspected.hasDom, true);
+  assert.equal(inspected.totalFields, 4);
+  assert.equal(inspected.filledCount, 1);
+  assert.equal(inspected.allValid, false);
+  assert.deepEqual(Array.from(inspected.missingLabels), ['পদবি', 'সংগ্রহের তারিখ']);
+  assert.equal(inspected.fields[0].role, 'name');
+  assert.equal(inspected.fields[1].role, 'designation');
+  assert.equal(inspected.fields[2].role, 'notes');
+  assert.equal(inspected.fields[3].role, 'date');
+
+  const defs = sandbox.getEnumeratorDefaultsForS10();
+  assert.equal(defs.name, 'Afridi Hasan Shadhin');
+  assert.equal(defs.designation, 'ইনুমারেটর');
+  assert.equal(defs.notes, 'মাঠ যাচাই সম্পন্ন');
+  assert.equal(defs.gps.lat, 23.751234);
+
+  // Verify sidebar navigation fix, tab7 handler & clone parity
+  assert.match(bmSrc, /'7': \['অতিরিক্ত তথ্য', 'এন্ট্রি ব্যবহারকারীর তথ্য', 'ব্যবহারকারী'\]/);
+  assert.match(bmSrc, /handleSection10EntryUser\(\);[\r\n\s]+handleSection11Consent\(\);/);
+  assert.match(bmSrc, /data-family-card-tab="7"/);
+  assert.match(htmlSrc, /id="s11EntryUser"/);
+  assert.match(htmlSrc, /id="btnSmartNoteStep11"/);
+  assert.match(appSrc, /entryUser: \(\$\('s11EntryUser'\)\?\.value \|\| ''\)\.trim\(\)/);
+});
+
+test('Step 11 (সম্মতি ও ঘোষণা / tab="11"): inspects multiple consent checkboxes, submit fallback selector & reCAPTCHA status safely', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+
+  const s11Code = extractDeclCode(bmSrc, [
+    'inspectSection11Consent',
+    'checkAllSection11ConsentBoxes',
+  ]);
+
+  const mkCb = (labelText, initiallyChecked) => {
+    let checked = initiallyChecked;
+    return {
+      el: {
+        type: 'checkbox',
+        get checked() { return checked; },
+        getAttribute: () => (checked ? 'true' : 'false'),
+        click: () => { checked = !checked; },
+        dispatchEvent: () => {},
+        closest: () => ({
+          querySelector: () => ({ textContent: labelText }),
+        }),
+      },
+      isChecked: () => checked,
+    };
+  };
+
+  const cb1 = mkCb('আমি ঘোষণা করছি সকল তথ্য সঠিক', true);
+  const cb2 = mkCb('৫টি গাছ লাগানোতে সম্মতি', false);
+  const fallbackSubmitBtn = {
+    textContent: 'আবেদন দাখিল করুন',
+    disabled: true,
+    classList: { contains: (c) => c === 'v-btn--disabled' },
+  };
+  const tab11Panel = {
+    querySelectorAll: (sel) => (sel.includes('checkbox') ? [cb1.el, cb2.el] : []),
+  };
+
+  const sandbox = createSandbox({
+    Event: function Event(t) { this.type = t; },
+    normalizeBn: (s) => String(s || '').replace(/\s+/g, ' ').trim(),
+    document: {
+      querySelector: (sel) => {
+        if (sel === '[data-family-card-tab="11"]') return tab11Panel;
+        if (sel.includes('recaptcha')) return { className: 'g-recaptcha' };
+        return null;
+      },
+      querySelectorAll: (sel) => (sel.includes('family-card-form-footer') ? [fallbackSubmitBtn] : []),
+    },
+  });
+  vm.runInContext(s11Code, sandbox);
+
+  const before = sandbox.inspectSection11Consent();
+  assert.equal(before.hasDom, true);
+  assert.equal(before.totalCheckboxes, 2);
+  assert.equal(before.checkedCount, 1);
+  assert.equal(before.agreed, false);
+  assert.equal(before.hasSubmitBtn, true);
+  assert.equal(before.submitDisabled, true);
+  assert.equal(before.hasRecaptcha, true);
+  assert.equal(before.checkbox, cb2.el);
+
+  const clicked = sandbox.checkAllSection11ConsentBoxes(before);
+  assert.equal(clicked, 1);
+  assert.equal(cb2.isChecked(), true);
+
+  const after = sandbox.inspectSection11Consent();
+  assert.equal(after.agreed, true);
+  assert.equal(after.checkedCount, 2);
+  assert.equal(after.uncheckedCheckboxes.length, 0);
+
+  // Verify blocker jump, auto-agree option & Step 11 clone badge wiring
+  assert.match(bmSrc, /fc-s11-jump-blocker/);
+  assert.match(bmSrc, /fc_auto_agree_s11/);
+  assert.match(appSrc, /badgeStep11/);
+  assert.match(appSrc, /\$\('s12Consent'\)\.addEventListener\('change', updateReadinessAndCollect\)/);
+});
+
+test('Step 8 live DOM (ফ্যামিলি সদস্য / tab="6"): reads span[value] & disabled DOB, multi-select gov card, exact literacy/illiteracy options & ছেলের বউ inference', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+
+  const liveMemberCode = extractDeclCode(bmSrc, [
+    'findMemberFieldControl',
+    'readMemberControlValue',
+    'computeExactAgeFromDob',
+    'getApplicantProfileSignals',
+    'getMemberCardSignals',
+    'scanFamilyMembers',
+  ]);
+
+  const mkTextCol = (labelText, inpVal = '', spanValue = '', disabled = false) => {
+    const inp = { type: 'text', value: inpVal, disabled, readOnly: false, placeholder: labelText.includes('জন্ম তারিখ') ? 'DD/MM/YYYY' : '', closest: () => null };
+    const span = spanValue ? { getAttribute: (a) => (a === 'value' ? spanValue : null) } : null;
+    const lbl = { textContent: labelText, closest: () => null };
+    const col = {
+      classList: { contains: () => false },
+      closest: () => null,
+      querySelectorAll: (sel) => {
+        if (sel === 'label') return [lbl];
+        if (sel.includes('input')) return [inp];
+        return [];
+      },
+      querySelector: (sel) => {
+        if (sel.includes('span[value]')) return span;
+        if (sel.includes('input')) return inp;
+        if (sel.includes('v-select')) return null;
+        if (sel.includes('.v-radio') || sel.includes('radiogroup')) return null;
+        return null;
+      },
+    };
+    return col;
+  };
+
+  const mkSelectCol = (labelText, values = []) => {
+    const lbl = { textContent: labelText, closest: () => null };
+    const selNodes = values.map((v) => ({ textContent: v }));
+    const col = {
+      classList: { contains: () => false },
+      closest: () => null,
+      querySelectorAll: (sel) => {
+        if (sel === 'label') return [lbl];
+        if (sel.includes('.v-select__selection')) return selNodes;
+        return [];
+      },
+      querySelector: (sel) => {
+        if (sel === 'label') return lbl;
+        if (sel === '.v-select') return { classList: { contains: () => false }, closest: () => col, querySelector: (s) => (s.includes('.v-select__selection') ? selNodes[0] : null) };
+        if (sel.includes('.v-select__selection')) return selNodes[0] || null;
+        return null;
+      },
+    };
+    return col;
+  };
+
+  // Mimic exact live DOM from tab="6": disabled Self DOB + Member 2 বিধবা ছেলের বউ with span[value="1994-09-03"] & multi-select সরকারি কার্ডের ধরণ
+  const selfCardCols = [
+    mkSelectCol('খানাপ্রধানের সাথে সম্পর্ক*', ['নিজ']),
+    mkSelectCol('লিঙ্গ*', ['নারী']),
+    mkTextCol('জন্ম তারিখ*', '', '1972-09-28', true),
+    mkSelectCol('সরকারি কার্ডের ধরণ*', ['টিসিবি কার্ড', 'ভিজিডি']),
+  ];
+  const selfCard = {
+    textContent: 'সদস্য - ১ (নিজ / আবেদনকারী)',
+    classList: { contains: (c) => c === 'fm-member-card--self' },
+    querySelector: (sel) => {
+      if (sel.includes('input[placeholder*="DD"]')) return { closest: () => ({ getAttribute: () => '1972-09-28' }) };
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel.includes('.col')) return selfCardCols;
+      return [];
+    },
+  };
+
+  const depCols = [
+    mkSelectCol('খানাপ্রধানের সাথে সম্পর্ক*', ['ছেলের বউ']),
+    mkSelectCol('বৈবাহিক অবস্থা*', ['বিধবা']),
+    mkTextCol('জন্ম তারিখ*', '', '1994-09-03', false),
+  ];
+  const depCard = {
+    textContent: 'সদস্য - ২',
+    classList: { contains: () => false },
+    querySelector: (sel) => {
+      if (sel.includes('input[placeholder*="DD"]')) return { closest: () => ({ getAttribute: () => '1994-09-03' }) };
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel.includes('.col')) return depCols;
+      if (sel === '.v-select') return [depCols[0].querySelector('.v-select')];
+      return [];
+    },
+  };
+
+  const sandbox = createSandbox({
+    lastExtractedData: { gender: 'নারী', dob: '1972-09-28' },
+    normalizeDigits: (s) => String(s || '').replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)),
+    normalizeBn: (s) => String(s || '').replace(/\s+/g, ' ').trim(),
+    standardizeDate: (s) => s,
+    isFillableTextInput: (inp) => Boolean(inp && !inp.disabled),
+    findLabelVal: () => '',
+    getFieldQuestionText: (col) => col.querySelectorAll('label')[0]?.textContent || '',
+    getSelectedRadioText: () => '',
+    document: {
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel.includes('.fm-member-card') ? [selfCard, depCard] : []),
+    },
+  });
+  vm.runInContext(liveMemberCode, sandbox);
+
+  const selfSig = sandbox.getMemberCardSignals(selfCard);
+  assert.equal(selfSig.dob, '1972-09-28');
+  assert.ok(selfSig.age >= 50);
+  assert.equal(selfSig.govCardVal, 'টিসিবি কার্ড, ভিজিডি');
+
+  const depSig = sandbox.getMemberCardSignals(depCard);
+  assert.equal(depSig.rel, 'ছেলের বউ');
+  assert.equal(depSig.isFemale, true);
+  assert.equal(depSig.maritalVal, 'বিধবা');
+  assert.equal(depSig.dob, '1994-09-03');
+  assert.ok(depSig.age >= 30);
+
+  const scanned = sandbox.scanFamilyMembers();
+  assert.equal(scanned.totalMembers, 2);
+  assert.equal(scanned.actualFemale, 2);
+  assert.ok(scanned.membersDetail[1].age >= 30);
+
+  // Verify exact live-portal option strings & clone UI additions
+  assert.match(bmSrc, /নিরক্ষর\/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি/);
+  assert.match(bmSrc, /কোনোটিই পারেন না/);
+  assert.match(bmSrc, /v-select--is-multi/);
+  assert.match(appSrc, /'ছেলের বউ'/);
+  assert.match(appSrc, /data-m-field="fatherBn"/);
+  assert.match(appSrc, /data-m-field="govCardType"/);
+});
+
+test('Clone App (/online-application-family-card): cross-device pairing (?room & #gkey), live translit, smart OCR member inference & GPS/draft sync', () => {
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+  const htmlSrc = readRepoFile('public/online-application-family-card/index.html');
+
+  const cloneCode = extractDeclCode(appSrc, [
+    'STORAGE_KEYS',
+    'normalizeDigits',
+    'normalizeBn',
+    'standardizeDate',
+    'canonicalizeDocNumber',
+    'computeAgeFromDob',
+    'simpleBnToEnUpper',
+    'hydrateDevicePairingFromUrl',
+    'buildDevicePairingUrl',
+    'inferScannedMemberDefaults',
+  ]);
+
+  const memStore = new Map();
+  let replacedUrl = null;
+  const fakeWindow = {
+    location: {
+      pathname: '/online-application-family-card',
+      search: '?room=fc-202&collector=Karim&entryUser=Hasan',
+      hash: '#gkey=AIzaTEST123&dkey=sk-TEST456&provider=gemini',
+    },
+    history: {
+      replaceState: (_st, _t, u) => { replacedUrl = u; },
+    },
+  };
+  const sandbox = createSandbox({
+    window: fakeWindow,
+    membersList: [],
+    localStorage: {
+      getItem: (k) => (memStore.has(k) ? memStore.get(k) : null),
+      setItem: (k, v) => { memStore.set(k, String(v)); },
+    },
+    $: (id) => {
+      if (id === 'oaRoomCode') return { value: memStore.get('fc_room_code') || 'FC-101' };
+      if (id === 'oaCollectorName') return { value: memStore.get('fc_oa_collector_name') || 'সজীব' };
+      return null;
+    },
+  });
+  vm.runInContext(cloneCode, sandbox);
+
+  sandbox.hydrateDevicePairingFromUrl();
+  assert.equal(memStore.get('fc_room_code'), 'FC-202');
+  assert.equal(memStore.get('fc_oa_collector_name'), 'Karim');
+  assert.equal(memStore.get('fc_oa_entry_user'), 'Hasan');
+  assert.equal(memStore.get('fc_gemini_api_key'), 'AIzaTEST123');
+  assert.equal(memStore.get('fc_deepseek_api_key'), 'sk-TEST456');
+  assert.equal(memStore.get('fc_ai_provider'), 'gemini');
+  assert.equal(replacedUrl, '/online-application-family-card?room=fc-202&collector=Karim&entryUser=Hasan');
+
+  const pairUrl = sandbox.buildDevicePairingUrl();
+  assert.ok(pairUrl.startsWith('https://familycard.afridi.app/online-application-family-card?room=FC-202&collector=Karim#'));
+  assert.match(pairUrl, /gkey=AIzaTEST123/);
+
+  // Smart transliteration & inferred scanned members (spouse vs school child)
+  assert.equal(sandbox.simpleBnToEnUpper('মোঃ আব্দুল রহমান'), 'MD. ABDUL RAHMAN');
+  assert.match(sandbox.simpleBnToEnUpper('মোছাঃ সখিনা খাতুন'), /^MST\..*KHATUN$/);
+
+  const spouseMem = sandbox.inferScannedMemberDefaults(
+    { name_bn: 'মোছাঃ সখিনা বেগম', name_en: 'MST. SAKHINA BEGUM', dob: '1988-05-10', gender: 'নারী', doc_type: 'nid', nid_number: '1234567890' },
+    { gender: 'পুরুষ', maritalStatus: 'বিবাহিত', age: '42' }
+  );
+  assert.equal(spouseMem.relation, 'স্ত্রী');
+  assert.equal(spouseMem.maritalStatus, 'বিবাহিত');
+  assert.equal(spouseMem.occupation, 'গৃহিণী');
+
+  const childMem = sandbox.inferScannedMemberDefaults(
+    { name_bn: 'রিফাত হাসান', dob: '2014-03-15', gender: 'পুরুষ', doc_type: 'birth_certificate', birth_reg_no: '20143912345678901' },
+    { gender: 'নারী', maritalStatus: 'বিবাহিত', age: '35' }
+  );
+  assert.equal(childMem.relation, 'পুত্র');
+  assert.equal(childMem.maritalStatus, 'অবিবাহিত');
+  assert.equal(childMem.education, 'ছাত্র/ছাত্রী');
+  assert.equal(childMem.isStudent, 'হ্যাঁ');
+  assert.equal(childMem.govCardType, 'উপবৃত্তি কার্ড (শিক্ষা)');
+
+  // Verify UI & handler wiring
+  assert.match(htmlSrc, /id="oaDeviceConfigPanel"/);
+  assert.match(htmlSrc, /id="btnCopyPairingLink"/);
+  assert.match(htmlSrc, /id="btnScanMemberCam"/);
+  assert.match(htmlSrc, /id="btnAutoNominee"/);
+  assert.match(htmlSrc, /id="oaQueueFilters"/);
+  assert.match(appSrc, /function updateReadinessAndCollect\(/);
+  assert.match(appSrc, /enableHighAccuracy: false, timeout: 8000/);
+  assert.match(appSrc, /scheduleDraftSaveAndReadiness/);
+});
+
+test('Pre-deploy audit: autoDistribute2500 reads #s8Children/#s8Labor, scrapeFamilyConditionsForAI reads step5 totalMembers & tab5 handles 10+/হ্যা aliases', () => {
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Verify app.js autoDistribute2500 uses real IDs (#s8Children, #s8Labor='কৃষি খাতে শ্রম') and balances to 2500
+  const appFields = {
+    s5Total: { value: '5' },
+    s8Children: { value: '2' },
+    s8Labor: { value: 'কৃষি খাতে শ্রম' },
+    s8Remittance: { value: 'না' },
+    s10Food: { value: '0' },
+    s10Health: { value: '0' },
+    s10Edu: { value: '0' },
+    s10Income: { value: '0' },
+    s10Housing: { value: '0' },
+    s10Clothing: { value: '0' },
+    s10Debt: { value: '0' },
+    s10Savings: { value: '0' },
+    s10Other: { value: '0' },
+    s10TotalStatus: { textContent: '', style: {} },
+    badgeStep10: { textContent: '', className: '' },
+  };
+  const appCode = extractDeclCode(appSrc, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'updateStep10Total',
+    'balanceMoneyBucketsTo2500',
+    'applyStep10MoneyValues',
+    'autoDistribute2500',
+  ]);
+  const appSandbox = createSandbox({
+    membersList: [],
+    $: (id) => appFields[id] || null,
+    document: {
+      querySelectorAll: (sel) => (sel === '.s10-money' ? [
+        appFields.s10Food, appFields.s10Health, appFields.s10Edu,
+        appFields.s10Housing, appFields.s10Clothing, appFields.s10Income,
+        appFields.s10Savings, appFields.s10Debt, appFields.s10Other,
+      ] : []),
+    },
+  });
+  vm.runInContext(appCode, appSandbox);
+
+  appSandbox.autoDistribute2500();
+  // No students + childrenCount=2 (#s8Children): +100 food, +100 clothing; plus agriLabor ('কৃষি খাতে শ্রম'): +100 food
+  // Base 600 + 100 (child) + 100 (agri) = 800 food; 300 clothing; 500 health; 900 income => 2500
+  assert.equal(Number(appFields.s10Food.value), 800);
+  assert.equal(Number(appFields.s10Clothing.value), 300);
+  assert.equal(Number(appFields.s10Income.value), 900);
+  assert.equal(appSandbox.updateStep10Total(), 2500);
+
+  // Non-agricultural labor must NOT trigger agri boost
+  appFields.s8Labor.value = 'অকৃষি খাতে শ্রম';
+  appFields.s8Children.value = '0';
+  appSandbox.autoDistribute2500();
+  assert.equal(Number(appFields.s10Food.value), 600);
+  assert.equal(appSandbox.updateStep10Total(), 2500);
+
+  // 2. Verify bookmarklet scrapeFamilyConditionsForAI reads app.js step5 keys & 'হ্যা' remittance
+  const bmCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'scrapeFamilyConditionsForAI',
+  ]);
+  const bmSandbox = createSandbox({
+    activeLockedApp: {
+      payload: {
+        step5: { totalMembers: 8, maleCount: 4, femaleCount: 4, transCount: 0, abroadMale: 0, abroadFemale: 0, abroadTrans: 0 },
+        step8_eligibility: { children_count: '৩', labor_sector: 'কৃষি খাতে শ্রম', foreign_remittance: 'হ্যা' },
+        step9_members: [],
+      },
+    },
+    trackSection5Data: () => ({ totalCount: 0 }),
+    trackSection8Data: () => ({ hasSec8Data: false, memberCount: 0 }),
+    document: { querySelector: () => null },
+  });
+  vm.runInContext(bmCode, bmSandbox);
+
+  const cond = bmSandbox.scrapeFamilyConditionsForAI();
+  assert.equal(cond.totalMembers, 8);
+  assert.equal(cond.childrenCount, 3);
+  assert.equal(cond.isAgriLabor, true);
+  assert.equal(cond.hasRemittance, true);
+
+  // 3. Verify bookmarklet tab5 alias & 10+ member fallback
+  assert.match(bmSrc, /'হ্যাঁ':\s*\['হ্যা',\s*'হ্যাঁ'\]/);
+  assert.match(bmSrc, /memberTotal >= 10[\s\S]{0,120}'১০\+'/);
+});
+
+test('Speed, Accuracy, Unified Theme & Batch OCR upgrades: prefix-safe dropdowns, multi-select split, visibility gating, theme tokens & batch capture', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const bmHtml = readRepoFile('bookmarklet/index.html');
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+  const appHtml = readRepoFile('public/online-application-family-card/index.html');
+
+  // 1. VM test for selectSingleVuetifyOption: negative-prefix guard & multi-select split
+  const selCode = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'normOptionText',
+    'setReactiveValue',
+    'selectSingleVuetifyOption',
+  ]);
+  const clickedLabels = [];
+  const makeMenuItems = (labels) => labels.map((text) => {
+    const el = {
+      textContent: text,
+      classList: { contains: () => false },
+      getAttribute: () => 'false',
+      closest: (s) => (s === '.v-list-item' ? el : null),
+      click: () => clickedLabels.push(text),
+    };
+    return el;
+  });
+  let currentMenu = [];
+  const selSandbox = createSandbox({
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    KeyboardEvent: class KeyboardEvent { constructor(t, o) { this.type = t; this.o = o; } },
+    document: { dispatchEvent: () => true },
+    collectVuetifyMenuItems: () => currentMenu,
+  });
+  vm.runInContext(selCode, selSandbox);
+
+  const makeCol = (isMulti = false) => ({
+    dataset: {},
+    classList: { contains: (c) => (isMulti ? c === 'v-select--is-multi' : false) },
+    querySelector: (s) => {
+      if (s === '.v-select') return {};
+      if (s === '.v-select--is-multi') return isMulti ? {} : null;
+      if (s === '.v-input__slot') return { getAttribute: () => null, click: () => {} };
+      return null;
+    },
+    querySelectorAll: () => [],
+  });
+
+  // Negative-prefix guard: 'কৃষি' must NOT pick 'অকৃষি খাতে শ্রম'
+  currentMenu = makeMenuItems(['অকৃষি খাতে শ্রম', 'ব্যবসা']);
+  const prefixRes = await selSandbox.selectSingleVuetifyOption(makeCol(false), ['কৃষি']);
+  assert.equal(prefixRes, false);
+  assert.deepEqual(clickedLabels, []);
+
+  // Multi-select comma-split: 'টিসিবি কার্ড, ভিজিডি' selects both items in one open menu
+  currentMenu = makeMenuItems(['টিসিবি কার্ড', 'ভিজিডি', 'বয়স্ক ভাতা']);
+  const multiRes = await selSandbox.selectSingleVuetifyOption(makeCol(true), ['টিসিবি কার্ড, ভিজিডি'], { selectAllMatches: true });
+  assert.equal(multiRes, true);
+  assert.deepEqual(clickedLabels, ['টিসিবি কার্ড', 'ভিজিডি']);
+
+  // 2. Structural checks for speed, accuracy & UI theme
+  assert.match(bmSrc, /waitForOptionsMs:\s*2400/);
+  assert.match(bmSrc, /if \(!force && tab2 && !isPanelActiveVisible\(tab2\)\) return;/);
+  assert.match(bmSrc, /const isPanelVis = \(tabAttr\) =>/);
+  assert.match(bmSrc, /data-s11-jump-tab=/);
+  assert.match(bmSrc, /--fc-navy:\s*#0b1e3b/);
+  assert.match(bmSrc, /--fc-teal:\s*#0f766e/);
+  assert.match(bmHtml, /border-bottom:\s*3px solid #2dd4bf/);
+
+  // 3. Mobile camera HD + batch OCR checks
+  assert.match(appSrc, /width:\s*\{\s*ideal:\s*1920\s*\},\s*height:\s*\{\s*ideal:\s*1080\s*\}/);
+  assert.match(appSrc, /const maxEdge = 1600;/);
+  assert.match(appSrc, /ব্যাচ সদস্য স্ক্যান চলছে/);
+  assert.match(appHtml, /id="oaMemberFileInput"[^>]*multiple/);
+});

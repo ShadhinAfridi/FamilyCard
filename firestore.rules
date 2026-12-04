@@ -90,6 +90,22 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Multi-device full application queue (Web Clone -> Bookmarklet Top Queue Bar)
+    match /survey_applications/{appId} {
+      allow read: if true;
+      allow create, update: if isReasonableDoc()
+        && appId.size() <= 128
+        && !appId.matches('.*[<>"\'\\\\].*')
+        && ('app_id' in request.resource.data || 'canonical_doc_number' in request.resource.data);
+      allow delete: if false;
+
+      match /media/{mediaId} {
+        allow read: if true;
+        allow create, update: if isReasonableDoc() && mediaId.size() <= 64;
+        allow delete: if false;
+      }
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

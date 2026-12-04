@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>নতুন ফ্যামিলি কার্ড আবেদন (১২ ধাপ) - FamilyCard</title>
+  <link rel="stylesheet" href="/online-application-family-card/style.css?v=2.1.0">
+</head>
+<body>
+  <header class="oa-topbar">
+    <div class="oa-brand">
+      <span style="font-size:1.5rem;">🪪</span>
+      <div>
+        <h1>ফ্যামিলি কার্ড পূর্ণাঙ্গ আবেদন ফর্ম</h1>
+        <p>সজীব / টিম সার্ভে → বুকমার্কলেট অটো-ফিল কিউ</p>
+      </div>
+    </div>
+    <div class="oa-top-actions">
+      <span id="oaNetStatus" class="oa-pill online">🟢 অনলাইন</span>
+      <button type="button" id="btnOpenDeviceConfig" class="oa-pill">⚙️ সেটিংস / শেয়ার</button>
+      <a href="/" class="oa-pill">📊 মূল ড্যাশবোর্ড</a>
+      <a href="/bookmarklet/" class="oa-pill">🧩 বুকমার্কলেট</a>
+    </div>
+  </header>
+
+  <main class="oa-wrap">
+    <!-- Collector Identity & Room Pairing -->
+    <section class="oa-card">
+      <div class="oa-identity-grid">
+        <div class="oa-field">
+          <label for="oaCollectorName">👤 তথ্য সংগ্রহকারীর নাম*</label>
+          <input type="text" id="oaCollectorName" value="সজীব" placeholder="যেমন: সজীব / আমি" maxlength="40">
+        </div>
+        <div class="oa-field">
+          <label for="oaRoomCode">🔗 রুম কোড</label>
+          <input type="text" id="oaRoomCode" value="FC-101" placeholder="FC-101" maxlength="24">
+        </div>
+        <div class="oa-field">
+          <label for="oaFormMode">⚡ দ্রুত অ্যাকশন</label>
+          <div style="display:flex; gap:6px;">
+            <button type="button" id="btnNewBlankForm" class="oa-btn oa-btn-outline oa-btn-sm" style="flex:1;">🆕 নতুন ফর্ম</button>
+            <button type="button" id="btnToggleQueueList" class="oa-btn oa-btn-accent oa-btn-sm" style="flex:1;">📋 কিউ (<span id="oaQueueCountBadge">0</span>)</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="oaNeedsFixBanner" class="oa-alert warn" style="margin-top:10px;"></div>
+      <div id="oaDupWarning" class="oa-alert err" style="margin-top:10px;"></div>
+      <div id="oaSaveStatusBanner" class="oa-alert ok" style="margin-top:10px;"></div>
+    </section>
+
+    <!-- Device Pairing & AI Key Config Panel (for other phones/tablets) -->
+    <section id="oaDeviceConfigPanel" class="oa-card" style="display:none; border-color:#818cf8; background:#f8fafc;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+        <h3 style="margin:0; font-size:0.94rem; color:#312e81;">⚙️ অন্য ডিভাইস পেয়ারিং ও AI সেটিংস</h3>
+        <button type="button" id="btnCloseDeviceConfig" class="oa-btn oa-btn-outline oa-btn-sm">✕ বন্ধ</button>
+      </div>
+      <div class="oa-row-3">
+        <div class="oa-field">
+          <label for="oaAiProvider">AI প্রোভাইডার</label>
+          <select id="oaAiProvider">
+            <option value="economy">ইকোনমি (Gemini + DeepSeek)</option>
+            <option value="gemini">Gemini</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="auto">অটো</option>
+          </select>
+        </div>
+        <div class="oa-field">
+          <label for="oaGeminiKey">Gemini API Key</label>
+          <input type="password" id="oaGeminiKey" placeholder="AIza..." autocomplete="off">
+        </div>
+        <div class="oa-field">
+          <label for="oaDeepseekKey">DeepSeek API Key (ঐচ্ছিক)</label>
+          <input type="password" id="oaDeepseekKey" placeholder="sk-..." autocomplete="off">
+        </div>
+      </div>
+      <div class="oa-chips" style="margin-top:8px;">
+        <button type="button" id="btnSaveDeviceConfig" class="oa-btn oa-btn-primary oa-btn-sm">💾 সেটিংস সেভ</button>
+        <button type="button" id="btnCopyPairingLink" class="oa-btn oa-btn-accent oa-btn-sm">🔗 অন্য ডিভাইসের জন্য পেয়ারিং লিংক কপি</button>
+      </div>
+      <small id="oaPairingHint" style="display:block; margin-top:6px; color:#475569; font-size:0.75rem;"></small>
+    </section>
+
+    <!-- Live Queue & Offline Outbox Panel (Collapsible) -->
+    <section id="oaQueuePanel" class="oa-card" style="display:none;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+        <h3 style="margin:0; font-size:0.95rem;">📡 পাঠানো আবেদন ও সংশোধন তালিকা</h3>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <span id="oaQueueSummaryPill" style="font-size:0.74rem; font-weight:700; color:#0f766e;"></span>
+          <button type="button" id="btnFlushOffline" class="oa-btn oa-btn-warn oa-btn-sm" style="display:none;">☁️ অফলাইন সিঙ্ক (<span id="oaOfflineCount">0</span>)</button>
+          <button type="button" id="btnRefreshQueue" class="oa-btn oa-btn-outline oa-btn-sm">🔄 রিফ্রেশ</button>
+        </div>
+      </div>
+      <div class="oa-chips" id="oaQueueFilters" style="margin-bottom:8px;">
+        <button type="button" class="oa-btn oa-btn-primary oa-btn-sm" data-q-filter="all">সব</button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="queued">⏳ কিউ</button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="needs_fix">⚠️ সংশোধন</button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="submitted">✅ শেষ</button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="draft">📝 ড্রাফট</button>
+      </div>
+      <div id="oaQueueList" style="display:flex; flex-direction:column; gap:7px; max-height:300px; overflow-y:auto;"></div>
+    </section>
+
+    <!-- Step Navigation Pills -->
+    <div class="oa-step-pills" id="oaStepPills">
+      <button type="button" class="oa-step-pill active" data-jump-step="1">১. যাচাই/NID</button>
+      <button type="button" class="oa-step-pill" data-jump-step="2">২. ব্যক্তিগত</button>
+      <button type="button" class="oa-step-pill" data-jump-step="3">৩. ছবি</button>
+      <button type="button" class="oa-step-pill" data-jump-step="4">৪. ঠিকানা</button>
+      <button type="button" class="oa-step-pill" data-jump-step="5">৫. ডেমোগ্রাফিক</button>
+      <button type="button" class="oa-step-pill" data-jump-step="6">৬. ব্যাংক/MFS</button>
+      <button type="button" class="oa-step-pill" data-jump-step="7">৭. নমিনী</button>
+      <button type="button" class="oa-step-pill" data-jump-step="8">৮. যোগ্যতা</button>
+      <button type="button" class="oa-step-pill" data-jump-step="9">৯. সদস্য</button>
+      <button type="button" class="oa-step-pill" data-jump-step="10">১০. ২,৫০০৳</button>
+      <button type="button" class="oa-step-pill" data-jump-step="11">১১. GPS/নোট</button>
+    </div>
+
+    <!-- STEP 1: Verification & NID OCR -->
+    <section class="oa-step-card" data-step="1">
+      <div class="oa-step-hdr">
+        <h2>১. প্রাথমিক যাচাইকরণ (NID / জন্ম নিবন্ধন স্ক্যান)</h2>
+        <span class="oa-step-badge" id="badgeStep1">বাকি</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-chips">
+          <button type="button" id="btnScanApplicantCam" class="oa-btn oa-btn-primary oa-btn-sm">📸 ক্যামেরা দিয়ে NID স্ক্যান</button>
+          <button type="button" id="btnScanApplicantFile" class="oa-btn oa-btn-accent oa-btn-sm">📁 গ্যালারি / PDF স্ক্যান</button>
+          <button type="button" id="btnSnapCam" class="oa-btn oa-btn-warn oa-btn-sm" style="display:none;">⚡ ছবি তুলুন</button>
+          <button type="button" id="btnCloseCam" class="oa-btn oa-btn-outline oa-btn-sm" style="display:none;">✕ ক্যামেরা বন্ধ</button>
+        </div>
+        <input type="file" id="oaOcrFileInput" accept="image/*,application/pdf" style="display:none;">
+        <div id="oaCamBox" class="oa-cam-box">
+          <video id="oaVideo" playsinline autoplay muted></video>
+          <div class="oa-cam-guide"><span>NID / জন্ম সনদ ফ্রেমের ভেতর রাখুন</span></div>
+        </div>
+        <div id="oaOcrStatus" class="oa-alert warn"></div>
+
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s1DocType">ডকুমেন্টের ধরন*</label>
+            <select id="s1DocType">
+              <option value="nid">জাতীয় পরিচয়পত্র (NID)</option>
+              <option value="birth_certificate">জন্ম নিবন্ধন সনদ (BRC)</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s1DocNumber">NID / BRC নম্বর* (১০, ১৩ বা ১৭ সংখ্যা)</label>
+            <input type="text" id="s1DocNumber" placeholder="যেমন: 8743033825 বা 1986..." maxlength="20" inputmode="numeric">
+            <small id="s1CanonicalPreview" style="color:#0f766e; font-weight:700; font-size:0.72rem;"></small>
+          </div>
+          <div class="oa-field">
+            <label for="s1Dob">জন্ম তারিখ* (YYYY-MM-DD বা DD/MM/YYYY)</label>
+            <input type="text" id="s1Dob" placeholder="1986-04-12 বা 12/04/1986" maxlength="16">
+          </div>
+        </div>
+        <div class="oa-row">
+          <div class="oa-field">
+            <label for="s1Gender">লিঙ্গ*</label>
+            <select id="s1Gender">
+              <option value="নারী">নারী (প্রধান আবেদনকারী)</option>
+              <option value="পুরুষ">পুরুষ</option>
+              <option value="হিজড়া">হিজড়া</option>
+            </select>
+          </div>
+          <div class="oa-field" style="justify-content:flex-end;">
+            <button type="button" id="btnCheckDupNid" class="oa-btn oa-btn-outline">🔍 ডুপ্লিকেট NID চেক করুন</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 2: Personal Information -->
+    <section class="oa-step-card" data-step="2">
+      <div class="oa-step-hdr">
+        <h2>২. আবেদনকারীর ব্যক্তিগত তথ্য</h2>
+        <span class="oa-step-badge" id="badgeStep2">বাকি</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-chips">
+          <button type="button" id="btnAutoNominee" class="oa-btn oa-btn-outline oa-btn-sm">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
+        </div>
+        <div class="oa-row">
+          <div class="oa-field">
+            <label for="s2NameBn">আবেদনকারীর নাম (বাংলা)*</label>
+            <input type="text" id="s2NameBn" placeholder="যেমন: মোছাঃ নুরজাহান নেছা">
+          </div>
+          <div class="oa-field">
+            <label for="s2NameEn">আবেদনকারীর নাম (ইংরেজি ALL CAPS)*</label>
+            <input type="text" id="s2NameEn" placeholder="MST. NURJAHAN NESA" style="text-transform:uppercase;">
+          </div>
+        </div>
+        <div class="oa-row">
+          <div class="oa-field">
+            <label for="s2FatherBn">পিতার নাম (বাংলা)*</label>
+            <input type="text" id="s2FatherBn" placeholder="পিতার নাম বাংলায়">
+          </div>
+          <div class="oa-field">
+            <label for="s2FatherEn">পিতার নাম (ইংরেজি ALL CAPS)*</label>
+            <input type="text" id="s2FatherEn" placeholder="FATHER NAME" style="text-transform:uppercase;">
+          </div>
+        </div>
+        <div class="oa-row">
+          <div class="oa-field">
+            <label for="s2MotherBn">মাতার নাম (বাংলা)*</label>
+            <input type="text" id="s2MotherBn" placeholder="মাতার নাম বাংলায়">
+          </div>
+          <div class="oa-field">
+            <label for="s2MotherEn">মাতার নাম (ইংরেজি ALL CAPS)*</label>
+            <input type="text" id="s2MotherEn" placeholder="MOTHER NAME" style="text-transform:uppercase;">
+          </div>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s2Marital">বৈবাহিক অবস্থা*</label>
+            <select id="s2Marital">
+              <option value="বিবাহিত">বিবাহিত</option>
+              <option value="বিধবা">বিধবা</option>
+              <option value="অবিবাহিত">অবিবাহিত</option>
+              <option value="তালাকপ্রাপ্ত">তালাকপ্রাপ্ত</option>
+              <option value="পরিত্যক্ত">পরিত্যক্ত</option>
+              <option value="বিপত্নীক">বিপত্নীক</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s2Religion">ধর্ম*</label>
+            <select id="s2Religion">
+              <option value="ইসলাম">ইসলাম</option>
+              <option value="হিন্দু">হিন্দু</option>
+              <option value="বৌদ্ধ">বৌদ্ধ</option>
+              <option value="খ্রিস্টান">খ্রিস্টান</option>
+              <option value="অন্যান্য">অন্যান্য</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s2Mobile">আবেদনকারীর মোবাইল নম্বর*</label>
+            <input type="tel" id="s2Mobile" placeholder="01XXXXXXXXX" maxlength="14" inputmode="tel">
+          </div>
+        </div>
+        <div class="oa-row" style="margin-top:4px;">
+          <div class="oa-field">
+            <label for="s2Nationality">জাতীয়তা*</label>
+            <input type="text" id="s2Nationality" value="বাংলাদেশী" readonly style="background:#f1f5f9; color:#334155;">
+          </div>
+          <div class="oa-field">
+            <label for="s2Age">বয়স* (জন্ম তারিখ থেকে অটো)</label>
+            <input type="text" id="s2Age" value="" placeholder="জন্ম তারিখ দিলে অটো হবে" readonly style="background:#f1f5f9; color:#334155;">
+          </div>
+        </div>
+        <div class="oa-row" id="s2SpouseRow">
+          <div class="oa-field">
+            <label for="s2SpouseBn">স্বামী / স্ত্রীর নাম (বাংলা)</label>
+            <input type="text" id="s2SpouseBn" placeholder="স্বামী বা স্ত্রীর নাম">
+          </div>
+          <div class="oa-field">
+            <label for="s2SpouseEn">স্বামী / স্ত্রীর নাম (ইংরেজি CAPS)</label>
+            <input type="text" id="s2SpouseEn" placeholder="SPOUSE NAME" style="text-transform:uppercase;">
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 3: Media / Photos -->
+    <section class="oa-step-card collapsed" data-step="3">
+      <div class="oa-step-hdr">
+        <h2>৩. ছবি, স্বাক্ষর ও বাড়ির ছবি (ঐচ্ছিক / অটো-অ্যাটাচ)</h2>
+        <span class="oa-step-badge" id="badgeStep3">০/৩</span>
+      </div>
+      <div class="oa-step-body">
+        <p style="margin:0; font-size:0.78rem; color:#475569;">শুধু JPG/PNG · সর্বোচ্চ ২০০ KB · বাড়ির ছবি সর্বোচ্চ ৬০০×৪০০ পিক্সেল (অটো-রিসাইজ হবে)। বুকমার্কলেটে ধাপ ৩-এ অটো-অ্যাটাচ হবে।</p>
+        <div class="oa-photo-grid">
+          <div class="oa-photo-slot">
+            <strong style="font-size:0.8rem;">👤 আবেদনকারীর ছবি*</strong>
+            <small id="prevPhotoMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB</small>
+            <img id="prevPhoto" alt="Applicant Photo">
+            <input type="file" id="inpPhoto" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
+            <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="photo">📷 ছবি তুলুন/বাছুন</button>
+          </div>
+          <div class="oa-photo-slot">
+            <strong style="font-size:0.8rem;">✍️ স্বাক্ষর*</strong>
+            <small id="prevSignatureMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB</small>
+            <img id="prevSignature" alt="Signature">
+            <input type="file" id="inpSignature" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
+            <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="signature">✍️ স্বাক্ষর তুলুন</button>
+          </div>
+          <div class="oa-photo-slot">
+            <strong style="font-size:0.8rem;">🏠 বাড়ির ছবি*</strong>
+            <small id="prevHouseMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB · ৬০০×৪০০</small>
+            <img id="prevHouse" alt="House Photo">
+            <input type="file" id="inpHouse" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
+            <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="house">🏠 বাড়ির ছবি তুলুন</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 4: Address -->
+    <section class="oa-step-card collapsed" data-step="4">
+      <div class="oa-step-hdr">
+        <h2>৪. যোগাযোগ ও স্থায়ী ঠিকানা</h2>
+        <span class="oa-step-badge" id="badgeStep4">ডিফল্ট প্রস্তুত</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s4Division">বিভাগ</label>
+            <input type="text" id="s4Division" value="ঢাকা">
+          </div>
+          <div class="oa-field">
+            <label for="s4District">জেলা</label>
+            <input type="text" id="s4District" value="রাজবাড়ী">
+          </div>
+          <div class="oa-field">
+            <label for="s4Upazila">উপজেলা</label>
+            <input type="text" id="s4Upazila" value="পাংশা">
+          </div>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s4Union">ইউনিয়ন</label>
+            <input type="text" id="s4Union" value="কসবামাজাইল">
+          </div>
+          <div class="oa-field">
+            <label for="s4Ward">ওয়ার্ড নম্বর</label>
+            <input type="text" id="s4Ward" value="০৩" placeholder="০৩">
+          </div>
+          <div class="oa-field">
+            <label for="s4Postcode">পোস্ট কোড*</label>
+            <input type="text" id="s4Postcode" value="7721" maxlength="6" inputmode="numeric">
+          </div>
+        </div>
+        <div class="oa-field">
+          <label for="s4Village">গ্রাম / বাড়ি নং, রোড নং, ব্লক নং, সেকশন*</label>
+          <input type="text" id="s4Village" value="বসাকুষ্টিয়া" placeholder="গ্রামের নাম লিখুন">
+          <div class="oa-chips" style="margin-top:4px;">
+            <button type="button" class="oa-chip" data-village-pick="বসাকুষ্টিয়া">বসাকুষ্টিয়া</button>
+            <button type="button" class="oa-chip" data-village-pick="চর কলিমহর">চর কলিমহর</button>
+            <button type="button" class="oa-chip" data-village-pick="কসবামাজাইল">কসবামাজাইল</button>
+            <button type="button" class="oa-chip" data-village-pick="ভবানীপুর">ভবানীপুর</button>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; margin-top:4px;">
+          <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:700; cursor:pointer; margin:0;">
+            <input type="checkbox" id="s4PermSame" checked> তথ্য সংগ্রহের ঠিকানা একই হলে ক্লিক করুন (স্থায়ী ঠিকানা = সংগ্রহের ঠিকানা)
+          </label>
+          <span id="s4PermModeBadge" class="oa-step-badge ok">চালু (একই)</span>
+        </div>
+        <div id="s4PermBox" style="margin-top:6px; padding:8px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px;">
+          <div class="oa-row-3">
+            <div class="oa-field">
+              <label for="s4PermDivision">স্থায়ী বিভাগ*</label>
+              <input type="text" id="s4PermDivision" value="ঢাকা">
+            </div>
+            <div class="oa-field">
+              <label for="s4PermDistrict">স্থায়ী জেলা*</label>
+              <input type="text" id="s4PermDistrict" value="রাজবাড়ী">
+            </div>
+            <div class="oa-field">
+              <label for="s4PermUpazila">স্থায়ী উপজেলা*</label>
+              <input type="text" id="s4PermUpazila" value="পাংশা">
+            </div>
+          </div>
+          <div class="oa-row-3">
+            <div class="oa-field">
+              <label for="s4PermUnion">স্থায়ী ইউনিয়ন*</label>
+              <input type="text" id="s4PermUnion" value="কসবামাজাইল">
+            </div>
+            <div class="oa-field">
+              <label for="s4PermWard">স্থায়ী ওয়ার্ড*</label>
+              <input type="text" id="s4PermWard" value="০৩">
+            </div>
+            <div class="oa-field">
+              <label for="s4PermPostcode">স্থায়ী পোস্ট কোড*</label>
+              <input type="text" id="s4PermPostcode" value="7721" maxlength="6" inputmode="numeric">
+            </div>
+          </div>
+          <div class="oa-field">
+            <label for="s4PermVillage">স্থায়ী গ্রাম/বাড়ি নং, রোড নং*</label>
+            <input type="text" id="s4PermVillage" value="বসাকুষ্টিয়া" placeholder="স্থায়ী গ্রামের নাম">
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 5: Household & MFS -->
+    <section class="oa-step-card collapsed" data-step="5">
+      <div class="oa-step-hdr">
+        <h2>৫. ফ্যামিলি কার্ড বিস্তারিত (সদস্য সংখ্যা ও MFS)</h2>
+        <span class="oa-step-badge" id="badgeStep5">১ জন</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s5Male">পুরুষ সদস্য সংখ্যা*</label>
+            <input type="number" id="s5Male" min="0" value="1">
+          </div>
+          <div class="oa-field">
+            <label for="s5Female">নারী সদস্য সংখ্যা*</label>
+            <input type="number" id="s5Female" min="0" value="1">
+          </div>
+          <div class="oa-field">
+            <label for="s5Trans">হিজড়া সদস্য</label>
+            <input type="number" id="s5Trans" min="0" value="0">
+          </div>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s5AbroadMale">প্রবাসী পুরুষ*</label>
+            <input type="number" id="s5AbroadMale" min="0" value="0">
+          </div>
+          <div class="oa-field">
+            <label for="s5AbroadFemale">প্রবাসী মহিলা*</label>
+            <input type="number" id="s5AbroadFemale" min="0" value="0">
+          </div>
+          <div class="oa-field">
+            <label for="s5AbroadTrans">প্রবাসী হিজড়া*</label>
+            <input type="number" id="s5AbroadTrans" min="0" value="0">
+          </div>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s5Total">মোট সদস্য (স্বয়ংক্রিয়)</label>
+            <input type="number" id="s5Total" readonly value="2" style="background:#f1f5f9; font-weight:800;">
+          </div>
+          <div class="oa-field">
+            <label for="s5Mfs">মোবাইল ব্যাংকিং পছন্দ*</label>
+            <select id="s5Mfs">
+              <option value="নগদ">নগদ</option>
+              <option value="বিকাশ">বিকাশ</option>
+              <option value="রকেট">রকেট</option>
+              <option value="উপায়">উপায়</option>
+              <option value="না">না</option>
+              <option value="প্রযোজ্য নয়">প্রযোজ্য নয়</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s5Training">সমাজসেবা প্রশিক্ষণ/আর্থিক সুবিধা গ্রহণ?*</label>
+            <select id="s5Training">
+              <option value="না">না</option>
+              <option value="হ্যাঁ">হ্যাঁ</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 6: Bank / MFS Account -->
+    <section class="oa-step-card collapsed" data-step="6">
+      <div class="oa-step-hdr">
+        <h2>৬. ব্যাংক / মোবাইল ব্যাংকিং অ্যাকাউন্ট তথ্য</h2>
+        <span class="oa-step-badge" id="badgeStep6">ঐচ্ছিক/রেডি</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-chips">
+          <button type="button" id="btnAutoNominee" class="oa-btn oa-btn-outline oa-btn-sm">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
+        </div>
+        <div class="oa-row">
+          <div class="oa-field">
+            <label for="s6AccountType">অ্যাকাউন্ট ধরন*</label>
+            <select id="s6AccountType">
+              <option value="ব্যাংক অ্যাকাউন্ট">ব্যাংক অ্যাকাউন্ট</option>
+              <option value="এমএফএস">এমএফএস (নগদ/বিকাশ/রকেট)</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s6Ownership">অ্যাকাউন্টের মালিকানা*</label>
+            <select id="s6Ownership">
+              <option value="নিজ">নিজ</option>
+              <option value="স্বামী">স্বামী</option>
+              <option value="স্ত্রী">স্ত্রী</option>
+              <option value="পিতা">পিতা</option>
+              <option value="মাতা">মাতা</option>
+              <option value="অভিভাবক">অভিভাবক</option>
+              <option value="সন্তান">সন্তান</option>
+              <option value="অন্যান্য">অন্যান্য</option>
+            </select>
+          </div>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s6BankName">ব্যাংকের নাম*</label>
+            <input type="text" id="s6BankName" value="সোনালী ব্যাংক" placeholder="সোনালী ব্যাংক / নগদ / বিকাশ...">
+          </div>
+          <div class="oa-field">
+            <label for="s6Branch">ব্যাংক শাখার নাম*</label>
+            <input type="text" id="s6Branch" value="মাছপাড়া শাখা" placeholder="মাছপাড়া শাখা">
+          </div>
+          <div class="oa-field">
+            <label for="s6Email">ইমেইল (যদি থাকে)</label>
+            <input type="email" id="s6Email" placeholder="example@mail.com">
+          </div>
+        </div>
+        <div class="oa-row">
+          <div class="oa-field">
+            <label for="s6AccountNumber">অ্যাকাউন্ট / MFS নম্বর (প্রয়োজন হলে)</label>
+            <div style="display:flex; gap:5px;">
+              <input type="text" id="s6AccountNumber" placeholder="01XXXXXXXXX বা হিসাব নং">
+              <button type="button" id="btnCopyMobileToS6" class="oa-btn oa-btn-outline oa-btn-sm" title="মোবাইল নম্বর বসাও">📱</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 7: Nominee Information -->
+    <section class="oa-step-card collapsed" data-step="7">
+      <div class="oa-step-hdr">
+        <h2>৭. নমিনী তথ্য (বিকল্প প্রাপক)</h2>
+        <span class="oa-step-badge" id="badgeStep7">ঐচ্ছিক</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-chips">
+          <button type="button" id="btnAutoNominee" class="oa-btn oa-btn-outline oa-btn-sm">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
+        </div>
+        <div class="oa-row">
+          <div class="oa-field">
+            <label for="s7NomNameBn">নমিনীর নাম (বাংলা)</label>
+            <input type="text" id="s7NomNameBn" placeholder="নমিনীর নাম বাংলায়">
+          </div>
+          <div class="oa-field">
+            <label for="s7NomNameEn">নমিনীর নাম (ইংরেজি CAPS)</label>
+            <input type="text" id="s7NomNameEn" placeholder="NOMINEE NAME" style="text-transform:uppercase;">
+          </div>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s7NomRelation">আবেদনকারীর সাথে সম্পর্ক</label>
+            <select id="s7NomRelation">
+              <option value="স্বামী">স্বামী</option>
+              <option value="পুত্র">পুত্র</option>
+              <option value="কন্যা">কন্যা</option>
+              <option value="মাতা">মাতা</option>
+              <option value="পিতা">পিতা</option>
+              <option value="ভাই">ভাই</option>
+              <option value="বোন">বোন</option>
+              <option value="অন্যান্য">অন্যান্য</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s7NomDoc">নমিনীর NID / BRC নম্বর</label>
+            <input type="text" id="s7NomDoc" placeholder="১০ বা ১৭ সংখ্যা" maxlength="20">
+          </div>
+          <div class="oa-field">
+            <label for="s7NomMobile">নমিনীর মোবাইল নম্বর</label>
+            <input type="tel" id="s7NomMobile" placeholder="01XXXXXXXXX" maxlength="14">
+          </div>
+        </div>
+        <div class="oa-row">
+          <div class="oa-field">
+            <label for="s7NomDob">নমিনীর জন্ম তারিখ</label>
+            <input type="text" id="s7NomDob" placeholder="YYYY-MM-DD বা DD/MM/YYYY">
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 8: Socioeconomic Eligibility -->
+    <section class="oa-step-card collapsed" data-step="8">
+      <div class="oa-step-hdr">
+        <h2>৮. যোগ্যতার অন্যান্য তথ্য (স্মার্ট ডিফল্ট ও অটো-সিঙ্ক)</h2>
+        <span class="oa-step-badge ok" id="badgeStep8">২ কক্ষ • পিট/গর্ত • ৩ সম্পদ</span>
+      </div>
+      <div class="oa-step-body">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+          <small style="color:#475569;">বৈবাহিক অবস্থা ও সদস্য অনুযায়ী স্বামীর শিক্ষা/শিশু সংখ্যা/বিদেশী অর্থ স্বয়ংক্রিয়ভাবে সিঙ্ক হয়।</small>
+          <button type="button" id="btnResetS8Defaults" class="oa-btn oa-btn-outline oa-btn-sm">⚡ গ্রামীণ ডিফল্ট রিসেট</button>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s8Ethnic">ক্ষুদ্র নৃগোষ্ঠী?</label>
+            <select id="s8Ethnic"><option value="না">না</option><option value="হ্যাঁ">হ্যাঁ</option></select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Location">বাসস্থান এলাকা</label>
+            <select id="s8Location">
+              <option value="ইউনিয়ন/পল্লী এলাকায়">ইউনিয়ন/পল্লী এলাকায়</option>
+              <option value="পৌরসভা এলাকায়">পৌরসভা এলাকায়</option>
+              <option value="সিটি কর্পোরেশন এলাকায়">সিটি কর্পোরেশন এলাকায়</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Ownership">বসতঘর / ভূমির মালিকানা</label>
+            <select id="s8Ownership">
+              <option value="নিজস্ব">নিজস্ব</option>
+              <option value="ভাড়া">ভাড়া</option>
+              <option value="খাস জমি">খাস জমি</option>
+              <option value="অন্যের জমিতে">অন্যের জমিতে</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Rooms">খানায় মোট রুম/কক্ষ সংখ্যা*</label>
+            <input type="number" id="s8Rooms" min="1" value="2">
+          </div>
+          <div class="oa-field">
+            <label for="s8Children">খানার শিশু সংখ্যা*</label>
+            <select id="s8Children">
+              <option value="০">০</option><option value="১">১</option><option value="২">২</option><option value="৩">৩</option><option value="৪">৪</option><option value="৫+">৫+</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8HeadEdu">খানা প্রধানের শিক্ষা (সর্বোচ্চ ডিগ্রি)*</label>
+            <select id="s8HeadEdu">
+              <option value="নিরক্ষর">নিরক্ষর</option>
+              <option value="প্রাথমিক">প্রাথমিক</option>
+              <option value="মাধ্যমিক">মাধ্যমিক</option>
+              <option value="এসএসসি / সমমান">এসএসসি / সমমান</option>
+              <option value="এইচএসসি / সমমান">এইচএসসি / সমমান</option>
+              <option value="স্নাতক / তদূর্ধ্ব">স্নাতক / তদূর্ধ্ব</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8SpouseEdu">স্বামীর শিক্ষা (সর্বোচ্চ ডিগ্রি)*</label>
+            <select id="s8SpouseEdu">
+              <option value="নিরক্ষর">নিরক্ষর</option>
+              <option value="প্রাথমিক">প্রাথমিক</option>
+              <option value="মাধ্যমিক">মাধ্যমিক</option>
+              <option value="এসএসসি / সমমান">এসএসসি / সমমান</option>
+              <option value="এইচএসসি / সমমান">এইচএসসি / সমমান</option>
+              <option value="স্নাতক / তদূর্ধ্ব">স্নাতক / তদূর্ধ্ব</option>
+              <option value="স্বামী নেই/ প্রযোজ্য নয়">স্বামী নেই/ প্রযোজ্য নয়</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8TotalLand">মালিকানাধীন মোট জমির পরিমাণ*</label>
+            <select id="s8TotalLand">
+              <option value="০.৫০ একর বা তার কম">০.৫০ একর বা তার কম</option>
+              <option value="ভূমিহীন (০.০০ একর)">ভূমিহীন (০.০০ একর)</option>
+              <option value="০.০১ - ০.০৫ একর">০.০১ - ০.০৫ একর</option>
+              <option value="০.০৬ - ০.৫০ একর">০.০৬ - ০.৫০ একর</option>
+              <option value="০.৫১ - ১.০০ একর">০.৫১ - ১.০০ একর</option>
+              <option value="১.০১ একর বা তদূর্ধ্ব">১.০১ একর বা তদূর্ধ্ব</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Kitchen">পৃথক রান্নাঘর আছে?</label>
+            <select id="s8Kitchen"><option value="হ্যাঁ">হ্যাঁ</option><option value="না">না</option></select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Dining">পৃথক খাবার ঘর আছে?</label>
+            <select id="s8Dining"><option value="না">না</option><option value="হ্যাঁ">হ্যাঁ</option></select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Roof">প্রধান ঘরের ছাদ</label>
+            <select id="s8Roof">
+              <option value="টিন/কাঠ">টিন/কাঠ</option>
+              <option value="পাকা/ছাদ">পাকা/ছাদ</option>
+              <option value="ছন/বাঁশ/অন্যান্য">ছন/বাঁশ/অন্যান্য</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Wall">প্রধান ঘরের দেয়াল</label>
+            <select id="s8Wall">
+              <option value="টিন/কাঠের">টিন/কাঠের</option>
+              <option value="ইট/সিমেন্ট">ইট/সিমেন্ট</option>
+              <option value="মাটি/বাঁশ/বেড়া">মাটি/বাঁশ/বেড়া</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Water">খাবার পানির উৎস</label>
+            <select id="s8Water">
+              <option value="টিউবওয়েল">টিউবওয়েল</option>
+              <option value="পাইপ লাইন / ট্যাপ">পাইপ লাইন / ট্যাপ</option>
+              <option value="পুকুর/নদী/অন্যান্য">পুকুর/নদী/অন্যান্য</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Toilet">পায়খানার ধরন</label>
+            <select id="s8Toilet">
+              <option value="স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)">স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)</option>
+              <option value="স্যানিটারি ল্যাট্রিন (ফ্লাশযুক্ত)">স্যানিটারি ল্যাট্রিন (ফ্লাশযুক্ত)</option>
+              <option value="পিট/গর্ত">পিট/গর্ত</option>
+              <option value="কাঁচা/অস্বাস্থ্যকর">কাঁচা/অস্বাস্থ্যকর</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Fuel">রান্নার জ্বালানি</label>
+            <select id="s8Fuel">
+              <option value="খড়/পাতা/তুষ/ভূষি">খড়/পাতা/তুষ/ভূষি</option>
+              <option value="কাঠ">কাঠ</option>
+              <option value="এলপিজি গ্যাস">এলপিজি গ্যাস</option>
+              <option value="বিদ্যুৎ">বিদ্যুৎ</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8LpgKg">এলপিজি গ্যাস (কেজি)</label>
+            <input type="text" id="s8LpgKg" value="০ কেজি">
+          </div>
+          <div class="oa-field">
+            <label for="s8Electricity">বিদ্যুৎ লাইনের উৎস</label>
+            <select id="s8Electricity">
+              <option value="জাতীয় গ্রিড">জাতীয় গ্রিড</option>
+              <option value="সোলার">সোলার</option>
+              <option value="বিদ্যুৎ নেই">বিদ্যুৎ নেই</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Remittance">বিদেশ হতে অর্থ গ্রহণ?</label>
+            <select id="s8Remittance"><option value="না">না</option><option value="হ্যাঁ">হ্যাঁ</option></select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Labor">কৃষি / অকৃষি শ্রমিক</label>
+            <select id="s8Labor">
+              <option value="কৃষি খাতে শ্রম">কৃষি খাতে শ্রম</option>
+              <option value="অকৃষি খাতে শ্রম">অকৃষি খাতে শ্রম</option>
+              <option value="প্রযোজ্য নয়">প্রযোজ্য নয়</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label for="s8Diesel">কৃষি কাজে ডিজেল (মাসিক)</label>
+            <input type="text" id="s8Diesel" value="০ কেজি">
+          </div>
+          <div class="oa-field">
+            <label for="s8SafetyNet">অন্য কোনো ভাতা পান?</label>
+            <select id="s8SafetyNet"><option value="না">না</option><option value="হ্যাঁ">হ্যাঁ</option></select>
+          </div>
+        </div>
+        <div class="oa-field" style="margin-top:6px;">
+          <label>খানার প্রধান বসতঘরের মেঝে বা ফ্লোর কি দিয়ে তৈরী? (একাধিক হতে পারে)*</label>
+          <div class="oa-chips" id="s8FloorGroup">
+            <label class="oa-chip"><input type="checkbox" class="s8-floor-cb" value="মাটি" checked> মাটি</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-floor-cb" value="ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)"> ঢালাই (সিমেন্ট/ইট)</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-floor-cb" value="টাইলস/মোজাইক"> টাইলস/মোজাইক</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-floor-cb" value="কাঠ"> কাঠ</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-floor-cb" value="বাঁশ/চাটাই/তালগাছ/সুপারি গাছের গুড়ি"> বাঁশ/চাটাই</label>
+          </div>
+        </div>
+        <div class="oa-field" style="margin-top:6px;">
+          <label>খানার মালিকানাধীন পরিসম্পদ গুলোর কোনটি আছে? (একাধিক উত্তর হতে পারে)*</label>
+          <div class="oa-chips" id="s8AssetsGroup">
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="মোবাইল ফোন" checked> মোবাইল ফোন</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="বৈদ্যুতিক পাখা" checked> বৈদ্যুতিক পাখা</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="খাট" checked> খাট</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="টিউবওয়েল"> টিউবওয়েল</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="টেলিভিশন"> টেলিভিশন</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="সোলার প্যানেল"> সোলার প্যানেল</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="সাইকেল/রিকশা"> সাইকেল/রিকশা</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="মোটর সাইকেল"> মোটর সাইকেল</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="রেফ্রিজারেটর/ওভেন/ওয়াশিং মেশিন"> রেফ্রিজারেটর</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="কম্পিউটার/ল্যাপটপ"> কম্পিউটার/ল্যাপটপ</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="গাড়ী"> গাড়ী</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="ক্যামেরা"> ক্যামেরা</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="কার্পেট"> কার্পেট</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="কৃষি সেচের পাওয়ার পাম্প"> কৃষি পাম্প</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="সোফা সেট"> সোফা সেট</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="ডাইনিং টেবিল"> ডাইনিং টেবিল</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="আলমারি/ওয়ারড্রব /শোকেস/ ড্রেসিং টেবিল"> আলমারি/শোকেস</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="পাওয়ার টিলার"> পাওয়ার টিলার</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="নৌকা"> নৌকা</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="হিটার/ইনডাকশন চুলা"> হিটার/চুলা</label>
+            <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="ভিসিআর/ভিসিপি/ডিশ সংযোগ"> ডিশ সংযোগ</label>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 9: Family Members List -->
+    <section class="oa-step-card" data-step="9">
+      <div class="oa-step-hdr">
+        <h2>৯. পরিবারের সদস্য তালিকা (NID / জন্ম নিবন্ধন সহ)</h2>
+        <span class="oa-step-badge" id="badgeStep9">০ জন</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-chips">
+          <button type="button" id="btnAddSelfMember" class="oa-btn oa-btn-outline oa-btn-sm">👤 আবেদনকারীকে ১ম সদস্য যোগ</button>
+          <button type="button" id="btnAddMemberManual" class="oa-btn oa-btn-primary oa-btn-sm">➕ নতুন সদস্য যোগ</button>
+          <button type="button" id="btnScanMemberCam" class="oa-btn oa-btn-primary oa-btn-sm">📷 সদস্য ক্যামেরা</button>
+          <button type="button" id="btnScanMemberFile" class="oa-btn oa-btn-accent oa-btn-sm">📁 একাধিক ফাইল / PDF ব্যাচ স্ক্যান</button>
+          <button type="button" id="btnSyncMemberCounts" class="oa-btn oa-btn-outline oa-btn-sm">🔄 ধাপ ৫ সংখ্যা সিঙ্ক</button>
+        </div>
+        <div id="oaStep9CamAnchor"></div>
+        <input type="file" id="oaMemberFileInput" accept="image/*,application/pdf" multiple style="display:none;">
+        <div id="oaMembersList" style="display:flex; flex-direction:column; gap:10px;"></div>
+      </div>
+    </section>
+
+    <!-- STEP 10: 2,500 BDT Demand Allocation -->
+    <section class="oa-step-card collapsed" data-step="10">
+      <div class="oa-step-hdr">
+        <h2>১০. অর্থ ব্যবহারের পরিকল্পনা (মোট ২,৫০০ টাকা)</h2>
+        <span class="oa-step-badge ok" id="badgeStep10">২,৫০০ / ২,৫০০৳</span>
+      </div>
+      <div class="oa-step-body">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+          <strong id="s10TotalStatus" style="color:#15803d; font-size:0.86rem;">মোট বরাদ্দ: ২,৫০০৳ ✅</strong>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" id="btnAutoDistribute2500" class="oa-btn oa-btn-primary oa-btn-sm">⚡ সদস্য অনুযায়ী অটো বণ্টন</button>
+            <button type="button" id="btnBalanceStep10" class="oa-btn oa-btn-outline oa-btn-sm">⚖️ ২,৫০০৳ ব্যালেন্স</button>
+          </div>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field"><label for="s10Food">খাদ্য (৳)</label><input type="number" class="s10-money" id="s10Food" min="0" step="50" value="600"></div>
+          <div class="oa-field"><label for="s10Health">স্বাস্থ্য / চিকিৎসা (৳)</label><input type="number" class="s10-money" id="s10Health" min="0" step="50" value="500"></div>
+          <div class="oa-field"><label for="s10Edu">সন্তানের শিক্ষা (৳)</label><input type="number" class="s10-money" id="s10Edu" min="0" step="50" value="0"></div>
+          <div class="oa-field"><label for="s10Income">আয়বর্ধক / ব্যবসা (৳)</label><input type="number" class="s10-money" id="s10Income" min="0" step="50" value="1200"></div>
+          <div class="oa-field"><label for="s10Housing">বাসস্থান (৳)</label><input type="number" class="s10-money" id="s10Housing" min="0" step="50" value="0"></div>
+          <div class="oa-field"><label for="s10Clothing">বস্ত্র (৳)</label><input type="number" class="s10-money" id="s10Clothing" min="0" step="50" value="200"></div>
+          <div class="oa-field"><label for="s10Debt">ঋণ পরিশোধ (৳)</label><input type="number" class="s10-money" id="s10Debt" min="0" step="50" value="0"></div>
+          <div class="oa-field"><label for="s10Savings">সঞ্চয় (৳)</label><input type="number" class="s10-money" id="s10Savings" min="0" step="50" value="0"></div>
+          <div class="oa-field"><label for="s10Other">অন্যান্য (৳)</label><input type="number" class="s10-money" id="s10Other" min="0" step="50" value="0"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 11: GPS & Field Notes -->
+    <section class="oa-step-card collapsed" data-step="11">
+      <div class="oa-step-hdr">
+        <h2>১১. বাড়ির GPS ও মাঠ পর্যায়ের নোট</h2>
+        <span class="oa-step-badge" id="badgeStep11">ঐচ্ছিক</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s11GpsDisplay">GPS অবস্থান</label>
+            <div style="display:flex; gap:6px;">
+              <input type="text" id="s11GpsDisplay" readonly placeholder="GPS এখনো ধরা হয়নি">
+              <button type="button" id="btnCaptureGps" class="oa-btn oa-btn-accent oa-btn-sm">🎯 GPS</button>
+            </div>
+          </div>
+          <div class="oa-field">
+            <label for="s11EntryUser">এন্ট্রি ব্যবহারকারী / সংগ্রহকারী</label>
+            <input type="text" id="s11EntryUser" placeholder="যেমন: Afridi / সজীব">
+          </div>
+          <div class="oa-field">
+            <label for="s11Notes">অপারেটরের জন্য নোট / অতিরিক্ত তথ্য</label>
+            <div style="display:flex; gap:6px;">
+              <input type="text" id="s11Notes" placeholder="যেমন: পুরাতন NID, বায়োমেট্রিক সিম নিজ নামে...">
+              <button type="button" id="btnSmartNoteStep11" class="oa-btn oa-btn-outline oa-btn-sm">📝 স্মার্ট</button>
+            </div>
+          </div>
+        </div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:700; cursor:pointer; background:#f0fdf4; border:1px solid #86efac; padding:8px 10px; border-radius:9px;">
+          <input type="checkbox" id="s12Consent" checked> আবেদনকারী ঘোষণা ও সম্মতিতে একমত (৫টি গাছ লাগানো সহ)
+        </label>
+      </div>
+    </section>
+  </main>
+
+  <footer class="oa-sticky-footer">
+    <div class="oa-footer-inner">
+      <div style="font-size:0.78rem; font-weight:700; color:#334155;">
+        প্রস্তুতি: <span id="oaReadinessText" style="color:#0f766e;">০%</span> • <span id="oaFooterAppId">নতুন আবেদন</span>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" id="btnSaveDraft" class="oa-btn oa-btn-outline">💾 ড্রাফট সেভ</button>
+        <button type="button" id="btnSendToQueue" class="oa-btn oa-btn-primary">🚀 বুকমার্কলেটে পাঠান</button>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/online-application-family-card/app.js?v=2.1.0"></script>
+</body>
+</html>

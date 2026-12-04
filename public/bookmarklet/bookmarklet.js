@@ -1500,18 +1500,34 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     const styleEl = document.createElement('style');
     styleEl.id = 'fc-bm-styles';
   styleEl.textContent = `
+    :root {
+      --fc-navy: #0b1e3b;
+      --fc-royal: #1c3b68;
+      --fc-teal: #0f766e;
+      --fc-teal-dark: #115e59;
+      --fc-emerald: #10b981;
+      --fc-sky: #0284c7;
+      --fc-cyan: #2dd4bf;
+      --fc-indigo: #4338ca;
+      --fc-amber: #d97706;
+      --fc-surface: #ffffff;
+      --fc-soft: #f8fafc;
+      --fc-border: #cbd5e1;
+      --fc-text: #0f172a;
+      --fc-muted: #475569;
+    }
     #fc-bm-dock {
       position: fixed; bottom: 14px; right: 12px; z-index: 9999999;
       display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px;
-      max-width: calc(100vw - 24px); padding: 5px 6px;
-      background: rgba(15, 23, 42, 0.84); backdrop-filter: blur(8px);
-      border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 999px;
-      box-shadow: 0 10px 28px rgba(2, 6, 23, 0.35);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      transition: all 0.2s ease;
+      max-width: calc(100vw - 24px); padding: 6px 7px;
+      background: rgba(11, 30, 59, 0.88); backdrop-filter: blur(14px) saturate(160%);
+      border: 1.5px solid rgba(45, 212, 191, 0.36); border-radius: 999px;
+      box-shadow: 0 12px 32px rgba(2, 6, 23, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+      transition: transform 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
     }
     #fc-bm-dock.collapsed {
-      padding: 4px; gap: 0; background: rgba(28, 59, 104, 0.94);
+      padding: 4px; gap: 0; background: rgba(28, 59, 104, 0.96); border-color: rgba(56, 189, 248, 0.45);
     }
     #fc-bm-dock.collapsed #fc-bm-summary-btn,
     #fc-bm-dock.collapsed #fc-bm-house-dock-btn,
@@ -1522,29 +1538,32 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.28);
       background: rgba(255,255,255,0.12); color: #f8fafc; font-size: 14px; font-weight: 800;
       cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-      padding: 0; flex-shrink: 0; transition: background 0.15s ease;
+      padding: 0; flex-shrink: 0; transition: background 0.15s ease, transform 0.15s ease;
     }
-    #fc-bm-dock-toggle:hover { background: rgba(255,255,255,0.24); }
+    #fc-bm-dock-toggle:hover { background: rgba(45, 212, 191, 0.24); transform: scale(1.04); }
     #fc-bm-fab, #fc-bm-chat-btn, #fc-bm-summary-btn, #fc-bm-house-dock-btn, #fc-bm-backup-dock-btn, #fc-bm-timer-btn {
       color: #fff; padding: 8px 13px; border-radius: 999px;
-      font-size: 12.5px; font-weight: 700; cursor: pointer; display: flex; align-items: center;
-      gap: 5px; border: 1px solid rgba(255,255,255,0.25); user-select: none;
-      animation: fc-bm-pop 0.25s ease; transition: transform 0.12s ease, filter 0.12s ease;
+      font-size: 12px; font-weight: 700; cursor: pointer; display: flex; align-items: center;
+      gap: 5px; border: 1px solid rgba(255,255,255,0.22); user-select: none;
+      animation: fc-bm-pop 0.25s ease; transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
       white-space: nowrap;
     }
+    #fc-bm-fab:hover, #fc-bm-chat-btn:hover, #fc-bm-summary-btn:hover, #fc-bm-house-dock-btn:hover, #fc-bm-backup-dock-btn:hover, #fc-bm-timer-btn:hover { transform: translateY(-1px); filter: brightness(1.06); }
     #fc-bm-fab:active, #fc-bm-chat-btn:active, #fc-bm-summary-btn:active, #fc-bm-house-dock-btn:active, #fc-bm-backup-dock-btn:active, #fc-bm-timer-btn:active { transform: scale(0.97); }
-    #fc-bm-timer-btn { background: linear-gradient(135deg, #334155, #1e293b); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; box-shadow: 0 3px 10px rgba(15,23,42,0.38); }
-    #fc-bm-timer-btn.running { background: linear-gradient(135deg, #16a34a, #15803d); box-shadow: 0 3px 12px rgba(22,163,74,0.42); }
+    #fc-bm-timer-btn { background: linear-gradient(135deg, #1e293b, #0f172a); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; box-shadow: 0 3px 10px rgba(15,23,42,0.4); }
+    #fc-bm-timer-btn.running { background: linear-gradient(135deg, #10b981, #059669); box-shadow: 0 3px 12px rgba(16,185,129,0.42); }
     #fc-bm-timer-btn.ended { background: linear-gradient(135deg, #0284c7, #0369a1); box-shadow: 0 3px 12px rgba(2,132,199,0.38); }
-    #fc-bm-fab { background: linear-gradient(135deg, #2563eb, #1d4ed8); box-shadow: 0 3px 12px rgba(37,99,235,0.4); }
-    #fc-bm-chat-btn { background: linear-gradient(135deg, #4f46e5, #3730a3); box-shadow: 0 3px 12px rgba(79,70,229,0.38); position: relative; }
+    #fc-bm-fab { background: linear-gradient(135deg, #0284c7, #1d4ed8); box-shadow: 0 4px 14px rgba(2,132,199,0.42); }
+    #fc-bm-chat-btn { background: linear-gradient(135deg, #4f46e5, #4338ca); box-shadow: 0 4px 12px rgba(79,70,229,0.38); position: relative; }
+    #fc-bm-house-dock-btn { background: linear-gradient(135deg, #f59e0b, #d97706); box-shadow: 0 4px 12px rgba(217,119,6,0.35); }
+    #fc-bm-backup-dock-btn { background: linear-gradient(135deg, #1c3b68, #0f294d); box-shadow: 0 4px 12px rgba(15,41,77,0.42); }
     #fc-bm-chat-badge {
       background: #ef4444; color: #fff; font-size: 10px; font-weight: 800;
       padding: 1px 6px; border-radius: 12px; border: 1.5px solid #fff;
     }
-    #fc-bm-summary-btn { background: linear-gradient(135deg, #0f766e, #115e59); box-shadow: 0 3px 12px rgba(15,118,110,0.38); }
+    #fc-bm-summary-btn { background: linear-gradient(135deg, #0f766e, #115e59); box-shadow: 0 4px 12px rgba(15,118,110,0.4); }
     #fc-bm-summary-btn.warn { background: linear-gradient(135deg, #d97706, #b45309); }
-    #fc-bm-summary-btn.ready { background: linear-gradient(135deg, #16a34a, #15803d); }
+    #fc-bm-summary-btn.ready { background: linear-gradient(135deg, #10b981, #059669); }
     @media (max-width: 520px) {
       #fc-bm-dock { bottom: 10px; right: 8px; gap: 4px; padding: 4px; border-radius: 22px; }
       #fc-bm-fab, #fc-bm-chat-btn, #fc-bm-summary-btn, #fc-bm-timer-btn { padding: 7px 10px; font-size: 11.5px; }
@@ -1591,19 +1610,20 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       backdrop-filter: blur(4px);
     }
     .fc-bm-card {
-      background: #ffffff; width: 100%; max-width: 468px; max-height: 92vh; border-radius: 18px; overflow: hidden;
-      box-shadow: 0 24px 48px rgba(2,6,23,0.4); display: flex; flex-direction: column; border: 1px solid #e2e8f0;
+      background: var(--fc-surface); width: 100%; max-width: 472px; max-height: 92vh; border-radius: 20px; overflow: hidden;
+      box-shadow: 0 26px 56px rgba(2,6,23,0.45); display: flex; flex-direction: column; border: 1px solid rgba(203, 213, 225, 0.75);
     }
     .fc-bm-hdr {
-      background: linear-gradient(135deg, #0f294d, #1c3b68); color: #fff; padding: 12px 14px; display: flex;
+      background: linear-gradient(135deg, #0b1e3b 0%, #1c3b68 62%, #0f766e 100%); color: #fff; padding: 13px 15px; display: flex;
       justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0;
+      border-bottom: 1px solid rgba(45, 212, 191, 0.35);
     }
     .fc-bm-hdr h3 { margin: 0; font-size: 14px; font-weight: 800; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .fc-bm-ver-tag { background: rgba(56,189,248,0.22); color: #bae6fd; font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 999px; border: 1px solid rgba(56,189,248,0.4); }
-    .fc-bm-fid-chip { background: rgba(34,197,94,0.2); color: #bbf7d0; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(74,222,128,0.35); }
+    .fc-bm-ver-tag { background: rgba(45, 212, 191, 0.22); color: #ccfbf1; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(45, 212, 191, 0.45); }
+    .fc-bm-fid-chip { background: rgba(16, 185, 129, 0.22); color: #d1fae5; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(110, 231, 183, 0.4); }
     .fc-bm-hdr-btn {
-      background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.3); color: #fff;
-      border-radius: 7px; padding: 4px 8px; font-size: 11px; font-weight: 700; cursor: pointer;
+      background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.28); color: #fff;
+      border-radius: 8px; padding: 4px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
     }
     .fc-bm-close-btn {
       width: 28px; height: 28px; border-radius: 50%; background: rgba(255,255,255,0.14);
@@ -1611,15 +1631,15 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       cursor: pointer; font-size: 18px; font-weight: 700; line-height: 1; border: none; flex-shrink: 0;
     }
     .fc-bm-tabs {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 8px 12px;
-      background: #f1f5f9; border-bottom: 1px solid #e2e8f0; flex-shrink: 0;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding: 8px 12px;
+      background: #e2e8f0; border-bottom: 1px solid #cbd5e1; flex-shrink: 0;
     }
     .fc-bm-tab-btn {
       padding: 7px 6px; border: 1px solid transparent; border-radius: 9px; background: transparent;
-      color: #475569; font-size: 11.5px; font-weight: 700; cursor: pointer; transition: all 0.15s ease;
+      color: #334155; font-size: 11.5px; font-weight: 700; cursor: pointer; transition: all 0.16s ease;
     }
     .fc-bm-tab-btn.active {
-      background: #ffffff; color: #1d4ed8; border-color: #cbd5e1; box-shadow: 0 2px 6px rgba(15,23,42,0.07);
+      background: #ffffff; color: var(--fc-royal); border-color: #cbd5e1; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
     }
     .fc-bm-body {
       padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex: 1;
@@ -1651,7 +1671,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     .fc-bm-cam-box video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
     .fc-bm-crop-frame {
       position: relative; width: 88%; height: auto; aspect-ratio: 85.6 / 53.98;
-      border: 2px dashed rgba(56,189,248,0.88); border-radius: 8px; pointer-events: none;
+      border: 2px dashed rgba(45, 212, 191, 0.9); border-radius: 8px; pointer-events: none;
       display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px;
       box-shadow: 0 0 0 9999px rgba(2,6,23,0.64); z-index: 2;
     }
@@ -1659,11 +1679,11 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       height: 88%; width: auto; max-width: 90%; aspect-ratio: 210 / 297;
     }
     .fc-bm-crop-hint {
-      background: rgba(2,6,23,0.78); color: #f8fafc; padding: 3px 8px; border-radius: 10px;
-      font-size: 10.5px; font-weight: 600; text-align: center;
+      background: rgba(11, 30, 59, 0.85); color: #f8fafc; padding: 3px 9px; border-radius: 10px;
+      font-size: 10.5px; font-weight: 600; text-align: center; border: 1px solid rgba(45, 212, 191, 0.35);
     }
     .fc-bm-cam-bracket {
-      position: absolute; width: 20px; height: 20px; border-color: #38bdf8; border-style: solid; pointer-events: none;
+      position: absolute; width: 20px; height: 20px; border-color: #2dd4bf; border-style: solid; pointer-events: none;
     }
     .tl { top: -2px; left: -2px; border-width: 3px 0 0 3px; }
     .tr { top: -2px; right: -2px; border-width: 3px 3px 0 0; }
@@ -1671,9 +1691,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     .br { bottom: -2px; right: -2px; border-width: 0 3px 3px 0; }
     .fc-bm-btn-group { display: flex; gap: 8px; }
     .fc-bm-cam-btn {
-      flex: 1.2; background: linear-gradient(135deg, #2563eb, #0284c7); color: #fff; border: none; padding: 11px 12px;
-      border-radius: 10px; font-size: 13.5px; font-weight: 700; cursor: pointer; display: flex;
-      align-items: center; justify-content: center; gap: 6px; box-shadow: 0 4px 12px rgba(2,132,199,0.3);
+      flex: 1.2; background: linear-gradient(135deg, #0f766e, #0284c7); color: #fff; border: none; padding: 11px 12px;
+      border-radius: 11px; font-size: 13.5px; font-weight: 700; cursor: pointer; display: flex;
+      align-items: center; justify-content: center; gap: 6px; box-shadow: 0 4px 14px rgba(15, 118, 110, 0.32);
     }
     .fc-bm-secondary-btn {
       flex: 1; background: #f1f5f9; color: #334155; border: 1.5px solid #cbd5e1; padding: 11px 10px;
@@ -1703,31 +1723,30 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       border: 1px solid #cbd5e1; background: #fff; border-radius: 7px; padding: 7px 8px; font-size: 12px; cursor: pointer;
     }
     .fc-bm-toast {
-      position: fixed; top: 36px; right: 16px; z-index: 10000001; background: #166534; color: #fff;
-      padding: 10px 16px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.28);
-      font-size: 13px; font-weight: 700; animation: fc-bm-pop 0.25s ease; max-width: calc(100vw - 32px);
+      position: fixed; top: 44px; right: 16px; z-index: 10000001;
+      background: linear-gradient(135deg, #0b1e3b, #0f766e); color: #fff;
+      border: 1px solid rgba(45, 212, 191, 0.45);
+      padding: 10px 16px; border-radius: 12px; box-shadow: 0 10px 28px rgba(2, 6, 23, 0.34);
+      font-size: 12.5px; font-weight: 700; animation: fc-bm-pop 0.22s ease; max-width: calc(100vw - 32px);
     }
     .fc-bm-spinner {
-      width: 32px; height: 32px; border: 4px solid #e2e8f0; border-top-color: #1976d2;
+      width: 32px; height: 32px; border: 4px solid #e2e8f0; border-top-color: #0f766e;
       border-radius: 50%; animation: fc-bm-spin 0.8s linear infinite; margin: 0 auto;
     }
     @keyframes fc-bm-spin { to { transform: rotate(360deg); } }
 
-    /* --- Polished Booklet UI v2.1 (4-Tab Glass Drawer, Progress %, Field Trace, Logs) --- */
-    #fc-bm-dock {
-      backdrop-filter: blur(10px);
-      border: 1.5px solid rgba(56, 189, 248, 0.35);
-      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.28);
-      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    /* --- Unified Glass Drawer & Inline Section Toolbars (v2.2 Theme) --- */
+    .fc-s2-btn {
+      padding: 6px 11px; border: none; border-radius: 8px; font-size: 11.5px; font-weight: 700;
+      cursor: pointer; color: #fff; background: #334155; display: inline-flex; align-items: center; gap: 4px;
+      transition: transform 0.12s ease, filter 0.12s ease; box-shadow: 0 1px 3px rgba(15,23,42,0.12);
     }
-    #fc-bm-dock button:hover { filter: brightness(1.07); }
-    .fc-bm-card {
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      box-shadow: 0 24px 56px rgba(2, 6, 23, 0.42);
-      max-height: 92vh;
-      display: flex;
-      flex-direction: column;
-    }
+    .fc-s2-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .fc-s2-btn:active { transform: scale(0.97); }
+    .fc-s2-btn.primary { background: linear-gradient(135deg, #0f766e, #115e59); }
+    .fc-s2-btn.accent { background: linear-gradient(135deg, #1c3b68, #0284c7); }
+    .fc-s2-pill { padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .fc-s2-pill.ok { background: #dcfce7; color: #166534; border-color: #86efac; }
     .fc-bm-body {
       overflow-y: auto;
       scrollbar-width: thin;
@@ -1826,37 +1845,34 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
     /* --- Step 2 Personal Info Helper Toolbar --- */
     #fc-section2-toolbar {
-      margin-bottom: 12px; padding: 10px 12px; border-radius: 12px;
-      background: linear-gradient(135deg, #f0f9ff, #eef2ff);
-      border: 1.5px solid #7dd3fc; box-shadow: 0 2px 8px rgba(14,165,233,0.08);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12px;
+      margin-bottom: 12px; padding: 11px 13px; border-radius: 12px;
+      background: linear-gradient(135deg, #ffffff 0%, #eff6ff 100%);
+      border: 1.5px solid #93c5fd; border-left: 4px solid var(--fc-royal);
+      box-shadow: 0 3px 12px rgba(28, 59, 104, 0.08);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif; font-size: 12px;
     }
     .fc-s2-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-    .fc-s2-title { font-weight: 800; color: #0c4a6e; font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .fc-s2-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .fc-s2-title { font-weight: 800; color: var(--fc-royal); font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .fc-s2-badge { padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; background: #dcfce7; color: #166534; border: 1px solid #86efac; }
     .fc-s2-badge.warn { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
     .fc-s2-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-    .fc-s2-btn {
-      padding: 5px 10px; border: none; border-radius: 7px; font-size: 11.5px; font-weight: 700;
-      cursor: pointer; color: #fff; display: inline-flex; align-items: center; gap: 4px;
-    }
     .fc-s2-meta {
-      margin-top: 7px; padding: 6px 9px; background: rgba(255,255,255,0.8); border: 1px solid #bae6fd;
+      margin-top: 7px; padding: 6px 9px; background: rgba(255,255,255,0.86); border: 1px solid #bfdbfe;
       border-radius: 8px; font-size: 11px; color: #1e293b; line-height: 1.45;
     }
 
     /* --- Section 3 Media Tracer & Guardian HUD --- */
     #fc-section3-hud {
       position: fixed; bottom: 72px; right: 14px; z-index: 9999998;
-      width: 310px; background: #ffffff; border-radius: 14px;
-      box-shadow: 0 10px 30px rgba(0,0,0,0.18); border: 2px solid #1c3b68;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      width: 310px; background: #ffffff; border-radius: 15px;
+      box-shadow: 0 12px 34px rgba(11, 30, 59, 0.22); border: 1.5px solid var(--fc-royal);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
       overflow: hidden; transition: all 0.25s ease;
     }
-    #fc-section3-hud.minimized { width: auto; background: #1c3b68; border-color: #38bdf8; }
+    #fc-section3-hud.minimized { width: auto; background: var(--fc-royal); border-color: var(--fc-cyan); }
     #fc-section3-hud.minimized .fc-s3-body { display: none; }
     .fc-s3-header {
-      background: #1c3b68; color: #fff; padding: 9px 12px;
+      background: linear-gradient(135deg, #0b1e3b, #1c3b68); color: #fff; padding: 9px 12px;
       display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;
     }
     .fc-s3-header h4 { margin: 0; font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
@@ -1926,15 +1942,15 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     /* --- Section 5 & Tab 6 Cross-Matching Engine HUD --- */
     #fc-crossmatch-hud {
       position: fixed; bottom: 72px; left: 14px; z-index: 9999998;
-      width: 315px; background: #ffffff; border-radius: 14px;
-      box-shadow: 0 10px 30px rgba(0,0,0,0.18); border: 2px solid #0f766e;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      width: 315px; background: #ffffff; border-radius: 15px;
+      box-shadow: 0 12px 34px rgba(11, 30, 59, 0.22); border: 1.5px solid var(--fc-teal);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
       overflow: hidden; transition: all 0.25s ease;
     }
-    #fc-crossmatch-hud.minimized { width: auto; background: #0f766e; border-color: #2dd4bf; }
+    #fc-crossmatch-hud.minimized { width: auto; background: var(--fc-teal); border-color: var(--fc-cyan); }
     #fc-crossmatch-hud.minimized .fc-cm-body { display: none; }
     .fc-cm-header {
-      background: #0f766e; color: #fff; padding: 9px 12px;
+      background: linear-gradient(135deg, #0f766e, #115e59); color: #fff; padding: 9px 12px;
       display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;
     }
     .fc-cm-header h4 { margin: 0; font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
@@ -2049,7 +2065,6 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   const houseNoteDockBtn = document.createElement('div');
   houseNoteDockBtn.id = 'fc-bm-house-dock-btn';
   houseNoteDockBtn.innerHTML = '<span>📍 বাড়ি নোট</span>';
-  houseNoteDockBtn.style.cssText = 'background:linear-gradient(135deg, #d97706, #b45309); box-shadow:0 3px 12px rgba(217,119,6,0.38);';
   houseNoteDockBtn.addEventListener('click', () => {
     openBmHouseNoteModal();
   });
@@ -2057,7 +2072,6 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   const backupDockBtn = document.createElement('div');
   backupDockBtn.id = 'fc-bm-backup-dock-btn';
   backupDockBtn.innerHTML = '<span>☁️ ব্যাকআপ</span><span id="fc-bm-dock-backup-pill" style="display:none; font-size:9.5px; font-weight:800; background:rgba(255,255,255,0.22); padding:1px 5px; border-radius:999px; margin-left:4px;"></span>';
-  backupDockBtn.style.cssText = 'background:linear-gradient(135deg, #2563eb, #1d4ed8); box-shadow:0 3px 12px rgba(37,99,235,0.38);';
   backupDockBtn.addEventListener('click', async () => {
     showToast('⏳ ধাপ ১-১১ ক্লাউড ব্যাকআপ নেওয়া হচ্ছে...');
     await triggerSmartCloudBackup('dock_button', true);
@@ -2993,14 +3007,17 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     savedDefaultVillage = (rawDef && villages.includes(rawDef)) ? rawDef : villages[0];
     const rawPost = normalizeDigits(localStorage.getItem('fc_default_postcode') || '7721').replace(/[^0-9]/g, '');
     savedPostcode = rawPost || '7721';
-    return { postcode: savedPostcode, village: savedDefaultVillage, villages: savedVillageList };
+    const rawPermSame = localStorage.getItem('fc_s4_perm_same_default');
+    const permSameDefault = rawPermSame === null ? true : rawPermSame !== 'false';
+    return { postcode: savedPostcode, village: savedDefaultVillage, villages: savedVillageList, permSameDefault };
   }
 
-  function saveAddressConfig({ postcode = null, village = null, addVillage = null, removeVillage = null } = {}) {
+  function saveAddressConfig({ postcode = null, village = null, addVillage = null, removeVillage = null, permSameDefault = null } = {}) {
     const cfg = getSavedAddressConfig();
     let list = [...cfg.villages];
     let defV = cfg.village;
     let defP = cfg.postcode;
+    let permSame = cfg.permSameDefault;
 
     if (postcode !== null && postcode !== undefined) {
       const cleanP = normalizeDigits(String(postcode)).replace(/[^0-9]/g, '').slice(0, 6);
@@ -3038,15 +3055,22 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         localStorage.setItem('fc_default_village', defV);
       }
     }
+    if (typeof permSameDefault === 'boolean') {
+      permSame = permSameDefault;
+      localStorage.setItem('fc_s4_perm_same_default', permSame ? 'true' : 'false');
+    }
     savedVillageList = list;
     savedDefaultVillage = defV;
     savedPostcode = defP;
     updateVillageSelectDropdown();
-    return { postcode: defP, village: defV, villages: list };
+    return { postcode: defP, village: defV, villages: list, permSameDefault: permSame };
   }
 
   function updateVillageSelectDropdown() {
-    const { postcode, village, villages } = getSavedAddressConfig();
+    const savedCfg = getSavedAddressConfig();
+    const activeS4 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step4) ? activeLockedApp.payload.step4 : null;
+    const postcode = activeS4?.postcode || savedCfg.postcode;
+    const village = activeS4?.village || savedCfg.village;
     if (inputPostcode && inputPostcode.value !== postcode) inputPostcode.value = postcode;
     if (selectVillage) {
       selectVillage.innerHTML = villages.map(v => `<option value="${escapeHtml(v)}" ${v === village ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('');
@@ -5249,11 +5273,15 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     // Step 11: Final consent
-    if (backupObj.step11_consent?.agreed && typeof handleSection11Consent === 'function') {
+    if (backupObj.step11_consent?.agreed && typeof inspectSection11Consent === 'function') {
       const c11 = inspectSection11Consent();
-      if (c11.checkbox && !c11.agreed) {
-        c11.checkbox.click();
-      }
+      (c11.uncheckedCheckboxes || []).forEach((item) => {
+        if (item?.el) {
+          item.el.click();
+          item.el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+      if (typeof handleSection11Consent === 'function') handleSection11Consent();
       restoredSteps++;
     }
 
@@ -5419,11 +5447,15 @@ ${JSON.stringify(sourceOnly)}`;
       const hasRadio = Boolean(col.querySelector('.v-radio') || col.querySelector('[role="radiogroup"]'));
       const hasSelect = Boolean(col.querySelector('.v-select'));
       const plainInp = Array.from(col.querySelectorAll('input, textarea')).find(isFillableTextInput) || null;
+      const rawInp = col.querySelector('input:not([type="hidden"]), textarea') || null;
+      const spanVal = (col.querySelector('span[value]')?.getAttribute('value') || '').trim();
       return {
-        kind: hasRadio ? 'radio' : (hasSelect ? 'select' : (plainInp ? 'input' : 'unknown')),
+        kind: hasRadio ? 'radio' : (hasSelect ? 'select' : (plainInp ? 'input' : (rawInp || spanVal ? 'readonly_input' : 'unknown'))),
         col,
         questionText: qText,
-        input: plainInp
+        input: plainInp,
+        rawInput: rawInp,
+        spanVal
       };
     }
     return null;
@@ -5433,9 +5465,11 @@ ${JSON.stringify(sourceOnly)}`;
     if (!ctrl || !ctrl.col) return '';
     if (ctrl.kind === 'radio') return getSelectedRadioText(ctrl.col);
     if (ctrl.kind === 'select') {
-      return normalizeBn(ctrl.col.querySelector('.v-select__selection')?.textContent || ctrl.input?.value || '');
+      const sels = Array.from(ctrl.col.querySelectorAll('.v-select__selection')).map(s => normalizeBn(s.textContent || '')).filter(Boolean);
+      if (sels.length > 0) return sels.join(', ');
+      return normalizeBn(ctrl.rawInput?.value || ctrl.input?.value || '');
     }
-    return normalizeBn(ctrl.input?.value || '');
+    return normalizeBn(ctrl.input?.value || ctrl.rawInput?.value || ctrl.spanVal || '');
   }
 
   function attachMemberFieldUserGuard(col) {
@@ -5475,7 +5509,10 @@ ${JSON.stringify(sourceOnly)}`;
           if (selEl) selEl.textContent = '';
         }
       }
-      return selectSingleVuetifyOption(ctrl.col, candidates, { tagAttr: 'fcS8DefaultApplied' });
+      return selectSingleVuetifyOption(ctrl.col, candidates, {
+        tagAttr: 'fcS8DefaultApplied',
+        selectAllMatches: Boolean(opts.selectAllMatches)
+      });
     }
     if (ctrl.kind === 'input' && ctrl.input) {
       const changed = setReactiveValue(ctrl.input, candidates[0], { ignoreUserGuard: opts.force });
@@ -5557,12 +5594,15 @@ ${JSON.stringify(sourceOnly)}`;
     if (!gender && isSelf) gender = app.gender || '';
     const rel = isSelf ? 'নিজ' : readMemberControlValue(relCtrl);
     if (!gender && rel) {
-      if (['স্ত্রী', 'কন্যা', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি'].some(k => rel.includes(normalizeBn(k)))) {
+      if (['স্ত্রী', 'কন্যা', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ননদ', 'জা'].some(k => rel.includes(normalizeBn(k)))) {
         gender = 'নারী';
+      } else if (['স্বামী', 'পুত্র', 'পিতা', 'ভাই', 'নাতি', 'জামাই', 'জামাতা'].some(k => rel.includes(normalizeBn(k)))) {
+        gender = 'পুরুষ';
       }
     }
     const isFemale = Boolean(gender && (gender.includes('নারী') || gender.includes('মহিলা')));
 
+    const maritalVal = readMemberControlValue(findMemberFieldControl(card, lbl => lbl.includes('বৈবাহিক অবস্থা')));
     const dobRaw = readMemberControlValue(dobCtrl) || (isSelf ? app.dob : '');
     const ageRaw = readMemberControlValue(ageCtrl) || (isSelf ? app.ageText : '');
     const age = computeExactAgeFromDob(dobRaw, ageRaw);
@@ -5588,6 +5628,7 @@ ${JSON.stringify(sourceOnly)}`;
       rel,
       dob: dobRaw,
       age,
+      maritalVal,
       occVal,
       curStuVal,
       disVal,
@@ -5707,20 +5748,22 @@ ${JSON.stringify(sourceOnly)}`;
       return findInputByLabel(specOrKeywords, card, extraOpts);
     }
 
-    async function selectCardDropdown(keywords, candidates) {
+    async function selectCardDropdown(keywords, candidates, opts = {}) {
       const normKeys = keywords.map(k => normalizeBn(k));
+      const exclKeys = Array.isArray(opts.exclude) ? opts.exclude.map(k => normalizeBn(k)) : [];
       const labels = Array.from(card.querySelectorAll('label'));
       let container = null;
       for (const label of labels) {
         if (label.closest('.v-radio, .v-checkbox, .v-input--selection-controls, [role="radiogroup"]')) continue;
         const text = normalizeBn(label.textContent || '');
+        if (exclKeys.some(ek => text.includes(ek))) continue;
         if (normKeys.some(k => text.includes(k))) {
           container = label.closest('.v-input') || label.closest('.col, [class*="col-"]') || label.parentElement;
           break;
         }
       }
-      if (!container) return;
-      await selectSingleVuetifyOption(container, candidates);
+      if (!container) return false;
+      return selectSingleVuetifyOption(container, candidates);
     }
 
     // 2. Identification number (poll up to 800ms if Vuetify swaps field after radio switch)
@@ -5752,10 +5795,34 @@ ${JSON.stringify(sourceOnly)}`;
       if (enInp) setReactiveValue(enInp, data.name_en.toUpperCase());
     }
 
-    // 6. Relationship with Household Head
+    // 6. Relationship with Household Head (with smart aliases)
+    const expandMemberOptionAliases = (kind, rawVal) => {
+      const n = normalizeBn(rawVal || '');
+      if (!n) return [];
+      if (kind === 'relation') {
+        if (n === 'ছেলে' || n === 'পুত্র') return ['পুত্র', 'ছেলে'];
+        if (n === 'মেয়ে' || n === 'মেয়ে' || n === 'কন্যা') return ['কন্যা', 'মেয়ে', 'মেয়ে'];
+        if (n === 'ছেলের বউ' || n === 'পুত্রবধূ' || n === 'বউমা') return ['ছেলের বউ', 'পুত্রবধূ', 'বউমা'];
+        if (n === 'নিজে' || n === 'নিজ') return ['নিজ', 'নিজে'];
+        return [rawVal];
+      }
+      if (kind === 'occupation') {
+        if (n === 'ছাত্র' || n === 'ছাত্রী' || n === 'ছাত্র/ছাত্রী' || n === 'শিক্ষার্থী') return ['ছাত্র/ছাত্রী', 'শিক্ষার্থী', 'ছাত্র', 'ছাত্রী'];
+        if (n === 'গৃহিণী' || n === 'গৃহিনী') return ['গৃহিণী', 'গৃহিনী', 'গৃহস্থালি'];
+        if (n === 'কৃষি' || n === 'কৃষক') return ['কৃষি', 'কৃষক', 'কৃষি কাজ'];
+        if (n === 'দিনমজুর' || n === 'শ্রমজীবী') return ['দিনমজুর', 'শ্রমজীবী', 'অকৃষি শ্রমিক'];
+        return [rawVal];
+      }
+      if (kind === 'literacy') {
+        if (n.includes('পড়তে ও লিখতে') || n.includes('পড়তে ও লিখতে')) return ['পড়তে ও লিখতে পারেন', 'পড়তে ও লিখতে পারেন'];
+        if (n.includes('কোনোটিই') || n.includes('না')) return ['কোনোটিই পারেন না', 'পড়তে ও লিখতে পারেন না'];
+        return [rawVal];
+      }
+      return [rawVal];
+    };
     const rel = data.relationship || data.relation_suggestion || '';
     if (rel) {
-      await selectCardDropdown(['সম্পর্ক'], [rel]);
+      await selectCardDropdown(['সম্পর্ক'], expandMemberOptionAliases('relation', rel));
     }
 
     // 7. Father's Name Bangla & English
@@ -5778,14 +5845,20 @@ ${JSON.stringify(sourceOnly)}`;
       if (men) setReactiveValue(men, data.mother_name_en.toUpperCase());
     }
 
-    // 9. Gender
-    const cardAge = computeExactAgeFromDob(data.dob || '');
-    if (data.gender) {
-      await selectCardDropdown(['লিঙ্গ'], [data.gender]);
+    // 9. Gender (auto-infer from relationship if explicit gender missing)
+    const cardAge = computeExactAgeFromDob(data.dob || '', data.age || '');
+    const maleRels = ['স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'নাতি', 'জামাই', 'জামাতা'];
+    const femaleRels = ['স্ত্রী', 'কন্যা', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'নাতনি', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ননদ', 'জা', 'শাশুড়ি'];
+    const inferredGender = data.gender
+      || (maleRels.some(r => normalizeBn(rel) === normalizeBn(r)) ? 'পুরুষ' : '')
+      || (femaleRels.some(r => normalizeBn(rel) === normalizeBn(r)) ? 'নারী' : '');
+    if (inferredGender) {
+      await selectCardDropdown(['লিঙ্গ'], [inferredGender]);
     }
 
-    // 10. Marital Status (unmarried if age <= 18 unless explicitly set)
-    const defaultMarital = (cardAge !== null && cardAge <= 18) ? 'অবিবাহিত' : 'বিবাহিত';
+    // 10. Marital Status (unmarried if age <= 18, married if spouse/parent/daughter-in-law unless explicitly set)
+    const spouseOrParent = ['স্বামী', 'স্ত্রী', 'পিতা', 'মাতা', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা'].some(r => normalizeBn(rel) === normalizeBn(r));
+    const defaultMarital = (cardAge !== null && cardAge <= 18) ? 'অবিবাহিত' : (spouseOrParent ? 'বিবাহিত' : 'বিবাহিত');
     const marital = data.marital_status || data.marital_status_suggestion || defaultMarital;
     await selectCardDropdown(['বৈবাহিক অবস্থা'], [marital]);
 
@@ -5793,8 +5866,56 @@ ${JSON.stringify(sourceOnly)}`;
     const religion = data.religion || 'ইসলাম';
     await selectCardDropdown(['ধর্ম'], [religion]);
 
-    // 12. Apply full Section 8 smart defaults & conditional rules (disability, health, occupation, radios, literacy, gov card)
-    await applyMemberSmartDefaults(card, { force: true, extraGender: data.gender || '', extraDob: data.dob || '' });
+    // 12. Explicit member fields (literacy, education, current student, occupation, disability, income, gov card)
+    const eduAliasCandidates = (rawEdu) => {
+      const e = normalizeBn(rawEdu || '');
+      if (!e) return [];
+      if (e.includes('অক্ষরজ্ঞানহীন') || e === 'নিরক্ষর') return ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর', 'অক্ষরজ্ঞানহীন'];
+      if (e.includes('প্রাথমিক')) return ['প্রাথমিক', 'পঞ্চম শ্রেণি', 'প্রাথমিক (১ম-৫ম শ্রেণি)'];
+      if (e.includes('মাধ্যমিক') && !e.includes('উচ্চ')) return ['এসএসসি / সমমান', 'অষ্টম শ্রেণি / জেএসসি / জেডিসি', 'মাধ্যমিক'];
+      if (e.includes('উচ্চ মাধ্যমিক')) return ['এইচএসসি / সমমান', 'উচ্চ মাধ্যমিক'];
+      if (e.includes('ছাত্র')) return ['চলমান শিক্ষা / অধ্যয়নরত', 'পঞ্চম শ্রেণি', 'অষ্টম শ্রেণি / জেএসসি / জেডিসি', e];
+      return [rawEdu];
+    };
+
+    if (data.literacy) {
+      await selectCardDropdown(['পড়তে লিখতে পারেন', 'পড়তে লিখতে পারেন'], expandMemberOptionAliases('literacy', data.literacy));
+    }
+    if (data.education) {
+      await selectCardDropdown(['শিক্ষাগত', 'শিক্ষা'], eduAliasCandidates(data.education), { exclude: ['শিক্ষার্থী', 'শিক্ষক'] });
+    }
+    if (data.is_student) {
+      const stuCtrl = findMemberFieldControl(card, lbl => lbl.includes('বর্তমানে শিক্ষার্থী'));
+      if (stuCtrl) await applyMemberControlDefault(stuCtrl, [data.is_student], { force: true });
+    }
+    if (data.occupation) {
+      const occCands = expandMemberOptionAliases('occupation', data.occupation);
+      const occFilled = await selectCardDropdown(['জীবিকা', 'পেশা'], occCands);
+      if (!occFilled) {
+        const occInp = findCardInput(['জীবিকা', 'পেশা']);
+        if (occInp) setReactiveValue(occInp, data.occupation, { ignoreUserGuard: true });
+      }
+    }
+    if (data.annual_income !== undefined && data.annual_income !== '') {
+      const incCtrl = findMemberFieldControl(card, lbl => lbl.includes('বাৎসরিক আয়') || lbl.includes('বাৎসরিক আয়'));
+      if (incCtrl && incCtrl.input) setReactiveValue(incCtrl.input, String(data.annual_income), { ignoreUserGuard: true });
+    }
+    if (data.disability) {
+      const disCtrl = findMemberFieldControl(card, lbl => lbl.includes('সদস্য প্রতিবন্ধী') || lbl.includes('প্রতিবন্ধী'));
+      if (disCtrl) await applyMemberControlDefault(disCtrl, [data.disability], { force: true });
+    }
+    if (data.safety_net) {
+      const safetyCtrl = findMemberFieldControl(card, lbl => lbl.includes('সামাজিক নিরাপত্তা কর্মসূচি'));
+      if (safetyCtrl) await applyMemberControlDefault(safetyCtrl, [data.safety_net], { force: true });
+    }
+    if (data.gov_card_type) {
+      const govCtrl = findMemberFieldControl(card, lbl => lbl.includes('সরকারি কার্ডের ধরণ') || lbl.includes('সরকারি কার্ডের ধরন'));
+      const govCands = String(data.gov_card_type || '').split(/[,;|]+/).map(s => s.trim()).filter(Boolean);
+      if (govCtrl && govCands.length > 0) await applyMemberControlDefault(govCtrl, govCands, { force: true, selectAllMatches: true });
+    }
+
+    // 13. Apply Section 8 smart defaults & conditional rules for any remaining fields
+    await applyMemberSmartDefaults(card, { force: false, extraGender: inferredGender, extraDob: data.dob || '' });
 
     card.dataset.fcMemberAutoFilled = 'true';
     trackSection8Data();
@@ -5831,6 +5952,8 @@ ${JSON.stringify(sourceOnly)}`;
     if (opts.extraGender) app.gender = normalizeBn(opts.extraGender);
     if (opts.extraDob) app.dob = standardizeDate(opts.extraDob);
     const sig = getMemberCardSignals(card, app);
+    const isInfant = sig.age !== null && sig.age < 5;
+    const isSchoolAge = sig.age !== null && sig.age >= 5 && sig.age <= 18;
     const isUnderEq18 = sig.age !== null && sig.age <= 18;
     const isWomanOver18 = sig.isFemale && sig.age !== null && sig.age > 18;
 
@@ -5882,9 +6005,11 @@ ${JSON.stringify(sourceOnly)}`;
       if (await applyMemberControlDefault(dssTrainCtrl, ['না'], { force })) filled++;
     }
 
-    // 7. Age <= 18 -> "বৈবাহিক অবস্থা*" = "অবিবাহিত" & "জীবিকা/পেশা*" = "ছাত্র/ছাত্রী"
+    // 7. Age <= 18 -> "বৈবাহিক অবস্থা*" = "অবিবাহিত"; Age 5..18 -> "ছাত্র/ছাত্রী" & student "হ্যা"; Age < 5 or > 34 -> student "না"
     const maritalCtrl = findMemberFieldControl(card, lbl => lbl.includes('বৈবাহিক অবস্থা'));
     const occCtrl = findMemberFieldControl(card, lbl => lbl.includes('জীবিকা') || lbl.includes('পেশা'));
+    const curStuCtrl = findMemberFieldControl(card, lbl => lbl.includes('বর্তমানে শিক্ষার্থী'));
+    const eduCtrl = findMemberFieldControl(card, lbl => (lbl.includes('শিক্ষাগত') || lbl.includes('শিক্ষা')) && !lbl.includes('শিক্ষার্থী') && !lbl.includes('শিক্ষক'));
 
     if (isUnderEq18) {
       if (maritalCtrl) {
@@ -5897,7 +6022,7 @@ ${JSON.stringify(sourceOnly)}`;
           }
         }
       }
-      if (occCtrl) {
+      if (isSchoolAge && occCtrl) {
         const curOcc = readMemberControlValue(occCtrl);
         const allowUnder18Occ = !curOcc || (occCtrl.col.dataset.fcS8UserEdited !== 'true' && occCtrl.col.dataset.fcS8Under18Occ !== 'true');
         if ((allowUnder18Occ || force) && (!curOcc || !curOcc.includes('ছাত্র'))) {
@@ -5906,6 +6031,8 @@ ${JSON.stringify(sourceOnly)}`;
             filled++;
           }
         }
+      } else if (isInfant && eduCtrl && !readMemberControlValue(eduCtrl)) {
+        if (await applyMemberControlDefault(eduCtrl, ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'প্রযোজ্য নয়', 'নিরক্ষর'], { force })) filled++;
       }
     } else if (isWomanOver18) {
       // Women > 18 -> "জীবিকা/পেশা*" = "গৃহিণী"
@@ -5917,28 +6044,64 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // 8. If "বর্তমানে শিক্ষার্থী? (৩–৩৪ বছর)*" is "হ্যা" -> "পড়তে লিখতে পারেন*" = "পড়তে ও লিখতে পারেন"
-    const curStuCtrl = findMemberFieldControl(card, lbl => lbl.includes('বর্তমানে শিক্ষার্থী'));
+    // 8. Smart "বর্তমানে শিক্ষার্থী? (৩–৩৪ বছর)*" + exact "পড়তে লিখতে পারেন*" & "শিক্ষাগত যোগ্যতা*" sync
+    if (curStuCtrl) {
+      attachMemberFieldUserGuard(curStuCtrl.col);
+      if (isSchoolAge && !readMemberControlValue(curStuCtrl)) {
+        if (await applyMemberControlDefault(curStuCtrl, ['হ্যা', 'হ্যাঁ'], { force })) filled++;
+      } else if ((isInfant || (sig.age !== null && sig.age > 34)) && !readMemberControlValue(curStuCtrl)) {
+        if (await applyMemberControlDefault(curStuCtrl, ['না'], { force })) filled++;
+      }
+    }
     const curStuVal = readMemberControlValue(curStuCtrl);
-    if (curStuCtrl) attachMemberFieldUserGuard(curStuCtrl.col);
-    if (curStuVal && curStuVal.startsWith('হ্যা')) {
-      const literacyCtrl = findMemberFieldControl(card, lbl =>
-        lbl.includes(normalizeBn('পড়তে লিখতে পারেন')) || lbl.includes(normalizeBn('পড়তে ও লিখতে')) || lbl.includes('সাক্ষরতা')
-      );
-      if (literacyCtrl) {
+    const curEduVal = eduCtrl ? readMemberControlValue(eduCtrl) : '';
+    const isEduIlliterate = Boolean(curEduVal && (curEduVal.includes('নিরক্ষর') || curEduVal.includes('যায়নি') || curEduVal.includes('যায়নি') || curEduVal.includes('অক্ষরজ্ঞানহীন')));
+    const literacyCtrl = findMemberFieldControl(card, lbl =>
+      lbl.includes(normalizeBn('পড়তে লিখতে পারেন')) || lbl.includes(normalizeBn('পড়তে ও লিখতে')) || lbl.includes('সাক্ষরতা')
+    );
+    if (literacyCtrl && !readMemberControlValue(literacyCtrl)) {
+      if ((curStuVal && curStuVal.startsWith('হ্যা')) || isSchoolAge || (curEduVal && !isEduIlliterate)) {
         if (await applyMemberControlDefault(literacyCtrl, ['পড়তে ও লিখতে পারেন', 'পড়তে ও লিখতে পারেন'], { force })) filled++;
+      } else if (isInfant || isEduIlliterate) {
+        if (await applyMemberControlDefault(literacyCtrl, ['কোনোটিই পারেন না', 'পড়তে ও লিখতে পারেন না'], { force })) filled++;
+      }
+    }
+    if (eduCtrl && !readMemberControlValue(eduCtrl)) {
+      const litVal = literacyCtrl ? readMemberControlValue(literacyCtrl) : '';
+      if (litVal && litVal.includes('কোনোটিই পারেন না')) {
+        if (await applyMemberControlDefault(eduCtrl, ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর'], { force })) filled++;
       }
     }
 
-    // 9. If "জীবিকা/পেশা*" is "ছাত্র/ছাত্রী" -> "সরকারি কার্ডের ধরণ*" = "উপবৃত্তি কার্ড (শিক্ষা)"
+    // 9. Smart "বাৎসরিক আয়" = 0 when empty for non-earning dependents (শিশু, ছাত্র/ছাত্রী, গৃহিণী)
     const latestOcc = occCtrl ? readMemberControlValue(occCtrl) : '';
-    if (latestOcc && (latestOcc.includes('ছাত্র/ছাত্রী') || latestOcc === 'ছাত্র' || latestOcc === 'ছাত্রী' || latestOcc.includes('শিক্ষার্থী'))) {
-      const govCardCtrl = findMemberFieldControl(card, lbl =>
-        lbl.includes('সরকারি কার্ডের ধরণ') || lbl.includes('সরকারি কার্ডের ধরন') || lbl.includes('কার্ডের ধরণ') || lbl.includes('কার্ডের ধরন')
-      );
-      if (govCardCtrl) {
-        if (await applyMemberControlDefault(govCardCtrl, ['উপবৃত্তি কার্ড (শিক্ষা)', 'উপবৃত্তি কার্ড'], { force })) filled++;
+    const annIncCtrl = findMemberFieldControl(card, lbl => lbl.includes('বাৎসরিক আয়') || lbl.includes('বাৎসরিক আয়'));
+    if (annIncCtrl && annIncCtrl.input && !String(annIncCtrl.input.value || '').trim()) {
+      const isDependentOcc = isInfant || (curStuVal && curStuVal.startsWith('হ্যা')) ||
+        ['গৃহিণী', 'ছাত্র', 'শিক্ষার্থী', 'শিশু', 'কর্মহীন', 'বেকার'].some(k => latestOcc.includes(normalizeBn(k)));
+      if (isDependentOcc) {
+        if (await applyMemberControlDefault(annIncCtrl, ['0'], { force })) filled++;
       }
+    }
+
+    // 10. Conditional "সরকারি কার্ডের ধরণ*" (v-select--is-multi) when "সামাজিক নিরাপত্তা কর্মসূচির আওতাভুক্ত?" = "হ্যা"
+    const latestSafety = safetyCtrl ? readMemberControlValue(safetyCtrl) : '';
+    const govCardCtrl = findMemberFieldControl(card, lbl =>
+      lbl.includes('সরকারি কার্ডের ধরণ') || lbl.includes('সরকারি কার্ডের ধরন') || lbl.includes('কার্ডের ধরণ') || lbl.includes('কার্ডের ধরন')
+    );
+    if (govCardCtrl && latestSafety && latestSafety.startsWith('হ্যা') && !readMemberControlValue(govCardCtrl)) {
+      const isStudentOcc = Boolean(latestOcc && (latestOcc.includes('ছাত্র') || latestOcc.includes('শিক্ষার্থী')));
+      let govCardCands = ['টিসিবি কার্ড'];
+      if (isStudentOcc || (curStuVal && curStuVal.startsWith('হ্যা'))) {
+        govCardCands = ['উপবৃত্তি কার্ড (শিক্ষা)', 'উপবৃত্তি কার্ড', 'টিসিবি কার্ড'];
+      } else if (sig.isElderly) {
+        govCardCands = ['বয়স্ক ভাতা', 'বয়স্ক ভাতা', 'টিসিবি কার্ড'];
+      } else if (sig.maritalVal && sig.maritalVal.includes('বিধবা')) {
+        govCardCands = ['বিধবা ভাতা', 'বিধবা ও স্বামী নিগৃহীতা ভাতা', 'টিসিবি কার্ড'];
+      } else if (sig.isDisabled) {
+        govCardCands = ['প্রতিবন্ধী ভাতা', 'টিসিবি কার্ড'];
+      }
+      if (await applyMemberControlDefault(govCardCtrl, govCardCands, { force })) filled++;
     }
 
     return filled;
@@ -6329,7 +6492,7 @@ ${JSON.stringify(sourceOnly)}`;
 
       const currentSel = container.querySelector('.v-select__selection');
       const curText = currentSel ? normalizeBn(currentSel.textContent) : '';
-      if (curText && (curText === normTarget || curText.includes(normTarget) || normOptionText(curText) === compactTarget)) {
+      if (curText && (curText === normTarget || normOptionText(curText) === compactTarget)) {
         return resolve(true);
       }
       if (curText && (opts.respectNonEmpty || (!opts.ignoreUserGuard && container.dataset?.fcUserEdited === 'true'))) {
@@ -6341,36 +6504,55 @@ ${JSON.stringify(sourceOnly)}`;
 
       const listId = clickTarget.getAttribute('aria-owns') || container.querySelector('[aria-owns]')?.getAttribute('aria-owns');
       clickTarget.click();
+      const maxAttempts = opts.maxAttempts || (opts.waitForOptionsMs ? Math.max(18, Math.ceil(opts.waitForOptionsMs / 28)) : 28);
       let attempts = 0;
+      let nonEmptyMisses = 0;
       const interval = setInterval(() => {
         attempts++;
-        let items = [];
-        if (listId) {
-          const listEl = document.getElementById(listId);
-          if (listEl) items = Array.from(listEl.querySelectorAll('.v-list-item'));
-        }
+        let items = collectVuetifyMenuItems(listId, attempts);
         if (items.length === 0) {
-          items = Array.from(document.querySelectorAll('.v-menu__content.menuable__content__active .v-list-item, .v-menu__content.menuable__content__active .v-list-item__title'));
-        }
-        if (items.length === 0 && attempts >= 4) {
-          items = Array.from(document.querySelectorAll('.v-menu__content .v-list-item, .v-menu__content .v-list-item__title')).filter(el => el.offsetParent !== null);
+          if (listId) {
+            const listEl = document.getElementById(listId);
+            if (listEl) items = Array.from(listEl.querySelectorAll('.v-list-item'));
+          }
+          if (items.length === 0) {
+            items = Array.from(document.querySelectorAll('.v-menu__content.menuable__content__active .v-list-item, .v-menu__content.menuable__content__active .v-list-item__title'));
+          }
+          if (items.length === 0 && attempts >= 4) {
+            items = Array.from(document.querySelectorAll('.v-menu__content .v-list-item, .v-menu__content .v-list-item__title')).filter(el => el.offsetParent !== null);
+          }
         }
 
         const exact = items.find(it => normalizeBn(it.textContent) === normTarget || normOptionText(it.textContent) === compactTarget);
-        const partial = exact || items.find(it => normalizeBn(it.textContent).includes(normTarget));
+        const partial = exact || items.find(it => {
+          const itNorm = normalizeBn(it.textContent);
+          if (normTarget.length < 2 || !itNorm.includes(normTarget)) return false;
+          if (!normTarget.startsWith('অ') && itNorm.includes('অ' + normTarget)) return false;
+          if (!normTarget.includes('নয়') && !normTarget.includes('নয়') && /(?:নয়|নয়)(?:\s|$)/.test(itNorm)) return false;
+          return true;
+        });
         if (partial) {
           const clickable = partial.closest('.v-list-item') || partial;
           clickable.click();
           clearInterval(interval);
-          setTimeout(() => resolve(true), 80);
+          setTimeout(() => {
+            const selAfter = normalizeBn(container.querySelector('.v-select__selection')?.textContent || '');
+            if (selAfter && (selAfter === normTarget || normOptionText(selAfter) === compactTarget)) {
+              return resolve(true);
+            }
+            setTimeout(() => resolve(true), 32);
+          }, 18);
           return;
         }
-        if (attempts >= 16) {
+        if (items.length > 0 && !opts.waitForOptionsMs) {
+          nonEmptyMisses++;
+        }
+        if (attempts >= maxAttempts || nonEmptyMisses >= 2) {
           clearInterval(interval);
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
           resolve(false);
         }
-      }, 50);
+      }, 28);
     });
   }
 
@@ -6380,6 +6562,7 @@ ${JSON.stringify(sourceOnly)}`;
     const data = normalizeApplicantPayload(rawData);
     if (!data) return false;
     const overwriteExisting = Boolean(opts.overwriteExisting);
+    const respectUserOnly = Boolean(opts.respectUserOnly);
     isFillingPortalFields = true;
     let filledCount = 0;
 
@@ -6391,7 +6574,7 @@ ${JSON.stringify(sourceOnly)}`;
       const isBirthReg = docType === 'birth_certificate';
       const valOpts = overwriteExisting
         ? { ignoreUserGuard: true }
-        : { respectNonEmpty: true };
+        : (respectUserOnly ? { respectNonEmpty: false } : { respectNonEmpty: true });
 
       // Step 1 (tab0): Verification & Basic Identity (fill ONLY when tab0 is visible or un-tabbed)
       if ((tab0 && isElementVisible(tab0)) || (!tab0 && !hasPortalTabs)) {
@@ -6439,10 +6622,10 @@ ${JSON.stringify(sourceOnly)}`;
         const targetReligion = data.religion || 'ইসলাম';
 
         if (targetMarital) {
-          if (await selectDropdown(['বৈবাহিক অবস্থা'], targetMarital, scope1, { respectNonEmpty: !overwriteExisting, ignoreUserGuard: overwriteExisting })) filledCount++;
+          if (await selectDropdown(['বৈবাহিক অবস্থা'], targetMarital, scope1, { respectNonEmpty: !(overwriteExisting || respectUserOnly), ignoreUserGuard: overwriteExisting })) filledCount++;
         }
         if (targetReligion) {
-          if (await selectDropdown(['ধর্ম'], targetReligion, scope1, { respectNonEmpty: !overwriteExisting, ignoreUserGuard: overwriteExisting })) filledCount++;
+          if (await selectDropdown(['ধর্ম'], targetReligion, scope1, { respectNonEmpty: !(overwriteExisting || respectUserOnly), ignoreUserGuard: overwriteExisting })) filledCount++;
         }
 
         // Wait briefly for conditional spouse row / Vue re-render before scanning Step 2 inputs
@@ -6518,9 +6701,13 @@ ${JSON.stringify(sourceOnly)}`;
     const mobile = normalizeMobileNumber(val(FC_FIELD_SPECS.mobile));
     const marital = val(['বৈবাহিক অবস্থা']);
     const religion = val(['ধর্ম']);
+    const nationality = val(['জাতীয়তা', 'জাতীয়তা']);
     const age = val(['বয়স', 'বয়স']);
+    const spouseBn = val(FC_FIELD_SPECS.spouseBn);
+    const spouseEn = val(FC_FIELD_SPECS.spouseEn);
     const doneCount = [fatherBn, fatherEn, motherBn, motherEn, mobile, marital, religion].filter(Boolean).length;
-    return { fatherBn, fatherEn, motherBn, motherEn, mobile, marital, religion, age, doneCount, entries };
+    const totalDetected = [fatherBn, fatherEn, motherBn, motherEn, mobile, marital, religion, nationality, age].filter(Boolean).length;
+    return { fatherBn, fatherEn, motherBn, motherEn, mobile, marital, religion, nationality, age, spouseBn, spouseEn, doneCount, totalDetected, entries };
   }
 
   // --- GPS GEOLOCATION & PRE-SURVEY HOUSE NOTE ENGINE ---
@@ -6925,7 +7112,7 @@ ${JSON.stringify(sourceOnly)}`;
     const mobileWarn = state.mobile && !/^01[3-9]\d{8}$/.test(state.mobile)
       ? `মোবাইল "${state.mobile}" সঠিক ১১ সংখ্যার (01XXXXXXXXX) নয়`
       : '';
-    const renderHash = `${state.doneCount}|${Boolean(cached)}|${fid}|${spouseHint}|${mobileWarn}|${cached?.name_bn || ''}`;
+    const renderHash = `${state.doneCount}|${state.totalDetected}|${state.nationality || ''}|${state.age || ''}|${Boolean(cached)}|${fid}|${spouseHint}|${mobileWarn}|${cached?.name_bn || ''}`;
     if (bar && bar.dataset.renderHash === renderHash) return;
 
     if (!bar) {
@@ -6954,6 +7141,7 @@ ${JSON.stringify(sourceOnly)}`;
       </div>
       <div class="fc-s2-meta">
         ${cached ? `🪪 <b>ক্যাশড তথ্য:</b> ${escapeHtml(cached.name_bn || cached.name_en || '-')} • পিতা: ${escapeHtml(cached.father_name_bn || 'নেই')} • মাতা: ${escapeHtml(cached.mother_name_bn || '-')}` : '💡 NID/জন্ম নিবন্ধন স্ক্যান করলে বা ক্লাউড লোড করলে পিতা-মাতা ও ডিফল্ট অটো-ফিল হবে।'}
+        ${(state.nationality || state.age) ? `<br><span style="color:#334155;">🆔 জাতীয়তা: <b>${escapeHtml(state.nationality || 'বাংলাদেশী')}</b> • বয়স: <b>${escapeHtml(state.age || '-')}</b></span>` : ''}
         <br><span style="color:#0369a1; font-weight:700;">📍 বাড়ির অবস্থান: <span id="fc-s2-geo-text">${lastCapturedHouseGps ? `${lastCapturedHouseGps.lat}, ${lastCapturedHouseGps.lng} (±${lastCapturedHouseGps.accuracy}m) ✅` : 'লক হচ্ছে...'}</span></span>
         <div id="fc-s2-backup-badge" style="font-size:11px; margin-top:3px; font-weight:700; color:#15803d;"></div>
         ${spouseHint ? `<br><span style="color:#b45309;font-weight:700;">⚠️ ${escapeHtml(spouseHint)}</span>` : ''}
@@ -7559,6 +7747,37 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    const readSec4SelectVal = (colNode) => normalizeBn(colNode?.querySelector('.v-select__selection')?.textContent || '');
+    const getSec4ColsBetween = (startEl, endEl) => {
+      const cols = Array.from(scope.querySelectorAll('.col, [class*="col-"]'));
+      return cols.filter((c) => isNodeBetweenInOrder(c, startEl, endEl, scope));
+    };
+    const pickSec4SelectCol = (colsList, kws) => colsList.find((c) => {
+      const lbl = normalizeBn(c.querySelector('label')?.textContent || '');
+      return c.querySelector('.v-select') && kws.some((k) => lbl.includes(normalizeBn(k)));
+    }) || null;
+
+    const colSelectCols = getSec4ColsBetween(collectionChip, permanentChip);
+    const permSelectCols = permanentChip ? getSec4ColsBetween(permanentChip, null) : [];
+    const colSelects = {
+      division: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['বিভাগ'])),
+      district: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['জেলা'])),
+      areaType: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['এলাকার ধরন', 'এলাকার ধরণ'])),
+      upazila: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['উপজেলা'])),
+      subLocation: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['সাব লোকেশন'])),
+      union: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['ইউনিয়ন', 'ইউনিয়ন'])),
+      ward: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['ওয়ার্ড', 'ওয়ার্ড']))
+    };
+    const permColsByKey = {
+      division: pickSec4SelectCol(permSelectCols, ['বিভাগ']),
+      district: pickSec4SelectCol(permSelectCols, ['জেলা']),
+      areaType: pickSec4SelectCol(permSelectCols, ['এলাকার ধরন', 'এলাকার ধরণ']),
+      upazila: pickSec4SelectCol(permSelectCols, ['উপজেলা']),
+      subLocation: pickSec4SelectCol(permSelectCols, ['সাব লোকেশন']),
+      union: pickSec4SelectCol(permSelectCols, ['ইউনিয়ন', 'ইউনিয়ন']),
+      ward: pickSec4SelectCol(permSelectCols, ['ওয়ার্ড', 'ওয়ার্ড'])
+    };
+
     const permSameCheckbox = scope.querySelector('input[type="checkbox"]') || null;
 
     return {
@@ -7568,8 +7787,54 @@ ${JSON.stringify(sourceOnly)}`;
       villageInput,
       permSameCheckbox,
       permPostInput,
-      permVillageInput
+      permVillageInput,
+      colSelects,
+      permColsByKey
     };
+  }
+
+  async function syncPermanentAddressFromCollection(scope = null, opts = {}) {
+    const els = getSection4AddressElements(Boolean(opts.includeHidden));
+    const tab2 = scope || els.tab2;
+    if (!tab2) return false;
+
+    const postDigits = normalizeDigits(String(opts.postcode || els.postCodeInput?.value || '')).replace(/[^0-9]/g, '');
+    const villageVal = String(opts.village || els.villageInput?.value || '').trim();
+    const force = Boolean(opts.force);
+
+    if (els.permSameCheckbox) {
+      const isChecked = Boolean(
+        els.permSameCheckbox.checked
+        || els.permSameCheckbox.getAttribute('aria-checked') === 'true'
+        || els.permSameCheckbox.closest?.('.v-input--is-dirty')
+      );
+      if (!isChecked) {
+        els.permSameCheckbox.click();
+        els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 90));
+      }
+    }
+
+    const latestEls = getSection4AddressElements(Boolean(opts.includeHidden));
+    if (latestEls.permPostInput && postDigits) {
+      setReactiveValue(latestEls.permPostInput, postDigits, { ignoreUserGuard: force, respectNonEmpty: false });
+    }
+    if (latestEls.permVillageInput && villageVal) {
+      setReactiveValue(latestEls.permVillageInput, villageVal, { ignoreUserGuard: force, respectNonEmpty: false });
+    }
+
+    // Also ensure Permanent dropdowns match Collection dropdowns if Vuetify didn't copy them yet
+    const keysOrder = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'];
+    for (const k of keysOrder) {
+      const srcVal = latestEls.colSelects?.[k];
+      const dstCol = latestEls.permColsByKey?.[k];
+      if (!srcVal || !dstCol) continue;
+      const curDst = normalizeBn(dstCol.querySelector('.v-select__selection')?.textContent || '');
+      if (!curDst || curDst !== srcVal) {
+        await selectSingleVuetifyOption(dstCol, [srcVal], { tagAttr: `fcS4Perm_${k}` });
+      }
+    }
+    return true;
   }
 
   function getSection4CollectionInputs() {
@@ -7639,13 +7904,18 @@ ${JSON.stringify(sourceOnly)}`;
     const force = Boolean(opts && opts.force);
     const els = getSection4AddressElements(false);
     const { tab2, postCodeInput, villageInput } = els;
+    if (!force && tab2 && !isPanelActiveVisible(tab2)) return;
     if (!postCodeInput && !villageInput) return;
 
-    const { postcode, village, villages } = getSavedAddressConfig();
+    const savedCfg = getSavedAddressConfig();
+    const activeS4 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step4) ? activeLockedApp.payload.step4 : null;
+    const postcode = normalizeDigits(String(activeS4?.postcode || savedCfg.postcode)).replace(/[^0-9]/g, '') || savedCfg.postcode;
+    const village = activeS4?.village || savedCfg.village;
+    const permSameActive = (typeof activeS4?.permSame === 'boolean') ? activeS4.permSame : savedCfg.permSameDefault;
 
     if (postCodeInput) {
       attachSection4EditGuard(postCodeInput);
-      const curPost = normalizeDigits(postCodeInput.value || '').trim();
+      const curPost = normalizeDigits(postCodeInput.value || '').replace(/[^0-9]/g, '').trim();
       const shouldFillPost = force
         ? curPost !== postcode
         : (!curPost && postCodeInput.dataset.fcS4UserEdited !== 'true' && postCodeInput.dataset.fcS4AutoApplied !== 'true');
@@ -7669,9 +7939,55 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    // By default ("ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা" এবং "স্থায়ী ঠিকানা" একই থাকবে) unless user toggled OFF
+    if (permSameActive) {
+      const postOut = normalizeDigits(postCodeInput?.value || postcode).replace(/[^0-9]/g, '') || postcode;
+      const vilOut = String(villageInput?.value || village).trim() || village;
+      if (els.permSameCheckbox && !(els.permSameCheckbox.checked || els.permSameCheckbox.getAttribute('aria-checked') === 'true')) {
+        els.permSameCheckbox.click();
+        els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (els.permPostInput && postOut) {
+        const curPermPost = normalizeDigits(els.permPostInput.value || '').replace(/[^0-9]/g, '').trim();
+        if (force || curPermPost !== postOut) {
+          setReactiveValue(els.permPostInput, postOut, { ignoreUserGuard: true });
+        }
+      }
+      if (els.permVillageInput && vilOut) {
+        const curPermVil = String(els.permVillageInput.value || '').trim();
+        if (force || curPermVil !== vilOut) {
+          setReactiveValue(els.permVillageInput, vilOut, { ignoreUserGuard: true });
+        }
+      }
+    }
+
+    if (postCodeInput && !postCodeInput.__fcS4MirrorBound) {
+      postCodeInput.__fcS4MirrorBound = true;
+      postCodeInput.addEventListener('input', () => {
+        if (!getSavedAddressConfig().permSameDefault) return;
+        const latest = getSection4AddressElements(false);
+        const v = normalizeDigits(postCodeInput.value || '').replace(/[^0-9]/g, '');
+        if (latest.permPostInput && v) setReactiveValue(latest.permPostInput, v, { ignoreUserGuard: true });
+      });
+    }
+    if (villageInput && !villageInput.__fcS4MirrorBound) {
+      villageInput.__fcS4MirrorBound = true;
+      villageInput.addEventListener('input', () => {
+        if (!getSavedAddressConfig().permSameDefault) return;
+        const latest = getSection4AddressElements(false);
+        const v = String(villageInput.value || '').trim();
+        if (latest.permVillageInput && v) setReactiveValue(latest.permVillageInput, v, { ignoreUserGuard: true });
+      });
+    }
+
     if (els.permSameCheckbox && !els.permSameCheckbox.__fcS4PermBound) {
       els.permSameCheckbox.__fcS4PermBound = true;
-      els.permSameCheckbox.addEventListener('change', () => {
+      els.permSameCheckbox.addEventListener('change', (e) => {
+        if (e.isTrusted) {
+          const checkedNow = Boolean(els.permSameCheckbox.checked || els.permSameCheckbox.getAttribute('aria-checked') === 'true');
+          saveAddressConfig({ permSameDefault: checkedNow });
+          if (checkedNow) syncPermanentAddressFromCollection(tab2, { force: true });
+        }
         injectSection4AddressToolbar(tab2);
         updateSummaryBadge(true);
       });
@@ -7685,7 +8001,7 @@ ${JSON.stringify(sourceOnly)}`;
       });
     });
 
-    injectSection4AddressToolbar(tab2, els, villages, village, postcode);
+    injectSection4AddressToolbar(tab2, els, savedCfg.villages, village, postcode);
   }
 
   function injectSection4AddressToolbar(tab2, elsOverride = null, listOverride = null, vilOverride = null, postOverride = null) {
@@ -7705,8 +8021,14 @@ ${JSON.stringify(sourceOnly)}`;
       ? '<span class="fc-s2-pill ok">✅ ঠিকানা ভ্যালিডেটেড</span>'
       : `<span class="fc-s2-pill">${s4.collectionOk ? '⏳ স্থায়ী ঠিকানা দেখুন' : '⚠️ ২/২ ফিল্ড পূরণ করুন'}</span>`;
     const permPill = s4.permSameChecked
-      ? '<span style="font-size:10.5px; color:#15803d; font-weight:700;">✓ স্থায়ী ঠিকানা = সংগ্রহের ঠিকানা</span>'
-      : '<span style="font-size:10.5px; color:#64748b; font-weight:700;">স্থায়ী ঠিকানা ম্যানুয়াল/আলাদা</span>';
+      ? '<span style="font-size:10.5px; color:#15803d; font-weight:700;">✓ স্থায়ী ঠিকানা = সংগ্রহের ঠিকানা (চালু)</span>'
+      : '<span style="font-size:10.5px; color:#b45309; font-weight:700;">স্থায়ী ঠিকানা আলাদা (বন্ধ)</span>';
+    const permToggleLabel = cfg.permSameDefault
+      ? '🔗 স্থায়ী ঠিকানা একই: চালু (ON)'
+      : '🔓 স্থায়ী ঠিকানা আলাদা: বন্ধ (OFF)';
+    const permToggleStyle = cfg.permSameDefault
+      ? 'background:#15803d; color:#fff;'
+      : 'background:#b45309; color:#fff;';
 
     const chipsHtml = villages.map((v) => {
       const isAct = v === curVillage;
@@ -7740,7 +8062,8 @@ ${JSON.stringify(sourceOnly)}`;
       </div>
       <div class="fc-s2-actions">
         <button type="button" class="fc-s2-btn primary" data-s4-act="apply">⚡ ফর্মে বসান</button>
-        <button type="button" class="fc-s2-btn" data-s4-act="copy-perm">📋 স্থায়ী ঠিকানায় একই দিন</button>
+        <button type="button" class="fc-s2-btn" data-s4-act="toggle-perm-same" style="${permToggleStyle}">${permToggleLabel}</button>
+        <button type="button" class="fc-s2-btn" data-s4-act="copy-perm">📋 সব ফিল্ড একই কপি</button>
         <button type="button" class="fc-s2-btn" data-s4-act="validate">🔍 স্টেপ ৪ যাচাই</button>
       </div>
     `;
@@ -7818,17 +8141,32 @@ ${JSON.stringify(sourceOnly)}`;
           handleSection4Address({ force: true });
           updateSummaryBadge(true);
           showToast(`⚡ পোস্ট কোড ${toBnDigits(savedPostcode)} ও গ্রাম "${savedDefaultVillage}" ফর্মে বসানো হয়েছে!`);
-        } else if (act === 'copy-perm') {
+        } else if (act === 'toggle-perm-same') {
+          const curCfg = getSavedAddressConfig();
+          const nextOn = !curCfg.permSameDefault;
+          saveAddressConfig({ permSameDefault: nextOn });
           const curEls = getSection4AddressElements(false);
-          const curState = inspectSection4Address(scope);
-          if (curEls.permSameCheckbox && !curState.permSameChecked) {
-            curEls.permSameCheckbox.click();
+          if (nextOn) {
+            syncPermanentAddressFromCollection(scope, { force: true }).then(() => {
+              injectSection4AddressToolbar(scope);
+              updateSummaryBadge(true);
+            });
+            showToast('✅ স্থায়ী ঠিকানা = সংগ্রহের ঠিকানা (চালু করা হয়েছে)');
           } else {
-            if (curEls.permPostInput) setReactiveValue(curEls.permPostInput, curState.postcode || savedPostcode, { ignoreUserGuard: true });
-            if (curEls.permVillageInput) setReactiveValue(curEls.permVillageInput, curState.village || savedDefaultVillage, { ignoreUserGuard: true });
+            if (curEls.permSameCheckbox && (curEls.permSameCheckbox.checked || curEls.permSameCheckbox.getAttribute('aria-checked') === 'true')) {
+              curEls.permSameCheckbox.click();
+              curEls.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            setTimeout(() => { injectSection4AddressToolbar(scope); updateSummaryBadge(true); }, 100);
+            showToast('🔓 স্থায়ী ঠিকানা আলাদা মোড (বন্ধ করা হয়েছে) — এখন আলাদা ঠিকানা লিখতে পারবেন।');
           }
-          setTimeout(() => { injectSection4AddressToolbar(scope); updateSummaryBadge(true); }, 120);
-          showToast('✅ স্থায়ী ঠিকানায় সংগ্রহের ঠিকানা কপি করা হয়েছে!');
+        } else if (act === 'copy-perm') {
+          saveAddressConfig({ permSameDefault: true });
+          syncPermanentAddressFromCollection(scope, { force: true }).then(() => {
+            injectSection4AddressToolbar(scope);
+            updateSummaryBadge(true);
+          });
+          showToast('✅ স্থায়ী ঠিকানার সব ফিল্ড সংগ্রহের ঠিকানার মতো করা হয়েছে!');
         } else if (act === 'validate') {
           const latest = inspectSection4Address(scope);
           injectSection4AddressToolbar(scope);
@@ -8024,7 +8362,7 @@ ${JSON.stringify(sourceOnly)}`;
     };
   }
 
-  const NEGATIVE_MFS_OPTIONS = ['প্রযোজ্য নয়', 'প্রযোজ্য নয়', 'নেই', 'নাই', 'কোনটিই নয়', 'কোনোটিই নয়', 'কোনটিই নয়', 'কোনোটিই নয়', 'হিসাব নেই'];
+  const NEGATIVE_MFS_OPTIONS = ['না', 'প্রযোজ্য নয়', 'প্রযোজ্য নয়', 'নেই', 'নাই', 'কোনটিই নয়', 'কোনোটিই নয়', 'কোনটিই নয়', 'কোনোটিই নয়', 'হিসাব নেই'];
   sec5EngineReady = true;
   if (typeof updateBmSection5Controls === 'function') updateBmSection5Controls();
 
@@ -8334,8 +8672,8 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    const maleExactTerms = ['পুরুষ', 'স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাসুর'];
-    const femaleExactTerms = ['নারী', 'মহিলা', 'স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'শাশুড়ি', 'চাচী', 'মামী', 'ফুফু', 'খালা', 'ননদ', 'জা'];
+    const maleExactTerms = ['পুরুষ', 'স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাসুর', 'জামাই', 'জামাতা'];
+    const femaleExactTerms = ['নারী', 'মহিলা', 'স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'শাশুড়ি', 'চাচী', 'মামী', 'ফুফু', 'খালা', 'ননদ', 'জা', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা'];
     const transExactTerms = ['হিজড়া', 'তৃতীয় লিঙ্গ'];
 
     function matchGenderFromTerm(raw) {
@@ -8398,11 +8736,18 @@ ${JSON.stringify(sourceOnly)}`;
       else if (detectedGender === 'নারী') actualFemale++;
       else if (detectedGender === 'হিজড়া') actualTrans++;
 
+      const cardDobVal = (typeof findLabelVal === 'function' ? findLabelVal(card, ['জন্ম তারিখ']) : '') ||
+        (card.querySelector('span[value] input[placeholder*="DD"]')?.closest('span[value]')?.getAttribute('value') || '');
+      const cardAgeVal = typeof findLabelVal === 'function' ? findLabelVal(card, ['বয়স', 'বয়স']) : '';
+      const parsedAge = (typeof computeExactAgeFromDob === 'function') ? computeExactAgeFromDob(cardDobVal, cardAgeVal) : null;
+
       membersDetail.push({
         index: idx + 1,
         isSelf,
         relationship: relationship || (isSelf ? 'নিজ' : 'অজ্ঞাত'),
-        gender: detectedGender || 'অজ্ঞাত'
+        gender: detectedGender || 'অজ্ঞাত',
+        age: parsedAge,
+        dob: cardDobVal || ''
       });
     });
 
@@ -8851,11 +9196,13 @@ ${JSON.stringify(sourceOnly)}`;
     let ownershipSelect = null;
     let branchSelect = null;
     let bankNameSelect = null;
+    let mfsProviderSelect = null;
+    let accountNumberInput = null;
     let emailInput = null;
 
     const allCols = Array.from(panel.querySelectorAll('.col, [class*="col-"]'));
     for (const col of allCols) {
-      const labelText = normalizeBn(col.querySelector('label')?.textContent || '');
+      const labelText = normalizeBn(col.querySelector('label')?.textContent || '').replace(/[\*\s]+/g, ' ').trim();
       if (!labelText) continue;
       if (!ownershipSelect && labelText.includes('অ্যাকাউন্টের মালিকানা')) {
         ownershipSelect = col.querySelector('.v-select') || col;
@@ -8863,15 +9210,38 @@ ${JSON.stringify(sourceOnly)}`;
         branchSelect = col.querySelector('.v-select, .v-autocomplete') || col;
       } else if (!bankNameSelect && labelText.includes('ব্যাংকের নাম')) {
         bankNameSelect = col.querySelector('.v-select') || col;
+      } else if (!mfsProviderSelect && (labelText.includes('এমএফএস') || labelText.includes('মোবাইল ব্যাংকিং'))) {
+        mfsProviderSelect = col.querySelector('.v-select') || col;
+      } else if (!accountNumberInput && (labelText.includes('হিসাব নম্বর') || labelText.includes('অ্যাকাউন্ট নম্বর') || labelText.includes('একাউন্ট নম্বর'))) {
+        accountNumberInput = col.querySelector('input:not([type="hidden"])');
       } else if (!emailInput && labelText.includes('ইমেইল')) {
-        emailInput = col.querySelector('input');
+        emailInput = col.querySelector('input:not([type="hidden"])') || col.querySelector('input');
       }
     }
 
+    const accountTypeGroup = panel.querySelector('#account_type');
+    const radioNodes = Array.from((accountTypeGroup || panel).querySelectorAll('.v-radio'));
+    const radioTexts = radioNodes.map((r) => normalizeBn(r.querySelector('label')?.textContent || r.textContent || ''));
+    const hasBankRadio = radioTexts.some((t) => t.includes('ব্যাংক'));
+    const hasMfsRadio = radioTexts.some((t) => /এমএফএস|মোবাইল ব্যাংকিং|mfs/i.test(t));
     const activeRadio = panel.querySelector('#account_type .v-radio.v-item--active label, .v-radio.v-item--active label');
-    const accountTypeText = normalizeBn(activeRadio?.textContent || 'ব্যাংক অ্যাকাউন্ট');
+    const accountTypeText = normalizeBn(activeRadio?.textContent || (hasMfsRadio && !hasBankRadio ? 'এমএফএস' : 'ব্যাংক অ্যাকাউন্ট'));
+    const bankNameDisabled = Boolean(bankNameSelect && (bankNameSelect.classList?.contains('v-input--is-disabled') || bankNameSelect.querySelector('input[disabled]')));
 
-    return { panel, ownershipSelect, branchSelect, bankNameSelect, emailInput, accountTypeText };
+    return {
+      panel,
+      accountTypeGroup,
+      hasBankRadio,
+      hasMfsRadio,
+      ownershipSelect,
+      branchSelect,
+      bankNameSelect,
+      bankNameDisabled,
+      mfsProviderSelect,
+      accountNumberInput,
+      emailInput,
+      accountTypeText
+    };
   }
 
   const DEFAULT_BANK_BRANCH = 'মাছপাড়া শাখা';
@@ -9145,13 +9515,17 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  function selectVuetifyDropdown(container, targetText) {
+  function selectVuetifyDropdown(container, targetText, opts = {}) {
     return new Promise((resolve) => {
       if (!container || !targetText) return resolve(false);
+      if (container.classList?.contains('v-input--is-disabled') || container.querySelector('input[disabled]')) {
+        return resolve(false);
+      }
 
       const normTarget = normalizeBn(targetText);
       const currentSel = container.querySelector('.v-select__selection');
-      if (currentSel && normalizeBn(currentSel.textContent).includes(normTarget)) return resolve(true);
+      if (currentSel && normalizeBn(currentSel.textContent) === normTarget) return resolve(true);
+      const fieldLabel = opts?.fieldLabel || 'ব্যাংক/মালিকানা ফিল্ড';
 
       if (isSelectingOwnership) return resolve(false);
       isSelectingOwnership = true;
@@ -9165,27 +9539,33 @@ ${JSON.stringify(sourceOnly)}`;
 
         const listId = clickTarget.getAttribute('aria-owns') || container.querySelector('[aria-owns]')?.getAttribute('aria-owns');
         clickTarget.click();
+        const maxAttempts = opts?.maxAttempts || 28;
         let attempts = 0;
+        let nonEmptyMisses = 0;
         const interval = setInterval(() => {
           attempts++;
           const items = collectVuetifyMenuItems(listId, attempts);
-          const exact = items.find(it => normalizeBn(it.textContent) === normTarget);
-          const match = exact || items.find(it => normalizeBn(it.textContent).includes(normTarget));
+          const exact = items.find(it => normalizeBn(it.textContent) === normTarget || normOptionText(it.textContent) === normOptionText(targetText));
+          const match = exact || items.find(it => {
+            const itNorm = normalizeBn(it.textContent);
+            return itNorm.includes(normTarget) && !(!normTarget.startsWith('অ') && itNorm.includes('অ' + normTarget));
+          });
           if (match) {
             const clickable = (match.closest && match.closest('.v-list-item')) || match;
             clickable.click();
             clearInterval(interval);
-            console.log('[FamilyCard] Selected ownership:', targetText);
-            showToast(`✅ অ্যাকাউন্টের মালিকানা "${targetText}" নির্বাচিত হয়েছে!`);
-            setTimeout(() => { isSelectingOwnership = false; resolve(true); }, 250);
+            console.log(`[FamilyCard] Selected ${fieldLabel}:`, targetText);
+            showToast(`✅ ${fieldLabel} "${targetText}" নির্বাচিত হয়েছে!`);
+            setTimeout(() => { isSelectingOwnership = false; resolve(true); }, 65);
             return;
           }
-          if (attempts >= 8) {
+          if (items.length > 0 && !opts?.waitForOptionsMs) nonEmptyMisses++;
+          if (attempts >= maxAttempts || nonEmptyMisses >= 2) {
             clearInterval(interval);
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-            setTimeout(() => { isSelectingOwnership = false; resolve(false); }, 250);
+            setTimeout(() => { isSelectingOwnership = false; resolve(false); }, 65);
           }
-        }, 120);
+        }, 35);
       } catch (e) {
         console.warn('[FamilyCard] Error in selectVuetifyDropdown:', e);
         isSelectingOwnership = false;
@@ -9340,8 +9720,9 @@ ${JSON.stringify(sourceOnly)}`;
     const elems = getSection6BankElements();
     if (!elems || !elems.panel || !isPanelActiveVisible(elems.panel)) return null;
 
-    const currentOwnership = localStorage.getItem('fc_default_account_ownership') || 'নিজ';
-    const currentBranch = getDefaultBankBranch();
+    const activeS6 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step6) ? activeLockedApp.payload.step6 : null;
+    const currentOwnership = activeS6?.ownership || localStorage.getItem('fc_default_account_ownership') || 'নিজ';
+    const currentBranch = activeS6?.branchText || getDefaultBankBranch();
 
     injectSection6Toolbar(elems.panel, currentOwnership, currentBranch);
 
@@ -9443,6 +9824,7 @@ ${JSON.stringify(sourceOnly)}`;
   function selectSingleVuetifyOption(col, candidates, opts = {}) {
     return new Promise((resolve) => {
       if (!col || !candidates || candidates.length === 0) return resolve(false);
+      if (col.classList?.contains('v-input--is-disabled') || col.querySelector('input[disabled]')) return resolve(false);
       const tagAttr = opts.tagAttr || 'fcS7DefaultApplied';
 
       const hasVSelect = !!col.querySelector('.v-select');
@@ -9457,10 +9839,24 @@ ${JSON.stringify(sourceOnly)}`;
         return resolve(true);
       }
 
-      const currentSel = col.querySelector('.v-select__selection');
-      const curText = currentSel ? currentSel.textContent.trim() : '';
+      const isMultiSelect = Boolean(col.querySelector('.v-select--is-multi') || col.classList?.contains('v-select--is-multi'));
+      const selTexts = Array.from(col.querySelectorAll('.v-select__selection')).map(s => s.textContent.trim()).filter(Boolean);
+      const curText = selTexts.join(', ');
 
-      if (curText && candidates.some(c => normalizeBn(curText) === normalizeBn(c) || normOptionText(curText) === normOptionText(c))) {
+      const expandedCandidates = isMultiSelect
+        ? candidates.flatMap((c) => String(c || '').split(/[,;|]+/)).map((s) => s.trim()).filter(Boolean)
+        : candidates;
+      const effectiveCands = expandedCandidates.length > 0 ? expandedCandidates : candidates;
+
+      if (isMultiSelect && opts.selectAllMatches && effectiveCands.length > 0) {
+        const allMatchedAlready = effectiveCands.every((c) =>
+          selTexts.some((t) => normalizeBn(t) === normalizeBn(c) || normOptionText(t) === normOptionText(c))
+        );
+        if (allMatchedAlready) {
+          col.dataset[tagAttr] = 'true';
+          return resolve(true);
+        }
+      } else if (selTexts.some(t => effectiveCands.some(c => normalizeBn(t) === normalizeBn(c) || normOptionText(t) === normOptionText(c)))) {
         col.dataset[tagAttr] = 'true';
         return resolve(true);
       }
@@ -9471,48 +9867,154 @@ ${JSON.stringify(sourceOnly)}`;
       const listId = slot.getAttribute('aria-owns') || col.querySelector('[aria-owns]')?.getAttribute('aria-owns');
       if (slot.getAttribute('aria-expanded') !== 'true') slot.click();
 
-      const normCands = candidates.map(c => normalizeBn(c));
+      const normCands = effectiveCands.map(c => normalizeBn(c));
+      const maxAttempts = opts.maxAttempts || (opts.waitForOptionsMs ? Math.max(24, Math.ceil(opts.waitForOptionsMs / 28)) : 26);
       let attempts = 0;
+      let nonEmptyMisses = 0;
+      const findItemForCand = (items, candNorm, candRaw) => {
+        return items.find(it => normalizeBn(it.textContent) === candNorm)
+          || items.find(it => normOptionText(it.textContent) === normOptionText(candRaw))
+          || (candNorm.length > 2
+            ? items.find(it => {
+              const itNorm = normalizeBn(it.textContent);
+              if (!itNorm.includes(candNorm)) return false;
+              if (!candNorm.startsWith('অ') && itNorm.includes('অ' + candNorm)) return false;
+              if (!candNorm.includes('নয়') && !candNorm.includes('নয়') && /(?:নয়|নয়)(?:\s|$)/.test(itNorm)) return false;
+              return true;
+            })
+            : null);
+      };
       const timer = setInterval(() => {
         attempts++;
         let items = collectVuetifyMenuItems(listId, attempts);
 
         if (items.length > 0) {
-          let matchedItem = items.find(it => normCands.some(c => normalizeBn(it.textContent) === c));
-          if (!matchedItem) {
-            matchedItem = items.find(it => candidates.some(c => normOptionText(it.textContent) === normOptionText(c)));
-          }
-          if (!matchedItem) {
-            matchedItem = items.find(it => normCands.some(c => c.length > 2 && normalizeBn(it.textContent).includes(c)));
-          }
+          if (isMultiSelect && opts.selectAllMatches && effectiveCands.length > 1) {
+            let anyPicked = false;
+            for (let ci = 0; ci < effectiveCands.length; ci++) {
+              const mItem = findItemForCand(items, normCands[ci], effectiveCands[ci]);
+              if (!mItem) continue;
+              const clickable = (mItem.closest && mItem.closest('.v-list-item')) || mItem;
+              const alreadyActive = clickable.getAttribute?.('aria-selected') === 'true' || clickable.classList?.contains('v-list-item--active');
+              if (!alreadyActive) clickable.click();
+              anyPicked = true;
+            }
+            if (anyPicked) {
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              col.dataset[tagAttr] = 'true';
+              clearInterval(timer);
+              setTimeout(() => resolve(true), 45);
+              return;
+            }
+          } else {
+            let matchedItem = items.find(it => normCands.some(c => normalizeBn(it.textContent) === c));
+            if (!matchedItem) {
+              matchedItem = items.find(it => effectiveCands.some(c => normOptionText(it.textContent) === normOptionText(c)));
+            }
+            if (!matchedItem) {
+              matchedItem = items.find(it => normCands.some(c => {
+                if (c.length <= 2) return false;
+                const itNorm = normalizeBn(it.textContent);
+                if (!itNorm.includes(c)) return false;
+                if (!c.startsWith('অ') && itNorm.includes('অ' + c)) return false;
+                if (!c.includes('নয়') && !c.includes('নয়') && /(?:নয়|নয়)(?:\s|$)/.test(itNorm)) return false;
+                return true;
+              }));
+            }
 
-          if (matchedItem) {
-            const clickable = (matchedItem.closest && matchedItem.closest('.v-list-item')) || matchedItem;
-            clickable.click();
-            col.dataset[tagAttr] = 'true';
-            clearInterval(timer);
-            setTimeout(() => resolve(true), 140);
-            return;
+            if (matchedItem) {
+              const clickable = (matchedItem.closest && matchedItem.closest('.v-list-item')) || matchedItem;
+              const alreadyActive = isMultiSelect && (
+                clickable.getAttribute?.('aria-selected') === 'true' ||
+                clickable.classList?.contains('v-list-item--active')
+              );
+              if (!alreadyActive) clickable.click();
+              if (isMultiSelect) {
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              }
+              col.dataset[tagAttr] = 'true';
+              clearInterval(timer);
+              setTimeout(() => {
+                const nowSel = Array.from(col.querySelectorAll('.v-select__selection')).map(s => normalizeBn(s.textContent));
+                if (nowSel.some(t => normCands.some(c => t === c || normOptionText(t) === normOptionText(c)))) {
+                  return resolve(true);
+                }
+                setTimeout(() => resolve(true), 40);
+              }, 20);
+              return;
+            }
           }
+          if (!opts.waitForOptionsMs) nonEmptyMisses++;
         }
 
-        if (attempts >= 8) {
+        if (attempts >= maxAttempts || nonEmptyMisses >= 2) {
           clearInterval(timer);
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
           col.dataset[tagAttr] = 'true';
-          setTimeout(() => resolve(false), 70);
+          setTimeout(() => resolve(false), 35);
         }
-      }, 90);
+      }, 28);
     });
   }
 
-  function getSection7Rules(sec5Data) {
+  function countMinorMembers(members = []) {
+    if (!Array.isArray(members) || members.length === 0) return null;
+    let minors = 0;
+    let knownAges = 0;
+    for (const m of members) {
+      const rawAge = normalizeDigits(String(m?.age ?? '')).replace(/[^0-9]/g, '');
+      if (rawAge) {
+        knownAges++;
+        if (parseInt(rawAge, 10) < 18) minors++;
+      } else if (m?.dob) {
+        const iso = standardizeDate(m.dob);
+        const y = iso ? parseInt(iso.slice(0, 4), 10) : 0;
+        if (y > 1900) {
+          knownAges++;
+          if ((new Date().getFullYear() - y) < 18) minors++;
+        }
+      }
+    }
+    return knownAges > 0 ? minors : null;
+  }
+
+  function resolveSmartSpouseEducation(maritalStatus, customDefault = '') {
+    const m = normalizeBn(maritalStatus || '');
+    if (/বিধবা|অবিবাহিত|তালাক|পরিত্যক্তা/.test(m)) {
+      return ['স্বামী নেই/ প্রযোজ্য নয়', 'স্বামী নেই/প্রযোজ্য নয়', 'প্রযোজ্য নয়'];
+    }
+    return customDefault ? [customDefault] : ['নিরক্ষর'];
+  }
+
+  function getSection7SmartContext() {
+    const appS2 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step2) ? activeLockedApp.payload.step2 : null;
+    const domS2 = typeof readStep2FieldState === 'function' ? readStep2FieldState() : null;
+    const maritalStatus = domS2?.marital || appS2?.maritalStatus || '';
+    const appMembers = (typeof activeLockedApp !== 'undefined' && Array.isArray(activeLockedApp?.payload?.step9_members) && activeLockedApp.payload.step9_members.length)
+      ? activeLockedApp.payload.step9_members
+      : null;
+    const domScan = typeof scanFamilyMembers === 'function' ? scanFamilyMembers() : null;
+    const members = appMembers || domScan?.membersDetail || [];
+    return {
+      maritalStatus,
+      minorCount: countMinorMembers(members)
+    };
+  }
+
+  function getSection7Rules(sec5Data, smartCtx = null) {
     const customDefaults = safeJsonParse(localStorage.getItem('fc_section7_custom_defaults'), {});
+    const ctx = smartCtx || getSection7SmartContext();
     const totalMembers = (sec5Data && sec5Data.totalCount > 0) ? sec5Data.totalCount : 0;
     const abroadTotal = sec5Data
       ? ((sec5Data.abroadMale || 0) + (sec5Data.abroadFemale || 0) + (sec5Data.abroadTrans || 0))
       : 0;
     const remittanceAnswer = abroadTotal > 0 ? 'হ্যা' : 'না';
+    const childNum = ctx.minorCount !== null ? ctx.minorCount : null;
+    const childLabel = childNum !== null
+      ? (childNum >= 5 ? '৫+' : toBnDigits(childNum))
+      : (customDefaults.children_count || '০');
+    const spouseEduCands = resolveSmartSpouseEducation(ctx.maritalStatus, customDefaults.spouse_education);
+    const defaultRooms = totalMembers >= 5 ? ['৩', '3', '২', '2'] : ['২', '2', '৩', '3'];
 
     return [
       {
@@ -9539,6 +10041,26 @@ ${JSON.stringify(sourceOnly)}`;
         candidates: totalMembers > 0 ? [toBnDigits(totalMembers), String(totalMembers)] : [],
         isDynamic: true,
         dynamicVal: String(totalMembers)
+      },
+      {
+        key: 'children_count',
+        match: (lbl) => lbl.includes('খানার শিশু সংখ্যা'),
+        candidates: childNum !== null ? [childLabel, String(childNum)] : [childLabel, '০', '0'],
+        isDynamic: true,
+        dynamicVal: childLabel
+      },
+      {
+        key: 'head_education',
+        match: (lbl) => lbl.includes('খানা প্রধানের শিক্ষা'),
+        candidates: customDefaults.head_education ? [customDefaults.head_education] : ['নিরক্ষর'],
+        isDynamic: false
+      },
+      {
+        key: 'spouse_education',
+        match: (lbl) => lbl.includes('স্বামীর শিক্ষা'),
+        candidates: spouseEduCands,
+        isDynamic: true,
+        dynamicVal: spouseEduCands[0]
       },
       {
         key: 'separate_kitchen',
@@ -9583,9 +10105,21 @@ ${JSON.stringify(sourceOnly)}`;
         isDynamic: false
       },
       {
+        key: 'toilet_type',
+        match: (lbl) => lbl.includes('পায়খানা') || lbl.includes('পায়খানা') || lbl.includes('টয়লেট'),
+        candidates: customDefaults.toilet_type ? [customDefaults.toilet_type] : ['পিট/গর্ত', 'স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)'],
+        isDynamic: false
+      },
+      {
         key: 'electricity_source',
         match: (lbl) => lbl.includes('বিদ্যুৎ লাইনের উৎস'),
         candidates: customDefaults.electricity_source ? [customDefaults.electricity_source] : ['জাতীয় গ্রিড', 'জাতীয় গ্রিড'],
+        isDynamic: false
+      },
+      {
+        key: 'total_land',
+        match: (lbl) => lbl.includes('মোট জমির পরিমাণ'),
+        candidates: customDefaults.total_land ? [customDefaults.total_land] : ['০.৫০ একর বা তার কম', 'ভূমিহীন (০.০০ একর)'],
         isDynamic: false
       },
       {
@@ -9606,6 +10140,13 @@ ${JSON.stringify(sourceOnly)}`;
         match: (lbl) => lbl.includes('কৃষি কাজে ডিজেল ব্যবহার হলে তার মাসিক আনুমানিক পরিমাণ'),
         candidates: customDefaults.diesel_usage ? [customDefaults.diesel_usage] : ['০ কেজি', '0 কেজি'],
         isDynamic: false
+      },
+      {
+        key: 'rooms_val',
+        match: (lbl) => lbl.includes('মোট রুম/কক্ষ সংখ্যা') || lbl.includes('রুম/কক্ষ সংখ্যা'),
+        candidates: customDefaults.rooms_val ? [customDefaults.rooms_val, normalizeDigits(customDefaults.rooms_val)] : defaultRooms,
+        isDynamic: true,
+        dynamicVal: customDefaults.rooms_val || defaultRooms[0]
       }
     ];
   }
@@ -9712,6 +10253,8 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (cookingFuelVal && cookingFuelVal.includes('এলপিজি') && lpgVal && /^০\s*কেজি|^0\s*কেজি/i.test(lpgVal)) {
       issues.push('জ্বালানি এলপিজি হলে এলপিজির পরিমাণ ০ কেজি থেকে পরিবর্তন করুন');
+    } else if (cookingFuelVal && !cookingFuelVal.includes('এলপিজি') && lpgVal && !/^[০0]\s*কেজি/i.test(lpgVal)) {
+      issues.push('জ্বালানি এলপিজি না হলে এলপিজির পরিমাণ ০ কেজি রাখুন');
     }
 
     const allValid = totalQuestions > 0 && missingFields.length === 0 && issues.length === 0;
@@ -9856,8 +10399,11 @@ ${JSON.stringify(sourceOnly)}`;
           if (curVal) { custom[rule.key] = curVal; savedCnt++; }
         }
       });
+      const latestS7 = inspectSection7Eligibility(panel);
+      if (latestS7.floorChecked.length > 0) { custom.floor_materials = latestS7.floorChecked.slice(); savedCnt++; }
+      if (latestS7.assetChecked.length > 0) { custom.assets_owned = latestS7.assetChecked.slice(); savedCnt++; }
       localStorage.setItem('fc_section7_custom_defaults', JSON.stringify(custom));
-      showToast(`✅ ${toBnDigits(savedCnt)}টি কাস্টম ডিফল্ট মান সেভ হয়েছে!`);
+      showToast(`✅ ${toBnDigits(savedCnt)}টি কাস্টম ডিফল্ট মান (মেঝে ও পরিসম্পদসহ) সেভ হয়েছে!`);
     };
 
     bar.querySelector('#fc-s7-reset-custom-btn').onclick = () => {
@@ -9899,6 +10445,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (!forceAll && Date.now() - lastSec7FillTs < 400) return;
 
     const rules = getSection7Rules(sec5Data);
+    const customDefaults = safeJsonParse(localStorage.getItem('fc_section7_custom_defaults'), {});
     const cols = Array.from(panel.querySelectorAll('.col, [class*="col-"]')).filter(col => !col.closest('.fc-pmt-multi-grid'));
     const queue = [];
 
@@ -9911,10 +10458,39 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    let gridToggled = 0;
     for (const col of cols) {
+      if (col.classList?.contains('v-input--is-disabled') || col.querySelector('input[disabled]')) continue;
       const labelEl = col.querySelector('label');
       if (!labelEl) continue;
       const lbl = normalizeBn(labelEl.textContent).replace(/[\*\s]+/g, ' ').trim();
+
+      const multiGrid = col.querySelector('.fc-pmt-multi-grid');
+      if (multiGrid) {
+        if (!col.__fcS7GridAttached) {
+          col.__fcS7GridAttached = true;
+          col.addEventListener('change', (e) => {
+            if (e.isTrusted) col.dataset.fcS7UserEdited = 'true';
+            const bar = panel.querySelector('#fc-section7-toolbar');
+            if (bar) bar.dataset.renderHash = '';
+            injectSection7Toolbar(panel, trackSection5Data());
+            updateSummaryBadge(true);
+          }, true);
+        }
+        const cbs = Array.from(multiGrid.querySelectorAll('input[type="checkbox"]'));
+        const checkedCount = cbs.filter(cb => Boolean(cb.checked || cb.getAttribute('aria-checked') === 'true' || cb.closest('.v-input--is-dirty'))).length;
+        const canAutoGrid = checkedCount === 0 && (forceAll || (col.dataset.fcS7UserEdited !== 'true' && col.dataset.fcS7DefaultApplied !== 'true'));
+        if (canAutoGrid) {
+          if (lbl.includes('মেঝে') || lbl.includes('ফ্লোর')) {
+            gridToggled += setPortalMultiCheckboxes(panel, ['মেঝে বা ফ্লোর', 'ফ্লোর'], customDefaults.floor_materials || ['মাটি'], false);
+            col.dataset.fcS7DefaultApplied = 'true';
+          } else if (lbl.includes('পরিসম্পদ')) {
+            gridToggled += setPortalMultiCheckboxes(panel, ['পরিসম্পদ'], customDefaults.assets_owned || ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'খাট'], false);
+            col.dataset.fcS7DefaultApplied = 'true';
+          }
+        }
+        continue;
+      }
 
       const rule = rules.find(r => r.match(lbl));
       if (!rule || !rule.candidates || rule.candidates.length === 0) continue;
@@ -9954,6 +10530,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       if (col.dataset.fcS7UserEdited === 'true') continue;
+      if (!forceAll && curVal && typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step8_eligibility) continue;
 
       if (rule.isDynamic) {
         const dynamicChanged = col.dataset.fcS7LastDynamicVal !== rule.dynamicVal;
@@ -9972,7 +10549,13 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    if (queue.length === 0) return;
+    if (queue.length === 0) {
+      if (gridToggled > 0) {
+        injectSection7Toolbar(panel, sec5Data);
+        updateSummaryBadge(true);
+      }
+      return;
+    }
 
     isFillingSection7 = true;
     const runSec7 = (async () => {
@@ -10057,6 +10640,7 @@ ${JSON.stringify(sourceOnly)}`;
       const r = textDiv.closest('.row');
       if (!r) continue;
       const txt = normalizeBn(textDiv.textContent || '');
+      if (txt.includes('মোট')) continue;
       const inp = r.querySelector('input[type="number"], input:not([type="hidden"])');
       if (!inp) continue;
 
@@ -10076,13 +10660,64 @@ ${JSON.stringify(sourceOnly)}`;
     return { panel, fields };
   }
 
+  const MONEY_BUCKET_KEYS = ['food', 'health', 'education', 'housing', 'clothing', 'income', 'savings', 'debt', 'other'];
+
+  function balanceMoneyDistributionTo2500(rawDist = {}) {
+    const dist = {};
+    for (const key of MONEY_BUCKET_KEYS) {
+      const n = Number(rawDist[key] ?? 0);
+      dist[key] = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+    }
+    const sum = MONEY_BUCKET_KEYS.reduce((acc, k) => acc + dist[k], 0);
+    let diff = 2500 - sum;
+    if (diff > 0) {
+      dist.income += diff;
+    } else if (diff < 0) {
+      let excess = -diff;
+      const trimOrder = ['income', 'other', 'savings', 'clothing', 'housing', 'debt', 'education', 'health', 'food'];
+      for (const k of trimOrder) {
+        if (excess <= 0) break;
+        const take = Math.min(dist[k], excess);
+        dist[k] -= take;
+        excess -= take;
+      }
+    }
+    return dist;
+  }
+
   function scrapeFamilyConditionsForAI() {
-    let totalMembers = 7;
+    let totalMembers = 4;
     let childrenCount = 0;
     let explicitChildrenCount = false;
     let hasDisabledOrElderly = false;
-    let isAgriLabor = true;
+    let isAgriLabor = false;
     let hasRemittance = false;
+    const activePayload = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload) ? activeLockedApp.payload : null;
+
+    // Seed from queued Step 5 / Step 8 payload when DOM tabs are not yet rendered
+    if (activePayload?.step5) {
+      const s5p = activePayload.step5;
+      const pTotal = Number(s5p.totalMembers ?? s5p.total ?? 0) || (
+        Number(s5p.maleCount ?? s5p.male ?? 0)
+        + Number(s5p.femaleCount ?? s5p.female ?? 0)
+        + Number(s5p.transCount ?? s5p.transgender ?? 0)
+      );
+      if (pTotal > 0) totalMembers = pTotal;
+      if (Number(s5p.abroadMale || 0) + Number(s5p.abroadFemale || 0) + Number(s5p.abroadTrans || 0) > 0) {
+        hasRemittance = true;
+      }
+    }
+    if (activePayload?.step8_eligibility) {
+      const s8e = activePayload.step8_eligibility;
+      const cNum = parseInt(normalizeDigits(String(s8e.children_count || '')).replace(/[^0-9]/g, ''), 10);
+      if (!isNaN(cNum)) {
+        childrenCount = cNum;
+        explicitChildrenCount = true;
+      }
+      const laborStr = normalizeBn(s8e.labor_sector || '');
+      if (/^হ্যাঁ?$/.test(laborStr) || (laborStr.includes('কৃষি') && !laborStr.includes('অকৃষি'))) isAgriLabor = true;
+      if (/^হ্যাঁ?$/.test(normalizeBn(s8e.foreign_remittance || ''))) hasRemittance = true;
+    }
 
     // Check Section 5 tracked data
     const sec5 = trackSection5Data();
@@ -10122,16 +10757,20 @@ ${JSON.stringify(sourceOnly)}`;
       const laborLbl = s7Labels.find(l => normalizeBn(l.textContent).includes('শ্রমিক হিসেবে নিয়োজিত'));
       if (laborLbl) {
         const selVal = normalizeBn(laborLbl.closest('.col, [class*="col-"]')?.querySelector('.v-select__selection')?.textContent || '');
-        if (selVal && !selVal.includes('কৃষি')) isAgriLabor = false;
+        if (selVal === 'না') isAgriLabor = false;
+        else if (selVal === 'হ্যাঁ' || (selVal.includes('কৃষি') && !selVal.includes('অকৃষি'))) isAgriLabor = true;
       }
     }
 
-    // Track Section 8 (পারিবারিক তথ্য - live DOM or cached per family ID) for students, disability & elderly
+    // Track Section 8 (পারিবারিক তথ্য - live DOM, cached per family ID, or queued payload)
     const sec8 = trackSection8Data();
-    const hasSec8Data = Boolean(sec8 && (sec8.hasSec8Data || sec8.memberCount > 0));
-    const studentCount = hasSec8Data ? (sec8.studentCount || 0) : 0;
-    const hasStudents = hasSec8Data ? studentCount > 0 : false;
-    if (hasSec8Data) {
+    const hasLiveOrCachedSec8 = Boolean(sec8 && (sec8.hasSec8Data || sec8.memberCount > 0));
+    const queuedMembers = !hasLiveOrCachedSec8 && Array.isArray(activePayload?.step9_members) ? activePayload.step9_members : [];
+    const hasQueuedSec8 = queuedMembers.length > 0;
+    const hasSec8Data = hasLiveOrCachedSec8 || hasQueuedSec8;
+
+    let studentCount = hasLiveOrCachedSec8 ? (sec8.studentCount || 0) : 0;
+    if (hasLiveOrCachedSec8) {
       if ((sec8.disabledCount || 0) > 0 || (sec8.elderlyCount || 0) > 0) {
         hasDisabledOrElderly = true;
       }
@@ -10141,7 +10780,23 @@ ${JSON.stringify(sourceOnly)}`;
       if ((!sec5 || !sec5.totalCount) && sec8.memberCount > 0) {
         totalMembers = sec8.memberCount;
       }
+    } else if (hasQueuedSec8) {
+      let qChildren = 0;
+      for (const m of queuedMembers) {
+        const mAge = parseInt(normalizeDigits(String(m.age ?? '')).replace(/[^0-9]/g, ''), 10);
+        const eduText = normalizeBn(m.education || '');
+        const occText = normalizeBn(m.occupation || '');
+        const isStu = normalizeBn(m.isStudent || '') === 'হ্যাঁ' || eduText.includes('শিক্ষার্থী') || occText.includes('ছাত্র');
+        if (isStu) studentCount++;
+        if (normalizeBn(m.disability || '') === 'হ্যাঁ' || normalizeBn(m.chronicIllness || '') === 'হ্যাঁ' || (!isNaN(mAge) && mAge >= 60)) {
+          hasDisabledOrElderly = true;
+        }
+        if (!isNaN(mAge) && mAge < 18) qChildren++;
+      }
+      if (!explicitChildrenCount && qChildren > 0) childrenCount = qChildren;
+      if (!sec5?.totalCount && queuedMembers.length > totalMembers) totalMembers = queuedMembers.length;
     }
+    const hasStudents = hasSec8Data ? studentCount > 0 : false;
 
     return {
       totalMembers,
@@ -10156,7 +10811,8 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function computeAIDemandDistribution(conditions = {}) {
-    const totalMembers = conditions.totalMembers || 7;
+    const totalMembers = conditions.totalMembers || 4;
+    const childrenCount = conditions.childrenCount || 0;
     const hasStudents = conditions.hasStudents !== undefined
       ? Boolean(conditions.hasStudents)
       : ((conditions.studentCount || 0) > 0);
@@ -10164,6 +10820,8 @@ ${JSON.stringify(sourceOnly)}`;
       ? conditions.studentCount
       : (hasStudents ? 1 : 0);
     const hasDisabledOrElderly = !!conditions.hasDisabledOrElderly;
+    const isAgriLabor = !!conditions.isAgriLabor;
+    const hasRemittance = !!conditions.hasRemittance;
 
     // Baseline with students: খাদ্য 500, চিকিৎসা 500, শিক্ষা 300, বাসস্থান 0, পোশাক 200, আয়বর্ধক 1000 = 2500
     // Baseline without students: "সন্তানের শিক্ষা" = 0, redistributed -> খাদ্য 600 (+100), আয়বর্ধক 1200 (+200) = 2500
@@ -10183,6 +10841,10 @@ ${JSON.stringify(sourceOnly)}`;
       dist.education = 400;
       dist.clothing = 250;
       dist.income = 850;
+    } else if (!hasStudents && childrenCount > 0) {
+      dist.food += 100;
+      dist.clothing += 100;
+      dist.income = Math.max(400, dist.income - 200);
     }
 
     if (hasDisabledOrElderly) {
@@ -10190,19 +10852,17 @@ ${JSON.stringify(sourceOnly)}`;
       dist.income = Math.max(400, dist.income - 200);
     }
 
-    if (totalMembers >= 8 && dist.food < 700) {
+    if (totalMembers >= 7 && dist.food < 700) {
       dist.food += 100;
       dist.income = Math.max(400, dist.income - 100);
     }
 
-    // Exact 2500 constraint guarantee
-    const curSum = Object.values(dist).reduce((a, b) => a + b, 0);
-    const diff = 2500 - curSum;
-    if (diff !== 0) {
-      dist.income = Math.max(0, dist.income + diff);
+    if (isAgriLabor && !hasRemittance && dist.income >= 500) {
+      dist.food += 100;
+      dist.income -= 100;
     }
 
-    return dist;
+    return balanceMoneyDistributionTo2500(dist);
   }
 
   function readCurrentMoneyDistribution(fields) {
@@ -10269,13 +10929,14 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  function applyMoneyDistribution(fields, dist, isUserAction = false) {
+  function applyMoneyDistribution(fields, dist, isUserAction = false, opts = {}) {
     if (!fields || !dist) return;
+    const forceOverwrite = Boolean(isUserAction || opts.forceOverwrite);
     for (const [key, val] of Object.entries(dist)) {
       if (key === 'total') continue;
       const inp = fields[key];
       if (inp) {
-        if (!isUserAction && inp.dataset.fcMoneyUserEdited === 'true') continue;
+        if (!forceOverwrite && inp.dataset.fcMoneyUserEdited === 'true') continue;
         setReactiveValue(inp, String(val));
         inp.dataset.fcMoneyAutoFilled = 'true';
       }
@@ -10283,7 +10944,7 @@ ${JSON.stringify(sourceOnly)}`;
     updateSection9HUD(fields);
     const syncedDist = readCurrentMoneyDistribution(fields);
     syncMoneyDistributionToFirestore(syncedDist);
-    if (isUserAction) {
+    if (isUserAction && !opts.silent) {
       showToast('✅ অর্থ বরাদ্দ ২৫০০ টাকা সফলভাবে পূরণ করা হয়েছে!');
     }
   }
@@ -10445,10 +11106,9 @@ ${JSON.stringify(sourceOnly)}`;
         showToast('✅ মোট বরাদ্দ ইতোমধ্যেই সঠিক ২৫০০ টাকা রয়েছে!');
         return;
       }
-      current.income = Math.max(0, current.income + diff);
-      delete current.total;
-      applyMoneyDistribution(fields, current, true);
-      showToast(`⚖️ আয়বর্ধক কর্মসূচিতে সমন্বয় করে মোট ২৫০০ টাকা নিশ্চিত করা হয়েছে!`);
+      const balanced = balanceMoneyDistributionTo2500(current);
+      applyMoneyDistribution(fields, balanced, true);
+      showToast('⚖️ ২,৫০০ টাকায় স্বয়ংক্রিয়ভাবে ব্যালেন্স করা হয়েছে!');
     });
 
     toolbar.querySelector('#fc-s9-btn-save-def')?.addEventListener('click', () => {
@@ -10503,7 +11163,10 @@ ${JSON.stringify(sourceOnly)}`;
     const hasAnyInput = Object.entries(current).some(([k, v]) => k !== 'total' && v > 0);
     const isUserEdited = Object.values(fields).some(inp => inp && inp.dataset.fcMoneyUserEdited === 'true');
     const cond = scrapeFamilyConditionsForAI();
-    const customDist = safeJsonParse(localStorage.getItem('fc_custom_money_dist'), null);
+    const activeS9 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step10_money && Number(activeLockedApp.payload.step10_money.total) === 2500)
+      ? activeLockedApp.payload.step10_money
+      : null;
+    const customDist = activeS9 || safeJsonParse(localStorage.getItem('fc_custom_money_dist'), null);
     const aiSig = `${cond.hasStudents}|${cond.studentCount}|${cond.hasDisabledOrElderly}|${cond.totalMembers}|${cond.hasSec8Data}`;
     const shouldRecomputeFromSec8 = Boolean(!customDist && !isUserEdited && panel.dataset.fcS9AutoSig !== aiSig);
     if (!forceAll && !shouldRecomputeFromSec8 && (Date.now() - lastSec9FillTs < 300)) return;
@@ -10528,10 +11191,12 @@ ${JSON.stringify(sourceOnly)}`;
   // --- FAMILY CARD FULL SUMMARY & PRE-SUBMIT VALIDATOR ---
   function readColVal(col) {
     if (!col) return '';
-    const sel = col.querySelector('.v-select__selection');
-    if (sel && sel.textContent.trim()) return sel.textContent.trim();
-    const inp = Array.from(col.querySelectorAll('input, textarea')).find(isFillableTextInput);
-    return inp ? String(inp.value || '').trim() : '';
+    const sels = Array.from(col.querySelectorAll('.v-select__selection')).map(s => s.textContent.trim()).filter(Boolean);
+    if (sels.length > 0) return sels.join(', ');
+    const inp = Array.from(col.querySelectorAll('input:not([type="hidden"]), textarea')).find(el => String(el.value || '').trim());
+    if (inp) return String(inp.value || '').trim();
+    const spanVal = col.querySelector('span[value]')?.getAttribute('value') || '';
+    return String(spanVal).trim();
   }
 
   function findLabelVal(scope, keys) {
@@ -10562,16 +11227,16 @@ ${JSON.stringify(sourceOnly)}`;
     '1': ['ব্যক্তিগত তথ্য'],
     '9': ['ছবি ও সনাক্তকরণ', 'ছবি ও ডকুমেন্ট', 'ছবি'],
     '2': ['যোগাযোগের তথ্য', 'যোগাযোগ'],
-    '3': ['প্রোগ্রাম অনুযায়ী তথ্য', 'ফ্যামিলি কার্ড অনুযায়ী', 'প্রোগ্রাম'],
+    '3': ['প্রোগ্রাম অনুযায়ী তথ্য', 'প্রোগ্রাম অনুযায়ী তথ্য', 'ফ্যামিলি কার্ড অনুযায়ী', 'প্রোগ্রাম'],
     '4': ['ব্যাংক/এমএফএস', 'ব্যাংক'],
     '8': ['নমিনী তথ্য', 'নমিনী'],
     '5': ['যোগ্যতার অন্যান্য তথ্য', 'যোগ্যতা'],
     '6': ['পারিবারিক তথ্য', 'ফ্যামিলি সদস্য', 'পরিবার'],
     '10': ['অর্থ ব্যবহার', 'ভাতা'],
-    '7': ['এন্ট্রি ব্যবহারকারীর তথ্য', 'ব্যবহারকারী'],
+    '7': ['অতিরিক্ত তথ্য', 'এন্ট্রি ব্যবহারকারীর তথ্য', 'ব্যবহারকারী'],
     '11': ['সম্মতি ও ঘোষণা', 'ঘোষণা', 'সম্মতি']
   };
-  const TAB_STEP_FALLBACK_IDX = { '0': 0, '1': 1, '9': 2, '2': 3, '3': 4, '4': 5, '8': 6, '5': 7, '6': 8, '10': 9, '7': 10, '11': 11 };
+  const TAB_STEP_FALLBACK_IDX = { '0': 0, '1': 1, '9': 2, '2': 3, '3': 4, '4': 5, '8': 6, '5': 7, '6': 8, '10': 9, '7': 9, '11': 10 };
 
   const PORTAL_STEP_META = [
     { tabAttr: '0', shortNum: '১', shortTitle: 'যাচাইকরণ', title: '১. যাচাইকরণ (NID / BRC ও জন্ম তারিখ)' },
@@ -10653,85 +11318,359 @@ ${JSON.stringify(sourceOnly)}`;
     return false;
   }
 
+  function classifyS10FieldRole(labelNorm = '', inp = null) {
+    const t = normalizeBn(labelNorm);
+    const inpType = String(inp?.type || '').toLowerCase();
+    if (t.includes('ইমেইল') || t.includes('email') || inpType === 'email') return 'email';
+    if (t.includes('মোবাইল') || t.includes('ফোন') || t.includes('যোগাযোগ') || inpType === 'tel') return 'mobile';
+    if (t.includes('তারিখ') || t.includes('date')) return 'date';
+    if (t.includes('অক্ষাংশ') || t.includes('latitude') || t === 'lat') return 'latitude';
+    if (t.includes('দ্রাঘিমাংশ') || t.includes('longitude') || t === 'lng' || t === 'lon') return 'longitude';
+    if (t.includes('প্লাস কোড') || t.includes('plus code') || t.includes('gps') || t.includes('জিপিএস') || t.includes('লোকেশন') || t.includes('অবস্থান')) return 'gps';
+    if (t.includes('পদবি') || t.includes('পদবী') || t.includes('designation') || t.includes('ভূমিকা') || t.includes('role')) return 'designation';
+    if (t.includes('কার্যালয়') || t.includes('অফিস') || t.includes('দপ্তর') || t.includes('উপজেলা') || t.includes('প্রতিষ্ঠান')) return 'office';
+    if (t.includes('নোট') || t.includes('মন্তব্য') || t.includes('বর্ণনা') || t.includes('অতিরিক্ত') || (inp && inp.tagName === 'TEXTAREA')) return 'notes';
+    if (t.includes('নাম') || t.includes('ব্যবহারকারী') || t.includes('তথ্য সংগ্রহকারী') || t.includes('এন্ট্রিকারী') || t.includes('ইনুমারেটর')) return 'name';
+    return 'other';
+  }
+
+  function resolveS10BoxLabel(box) {
+    if (!box) return null;
+    const direct = box.querySelector('label, .v-label');
+    if (direct && normalizeBn((direct.textContent || '').replace(/\*/g, '').trim())) return direct;
+    const wrap = box.parentElement;
+    if (wrap) {
+      const siblingLbl = wrap.querySelector(':scope > label, label');
+      if (siblingLbl && !box.contains(siblingLbl) && normalizeBn((siblingLbl.textContent || '').replace(/\*/g, '').trim())) {
+        return siblingLbl;
+      }
+    }
+    const col = box.closest('.col, [class*="col-"]');
+    if (col) {
+      const colLbl = col.querySelector(':scope > label, :scope > span > label');
+      if (colLbl) return colLbl;
+    }
+    return direct;
+  }
+
   function inspectSection10EntryUser() {
     const panel = document.querySelector('[data-family-card-tab="7"]');
-    if (!panel) return { hasDom: false, fields: [], filledCount: 0, totalFields: 0, allValid: false };
+    if (!panel) return { hasDom: false, fields: [], filledCount: 0, totalFields: 0, allValid: false, missingLabels: [] };
     const fields = [];
     const seen = new Set();
+
+    // 1. Radio groups inside tab="7"
+    panel.querySelectorAll('[role="radiogroup"]').forEach((rg) => {
+      const col = rg.closest('.col, [class*="col-"]') || rg;
+      const lblEl = resolveS10BoxLabel(rg) || col.querySelector('label');
+      const label = normalizeBn((lblEl?.textContent || '').replace(/\*/g, '').trim());
+      if (!label || seen.has(label)) return;
+      seen.add(label);
+      const checked = rg.querySelector('input[type="radio"]:checked, input[aria-checked="true"], .v-item--active input');
+      const checkedLbl = checked?.closest('.v-radio')?.querySelector('label')?.textContent?.trim() || '';
+      const val = checkedLbl || String(checked?.value || '').trim();
+      const req = Boolean(lblEl?.textContent?.includes('*') || col.textContent.includes('*'));
+      fields.push({
+        label,
+        value: val,
+        required: req,
+        ok: Boolean(val),
+        disabled: Boolean(rg.closest('.v-input--is-disabled')),
+        readonly: false,
+        type: 'radio',
+        role: classifyS10FieldRole(label, checked),
+        el: rg
+      });
+    });
+
+    // 2. Inputs, selects, textareas, checkboxes
     panel.querySelectorAll('.v-input, .col, [class*="col-"]').forEach((box) => {
-      const lblEl = box.querySelector('label, .v-label');
-      const inp = box.querySelector('input, textarea, select');
+      if (box.getAttribute?.('role') === 'radiogroup' || box.classList?.contains('v-input--radio-group')) return;
+      const lblEl = resolveS10BoxLabel(box);
+      const inp = box.querySelector('input:not([type="hidden"]), textarea, select');
       if (!lblEl || !inp) return;
       const label = normalizeBn((lblEl.textContent || '').replace(/\*/g, '').trim());
       if (!label || seen.has(label)) return;
       seen.add(label);
       const sel = box.querySelector('.v-select__selection');
-      const val = (sel && sel.textContent.trim()) || String(inp.value || '').trim();
+      const isCb = inp.type === 'checkbox';
+      const val = isCb
+        ? (inp.checked || inp.getAttribute('aria-checked') === 'true' ? 'হ্যাঁ' : '')
+        : ((sel && sel.textContent.trim()) || String(inp.value || '').trim());
       const req = Boolean(lblEl.textContent.includes('*') || inp.required || inp.getAttribute('aria-required') === 'true');
-      fields.push({ label, value: val, required: req, ok: Boolean(val) });
+      const disabled = Boolean(inp.disabled || box.classList?.contains('v-input--is-disabled'));
+      const readonly = Boolean(inp.readOnly && !box.classList?.contains('v-select'));
+      const fType = isCb ? 'checkbox' : (box.classList?.contains('v-select') ? 'select' : (inp.tagName === 'TEXTAREA' ? 'textarea' : 'text'));
+      fields.push({
+        label,
+        value: val,
+        required: req,
+        ok: Boolean(val),
+        disabled,
+        readonly,
+        type: fType,
+        role: classifyS10FieldRole(label, inp),
+        el: inp
+      });
     });
+
     const filledCount = fields.filter(f => f.ok).length;
-    const reqMissing = fields.filter(f => f.required && !f.ok).length;
+    const missingLabels = fields.filter(f => f.required && !f.ok).map(f => f.label);
     return {
       hasDom: true,
       panel,
       fields,
       filledCount,
       totalFields: fields.length,
-      allValid: fields.length > 0 ? reqMissing === 0 && filledCount > 0 : true
+      missingLabels,
+      allValid: fields.length > 0 ? missingLabels.length === 0 && filledCount > 0 : true
     };
+  }
+
+  function getEnumeratorDefaultsForS10() {
+    const saved = safeJsonParse(localStorage.getItem('fc_entry_user_profile'), {}) || {};
+    const portalUser = (document.querySelector('.fc-bar__profile-name')?.textContent || '').trim();
+    const sidebarRole = (document.querySelector('.family-card-sidebar__footer span:last-child')?.textContent || '').trim();
+    const activePayload = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload) ? activeLockedApp.payload : null;
+    const gpsObj = isFreshPortalGps(lastCapturedHouseGps, 3600000)
+      ? lastCapturedHouseGps
+      : (activePayload?.step11_notes?.gps || (activeLockedApp?.lat && activeLockedApp?.lng ? { lat: activeLockedApp.lat, lng: activeLockedApp.lng, plusCode: activeLockedApp.plusCode || '' } : null));
+
+    const now = new Date();
+    const todayStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+    return {
+      name: saved.name || activePayload?.step11_notes?.entryUser || portalUser || '',
+      designation: saved.designation || sidebarRole || 'ইনুমারেটর',
+      mobile: saved.mobile || '',
+      email: saved.email || '',
+      office: saved.office || '',
+      date: todayStr,
+      notes: activePayload?.step11_notes?.notes || '',
+      gps: gpsObj
+    };
+  }
+
+  function saveS10ProfileFromFields(fields = []) {
+    const prev = safeJsonParse(localStorage.getItem('fc_entry_user_profile'), {}) || {};
+    const next = { ...prev };
+    for (const f of fields) {
+      if (!f || !f.el || !['name', 'designation', 'mobile', 'email', 'office'].includes(f.role)) continue;
+      const v = String(f.el.value || f.value || '').trim();
+      if (v) next[f.role] = v;
+    }
+    localStorage.setItem('fc_entry_user_profile', JSON.stringify(next));
+    return next;
+  }
+
+  function handleSection10EntryUser(forceAll = false) {
+    const s10 = inspectSection10EntryUser();
+    if (!s10.hasDom || !s10.panel) return s10;
+    if (!forceAll && !isPanelActiveVisible(s10.panel)) return s10;
+
+    const defaults = getEnumeratorDefaultsForS10();
+    let autoFilledCount = 0;
+
+    for (const f of s10.fields) {
+      if (!f.el || f.disabled || f.readonly || f.type === 'radio' || f.type === 'checkbox' || f.type === 'select') continue;
+      if (!f.el.__fcS10Listener) {
+        f.el.__fcS10Listener = true;
+        f.el.addEventListener('change', () => {
+          if (['name', 'designation', 'mobile', 'email', 'office'].includes(f.role)) {
+            saveS10ProfileFromFields(inspectSection10EntryUser().fields);
+          }
+          handleSection10EntryUser(false);
+        });
+      }
+
+      const curVal = String(f.el.value || '').trim();
+      if (!forceAll && curVal) continue;
+
+      let candidate = '';
+      if (f.role === 'name') candidate = defaults.name;
+      else if (f.role === 'designation') candidate = defaults.designation;
+      else if (f.role === 'mobile') candidate = defaults.mobile;
+      else if (f.role === 'email') candidate = defaults.email;
+      else if (f.role === 'office') candidate = defaults.office;
+      else if (f.role === 'date') candidate = defaults.date;
+      else if (f.role === 'latitude' && defaults.gps?.lat != null) candidate = String(defaults.gps.lat);
+      else if (f.role === 'longitude' && defaults.gps?.lng != null) candidate = String(defaults.gps.lng);
+      else if (f.role === 'gps' && defaults.gps?.lat != null) {
+        candidate = defaults.gps.plusCode
+          ? `${defaults.gps.lat}, ${defaults.gps.lng} (${defaults.gps.plusCode})`
+          : `${defaults.gps.lat}, ${defaults.gps.lng}`;
+      } else if (f.role === 'notes') candidate = defaults.notes;
+
+      if (candidate && candidate !== curVal) {
+        setReactiveValue(f.el, candidate);
+        autoFilledCount++;
+      }
+    }
+
+    const updated = autoFilledCount > 0 ? inspectSection10EntryUser() : s10;
+    const wrap = updated.panel.querySelector('.v-expansion-panel-content__wrap') || updated.panel;
+    let bar = document.getElementById('fc-section10-toolbar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'fc-section10-toolbar';
+      bar.style.cssText = 'background:linear-gradient(135deg,#eef2ff,#f8fafc); border:1.5px solid #6366f1; border-radius:10px; padding:10px 12px; margin-bottom:12px; font-family:inherit;';
+      wrap.insertBefore(bar, wrap.firstChild);
+    }
+
+    const gpsText = defaults.gps?.lat ? `${defaults.gps.lat}, ${defaults.gps.lng} ✅` : 'পাওয়া যায়নি';
+    const sig = `${updated.filledCount}|${updated.totalFields}|${updated.allValid}|${gpsText}|${(updated.missingLabels || []).join(',')}`;
+    if (bar.dataset.lastSig !== sig) {
+      bar.dataset.lastSig = sig;
+      bar.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+          <b style="color:#312e81; font-size:12.5px;">🧑‍💻 ধাপ ১০: এন্ট্রি ব্যবহারকারী / অতিরিক্ত তথ্য</b>
+          <span class="fc-s2-badge ${updated.allValid ? '' : 'warn'}">
+            ${updated.totalFields > 0 ? `${toBnDigits(updated.filledCount)}/${toBnDigits(updated.totalFields)} ফিল্ড` : 'প্যানেল সক্রিয়'} • ${updated.allValid ? '✅ সম্পন্ন' : '⚠️ বাকি আছে'}
+          </span>
+        </div>
+        <div style="font-size:11px; color:#334155; margin-bottom:7px;">
+          ব্যবহারকারী: <b>${escapeHtml(defaults.name || 'অজ্ঞাত')}</b> (${escapeHtml(defaults.designation || 'ইনুমারেটর')}) •
+          📍 GPS: <b>${escapeHtml(gpsText)}</b>
+          ${updated.missingLabels?.length ? ` • <span style="color:#b91c1c;">বাকি আবশ্যিক: ${escapeHtml(updated.missingLabels.join(', '))}</span>` : ''}
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" id="fc-s10-autofill-btn" class="fc-s2-btn" style="background:#4338ca;">⚡ স্মার্ট অটো-ফিল</button>
+          <button type="button" id="fc-s10-gps-btn" class="fc-s2-btn" style="background:#0f766e;">📍 লাইভ GPS বসান</button>
+          <button type="button" id="fc-s10-save-prof-btn" class="fc-s2-btn" style="background:#1e3a8a;">💾 প্রোফাইল সেভ</button>
+        </div>
+      `;
+      bar.querySelector('#fc-s10-autofill-btn').onclick = () => {
+        handleSection10EntryUser(true);
+        showToast('⚡ এন্ট্রি ব্যবহারকারীর স্মার্ট অটো-ফিল সম্পন্ন!');
+      };
+      bar.querySelector('#fc-s10-gps-btn').onclick = async () => {
+        showToast('📍 লাইভ GPS অবস্থান সংগ্রহ করা হচ্ছে...');
+        const loc = await acquirePortalGpsLocation(9000, { forceFresh: true });
+        if (loc) {
+          handleSection10EntryUser(true);
+          showToast(`📍 GPS আপডেট হয়েছে: ${loc.lat}, ${loc.lng}`);
+        } else {
+          showToast('⚠️ লাইভ GPS সিগন্যাল পাওয়া যায়নি!');
+        }
+      };
+      bar.querySelector('#fc-s10-save-prof-btn').onclick = () => {
+        saveS10ProfileFromFields(inspectSection10EntryUser().fields);
+        showToast('💾 এন্ট্রি ব্যবহারকারীর প্রোফাইল ভবিষ্যতের জন্য সেভ হয়েছে!');
+      };
+    }
+    return updated;
   }
 
   function inspectSection11Consent() {
     const panel = document.querySelector('[data-family-card-tab="11"]');
-    const submitBtn = document.querySelector('.family-card-form-footer__btn--submit');
-    const submitDisabled = submitBtn ? Boolean(submitBtn.disabled || submitBtn.classList.contains('v-btn--disabled')) : true;
-    if (!panel) {
-      return { hasDom: false, agreed: false, submitDisabled, hasSubmitBtn: Boolean(submitBtn) };
+    let submitBtn = document.querySelector('.family-card-form-footer__btn--submit');
+    if (!submitBtn) {
+      const footerBtns = Array.from(document.querySelectorAll('.family-card-form-footer button, .family-card-form-card footer button'));
+      submitBtn = footerBtns.find(b => /দাখিল|সাবমিট|জমা|Submit/i.test(normalizeBn(b.textContent || ''))) || null;
     }
-    const cb = panel.querySelector('input[type="checkbox"]');
-    const agreed = cb ? Boolean(cb.checked || cb.getAttribute('aria-checked') === 'true') : false;
+    const submitDisabled = submitBtn ? Boolean(submitBtn.disabled || submitBtn.classList.contains('v-btn--disabled')) : true;
+    const hasRecaptcha = Boolean(document.querySelector('.g-recaptcha, iframe[src*="recaptcha/api2/anchor"]'));
+    if (!panel) {
+      return {
+        hasDom: false,
+        agreed: false,
+        checkbox: null,
+        checkboxes: [],
+        uncheckedCheckboxes: [],
+        totalCheckboxes: 0,
+        checkedCount: 0,
+        hasRecaptcha,
+        submitDisabled,
+        hasSubmitBtn: Boolean(submitBtn),
+        submitBtn
+      };
+    }
+    const checkboxes = Array.from(panel.querySelectorAll('input[type="checkbox"]:not(:disabled)')).map((cb, idx) => {
+      const box = cb.closest('.v-input--checkbox, .v-input, label') || cb.parentElement;
+      const lbl = box?.querySelector('label, .v-label')?.textContent?.trim() || `ঘোষণা ${idx + 1}`;
+      const checked = Boolean(cb.checked || cb.getAttribute('aria-checked') === 'true');
+      return { el: cb, label: normalizeBn(lbl), checked };
+    });
+    const uncheckedCheckboxes = checkboxes.filter(c => !c.checked);
+    const agreed = checkboxes.length > 0 && uncheckedCheckboxes.length === 0;
     return {
       hasDom: true,
       panel,
-      checkbox: cb,
+      checkbox: uncheckedCheckboxes[0]?.el || checkboxes[0]?.el || null,
+      checkboxes,
+      uncheckedCheckboxes,
+      totalCheckboxes: checkboxes.length,
+      checkedCount: checkboxes.length - uncheckedCheckboxes.length,
+      hasRecaptcha,
       agreed,
       submitDisabled,
-      hasSubmitBtn: Boolean(submitBtn)
+      hasSubmitBtn: Boolean(submitBtn),
+      submitBtn
     };
+  }
+
+  function checkAllSection11ConsentBoxes(c11) {
+    if (!c11 || !Array.isArray(c11.uncheckedCheckboxes) || c11.uncheckedCheckboxes.length === 0) return 0;
+    let count = 0;
+    for (const item of c11.uncheckedCheckboxes) {
+      if (!item?.el) continue;
+      item.el.click();
+      item.el.dispatchEvent(new Event('change', { bubbles: true }));
+      count++;
+    }
+    return count;
   }
 
   function handleSection11Consent() {
     const tab11 = document.querySelector('[data-family-card-tab="11"]');
     if (!tab11 || !isPanelActiveVisible(tab11)) return;
-    const c11 = inspectSection11Consent();
+    let c11 = inspectSection11Consent();
+    const autoAgreePref = localStorage.getItem('fc_auto_agree_s11') === 'true';
+    if (autoAgreePref && !c11.agreed && c11.uncheckedCheckboxes.length > 0 && tab11.dataset.fcAutoAgreedRun !== 'true') {
+      tab11.dataset.fcAutoAgreedRun = 'true';
+      checkAllSection11ConsentBoxes(c11);
+      c11 = inspectSection11Consent();
+    }
     const s10 = inspectSection10EntryUser();
     let bar = document.getElementById('fc-section11-toolbar');
     if (!bar) {
       bar = document.createElement('div');
       bar.id = 'fc-section11-toolbar';
+      bar.style.cssText = 'background:linear-gradient(135deg,#f5f3ff,#fafaf9); border:1.5px solid #7c3aed; border-radius:10px; padding:10px 12px; margin-bottom:12px; font-family:inherit;';
       tab11.insertBefore(bar, tab11.firstChild);
     }
     const trace = typeof collectFullFieldTrace === 'function' ? collectFullFieldTrace() : null;
-    const sig = `${c11.agreed}|${c11.submitDisabled}|${s10.filledCount}|${trace ? trace.missingRequired : 0}`;
+    const preConsentBlockers = typeof collectFullFamilyCardSummary === 'function'
+      ? (collectFullFamilyCardSummary().blockers || []).filter(b => b.tab !== '11')
+      : [];
+    const firstBlocker = preConsentBlockers[0] || null;
+    const auditTagsHtml = preConsentBlockers.slice(0, 3).map(b =>
+      `<button type="button" class="fc-trace-jump-btn" data-s11-jump-tab="${escapeHtml(b.tab || '')}" style="background:#fef2f2; color:#b91c1c; border-color:#fca5a5;">⚠️ ${escapeHtml(b.label || b.text || 'সমস্যা')}</button>`
+    ).join('');
+    const sig = `${c11.agreed}|${c11.checkedCount}/${c11.totalCheckboxes}|${c11.submitDisabled}|${c11.hasRecaptcha}|${s10.filledCount}|${trace ? trace.missingRequired : 0}|${preConsentBlockers.length}|${autoAgreePref}`;
     if (bar.dataset.lastSig === sig) return;
     bar.dataset.lastSig = sig;
     bar.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
         <b style="color:#4c1d95;">✅ ধাপ ১১–১২: এন্ট্রি ও চূড়ান্ত সম্মতি যাচাই</b>
-        <span class="fc-s2-badge ${c11.agreed && (!trace || trace.missingRequired === 0) ? '' : 'warn'}">
-          ${c11.agreed ? '☑️ সম্মতি নির্বাচিত' : '⚠️ সম্মতি বাকি'} • ${trace ? `${toBnDigits(trace.pct)}% প্রস্তুত` : ''}
+        <span class="fc-s2-badge ${c11.agreed && preConsentBlockers.length === 0 ? '' : 'warn'}">
+          ${c11.agreed ? `☑️ সম্মতি সম্পূর্ণ (${toBnDigits(c11.checkedCount)}/${toBnDigits(c11.totalCheckboxes)})` : `⚠️ সম্মতি বাকি (${toBnDigits(c11.checkedCount)}/${toBnDigits(c11.totalCheckboxes)})`} • ${trace ? `${toBnDigits(trace.pct)}% প্রস্তুত` : ''}
         </span>
       </div>
       <div style="font-size:11px; color:#334155; margin-bottom:7px;">
         এন্ট্রি ব্যবহারকারী: <b>${s10.hasDom ? `${toBnDigits(s10.filledCount)}/${toBnDigits(s10.totalFields)} ফিল্ড` : 'দেখুন'}</b> •
         সাবমিট বাটন: <b>${c11.submitDisabled ? '🔒 নিষ্ক্রিয়' : '🟢 সক্রিয়'}</b>
-        ${trace && trace.missingRequired > 0 ? ` • <span style="color:#b91c1c;">বাকি জরুরি ফিল্ড: ${toBnDigits(trace.missingRequired)}টি</span>` : ''}
+        ${preConsentBlockers.length > 0 ? ` • <span style="color:#b91c1c;">অন্য ধাপে ব্লকার: ${toBnDigits(preConsentBlockers.length)}টি</span>` : ' • <span style="color:#15803d;">✅ প্রি-সাবমিট নিরীক্ষা পাস</span>'}
+        ${c11.hasRecaptcha && c11.submitDisabled && preConsentBlockers.length === 0 && c11.agreed ? ' • <span style="color:#b45309;">🛡️ reCAPTCHA ম্যানুয়ালি যাচাই করুন</span>' : ''}
       </div>
-      <div style="display:flex; gap:6px; flex-wrap:wrap;">
-        <button type="button" id="fc-s11-open-trace" class="fc-s2-btn" style="background:#1e3a8a;">🗺️ পূর্ণাঙ্গ ট্রেস দেখুন</button>
+      ${auditTagsHtml ? `<div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:7px;">${auditTagsHtml}</div>` : ''}
+      <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+        <button type="button" id="fc-s11-open-trace" class="fc-s2-btn" style="background:#1e3a8a;">🗺️ পূর্ণাঙ্গ ট্রেস</button>
         <button type="button" id="fc-s11-open-sum" class="fc-s2-btn" style="background:#0f766e;">📊 সারসংক্ষেপ ও ব্লকার</button>
-        ${!c11.agreed && c11.checkbox ? `<button type="button" id="fc-s11-agree-btn" class="fc-s2-btn" style="background:#7c3aed;">☑️ সম্মতি টিক দিন</button>` : ''}
+        ${firstBlocker ? `<button type="button" id="fc-s11-jump-blocker" class="fc-s2-btn" style="background:#b91c1c;">🎯 প্রথম সমস্যায় যান</button>` : ''}
+        ${!c11.agreed && c11.checkbox ? `<button type="button" id="fc-s11-agree-btn" class="fc-s2-btn" style="background:#7c3aed;">☑️ সব সম্মতি টিক দিন</button>` : ''}
+        <label style="font-size:11px; color:#4c1d95; display:inline-flex; align-items:center; gap:4px; cursor:pointer; margin-left:4px;">
+          <input type="checkbox" id="fc-s11-auto-agree-cb" ${autoAgreePref ? 'checked' : ''}> অটো সম্মতি
+        </label>
       </div>
     `;
     const btnTrace = bar.querySelector('#fc-s11-open-trace');
@@ -10743,13 +11682,28 @@ ${JSON.stringify(sourceOnly)}`;
     }
     const btnSum = bar.querySelector('#fc-s11-open-sum');
     if (btnSum) btnSum.onclick = () => { if (typeof openSummaryModal === 'function') openSummaryModal(); };
+    const btnJump = bar.querySelector('#fc-s11-jump-blocker');
+    if (btnJump && firstBlocker) btnJump.onclick = () => jumpToPortalSection(firstBlocker.tab);
+    bar.querySelectorAll('[data-s11-jump-tab]').forEach((jBtn) => {
+      jBtn.onclick = () => {
+        const t = jBtn.getAttribute('data-s11-jump-tab');
+        if (t) jumpToPortalSection(t);
+      };
+    });
     const btnAgree = bar.querySelector('#fc-s11-agree-btn');
-    if (btnAgree && c11.checkbox) {
+    if (btnAgree) {
       btnAgree.onclick = () => {
-        c11.checkbox.click();
-        c11.checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+        checkAllSection11ConsentBoxes(inspectSection11Consent());
         handleSection11Consent();
         updateSummaryBadge(true);
+      };
+    }
+    const autoCb = bar.querySelector('#fc-s11-auto-agree-cb');
+    if (autoCb) {
+      autoCb.onchange = () => {
+        localStorage.setItem('fc_auto_agree_s11', autoCb.checked ? 'true' : 'false');
+        delete bar.dataset.lastSig;
+        handleSection11Consent();
       };
     }
   }
@@ -11183,7 +12137,10 @@ ${JSON.stringify(sourceOnly)}`;
         : 'ধাপ ১১ (এন্ট্রি ব্যবহারকারী) খুললে যাচাই হবে'
     });
     if (s10User.hasDom && !s10User.allValid) {
-      blockers.push({ tab: '7', text: 'এন্ট্রি ব্যবহারকারীর আবশ্যিক তথ্য পূরণ করুন' });
+      const missingText = s10User.missingLabels?.length
+        ? `এন্ট্রি ব্যবহারকারী (${s10User.missingLabels.join(', ')}) পূরণ করুন`
+        : 'এন্ট্রি ব্যবহারকারীর আবশ্যিক তথ্য পূরণ করুন';
+      blockers.push({ tab: '7', text: missingText });
     }
 
     const c11 = inspectSection11Consent();
@@ -11946,21 +12903,25 @@ ${JSON.stringify(sourceOnly)}`;
         showToast(`💬 ${msg.senderName || 'ডিভাইস'}: ${(msg.text || msg.payload?.name_bn || 'নতুন বার্তা').slice(0, 60)}`);
       }
       if (roomAutoFillEnabled && msg.type === 'nid_data' && msg.payload) {
-        const curFid = scrapeFamilyId() || '';
-        const norm = normalizeApplicantPayload({
-          ...msg.payload,
-          family_id: msg.payload.family_id || curFid
-        });
-        lastExtractedData = norm;
-        cacheFamilyScan(norm);
-        adoptOrStartPortalTimerForScan(norm, {
-          startReason: 'bm_room_fill_applicant',
-          remoteStartedAtMs: Number(msg.payload?.survey_started_at_ms || 0),
-          remoteSessionId: String(msg.payload?.survey_session_id || '')
-        });
-        renderLastScanPreview(norm);
-        window.__fcStep1FilledKey = '';
-        fillPortalFields(norm, { overwriteExisting: false });
+        if (typeof activeLockedApp !== 'undefined' && activeLockedApp && activeLockedApp.appId) {
+          showToast(`🔒 রুম স্ক্যান এসেছে (${msg.payload?.name_bn || ''}) — বর্তমান লকড আবেদন সুরক্ষিত আছে`);
+        } else {
+          const curFid = scrapeFamilyId() || '';
+          const norm = normalizeApplicantPayload({
+            ...msg.payload,
+            family_id: msg.payload.family_id || curFid
+          });
+          lastExtractedData = norm;
+          cacheFamilyScan(norm);
+          adoptOrStartPortalTimerForScan(norm, {
+            startReason: 'bm_room_fill_applicant',
+            remoteStartedAtMs: Number(msg.payload?.survey_started_at_ms || 0),
+            remoteSessionId: String(msg.payload?.survey_session_id || '')
+          });
+          renderLastScanPreview(norm);
+          window.__fcStep1FilledKey = '';
+          fillPortalFields(norm, { overwriteExisting: false });
+        }
       }
     }
     return isNew;
@@ -12712,6 +13673,7 @@ ${JSON.stringify(sourceOnly)}`;
         const activeDialogText = document.querySelector('.v-snack--active, .swal2-popup')?.textContent || '';
         if (/সফলভাবে\s*(?:জমা|দাখিল|সংরক্ষণ)|আবেদন\s*সফল|submitted\s*successfully/i.test(activeDialogText)) {
           endPortalSurveyTimer('portal_success_toast');
+          if (typeof completeActiveLockedApp === 'function') completeActiveLockedApp('portal_success_toast');
         }
         return;
       }
@@ -12776,6 +13738,7 @@ ${JSON.stringify(sourceOnly)}`;
           }
         } else if (/হ্যাঁ|নিশ্চিত|দাখিল|জমা|সাবমিট|ok|confirm|yes/i.test(txt)) {
           endPortalSurveyTimer('portal_submit_confirmed', { forceUpdate: true });
+          if (typeof completeActiveLockedApp === 'function') completeActiveLockedApp('portal_submit_confirmed');
         }
       }
     }, true);
@@ -12907,12 +13870,1026 @@ ${JSON.stringify(sourceOnly)}`;
   startPortalTimerTicker();
   updateBmTimerBadgeUI();
 
-  function runPortalAutomations() {
+  // --- SECTION 12: TOP APPLICATION QUEUE BAR & ZERO-MISMATCH LOCK ENGINE ---
+  const APPS_API_BASES = [
+    'https://familycard.afridi.app/api/applications',
+    'https://familycard-10n.pages.dev/api/applications'
+  ];
+  const FIRESTORE_APPS_DIRECT = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
+  const ACTIVE_APP_SESSION_KEY = 'fc_bm_active_locked_app_v1';
+
+  let topQueueApps = [];
+  let topQueueFilter = 'queued';
+  let topQueueSearch = '';
+  let topQueueCollapsed = localStorage.getItem('fc_top_queue_collapsed') === '1';
+  let activeLockedApp = safeJsonParse(sessionStorage.getItem(ACTIVE_APP_SESSION_KEY), null);
+  let activeLockedMedia = null;
+  let activeAppMismatchMsg = '';
+  let isApplyingActiveStep = false;
+  let activeStepDoneFlags = {};
+
+  function saveActiveLockedApp(appObj) {
+    activeLockedApp = appObj || null;
+    try {
+      if (appObj) sessionStorage.setItem(ACTIVE_APP_SESSION_KEY, JSON.stringify(appObj));
+      else sessionStorage.removeItem(ACTIVE_APP_SESSION_KEY);
+    } catch (_) {}
+  }
+
+  async function callAppsApi(pathSuffix = '', fetchOpts = {}) {
+    for (const base of APPS_API_BASES) {
+      try {
+        const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts });
+        const json = await res.json().catch(() => null);
+        if (json) return { ok: res.ok, status: res.status, json };
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function buildNormalizedStepDataFromApp(app) {
+    if (!app) return null;
+    const p = app.payload || {};
+    const s1 = p.step1 || {};
+    const s2 = p.step2 || {};
+    return normalizeApplicantPayload({
+      family_id: app.govFamilyId || '',
+      doc_type: s1.docType || app.docType || 'nid',
+      doc_number: s1.docNumber || app.canonicalDocNumber || '',
+      nid_number: (s1.docType || app.docType) !== 'birth_certificate' ? (s1.docNumber || app.canonicalDocNumber || '') : '',
+      birth_reg_no: (s1.docType || app.docType) === 'birth_certificate' ? (s1.docNumber || app.canonicalDocNumber || '') : '',
+      dob: s1.dob || app.dob || '',
+      gender: s1.gender || 'নারী',
+      name_bn: s2.nameBn || app.applicantNameBn || '',
+      name_en: s2.nameEn || app.applicantNameEn || '',
+      father_name_bn: s2.fatherBn || '',
+      father_name_en: s2.fatherEn || '',
+      mother_name_bn: s2.motherBn || '',
+      mother_name_en: s2.motherEn || '',
+      spouse_name_bn: s2.spouseBn || '',
+      spouse_name_en: s2.spouseEn || '',
+      marital_status: s2.maritalStatus || 'বিবাহিত',
+      religion: s2.religion || 'ইসলাম',
+      mobile_number: s2.mobile || app.mobileNumber || ''
+    });
+  }
+
+  function injectTopQueueBar() {
+    if (document.getElementById('fc-bm-top-queue-bar')) return;
+    const style = document.createElement('style');
+    style.textContent = `
+      #fc-bm-top-queue-bar {
+        position: fixed; top: 0; left: 0; right: 0; z-index: 9999997;
+        background: linear-gradient(135deg, #0b1e3b 0%, #1c3b68 62%, #0f4c5c 100%);
+        color: #fff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+        box-shadow: 0 4px 18px rgba(11, 30, 59, 0.36);
+        border-bottom: 2px solid #2dd4bf;
+        padding: 6px 12px; font-size: 11.5px;
+      }
+      #fc-bm-top-queue-bar.collapsed .fc-tq-body { display: none; }
+      .fc-tq-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .fc-tq-title { display: flex; align-items: center; gap: 6px; font-weight: 800; font-size: 12px; }
+      .fc-tq-body { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+      .fc-tq-chips { display: flex; align-items: center; gap: 6px; overflow-x: auto; padding-bottom: 3px; }
+      .fc-tq-chip {
+        flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+        background: rgba(255,255,255,0.12); border: 1.5px solid rgba(94,234,212,0.52);
+        color: #fff; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700;
+        cursor: pointer; white-space: nowrap; transition: all 0.15s ease;
+      }
+      .fc-tq-chip:hover { background: rgba(45,212,191,0.28); transform: translateY(-1px); }
+      .fc-tq-chip.active { background: #10b981; border-color: #a7f3d0; box-shadow: 0 0 0 2px rgba(167,243,208,0.45); color: #052e16; }
+      .fc-tq-chip.inprog { border-color: #fcd34d; background: rgba(245,158,11,0.28); }
+      .fc-tq-chip.done { opacity: 0.72; border-color: #86efac; }
+      .fc-tq-btn {
+        border: 1px solid rgba(255,255,255,0.28); background: rgba(255,255,255,0.14);
+        color: #fff; border-radius: 6px; padding: 3px 8px; font-size: 10.5px; font-weight: 700; cursor: pointer;
+      }
+      .fc-tq-btn.primary { background: #0d9488; border-color: #2dd4bf; }
+      .fc-tq-btn.warn { background: #d97706; border-color: #fcd34d; }
+      .fc-tq-btn.danger { background: #dc2626; border-color: #fca5a5; }
+      .fc-tq-active-strip {
+        background: rgba(22, 163, 74, 0.24); border: 1px solid #86efac;
+        border-radius: 8px; padding: 5px 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      }
+      .fc-tq-mismatch {
+        background: #991b1b; border: 1.5px solid #fca5a5; color: #fff;
+        border-radius: 8px; padding: 6px 9px; font-weight: 800; font-size: 11.5px;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+
+    const bar = document.createElement('div');
+    bar.id = 'fc-bm-top-queue-bar';
+    if (topQueueCollapsed) bar.classList.add('collapsed');
+    bar.innerHTML = `
+      <div class="fc-tq-head">
+        <div class="fc-tq-title">
+          <span>📥 নতুন আবেদন কিউ</span>
+          <span id="fc-tq-count-pill" style="background:#38bdf8; color:#0f172a; padding:1px 7px; border-radius:999px; font-size:10.5px; font-weight:800;">০</span>
+          <span id="fc-tq-active-mini" style="font-size:11px; color:#bbf7d0; font-weight:700;"></span>
+        </div>
+        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+          <button type="button" class="fc-tq-btn" data-tq-filter="queued">⏳ নতুন</button>
+          <button type="button" class="fc-tq-btn" data-tq-filter="in_progress">✍️ চলমান</button>
+          <button type="button" class="fc-tq-btn" data-tq-filter="all">সব</button>
+          <input type="text" id="fc-tq-search" placeholder="নাম/NID খুঁজুন" style="width:110px; padding:2px 6px; border-radius:6px; border:1px solid rgba(255,255,255,0.3); background:rgba(15,23,42,0.55); color:#fff; font-size:10.5px;">
+          <button type="button" id="fc-tq-refresh" class="fc-tq-btn">🔄</button>
+          <button type="button" id="fc-tq-toggle" class="fc-tq-btn">${topQueueCollapsed ? '▼ খুলুন' : '▲ ছোট'}</button>
+        </div>
+      </div>
+      <div class="fc-tq-body">
+        <div id="fc-tq-active-banner" style="display:none;"></div>
+        <div id="fc-tq-mismatch-banner" class="fc-tq-mismatch" style="display:none;"></div>
+        <div id="fc-tq-chips" class="fc-tq-chips">⏳ আবেদন তালিকা লোড হচ্ছে...</div>
+      </div>
+    `;
+    document.body.appendChild(bar);
+
+    bar.querySelector('#fc-tq-toggle').addEventListener('click', () => {
+      topQueueCollapsed = !topQueueCollapsed;
+      bar.classList.toggle('collapsed', topQueueCollapsed);
+      localStorage.setItem('fc_top_queue_collapsed', topQueueCollapsed ? '1' : '0');
+      bar.querySelector('#fc-tq-toggle').textContent = topQueueCollapsed ? '▼ খুলুন' : '▲ ছোট';
+    });
+    bar.querySelector('#fc-tq-refresh').addEventListener('click', () => fetchTopQueueApplications(true));
+    bar.querySelector('#fc-tq-search').addEventListener('input', (e) => {
+      topQueueSearch = String(e.target.value || '').trim().toLowerCase();
+      renderTopQueueBar();
+    });
+    bar.querySelectorAll('[data-tq-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        topQueueFilter = btn.getAttribute('data-tq-filter') || 'queued';
+        renderTopQueueBar();
+      });
+    });
+    bar.querySelector('#fc-tq-chips').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-tq-appid]');
+      if (!chip) return;
+      selectAndClaimApplication(chip.getAttribute('data-tq-appid'));
+    });
+  }
+
+  function renderTopQueueBar() {
+    const bar = document.getElementById('fc-bm-top-queue-bar');
+    if (!bar) return;
+    const countPill = bar.querySelector('#fc-tq-count-pill');
+    const miniEl = bar.querySelector('#fc-tq-active-mini');
+    const activeBanner = bar.querySelector('#fc-tq-active-banner');
+    const mismatchBanner = bar.querySelector('#fc-tq-mismatch-banner');
+    const chipsWrap = bar.querySelector('#fc-tq-chips');
+
+    const queuedCount = topQueueApps.filter((a) => a.queueStatus === 'queued').length;
+    if (countPill) countPill.textContent = toBnDigits(queuedCount);
+
+    bar.querySelectorAll('[data-tq-filter]').forEach((b) => {
+      b.classList.toggle('primary', b.getAttribute('data-tq-filter') === topQueueFilter);
+    });
+
+    if (activeLockedApp) {
+      if (miniEl) miniEl.textContent = `🔒 ${activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber}`;
+      if (activeBanner) {
+        activeBanner.style.display = 'flex';
+        activeBanner.className = 'fc-tq-active-strip';
+        activeBanner.innerHTML = `
+          <span>🔒 <b>লকড আবেদন:</b> ${escapeHtml(activeLockedApp.applicantNameBn || 'নাম নেই')} • ID: <b>${escapeHtml(activeLockedApp.canonicalDocNumber)}</b> • সংগ্রহ: <b>${escapeHtml(activeLockedApp.collectorName || '-')}</b> ${activeLockedApp.govFamilyId ? `• Gov ID: <b>${escapeHtml(activeLockedApp.govFamilyId)}</b>` : ''}</span>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button type="button" id="fc-tq-btn-refill" class="fc-tq-btn primary">⚡ বর্তমান ধাপ ফিল</button>
+            <button type="button" id="fc-tq-btn-done" class="fc-tq-btn primary">✅ সাবমিট সম্পন্ন</button>
+            <button type="button" id="fc-tq-btn-fix" class="fc-tq-btn warn">⚠️ সজীবকে ফেরত</button>
+            <button type="button" id="fc-tq-btn-unlock" class="fc-tq-btn danger">✕ আনলক</button>
+          </div>
+        `;
+        activeBanner.querySelector('#fc-tq-btn-refill').onclick = () => {
+          activeStepDoneFlags = {};
+          window.__fcStep1FilledKey = '';
+          applyActiveAppForVisibleTabs(true);
+        };
+        activeBanner.querySelector('#fc-tq-btn-done').onclick = () => completeActiveLockedApp('manual_top_bar');
+        activeBanner.querySelector('#fc-tq-btn-fix').onclick = async () => {
+          const note = prompt('সংশোধনের কারণ লিখুন (সজীবের ফোনে দেখাবে):', 'তথ্য/NID যাচাই করুন');
+          if (note === null) return;
+          const appId = activeLockedApp.appId;
+          await callAppsApi('', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'needs_fix', appId, fixNote: note })
+          });
+          clearActiveLockedApp();
+          fetchTopQueueApplications(true);
+          showToast('⚠️ আবেদনটি সংশোধনের জন্য সজীবের কাছে ফেরত পাঠানো হয়েছে!');
+        };
+        activeBanner.querySelector('#fc-tq-btn-unlock').onclick = async () => {
+          const appId = activeLockedApp.appId;
+          await callAppsApi('', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'release', appId })
+          });
+          clearActiveLockedApp();
+          fetchTopQueueApplications(true);
+          showToast('🔓 আবেদন আনলক করা হয়েছে');
+        };
+      }
+    } else {
+      if (miniEl) miniEl.textContent = '';
+      if (activeBanner) activeBanner.style.display = 'none';
+    }
+
+    if (mismatchBanner) {
+      if (activeAppMismatchMsg) {
+        mismatchBanner.style.display = 'block';
+        mismatchBanner.textContent = activeAppMismatchMsg;
+      } else {
+        mismatchBanner.style.display = 'none';
+      }
+    }
+
+    const qNorm = normalizeDigits(topQueueSearch);
+    const list = topQueueApps.filter((a) => {
+      if (topQueueFilter !== 'all' && a.queueStatus !== topQueueFilter) return false;
+      if (!qNorm) return true;
+      return normalizeDigits(`${a.applicantNameBn} ${a.canonicalDocNumber} ${a.collectorName} ${a.mobileNumber}`).toLowerCase().includes(qNorm);
+    });
+
+    if (!chipsWrap) return;
+    if (list.length === 0) {
+      chipsWrap.innerHTML = `<span style="opacity:0.8;">এই তালিকায় কোনো আবেদন নেই (${escapeHtml(topQueueFilter)})। ওয়েবসাইট থেকে নতুন আবেদন পাঠান।</span>`;
+      return;
+    }
+
+    chipsWrap.innerHTML = list.slice(0, 30).map((a) => {
+      const isCur = activeLockedApp && activeLockedApp.appId === a.appId;
+      const cls = isCur ? 'active' : (a.queueStatus === 'in_progress' ? 'inprog' : (a.queueStatus === 'submitted' ? 'done' : ''));
+      const icon = isCur ? '🔒' : (a.queueStatus === 'submitted' ? '✅' : (a.queueStatus === 'in_progress' ? '✍️' : '🪪'));
+      return `<button type="button" class="fc-tq-chip ${cls}" data-tq-appid="${escapeHtml(a.appId)}" title="সংগ্রহকারী: ${escapeHtml(a.collectorName || '-')} • মোবাইল: ${escapeHtml(a.mobileNumber || '-')}">
+        <span>${icon}</span>
+        <span>${escapeHtml(a.applicantNameBn || 'নাম নেই')}</span>
+        <span style="opacity:0.9; font-family:monospace;">(${escapeHtml(a.canonicalDocNumber || '-')})</span>
+        <span style="background:rgba(0,0,0,0.25); padding:1px 5px; border-radius:999px; font-size:9.5px;">${escapeHtml(a.collectorName || 'টিম')}</span>
+      </button>`;
+    }).join('');
+  }
+
+  function clearActiveLockedApp() {
+    saveActiveLockedApp(null);
+    activeLockedMedia = null;
+    activeAppMismatchMsg = '';
+    activeStepDoneFlags = {};
+    window.__fcStep1FilledKey = '';
+    lastExtractedData = null;
+    renderTopQueueBar();
+  }
+
+  async function fetchTopQueueApplications(forceRefresh = false) {
+    if (document.hidden && !forceRefresh) return;
+    const res = await callAppsApi(`?room=${encodeURIComponent(roomCode)}&limit=100`);
+    if (res && res.ok && res.json && Array.isArray(res.json.applications)) {
+      topQueueApps = res.json.applications;
+      renderTopQueueBar();
+      return;
+    }
+    // Direct Firestore fallback
+    try {
+      const fsRes = await fetch(`${FIRESTORE_APPS_DIRECT}?pageSize=100&t=${Date.now()}`, { cache: 'no-store' });
+      if (!fsRes.ok) return;
+      const j = await fsRes.json().catch(() => ({}));
+      const docs = Array.isArray(j.documents) ? j.documents : [];
+      topQueueApps = docs.map((d) => {
+        const f = d.fields || {};
+        let payload = {};
+        try { payload = JSON.parse(f.payload_json?.stringValue || '{}'); } catch (_) {}
+        return {
+          appId: f.app_id?.stringValue || d.name?.split('/').pop() || '',
+          canonicalDocNumber: f.canonical_doc_number?.stringValue || '',
+          docType: f.doc_type?.stringValue || 'nid',
+          applicantNameBn: f.applicant_name_bn?.stringValue || '',
+          applicantNameEn: f.applicant_name_en?.stringValue || '',
+          dob: f.dob?.stringValue || '',
+          mobileNumber: f.mobile_number?.stringValue || '',
+          queueStatus: f.queue_status?.stringValue || 'queued',
+          collectorName: f.collector_name?.stringValue || '',
+          govFamilyId: f.gov_family_id?.stringValue || '',
+          updatedAtMs: Number(f.updated_at_ms?.integerValue || 0),
+          payload
+        };
+      }).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+      renderTopQueueBar();
+    } catch (_) {}
+  }
+
+  function getVisiblePortalDocDigits(...panels) {
+    for (const p of panels) {
+      if (!p) continue;
+      const entries = collectTabFieldEntries(p);
+      const idEntry = findEntryByKeywords(entries, FC_FIELD_SPECS.docNid) || findEntryByKeywords(entries, FC_FIELD_SPECS.docBrc);
+      const digits = normalizeDigits(idEntry?.value || '').replace(/[^0-9]/g, '');
+      if (digits.length >= 10) return digits;
+    }
+    return '';
+  }
+
+  async function selectAndClaimApplication(appId) {
+    if (!appId) return;
+    showToast('⏳ আবেদন লোড ও লক করা হচ্ছে...');
+    try {
+      const claimRes = await callAppsApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'claim', appId, claimedBy: myClientId })
+      });
+      if (claimRes && claimRes.status === 409 && claimRes.json?.locked) {
+        if (!confirm(`${claimRes.json.error}\nতবুও কি আপনার ডিভাইসে লোড করবেন?`)) return;
+        await callAppsApi('', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'claim', appId, claimedBy: myClientId, force: true })
+        });
+      }
+
+      const fullRes = await callAppsApi(`?id=${encodeURIComponent(appId)}&includeMedia=1`);
+      const appObj = fullRes?.json?.application || topQueueApps.find((x) => x.appId === appId);
+      if (!appObj) {
+        showToast('❌ আবেদন ডাটা পাওয়া যায়নি!');
+        return;
+      }
+
+      const preClaimFid = scrapeFamilyId() || '';
+      const tab0Check = document.querySelector('[data-family-card-tab="0"]');
+      const tab1Check = document.querySelector('[data-family-card-tab="1"]');
+      const isTab0Open = Boolean(tab0Check && isPanelActiveVisible(tab0Check));
+      const preClaimDoc = getVisiblePortalDocDigits(tab0Check, tab1Check);
+      const targetDoc = normalizeDigits(appObj.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+
+      if (preClaimFid) {
+        if (appObj.govFamilyId && appObj.govFamilyId !== preClaimFid) {
+          showToast(`🚫 পোর্টালে অন্য একটি আবেদন (Family ID: ${preClaimFid}) খোলা আছে! নতুন ফর্ম খুলে আবার চাপুন।`);
+          return;
+        }
+        if (preClaimDoc && targetDoc && preClaimDoc !== targetDoc) {
+          showToast(`🚫 মিসম্যাচ! পোর্টালে আগে থেকেই যাচাইকৃত NID (${preClaimDoc}, Family ID: ${preClaimFid}) খোলা আছে। নতুন ফর্ম খুলে "${appObj.applicantNameBn || targetDoc}" লোড করুন।`);
+          return;
+        }
+        if (!isTab0Open && !appObj.govFamilyId && !preClaimDoc) {
+          showToast(`⚠️ পোর্টালে আগে থেকেই একটি Family ID (${preClaimFid}) খোলা আছে! নতুন ফর্ম খুলে এই আবেদনটি লোড করুন।`);
+          return;
+        }
+      }
+
+      activeAppMismatchMsg = '';
+      activeStepDoneFlags = {};
+      window.__fcStep1FilledKey = '';
+      activeLockedMedia = fullRes?.json?.media || null;
+      appObj._claimedOnEmptyFid = !preClaimFid;
+      saveActiveLockedApp(appObj);
+
+      const norm = buildNormalizedStepDataFromApp(appObj);
+      lastExtractedData = norm;
+      renderLastScanPreview(norm);
+      renderTopQueueBar();
+
+      // Fill Step 0 if open; if already verified (preClaimFid or no captcha), also fill visible post-verification tabs right away
+      const tab0 = document.querySelector('[data-family-card-tab="0"]');
+      if (tab0 && isPanelActiveVisible(tab0)) {
+        await fillPortalFields(norm, { overwriteExisting: true });
+        const hasCaptcha = Boolean(tab0.querySelector('.captcha-component, input[placeholder*="ক্যাপচা"], input[name*="captcha"], input[id*="captcha"]'));
+        if (preClaimFid || !hasCaptcha) {
+          await applyActiveAppForVisibleTabs(true);
+          showToast(`✅ "${appObj.applicantNameBn || targetDoc}" ভেরিফাইড ফর্মে (Family ID: ${preClaimFid || 'Verified'}) পরের স্টেপসহ লোড হয়েছে!`);
+        } else {
+          const captchaInp = tab0.querySelector('input[placeholder*="ক্যাপচা"], input[name*="captcha"], input[id*="captcha"]')
+            || Array.from(tab0.querySelectorAll('input[type="text"]')).find((inp) => /ক্যাপচা|captcha/i.test(inp.closest('.v-input')?.textContent || ''));
+          if (captchaInp) {
+            captchaInp.focus();
+            captchaInp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          showToast(`🪪 ${appObj.applicantNameBn || targetDoc} স্টেপ ০-এ বসানো হয়েছে — ক্যাপচা দিয়ে Next চাপুন!`);
+        }
+      } else {
+        await applyActiveAppForVisibleTabs(true);
+      }
+      fetchTopQueueApplications(true);
+    } catch (err) {
+      showToast('❌ লোড ব্যর্থ: ' + err.message);
+    }
+  }
+
+  function verifyPortalMatchesActiveApp() {
+    if (!activeLockedApp) return true;
+    const expectedDoc = normalizeDigits(activeLockedApp.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+    const curFid = scrapeFamilyId() || '';
+
+    // 1. Check gov_family_id mismatch if already bound
+    if (activeLockedApp.govFamilyId && curFid && curFid !== activeLockedApp.govFamilyId) {
+      activeAppMismatchMsg = `🚫 মিসম্যাচ! পোর্টালের পরিবার আইডি (${curFid}) এবং লকড আবেদনের আইডি (${activeLockedApp.govFamilyId}) মিলছে না!`;
+      renderTopQueueBar();
+      return false;
+    }
+
+    // 2. Check visible NID/BRC input on Step 0 or Step 1 against expectedDoc
+    let verifiedDocMatched = false;
+    const checkPanels = ['0', '1'].map((t) => document.querySelector(`[data-family-card-tab="${t}"]`)).filter(Boolean);
+    for (const p of checkPanels) {
+      const entries = collectTabFieldEntries(p);
+      const idEntry = findEntryByKeywords(entries, FC_FIELD_SPECS.docNid) || findEntryByKeywords(entries, FC_FIELD_SPECS.docBrc);
+      const visibleDigits = normalizeDigits(idEntry?.value || '').replace(/[^0-9]/g, '');
+      if (visibleDigits.length >= 10 && expectedDoc) {
+        if (visibleDigits !== expectedDoc) {
+          activeAppMismatchMsg = `🚫 মিসম্যাচ সতর্কতা! পোর্টালে থাকা NID (${visibleDigits}) এবং সিলেক্ট করা আবেদন "${activeLockedApp.applicantNameBn}" (${expectedDoc}) এক নয়! অটো-ফিল বন্ধ করা হয়েছে।`;
+          renderTopQueueBar();
+          return false;
+        }
+        verifiedDocMatched = true;
+      }
+    }
+
+    // 3. Guard against hijacking an already-open draft if this app had no govFamilyId yet
+    if (curFid && !activeLockedApp.govFamilyId && !verifiedDocMatched && activeLockedApp._claimedOnEmptyFid !== true) {
+      activeAppMismatchMsg = `🚫 পোর্টালে থাকা Family ID (${curFid}) এই আবেদনের সাথে যাচাই করা যায়নি! নতুন ফর্ম খুলে আবার লোড করুন।`;
+      renderTopQueueBar();
+      return false;
+    }
+
+    // 4. Link newly created govFamilyId safely after Step 0 passes
+    if (curFid && !activeLockedApp.govFamilyId && (verifiedDocMatched || activeLockedApp._claimedOnEmptyFid === true)) {
+      activeLockedApp.govFamilyId = curFid;
+      saveActiveLockedApp(activeLockedApp);
+      if (lastExtractedData) lastExtractedData.family_id = curFid;
+      callAppsApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'link_family_id', appId: activeLockedApp.appId, govFamilyId: curFid })
+      }).catch(() => {});
+      renderTopQueueBar();
+    }
+
+    if (activeAppMismatchMsg) {
+      activeAppMismatchMsg = '';
+      renderTopQueueBar();
+    }
+    return true;
+  }
+
+  function fitDataUrlForPortalSlot(dataUrl, maxW = 800, maxH = 800, maxBytes = 192 * 1024) {
+    if (!dataUrl || typeof Image === 'undefined' || typeof document === 'undefined' || !String(dataUrl).startsWith('data:image/')) {
+      return Promise.resolve(dataUrl);
+    }
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onerror = () => resolve(dataUrl);
+      img.onload = () => {
+        try {
+          const w0 = img.naturalWidth || img.width || maxW;
+          const h0 = img.naturalHeight || img.height || maxH;
+          const approxBytes = Math.ceil((String(dataUrl).split(',')[1] || '').length * 0.75);
+          if (w0 <= maxW && h0 <= maxH && approxBytes <= maxBytes && /^data:image\/jpe?g/i.test(dataUrl)) {
+            return resolve(dataUrl);
+          }
+          const scale = Math.min(1, maxW / w0, maxH / h0);
+          const cw = Math.max(1, Math.round(w0 * scale));
+          const ch = Math.max(1, Math.round(h0 * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve(dataUrl);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          for (const q of [0.78, 0.62, 0.48, 0.35]) {
+            const out = canvas.toDataURL('image/jpeg', q);
+            const outBytes = Math.ceil((out.split(',')[1] || '').length * 0.75);
+            if (outBytes <= maxBytes || q === 0.35) return resolve(out);
+          }
+          resolve(dataUrl);
+        } catch (_) {
+          resolve(dataUrl);
+        }
+      };
+      img.src = dataUrl;
+    });
+  }
+
+  async function applyDataUrlToFileInput(inputEl, dataUrl, fileName, opts = {}) {
+    if (!inputEl || !dataUrl || typeof DataTransfer === 'undefined') return false;
+    try {
+      const fittedUrl = await fitDataUrlForPortalSlot(dataUrl, opts.maxW || 800, opts.maxH || 800, opts.maxBytes || (192 * 1024));
+      const resp = await fetch(fittedUrl);
+      const blob = await resp.blob();
+      const file = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      inputEl.files = dt.files;
+      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function attachActiveAppMediaToTab9(tab9, opts = {}) {
+    if (!tab9 || !activeLockedMedia) return 0;
+    const force = Boolean(opts.force);
+    const curState = typeof inspectSection3Media === 'function' ? inspectSection3Media(tab9) : null;
+    const fileInputs = Array.from(tab9.querySelectorAll('input[type="file"]'));
+    let attached = 0;
+
+    const slotSpecs = [
+      { slot: curState?.photo, id: 'image', idx: 0, re: /ছবি|photo/i, dataUrl: activeLockedMedia.photoData, fname: 'applicant_photo.jpg', maxW: 600, maxH: 720 },
+      { slot: curState?.signature, id: 'signature', idx: 1, re: /স্বাক্ষর|signature/i, dataUrl: activeLockedMedia.signatureData, fname: 'signature.jpg', maxW: 500, maxH: 220 },
+      { slot: curState?.house, id: 'house_image', idx: 2, re: /বাড়ির|বাড়ি|বাড়ির|house/i, dataUrl: activeLockedMedia.houseData, fname: 'house.jpg', maxW: 600, maxH: 400 }
+    ];
+
+    for (const sp of slotSpecs) {
+      if (!sp.dataUrl) continue;
+      if (!force && sp.slot && (sp.slot.status === 'ok' || sp.slot.status === 'uploading')) continue;
+      const target = tab9.querySelector(`#${sp.id}`)
+        || fileInputs.find((inp) => sp.re.test(inp.closest('.fc-media-col, .col, .v-input, div')?.textContent || ''))
+        || fileInputs[sp.idx];
+      if (target && await applyDataUrlToFileInput(target, sp.dataUrl, sp.fname, { maxW: sp.maxW, maxH: sp.maxH })) {
+        attached++;
+      }
+    }
+    return attached;
+  }
+
+  function injectActiveAppMediaHelper(tab9) {
+    if (!tab9 || !isPanelActiveVisible(tab9) || !activeLockedMedia) return;
+    const hasAny = Boolean(activeLockedMedia.photoData || activeLockedMedia.signatureData || activeLockedMedia.houseData);
+    if (!hasAny) return;
+    const wrap = tab9.querySelector('.v-expansion-panel-content__wrap') || tab9;
+    if (wrap.querySelector('#fc-s3-active-media-bar')) return;
+
+    const box = document.createElement('div');
+    box.id = 'fc-s3-active-media-bar';
+    box.style.cssText = 'margin-bottom:10px; padding:9px 11px; border-radius:10px; background:#eff6ff; border:1.5px solid #60a5fa; font-size:11.5px;';
+    const slots = [
+      ['photoData', 'আবেদনকারীর ছবি', 'applicant_photo.jpg'],
+      ['signatureData', 'স্বাক্ষর', 'signature.jpg'],
+      ['houseData', 'বাড়ির ছবি', 'house.jpg']
+    ].filter(([k]) => Boolean(activeLockedMedia[k]));
+    box.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+        <b style="color:#1e3a8a;">📸 ${escapeHtml(activeLockedApp?.collectorName || 'সংগ্রহকারী')}-এর তোলা ছবি (${toBnDigits(slots.length)}টি) <small style="font-weight:500;">(JPG · ≤২০০ KB · বাড়ি ≤৬০০×৪০০)</small></b>
+        <button type="button" id="fc-s3-auto-attach-btn" class="fc-s2-btn" style="background:#0284c7;">⚡ ফর্মে অটো-বসাও</button>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        ${slots.map(([k, lbl, fname]) => `
+          <div style="background:#fff; border:1px solid #cbd5e1; border-radius:8px; padding:5px; text-align:center; width:96px;">
+            <img src="${activeLockedMedia[k]}" style="width:82px; height:64px; object-fit:cover; border-radius:5px; display:block; margin:0 auto 4px;">
+            <div style="font-size:10px; font-weight:700; color:#334155;">${lbl}</div>
+            <a href="${activeLockedMedia[k]}" download="${fname}" style="font-size:10px; color:#0284c7; font-weight:700;">⬇️ সেভ</a>
+          </div>
+        `).join('')}
+      </div>
+    `;
+    wrap.insertBefore(box, wrap.firstChild || null);
+
+    box.querySelector('#fc-s3-auto-attach-btn').onclick = async () => {
+      const attached = await attachActiveAppMediaToTab9(tab9, { force: true });
+      showToast(attached > 0 ? `✅ ${toBnDigits(attached)}টি ছবি অটো-অ্যাটাচ হয়েছে!` : '⚠️ অটো-অ্যাটাচ মেলেনি — পাশের "⬇️ সেভ" দিয়ে ম্যানুয়ালি দিন।');
+    };
+  }
+
+  async function applyActiveAppNominee(tab8, nom) {
+    if (!tab8 || !nom || (!nom.nameBn && !nom.docNumber && !nom.mobile)) return false;
+    if (nom.docNumber && tab8.querySelector('[role="radiogroup"]')) {
+      const isBrc = nom.docType === 'birth_certificate';
+      await ensureVerificationRadio(tab8, isBrc);
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    const entries = collectTabFieldEntries(tab8);
+    const fillBy = (specOrKws, val) => {
+      if (!val) return false;
+      const found = findEntryByKeywords(entries, specOrKws);
+      return found?.input ? setReactiveValue(found.input, val, { respectNonEmpty: true }) : false;
+    };
+    let count = 0;
+    if (fillBy({ keys: ['নমিনীর নাম (বাংলা)', 'নাম (বাংলা)', 'পূর্ণ নাম (বাংলা)', 'নাম'], exclude: ['ইংরেজি', 'english', 'পিতা', 'মাতা'] }, nom.nameBn)) count++;
+    if (fillBy({ keys: ['নমিনীর নাম (ইংরেজি)', 'নাম (ইংরেজি)', 'name (english)', 'english'], exclude: ['বাংলা', 'পিতা', 'মাতা'] }, nom.nameEn ? String(nom.nameEn).toUpperCase() : '')) count++;
+    if (fillBy(['পরিচিতি', 'nid', 'জন্ম নিবন্ধন', 'নম্বর'], nom.docNumber)) count++;
+    if (fillBy(['জন্ম তারিখ', 'dob'], nom.dob ? standardizeDate(nom.dob) : '')) count++;
+    if (fillBy(['মোবাইল', 'mobile'], nom.mobile)) count++;
+    if (nom.relation) {
+      if (await selectDropdown(['সম্পর্ক'], nom.relation, tab8, { respectNonEmpty: true })) count++;
+    }
+    return count > 0;
+  }
+
+  function setPortalMultiCheckboxes(panel, questionKeywords, selectedValues = [], forceSync = false) {
+    if (!panel || !Array.isArray(selectedValues) || selectedValues.length === 0) return 0;
+    const normTargets = selectedValues.map((v) => normalizeBn(String(v || '').trim())).filter(Boolean);
+    if (normTargets.length === 0) return 0;
+    const cols = Array.from(panel.querySelectorAll('.col, [class*="col-"]')).filter((c) => !c.closest('.fc-pmt-multi-grid'));
+    const targetCol = cols.find((c) => {
+      const lbl = normalizeBn(c.querySelector('label')?.textContent || '');
+      return questionKeywords.some((kw) => lbl.includes(normalizeBn(kw)));
+    });
+    if (!targetCol) return 0;
+    let changed = 0;
+    targetCol.querySelectorAll('.fc-pmt-multi-checkbox').forEach((box) => {
+      const lbl = normalizeBn(box.querySelector('label')?.textContent || '').trim();
+      const cb = box.querySelector('input[type="checkbox"]');
+      if (!cb || !lbl) return;
+      const shouldCheck = normTargets.some((t) =>
+        lbl === t
+        || normOptionText(lbl) === normOptionText(t)
+        || lbl.startsWith(`${t} `)
+        || lbl.startsWith(`${t}(`)
+        || t.startsWith(`${lbl} `)
+        || t.startsWith(`${lbl}(`)
+      );
+      const isChecked = Boolean(cb.checked || cb.getAttribute('aria-checked') === 'true');
+      if (shouldCheck && !isChecked) {
+        cb.click();
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+        changed++;
+      } else if (forceSync && !shouldCheck && isChecked) {
+        cb.click();
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+        changed++;
+      }
+    });
+    return changed;
+  }
+
+  async function applyActiveAppForVisibleTabs(forceRefill = false) {
+    if (!activeLockedApp || isApplyingActiveStep) return;
+    if (!verifyPortalMatchesActiveApp()) return;
+
+    const p = activeLockedApp.payload || {};
+    const appId = activeLockedApp.appId;
+    isApplyingActiveStep = true;
+    try {
+      // Tab 1 (Step 2: Personal)
+      const tab1 = document.querySelector('[data-family-card-tab="1"]');
+      if (tab1 && isPanelActiveVisible(tab1) && (forceRefill || !activeStepDoneFlags[`${appId}_tab1`])) {
+        const norm = buildNormalizedStepDataFromApp(activeLockedApp);
+        lastExtractedData = norm;
+        await fillPortalFields(norm, { overwriteExisting: forceRefill, respectUserOnly: true });
+        activeStepDoneFlags[`${appId}_tab1`] = true;
+      }
+
+      // Tab 9 (Step 3: Media — inject bar & auto-attach any missing slots once)
+      const tab9 = document.querySelector('[data-family-card-tab="9"]');
+      if (tab9 && isPanelActiveVisible(tab9)) {
+        injectActiveAppMediaHelper(tab9);
+        if (activeLockedMedia && (forceRefill || !activeStepDoneFlags[`${appId}_tab9`])) {
+          await attachActiveAppMediaToTab9(tab9, { force: forceRefill });
+          activeStepDoneFlags[`${appId}_tab9`] = true;
+        }
+      }
+
+      // Tab 2 (Step 4: Address)
+      const tab2 = document.querySelector('[data-family-card-tab="2"]');
+      if (tab2 && isPanelActiveVisible(tab2) && p.step4 && (forceRefill || !activeStepDoneFlags[`${appId}_tab2`])) {
+        const els = getSection4AddressElements(false);
+        const colPost = normalizeDigits(String(p.step4.postcode || '')).replace(/[^0-9]/g, '');
+        if (els.postCodeInput && colPost) setReactiveValue(els.postCodeInput, colPost, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+        if (els.villageInput && p.step4.village) setReactiveValue(els.villageInput, p.step4.village, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+        const wantSame = p.step4.permSame !== false;
+        if (wantSame) {
+          await syncPermanentAddressFromCollection(tab2, { postcode: colPost, village: p.step4.village || '', force: true });
+        } else if (els.permSameCheckbox) {
+          const isSameNow = Boolean(els.permSameCheckbox.checked || els.permSameCheckbox.getAttribute('aria-checked') === 'true');
+          if (isSameNow) {
+            els.permSameCheckbox.click();
+            els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          await new Promise((r) => setTimeout(r, 120));
+          const elsPerm = getSection4AddressElements(false);
+          const pPost = normalizeDigits(String(p.step4.permPostcode || '')).replace(/[^0-9]/g, '');
+          if (elsPerm.permPostInput && pPost) setReactiveValue(elsPerm.permPostInput, pPost, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+          if (elsPerm.permVillageInput && p.step4.permVillage) setReactiveValue(elsPerm.permVillageInput, p.step4.permVillage, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+          const permOptMap = [
+            ['division', p.step4.permDivision],
+            ['district', p.step4.permDistrict],
+            ['upazila', p.step4.permUpazila],
+            ['union', p.step4.permUnion],
+            ['ward', p.step4.permWard]
+          ];
+          for (const [k, val] of permOptMap) {
+            if (val && elsPerm.permColsByKey?.[k]) {
+              await selectSingleVuetifyOption(elsPerm.permColsByKey[k], [val], { tagAttr: `fcS4AppPerm_${k}`, waitForOptionsMs: 2400 });
+            }
+          }
+        }
+        activeStepDoneFlags[`${appId}_tab2`] = true;
+      }
+
+      // Tab 3 (Step 5: Household & MFS)
+      const tab3 = document.querySelector('[data-family-card-tab="3"]');
+      if (tab3 && isPanelActiveVisible(tab3) && p.step5 && (forceRefill || !activeStepDoneFlags[`${appId}_tab3`])) {
+        await autoFillSection5Defaults({
+          force: true,
+          overrides: {
+            male: p.step5.maleCount,
+            female: p.step5.femaleCount,
+            trans: p.step5.transCount,
+            abroadMale: p.step5.abroadMale,
+            abroadFemale: p.step5.abroadFemale,
+            abroadTrans: p.step5.abroadTrans ?? 0,
+            mfs: p.step5.mfsAccount,
+            training: p.step5.socialTraining
+          }
+        });
+        activeStepDoneFlags[`${appId}_tab3`] = true;
+      }
+
+      // Tab 4 (Step 6: Bank / MFS Account)
+      const tab4 = document.querySelector('[data-family-card-tab="4"]');
+      if (tab4 && isPanelActiveVisible(tab4) && p.step6 && (forceRefill || !activeStepDoneFlags[`${appId}_tab4`])) {
+        const accRadioGroup = tab4.querySelector('#account_type');
+        let elems = getSection6BankElements();
+        const shouldUseBank = p.step6.isBankAccount || !elems?.hasMfsRadio || Boolean(elems?.branchSelect && !elems?.hasMfsRadio);
+        if (accRadioGroup && (p.step6.accountType || shouldUseBank)) {
+          const targetKeywords = shouldUseBank ? ['ব্যাংক একাউন্ট', 'ব্যাংক অ্যাকাউন্ট', 'ব্যাংক'] : ['এমএফএস', 'মোবাইল ব্যাংকিং', 'MFS'];
+          await selectVuetifyRadio(accRadioGroup, targetKeywords, { force: true });
+          await new Promise((r) => setTimeout(r, 220));
+          elems = getSection6BankElements();
+        }
+        const ownVal = p.step6.ownership || localStorage.getItem('fc_default_account_ownership') || 'নিজ';
+        if (elems?.ownershipSelect && ownVal && (forceRefill || elems.ownershipSelect.dataset?.fcS6UserEdited !== 'true')) {
+          await selectVuetifyDropdown(elems.ownershipSelect, ownVal, { fieldLabel: 'অ্যাকাউন্টের মালিকানা' });
+        }
+        if (shouldUseBank) {
+          let bankJustChanged = false;
+          if (elems?.bankNameSelect && !elems.bankNameDisabled && p.step6.bankName) {
+            const prevBank = normalizeBn(elems.bankNameSelect.querySelector('.v-select__selection')?.textContent || '');
+            await selectVuetifyDropdown(elems.bankNameSelect, p.step6.bankName, { fieldLabel: 'ব্যাংকের নাম', waitForOptionsMs: 2000 });
+            bankJustChanged = prevBank !== normalizeBn(p.step6.bankName);
+          }
+          const targetBranch = p.step6.branchText || getDefaultBankBranch();
+          if (elems?.branchSelect && targetBranch && (forceRefill || elems.branchSelect.dataset?.fcS6UserEdited !== 'true')) {
+            if (bankJustChanged) await new Promise((r) => setTimeout(r, 240));
+            let branchOk = await selectVuetifyAutocomplete(elems.branchSelect, targetBranch);
+            if (!branchOk && bankJustChanged) {
+              await new Promise((r) => setTimeout(r, 320));
+              await selectVuetifyAutocomplete(elems.branchSelect, targetBranch);
+            }
+          }
+        } else {
+          const mfsProvider = p.step6.bankName || p.step5?.mfsAccount || '';
+          if (mfsProvider) {
+            await selectDropdown(['এমএফএস', 'মোবাইল ব্যাংকিং', 'প্রোভাইডার', 'মাধ্যম', 'সেবা'], mfsProvider, tab4, { respectNonEmpty: !forceRefill });
+          }
+        }
+        const entries4 = collectTabFieldEntries(tab4);
+        if (p.step6.accountNumber) {
+          const accInp = elems?.accountNumberInput || findEntryByKeywords(entries4, ['হিসাব নম্বর', 'অ্যাকাউন্ট নম্বর', 'একাউন্ট নম্বর', 'মোবাইল নম্বর', 'নম্বর'])?.input;
+          if (accInp) setReactiveValue(accInp, p.step6.accountNumber, { respectUserOnly: true, force: forceRefill });
+        }
+        if (p.step6.email !== undefined) {
+          const emailInp = elems?.emailInput || findEntryByKeywords(entries4, ['ইমেইল', 'email'])?.input;
+          if (emailInp && p.step6.email) setReactiveValue(emailInp, p.step6.email, { respectUserOnly: true, force: forceRefill });
+        }
+        if (elems?.panel) {
+          updateSection6Status();
+          injectSection6Toolbar(elems.panel, ownVal, p.step6.branchText || getDefaultBankBranch());
+        }
+        activeStepDoneFlags[`${appId}_tab4`] = true;
+      }
+
+      // Tab 8 (Step 7: Nominee)
+      const tab8 = document.querySelector('[data-family-card-tab="8"]');
+      if (tab8 && isPanelActiveVisible(tab8) && p.step7_nominee && (forceRefill || !activeStepDoneFlags[`${appId}_tab8`])) {
+        await applyActiveAppNominee(tab8, p.step7_nominee);
+        activeStepDoneFlags[`${appId}_tab8`] = true;
+      }
+
+      // Tab 5 (Step 7: Eligibility Questions & Multi-Checkboxes)
+      const tab5 = document.querySelector('[data-family-card-tab="5"]');
+      if (tab5 && isPanelActiveVisible(tab5) && p.step8_eligibility && (forceRefill || !activeStepDoneFlags[`${appId}_tab5`])) {
+        const s8 = p.step8_eligibility;
+        const memberTotal = p.step5?.totalMembers || (Array.isArray(p.step9_members) ? p.step9_members.length : 0);
+        const minorCnt = countMinorMembers(p.step9_members || []);
+        const smartChildStr = (minorCnt !== null && (!s8.children_count || s8.children_count === '০'))
+          ? (minorCnt >= 5 ? '৫+' : toBnDigits(minorCnt))
+          : s8.children_count;
+        const smartSpouseEdu = (s8.spouse_education === 'নিরক্ষর' && /বিধবা|অবিবাহিত|তালাক|পরিত্যক্তা/.test(normalizeBn(p.step2?.maritalStatus || '')))
+          ? 'স্বামী নেই/ প্রযোজ্য নয়'
+          : s8.spouse_education;
+        const smartMemberCountVal = memberTotal > 0 ? toBnDigits(memberTotal) : '';
+        const mapPairs = [
+          [['ক্ষুদ্র নৃগোষ্ঠী'], s8.ethnic_minority],
+          [['বাসস্থানটি'], s8.residence_location],
+          [['মালিকানা ধরণ', 'মালিকানা'], s8.land_ownership],
+          [['খানার সদস্য সংখ্যা'], smartMemberCountVal],
+          [['খানার শিশু সংখ্যা', 'শিশু সংখ্যা'], smartChildStr],
+          [['খানা প্রধানের শিক্ষা'], s8.head_education],
+          [['স্বামীর শিক্ষা'], smartSpouseEdu],
+          [['পৃথক রান্নাঘর'], s8.separate_kitchen],
+          [['পৃথক খাবার ঘর'], s8.separate_dining],
+          [['ছাদ'], s8.roof_material],
+          [['দেয়াল', 'দেওয়াল'], s8.wall_material],
+          [['পানির উৎস'], s8.water_source],
+          [['জ্বালানির প্রধান উপকরণ'], s8.cooking_fuel],
+          [['এলপিজি গ্যাস ব্যবহারের'], s8.lpg_usage],
+          [['পায়খানা', 'পায়খানা', 'টয়লেট'], s8.toilet_type],
+          [['বিদ্যুৎ লাইনের উৎস'], s8.electricity_source],
+          [['মোট জমির পরিমাণ'], s8.total_land],
+          [['বিদেশে অবস্থানরত'], s8.foreign_remittance],
+          [['শ্রমিক হিসেবে'], s8.labor_sector],
+          [['ডিজেল ব্যবহার'], s8.diesel_usage],
+          [['মোট রুম/কক্ষ সংখ্যা', 'রুম/কক্ষ সংখ্যা', 'কক্ষ সংখ্যা'], s8.rooms_val ? toBnDigits(s8.rooms_val) : '']
+        ];
+        const step8ValAliases = {
+          'হ্যাঁ': ['হ্যা', 'হ্যাঁ'],
+          'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই': ['নিরক্ষর', 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'],
+          'প্রযোজ্য নয়': ['স্বামী নেই/ প্রযোজ্য নয়', 'প্রযোজ্য নয়'],
+          'স্বামী নেই/ প্রযোজ্য নয়': ['স্বামী নেই/ প্রযোজ্য নয়', 'প্রযোজ্য নয়'],
+          'কাঁচা/অস্বাস্থ্যকর': ['পিট/গর্ত', 'কাঁচা/অস্বাস্থ্যকর'],
+          'ভূমিহীন (০.০০ একর)': ['০.৫০ একর বা তার কম', 'ভূমিহীন (০.০০ একর)']
+        };
+        for (const [kws, val] of mapPairs) {
+          if (!val) continue;
+          const baseCands = step8ValAliases[val] || [val];
+          const cands = (kws[0] === 'খানার সদস্য সংখ্যা' && memberTotal >= 10 && !baseCands.includes('১০+'))
+            ? [...baseCands, '১০+']
+            : baseCands;
+          let ok = false;
+          for (const cand of cands) {
+            ok = await selectDropdown(kws, cand, tab5, { respectNonEmpty: false, ignoreUserGuard: forceRefill });
+            if (ok) break;
+          }
+        }
+        if (Array.isArray(s8.floor_materials) && s8.floor_materials.length > 0) {
+          setPortalMultiCheckboxes(tab5, ['মেঝে বা ফ্লোর', 'ফ্লোর'], s8.floor_materials, forceRefill);
+        }
+        if (Array.isArray(s8.assets_owned) && s8.assets_owned.length > 0) {
+          setPortalMultiCheckboxes(tab5, ['পরিসম্পদ'], s8.assets_owned, forceRefill);
+        }
+        injectSection7Toolbar(tab5, trackSection5Data());
+        updateSummaryBadge(true);
+        activeStepDoneFlags[`${appId}_tab5`] = true;
+      }
+
+      // Tab 6 (Step 8/9: Family Members — preserve .fm-member-card--self identity while syncing non-identity fields)
+      const tab6 = document.querySelector('[data-family-card-tab="6"]');
+      if (tab6 && isPanelActiveVisible(tab6) && Array.isArray(p.step9_members) && p.step9_members.length > 0 && (forceRefill || !activeStepDoneFlags[`${appId}_tab6`])) {
+        const isSelfPortalCard = (c) => Boolean(
+          c && (c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ')))
+        );
+        const isSelfMemberEntry = (m) => {
+          const mDoc = normalizeDigits(m.docNum || '').replace(/[^0-9]/g, '');
+          return m.relation === 'নিজে' || (mDoc && mDoc === activeLockedApp.canonicalDocNumber);
+        };
+        const selfMember = p.step9_members.find(isSelfMemberEntry) || null;
+        const targetMembers = p.step9_members.filter((m) => !isSelfMemberEntry(m));
+        let allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+        const selfCard = allCards.find(isSelfPortalCard) || null;
+        if (selfCard && (forceRefill || selfCard.dataset.fcMemberAppId !== appId)) {
+          await applyMemberSmartDefaults(selfCard, { force: false });
+          if (selfMember) {
+            const selfLit = selfMember.literacy ? findMemberFieldControl(selfCard, l => l.includes('পড়তে লিখতে পারেন') || l.includes('পড়তে লিখতে পারেন')) : null;
+            if (selfLit) await applyMemberControlDefault(selfLit, [selfMember.literacy], { force: true });
+            const selfEdu = selfMember.education ? findMemberFieldControl(selfCard, l => (l.includes('শিক্ষাগত') || l.includes('শিক্ষা')) && !l.includes('শিক্ষার্থী') && !l.includes('শিক্ষক')) : null;
+            if (selfEdu) await applyMemberControlDefault(selfEdu, [selfMember.education], { force: true });
+            const selfStu = selfMember.isStudent ? findMemberFieldControl(selfCard, l => l.includes('বর্তমানে শিক্ষার্থী')) : null;
+            if (selfStu) await applyMemberControlDefault(selfStu, [selfMember.isStudent], { force: true });
+            const selfOcc = selfMember.occupation ? findMemberFieldControl(selfCard, l => l.includes('জীবিকা') || l.includes('পেশা')) : null;
+            if (selfOcc) {
+              const occNorm = normalizeBn(selfMember.occupation);
+              const occCands = (occNorm === 'ছাত্র' || occNorm === 'ছাত্রী') ? ['ছাত্র/ছাত্রী', 'শিক্ষার্থী', selfMember.occupation] : [selfMember.occupation];
+              await applyMemberControlDefault(selfOcc, occCands, { force: true });
+            }
+            if (selfMember.annualIncome !== undefined && selfMember.annualIncome !== '') {
+              const selfInc = findMemberFieldControl(selfCard, l => l.includes('বাৎসরিক আয়') || l.includes('বাৎসরিক আয়'));
+              if (selfInc && selfInc.input) setReactiveValue(selfInc.input, String(selfMember.annualIncome), { ignoreUserGuard: true });
+            }
+            const selfDis = selfMember.disability ? findMemberFieldControl(selfCard, l => l.includes('প্রতিবন্ধী') || l.includes('প্রতিবন্ধিতা')) : null;
+            if (selfDis) await applyMemberControlDefault(selfDis, [selfMember.disability], { force: true });
+            const selfSafety = selfMember.safetyNet ? findMemberFieldControl(selfCard, l => l.includes('সামাজিক নিরাপত্তা কর্মসূচি')) : null;
+            if (selfSafety) await applyMemberControlDefault(selfSafety, [selfMember.safetyNet], { force: true });
+            const selfGov = selfMember.govCardType ? findMemberFieldControl(selfCard, l => l.includes('সরকারি কার্ডের ধরণ') || l.includes('সরকারি কার্ডের ধরন')) : null;
+            if (selfGov) {
+              const govCands = String(selfMember.govCardType || '').split(/[,;|]+/).map(s => s.trim()).filter(Boolean);
+              if (govCands.length > 0) await applyMemberControlDefault(selfGov, govCands, { force: true, selectAllMatches: true });
+            }
+          }
+          selfCard.dataset.fcMemberAppId = appId;
+        }
+        const hasSelfCard = Boolean(selfCard);
+        const membersToFill = hasSelfCard ? targetMembers : p.step9_members;
+        let depCards = hasSelfCard ? allCards.filter((c) => !isSelfPortalCard(c)) : allCards;
+
+        for (let i = 0; i < membersToFill.length; i++) {
+          const m = membersToFill[i];
+          let card = depCards[i];
+          if (!card && typeof triggerPortalAddMember === 'function') {
+            triggerPortalAddMember();
+            await new Promise((r) => setTimeout(r, 360));
+            allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+            depCards = hasSelfCard ? allCards.filter((c) => !isSelfPortalCard(c)) : allCards;
+            card = depCards[i] || depCards[depCards.length - 1];
+          }
+          if (card && (forceRefill || card.dataset.fcMemberAppId !== appId)) {
+            await fillMemberCard(card, {
+              doc_type: m.docType || 'nid',
+              doc_number: m.docNum || '',
+              dob: m.dob ? standardizeDate(m.dob) : '',
+              name_bn: m.nameBn || '',
+              name_en: m.nameEn || '',
+              father_name_bn: m.fatherBn || '',
+              mother_name_bn: m.motherBn || '',
+              relationship: m.relation || '',
+              age: m.age || '',
+              gender: m.gender || '',
+              marital_status: m.maritalStatus || '',
+              religion: m.religion || p.step2?.religion || 'ইসলাম',
+              literacy: m.literacy || '',
+              education: m.education || '',
+              is_student: m.isStudent || '',
+              occupation: m.occupation || '',
+              annual_income: m.annualIncome ?? '',
+              disability: m.disability || '',
+              safety_net: m.safetyNet || '',
+              gov_card_type: m.govCardType || ''
+            });
+            card.dataset.fcMemberAppId = appId;
+          }
+        }
+        if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
+        if (typeof handleSection7Eligibility === 'function') await handleSection7Eligibility(false);
+        activeStepDoneFlags[`${appId}_tab6`] = true;
+      }
+
+      // Tab 10 (Step 10: 2500 BDT Money Distribution)
+      const tab10 = document.querySelector('[data-family-card-tab="10"]');
+      if (tab10 && isPanelActiveVisible(tab10) && p.step10_money && (forceRefill || !activeStepDoneFlags[`${appId}_tab10`])) {
+        const s9Elems = typeof getSection9MoneyElements === 'function' ? getSection9MoneyElements() : null;
+        if (s9Elems && typeof applyMoneyDistribution === 'function') {
+          const balancedDist = typeof balanceMoneyDistributionTo2500 === 'function'
+            ? balanceMoneyDistributionTo2500(p.step10_money)
+            : p.step10_money;
+          applyMoneyDistribution(s9Elems.fields, balancedDist, false, {
+            forceOverwrite: forceRefill,
+            silent: !forceRefill
+          });
+          activeStepDoneFlags[`${appId}_tab10`] = true;
+        }
+      }
+
+      // Tab 7 (Step 10: Entry User / Extra Info)
+      const tab7 = document.querySelector('[data-family-card-tab="7"]');
+      if (tab7 && isPanelActiveVisible(tab7) && (forceRefill || !activeStepDoneFlags[`${appId}_tab7`])) {
+        if (typeof handleSection10EntryUser === 'function') handleSection10EntryUser(Boolean(forceRefill));
+        activeStepDoneFlags[`${appId}_tab7`] = true;
+      }
+
+      // Tab 11 (Step 12: Consent & Declaration)
+      const tab11 = document.querySelector('[data-family-card-tab="11"]');
+      if (tab11 && isPanelActiveVisible(tab11) && p.step12_consent?.agreed && (forceRefill || !activeStepDoneFlags[`${appId}_tab11`])) {
+        const c11 = typeof inspectSection11Consent === 'function' ? inspectSection11Consent() : null;
+        if (c11 && typeof checkAllSection11ConsentBoxes === 'function') {
+          checkAllSection11ConsentBoxes(c11);
+        } else {
+          const cb11 = tab11.querySelector('input[type="checkbox"]');
+          if (cb11 && !(cb11.checked || cb11.getAttribute('aria-checked') === 'true')) {
+            cb11.click();
+            cb11.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+        activeStepDoneFlags[`${appId}_tab11`] = true;
+      }
+    } finally {
+      isApplyingActiveStep = false;
+    }
+  }
+
+  async function completeActiveLockedApp(reason = 'portal_submit') {
+    if (!activeLockedApp) return;
+    const appId = activeLockedApp.appId;
+    const govFamilyId = scrapeFamilyId() || activeLockedApp.govFamilyId || '';
+    const applicantName = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
+    await callAppsApi('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'submitted', appId, govFamilyId, reason })
+    }).catch(() => null);
+    clearActiveLockedApp();
+    fetchTopQueueApplications(true);
+    showToast(`✅ "${applicantName}" সাবমিট সম্পন্ন ও কিউ থেকে ক্লিয়ার করা হয়েছে!`);
+  }
+
+  injectTopQueueBar();
+  renderTopQueueBar();
+  fetchTopQueueApplications(true);
+  setInterval(() => fetchTopQueueApplications(false), 10000);
+
+  async function runPortalAutomations() {
     syncPortalSurveyLifecycle();
     if (document.hidden || activeMediaStream) return;
 
+    if (activeLockedApp) {
+      if (!verifyPortalMatchesActiveApp()) {
+        updateSummaryBadge(false);
+        return;
+      }
+      await applyActiveAppForVisibleTabs(false);
+    }
+
     const curFid = scrapeFamilyId() || '';
-    if (curFid) {
+    if (curFid && !activeLockedApp) {
       if (!lastExtractedData || (lastExtractedData.family_id && lastExtractedData.family_id !== curFid)) {
         const cachedForFamily = getCachedFamilyScan(curFid, false);
         if (cachedForFamily) lastExtractedData = cachedForFamily;
@@ -12923,7 +14900,7 @@ ${JSON.stringify(sourceOnly)}`;
     const isTab1Visible = Boolean(tab1 && isPanelActiveVisible(tab1));
     if (isTab1Visible) {
       injectSection2Toolbar(tab1);
-      if (lastExtractedData && !isFillingPortalFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
+      if (!activeLockedApp && lastExtractedData && !isFillingPortalFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
         const { docNumber } = resolveDocNumberAndType(lastExtractedData);
         const stepSig = `${curFid}_${docNumber || ''}`;
         if (window.__fcStep1FilledKey !== stepSig) {
@@ -12937,13 +14914,18 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    const isPanelVis = (tabAttr) => {
+      const p = document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
+      return Boolean(p && isPanelActiveVisible(p));
+    };
     traceSection3Media();
-    handleSection4Address();
-    handleSection5AndCrossMatch();
-    handleSection6Bank();
-    handleSection7Eligibility();
-    handleSection8Members();
-    handleSection9MoneyUsage();
+    if (isPanelVis('2')) handleSection4Address();
+    if (isPanelVis('3') || isPanelVis('6')) handleSection5AndCrossMatch();
+    if (isPanelVis('4')) handleSection6Bank();
+    if (isPanelVis('5')) handleSection7Eligibility();
+    if (isPanelVis('6')) handleSection8Members();
+    if (isPanelVis('10')) handleSection9MoneyUsage();
+    handleSection10EntryUser();
     handleSection11Consent();
     updateSummaryBadge(false);
 

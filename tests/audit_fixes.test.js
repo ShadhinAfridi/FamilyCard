@@ -3830,6 +3830,7 @@ test('Step 8 live DOM (ফ্যামিলি সদস্য / tab="6"): read
   const appSrc = readRepoFile('public/online-application-family-card/app.js');
 
   const liveMemberCode = extractDeclCode(bmSrc, [
+    'inferGenderFromRelation',
     'findMemberFieldControl',
     'readMemberControlValue',
     'computeExactAgeFromDob',
@@ -4206,7 +4207,7 @@ test('Speed, Accuracy, Unified Theme & Batch OCR upgrades: prefix-safe dropdowns
   assert.deepEqual(clickedLabels, ['টিসিবি কার্ড', 'ভিজিডি']);
 
   // 2. Structural checks for speed, accuracy & UI theme
-  assert.match(bmSrc, /waitForOptionsMs:\s*2400/);
+  assert.match(bmSrc, /waitForOptionsMs:\s*1500/);
   assert.match(bmSrc, /if \(!force && tab2 && !isPanelActiveVisible\(tab2\)\) return;/);
   assert.match(bmSrc, /const isPanelVis = \(tabAttr\) =>/);
   assert.match(bmSrc, /data-s11-jump-tab=/);
@@ -4519,4 +4520,390 @@ test('Two-person streamlined workflow: Clone App hides server steps & auto-field
   // Exact option priority check in Step 8 aliases (selected option must come first)
   assert.match(bmSrc, /'কাঁচা\/অস্বাস্থ্যকর':\s*\['কাঁচা\/অস্বাস্থ্যকর',\s*'পিট\/গর্ত'\]/);
   assert.match(bmSrc, /'ভূমিহীন \(০\.০০ একর\)':\s*\['ভূমিহীন \(০\.০০ একর\)',\s*'০\.৫০ একর বা তার কম'\]/);
+});
+
+test('Full Step 1-11 Audit Fixes: Configurable defaults, speedups, loop guard, MFS fix, Nominee automation & Clone App customizer', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  const oaCss = readRepoFile('public/online-application-family-card/style.css');
+  const oaApp = readRepoFile('public/online-application-family-card/app.js');
+
+  // 1. VM test: Bookmarklet persisted defaults (Step 2, Step 4 full address, Step 6 Bank/MFS, Step 9 Member defaults)
+  const defCode = extractDeclCode(bmSrc, [
+    'SAJIB_PORTAL_ADDRESS_DEFAULTS',
+    'DEFAULT_BANK_BRANCH',
+    'normalizeDigits',
+    'normalizeBn',
+    'safeJsonParse',
+    'updateVillageSelectDropdown',
+    'getSavedAddressConfig',
+    'saveAddressConfig',
+    'getSavedStep2Defaults',
+    'saveStep2Defaults',
+    'getSavedStep6Defaults',
+    'saveStep6Defaults',
+    'getSavedMemberDefaults',
+    'saveMemberDefaults',
+  ]);
+  const lsStore = new Map();
+  const defSandbox = createSandbox({
+    localStorage: {
+      getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+      setItem: (k, v) => lsStore.set(k, String(v)),
+      removeItem: (k) => lsStore.delete(k),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    },
+  });
+  vm.runInContext(defCode, defSandbox);
+
+  defSandbox.saveStep2Defaults({ marital: 'বিধবা', religion: 'সনাতন' });
+  assert.deepEqual({ ...defSandbox.getSavedStep2Defaults() }, { marital: 'বিধবা', religion: 'সনাতন' });
+
+  defSandbox.saveAddressConfig({ division: 'খুলনা', district: 'কুষ্টিয়া', upazila: 'কুমারখালী', union: 'যদুবয়রা', ward: 'ওয়ার্ড নং ০৩', postcode: '7010', village: 'জোতপাড়া', permSameDefault: false });
+  const addrCfg = defSandbox.getSavedAddressConfig();
+  assert.equal(addrCfg.division, 'খুলনা');
+  assert.equal(addrCfg.district, 'কুষ্টিয়া');
+  assert.equal(addrCfg.union, 'যদুবয়রা');
+  assert.equal(addrCfg.postcode, '7010');
+  assert.equal(addrCfg.village, 'জোতপাড়া');
+  assert.equal(addrCfg.permSameDefault, false);
+
+  defSandbox.saveStep6Defaults({ accountType: 'এমএফএস', ownership: 'স্বামী', bankName: 'জনতা ব্যাংক', mfsProvider: 'বিকাশ', branchText: 'পাংশা শাখা' });
+  const s6Def = defSandbox.getSavedStep6Defaults();
+  assert.equal(s6Def.accountType, 'এমএফএস');
+  assert.equal(s6Def.ownership, 'স্বামী');
+  assert.equal(s6Def.mfsProvider, 'বিকাশ');
+  assert.equal(s6Def.branchText, 'পাংশা শাখা');
+
+  defSandbox.saveMemberDefaults({ safetyNet: 'না', dssTraining: 'হ্যাঁ', govCardDefault: 'বয়স্ক ভাতা', adultStudent: 'না' });
+  const memDef = defSandbox.getSavedMemberDefaults();
+  assert.equal(memDef.religion, 'সনাতন'); // inherits Step 2 religion unless overridden
+  assert.equal(memDef.safetyNet, 'না');
+  assert.equal(memDef.dssTraining, 'হ্যাঁ');
+  assert.equal(memDef.govCardDefault, 'বয়স্ক ভাতা');
+
+  // 2. VM test: Step 6 MFS detection when branchSelect still lingers in DOM + Step 8 '১০+' rule
+  const s6Code = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'DEFAULT_BANK_BRANCH',
+    'getDefaultBankBranch',
+    'looseBranchKey',
+    'branchMatches',
+    'readSection6BranchState',
+    'isSelectedBranchMatch',
+    'getSection6BankElements',
+    'inspectSection6Bank',
+  ]);
+  const s6Panel = {
+    querySelectorAll: () => [],
+    querySelector: (sel) => {
+      if (sel.includes('v-radio.v-item--active')) return { textContent: 'এমএফএস' };
+      return null;
+    },
+  };
+  const s6Sandbox = createSandbox({
+    localStorage: { getItem: () => null },
+    getDefaultBankBranch: () => 'মাছপাড়া শাখা',
+    document: {
+      querySelector: (sel) => (sel.includes('data-family-card-tab="4"') ? s6Panel : null),
+      querySelectorAll: () => [],
+    },
+  });
+  vm.runInContext(s6Code, s6Sandbox);
+  // Simulate branchSelect lingering in DOM while accountTypeText is এমএফএস
+  s6Sandbox.getSection6BankElements = () => ({
+    panel: s6Panel,
+    hasBankRadio: true,
+    hasMfsRadio: true,
+    accountTypeText: 'এমএফএস',
+    ownershipSelect: { querySelector: () => ({ textContent: 'নিজ' }) },
+    bankNameSelect: null,
+    mfsProviderSelect: { querySelector: () => ({ textContent: 'নগদ' }) },
+    branchSelect: { querySelector: () => null, classList: { contains: () => false }, dataset: {} },
+  });
+  const mfsInsp = s6Sandbox.inspectSection6Bank();
+  assert.equal(mfsInsp.isBankAccount, false);
+  assert.equal(mfsInsp.branchOk, true);
+  assert.equal(mfsInsp.allValid, true);
+
+  // 3. VM test: Step 8 >=10 members includes '১০+'
+  const rCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'toBnDigits',
+    'safeJsonParse',
+    'standardizeDate',
+    'countMinorMembers',
+    'resolveSmartSpouseEducation',
+    'getSection7Rules',
+  ]);
+  const rSandbox = createSandbox({
+    localStorage: { getItem: () => null },
+    document: { querySelector: () => null, querySelectorAll: () => [] },
+  });
+  vm.runInContext(rCode, rSandbox);
+  const rules11 = rSandbox.getSection7Rules({ totalCount: 11, abroadMale: 0, abroadFemale: 0, abroadTrans: 0 }, { maritalStatus: 'বিবাহিত', minorCount: 0 });
+  const hmRule = rules11.find((r) => r.key === 'household_members');
+  assert.ok(hmRule.candidates.includes('১১') && hmRule.candidates.includes('১০+'));
+
+  // 4. VM test: Step 11 inspectSection10EntryUser classifies .v-select inside .col accurately
+  const s10Code = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'classifyS10FieldRole',
+    'resolveS10BoxLabel',
+    'inspectSection10EntryUser',
+  ]);
+  const vSelInput = { type: 'text', value: '', readOnly: true, disabled: false, tagName: 'INPUT', required: true, getAttribute: () => null };
+  const vSelInner = {
+    classList: { contains: (c) => c === 'v-input' || c === 'v-select' },
+    getAttribute: () => null,
+    closest: (s) => (s.includes('.col') ? outerCol : null),
+    previousElementSibling: null,
+    parentElement: null,
+    querySelector: (sel) => {
+      if (sel.includes('label')) return { textContent: 'পদবী*', closest: () => null };
+      if (sel.includes('input')) return vSelInput;
+      if (sel.includes('.v-select__selection')) return { textContent: 'ইনুমারেটর' };
+      return null;
+    },
+  };
+  const outerCol = {
+    classList: { contains: (c) => c === 'col' },
+    getAttribute: () => null,
+    closest: () => null,
+    previousElementSibling: null,
+    parentElement: null,
+    querySelector: (sel) => {
+      if (sel === '.v-select' || sel.includes('.v-select')) return sel === '.v-select' ? vSelInner : { textContent: 'ইনুমারেটর' };
+      if (sel.includes('label')) return { textContent: 'পদবী*', closest: () => null };
+      if (sel.includes('input')) return vSelInput;
+      return null;
+    },
+  };
+  const s10Panel = {
+    querySelectorAll: (sel) => {
+      if (sel === '[role="radiogroup"]') return [];
+      if (sel === '.v-input') return [vSelInner];
+      if (sel.includes('.col')) return [outerCol];
+      return [];
+    },
+  };
+  const s10Sandbox = createSandbox({
+    document: { querySelector: (sel) => (sel.includes('data-family-card-tab="7"') ? s10Panel : null) },
+  });
+  vm.runInContext(s10Code, s10Sandbox);
+  const s10Insp = s10Sandbox.inspectSection10EntryUser();
+  assert.equal(s10Insp.fields.length, 1);
+  assert.equal(s10Insp.fields[0].type, 'select');
+  assert.equal(s10Insp.fields[0].readonly, false);
+  assert.equal(s10Insp.fields[0].value, 'ইনুমারেটর');
+
+  // 5. Structural contracts across Bookmarklet, Extension, and Clone App
+  assert.match(bmSrc, /fcS4DropTries/);
+  assert.match(bmSrc, /id="fc-s4-full-addr-details"/);
+  assert.match(bmSrc, /id="fc-s9-btn-reset-def"/);
+  assert.match(bmSrc, /function inspectSectionNominee/);
+  assert.match(bmSrc, /if \(isPanelVis\('8'\)\) await handleSectionNominee\(\)/);
+  assert.match(bmSrc, /TAB_STEP_FALLBACK_IDX\s*=\s*\{[^}]*'7':\s*10,\s*'11':\s*11/);
+  assert.match(bmSrc, /__fcPreOptimized/);
+  assert.match(bmSrc, /fcMemberDefaultsSig/);
+  assert.match(bmSrc, /missCap\s*=\s*opts\.waitForOptionsMs\s*\?\s*3\s*:\s*2/);
+  assert.match(bmSrc, /setTimeout\(runPortalAutomations,\s*120\)/);
+  assert.match(extSrc, /setTimeout\(runExtensionAutomations,\s*120\)/);
+  assert.match(extSrc, /explicitMfs/);
+
+  // Clone App: no duplicate <section class="oa-step-card" data-step="2">, has customizer & manualOnlyMode
+  const step2Matches = oaHtml.match(/<section class="oa-step-card" data-step="2">/g) || [];
+  assert.equal(step2Matches.length, 1, 'Clone App must have exactly 1 <section data-step="2">');
+  assert.match(oaHtml, /id="btnToggleAllDefaults"/);
+  assert.match(oaHtml, /id="btnSaveOaDefaults"/);
+  assert.match(oaCss, /\.oa-wrap\.oa-show-all-defaults \.oa-hidden-auto/);
+  assert.match(oaApp, /_manualOnlyMode:\s*true/);
+  assert.match(oaApp, /_customizedSteps:\s*Array\.from\(customizedStepsSet\)/);
+  assert.match(oaApp, /fc_oa_custom_defaults_v1/);
+});
+
+test('Cross-Step Similar & Dependent Field Synchronization across Bookmarklet, Extension & Clone App', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+  const oaApp = readRepoFile('public/online-application-family-card/app.js');
+
+  // 1. VM test: Bookmarklet mapHeadEduToMemberEdu & Clone App smartSyncMemberEntry (isStudent / occupation / safetyNet)
+  const bmDepCode = extractDeclCode(bmSrc, ['normalizeBn', 'mapHeadEduToMemberEdu']);
+  const bmDepSandbox = createSandbox();
+  vm.runInContext(bmDepCode, bmDepSandbox);
+  assert.equal(bmDepSandbox.mapHeadEduToMemberEdu('নিরক্ষর'), 'অক্ষরজ্ঞানহীন');
+  assert.equal(bmDepSandbox.mapHeadEduToMemberEdu('কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'), 'অক্ষরজ্ঞানহীন');
+  assert.equal(bmDepSandbox.mapHeadEduToMemberEdu('এসএসসি / সমমান'), 'মাধ্যমিক');
+  assert.equal(bmDepSandbox.mapHeadEduToMemberEdu('এইচএসসি / সমমান'), 'উচ্চ মাধ্যমিক');
+
+  const oaDepCode = extractDeclCode(oaApp, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'simpleBnToEnUpper',
+    'normalizeMobile',
+    'updateS2ScannedSummary',
+    'smartSyncMemberEntry',
+    'syncS2MobileDependents',
+    'syncStep5MfsToStep6',
+  ]);
+  const mockOaEls = {
+    s1Gender: { value: 'নারী' },
+    s2NameBn: { value: 'নুরজাহান' },
+    s2SpouseBn: { value: 'করিম' },
+    s2Mobile: { value: '01712345678' },
+    s5Mfs: { value: 'বিকাশ' },
+    s6AccountType: { value: 'এমএফএস' },
+    s6BankName: { value: 'নগদ', dataset: {} },
+    s6AccountNumber: { value: '', dataset: {} },
+    s7NomMobile: { value: '', dataset: {} },
+    badgeStep6: { textContent: '' },
+  };
+  const oaDepSandbox = createSandbox({
+    canonicalizeDocNumber: () => '',
+    standardizeDate: () => '',
+    computeAgeFromDob: () => '',
+    updateStep6Badge: () => {},
+    $: (id) => mockOaEls[id] || null,
+  });
+  vm.runInContext(oaDepCode, oaDepSandbox);
+
+  // Mobile -> Step 6 MFS Account & Step 7 Nominee Mobile sync
+  oaDepSandbox.syncS2MobileDependents();
+  assert.equal(mockOaEls.s6AccountNumber.value, '01712345678');
+  assert.equal(mockOaEls.s7NomMobile.value, '01712345678');
+
+  // Step 5 MFS -> Step 6 MFS provider sync
+  oaDepSandbox.syncStep5MfsToStep6();
+  assert.equal(mockOaEls.s6BankName.value, 'বিকাশ');
+
+  // Member dependencies: isStudent, occupation, safetyNet
+  const stuMem = { relation: 'পুত্র', isStudent: 'হ্যাঁ', occupation: '', education: 'অক্ষরজ্ঞানহীন', literacy: '', govCardType: '' };
+  oaDepSandbox.smartSyncMemberEntry(stuMem, 'isStudent');
+  assert.equal(stuMem.occupation, 'ছাত্র');
+  assert.equal(stuMem.govCardType, 'উপবৃত্তি কার্ড (শিক্ষা)');
+  assert.equal(stuMem.literacy, 'পড়তে ও লিখতে পারেন');
+
+  const safeMem = { safetyNet: 'না', govCardType: 'টিসিবি কার্ড' };
+  oaDepSandbox.smartSyncMemberEntry(safeMem, 'safetyNet');
+  assert.equal(safeMem.govCardType, '');
+
+  // 2. Contract assertions across Bookmarklet, Extension, and Clone App
+  assert.match(bmSrc, /function syncCrossStepDependencies/);
+  assert.match(bmSrc, /mappedHeadEdu = mapHeadEduToMemberEdu/);
+  assert.match(bmSrc, /s5LinkedMfs/);
+  assert.match(bmSrc, /curCookingFuel\.includes\('এলপিজি'\)/);
+  assert.match(bmSrc, /rule\.key === 'diesel_usage' && curLaborSector/);
+  assert.match(extSrc, /s5LinkedMfs/);
+  assert.match(extSrc, /curCookingFuel\.includes\('এলপিজি'\)/);
+  assert.match(oaApp, /function syncStep10IfAuto/);
+  assert.match(oaApp, /\$\('s8Rooms'\)\.value = total >= 5 \? '3' : '2'/);
+
+  // 3. VM & structural tests for পরিত্যক্ত / বিপত্নীক marital edge cases, same-NID nominee guard, .v-select S10, and abroad clamping
+  const marCode = extractDeclCode(bmSrc, ['normalizeBn', 'resolveSmartSpouseEducation']);
+  const marSandbox = createSandbox();
+  vm.runInContext(marCode, marSandbox);
+  assert.equal(marSandbox.resolveSmartSpouseEducation('পরিত্যক্ত')[0], 'স্বামী নেই/ প্রযোজ্য নয়');
+  assert.equal(marSandbox.resolveSmartSpouseEducation('বিপত্নীক')[0], 'স্বামী নেই/ প্রযোজ্য নয়');
+
+  const oaMarCode = extractDeclCode(oaApp, ['syncSmartStep8Marital']);
+  const oaMarEls = { s2Marital: { value: 'পরিত্যক্ত' }, s8SpouseEdu: { value: 'নিরক্ষর', dataset: {} } };
+  const oaMarSandbox = createSandbox({ $: (id) => oaMarEls[id] || null, updateStep8Badge: () => {} });
+  vm.runInContext(oaMarCode, oaMarSandbox);
+  oaMarSandbox.syncSmartStep8Marital();
+  assert.equal(oaMarEls.s8SpouseEdu.value, 'স্বামী নেই/ প্রযোজ্য নয়');
+  oaMarEls.s2Marital.value = 'বিপত্নীক';
+  oaMarEls.s8SpouseEdu.value = 'নিরক্ষর';
+  oaMarSandbox.syncSmartStep8Marital();
+  assert.equal(oaMarEls.s8SpouseEdu.value, 'স্বামী নেই/ প্রযোজ্য নয়');
+
+  const nomCode = extractDeclCode(bmSrc, ['normalizeDigits', 'normalizeBn', 'normalizeMobileNumber', 'inspectSectionNominee']);
+  const nomSandbox = createSandbox({
+    lastExtractedData: { nid_number: '5551234567' },
+    activeLockedApp: { canonicalDocNumber: '5551234567' },
+    document: { querySelector: () => ({}) },
+    collectTabFieldEntries: () => [],
+    findEntryByKeywords: (_entries, kws) => {
+      const k = Array.isArray(kws) ? kws.join(',') : (kws?.keys || []).join(',');
+      if (k.includes('নমিনীর নাম')) return { value: 'করিম মিয়া' };
+      if (k.includes('পরিচিতি')) return { value: '5551234567' };
+      if (k.includes('সম্পর্ক')) return { value: 'স্বামী' };
+      return null;
+    },
+  });
+  vm.runInContext(nomCode, nomSandbox);
+  const nomDupCheck = nomSandbox.inspectSectionNominee({});
+  assert.equal(nomDupCheck.sameDocAsApplicant, true);
+  assert.equal(nomDupCheck.ok, false);
+
+  assert.match(bmSrc, /findEntryByKeywords\(ents, FC_FIELD_SPECS\.nameBn\)/);
+  assert.match(bmSrc, /clampedAbroadKeys/);
+  assert.match(extSrc, /clampedAbroadKeys/);
+  assert.match(bmSrc, /__fcVMenuSyncAttached/);
+  assert.match(bmSrc, /if \(f\.type === 'select'\)/);
+  assert.match(oaApp, /nomDoc && nomDoc === body\.canonical_doc_number/);
+
+  // 4. Deep research engine/concurrency/relation fixes
+  const engCode = extractDeclCode(bmSrc, ['normalizeBn', 'inferGenderFromRelation', 'isMenuHostClosed', 'collectVuetifyMenuItems']);
+  const unrelatedMenuItem = { classList: { contains: () => false }, textContent: 'ভুল মেনু অপশন', offsetParent: {} };
+  const engSandbox = createSandbox({
+    document: {
+      getElementById: (id) => (id === 'my-list' ? { classList: { contains: () => false }, querySelectorAll: () => [] } : null),
+      querySelectorAll: () => [unrelatedMenuItem],
+    },
+  });
+  vm.runInContext(engCode, engSandbox);
+  assert.equal(engSandbox.inferGenderFromRelation('পুত্রবধূ'), 'নারী');
+  assert.equal(engSandbox.inferGenderFromRelation('শাশুড়ি'), 'নারী');
+  assert.equal(engSandbox.inferGenderFromRelation('জামাতা'), 'পুরুষ');
+  assert.equal(engSandbox.inferGenderFromRelation('শ্বশুর'), 'পুরুষ');
+  assert.equal(engSandbox.inferGenderFromRelation('হিজড়া'), 'হিজড়া');
+  // When boundListEl exists in DOM with 0 items, must NOT leak unrelated menu items
+  assert.deepEqual([...engSandbox.collectVuetifyMenuItems('my-list', 5)], []);
+
+  assert.match(bmSrc, /isRunningPortalAutomations/);
+  assert.match(bmSrc, /await handleSection4Address\(\)/);
+  assert.match(bmSrc, /await handleSection7Eligibility\(\)/);
+  assert.match(bmSrc, /await fillPortalFields\(/);
+  assert.match(extSrc, /isRunningExtAutomations/);
+  assert.match(extSrc, /await handleSection7Eligibility\(\)/);
+  assert.match(extSrc, /await fillFormFields\(/);
+  const appSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.match(appSrc, /\/\^\(\?:\\d\{10\}\|\\d\{13\}\|\\d\{17\}\)\$\//);
+  assert.match(appSrc, /\/\^01\[3-9\]\\d\{8\}\$\//);
+  assert.match(bmSrc, /#fc-bm-top-queue-bar\s*\{\s*position:\s*fixed;\s*top:\s*64px;\s*right:\s*12px;\s*left:\s*auto;/);
+  assert.match(bmSrc, /localStorage\.removeItem\('fc_dock_collapsed'\)/);
+
+  // 5. NID-based backup/restore + expanded Step 1-11 cross-step dependencies
+  const depCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'resolveSmartStep6Ownership',
+    'getPrimaryApplicantNid',
+  ]);
+  const depSandbox = createSandbox({
+    lastExtractedData: { nid_number: '১৯৯০১২৩৪৫৬৭৮৯', gender: 'নারী' },
+    activeLockedApp: null,
+    getApplicantProfileSignals: () => ({ marital: 'বিধবা', gender: 'নারী' }),
+    readStep2FieldState: () => ({ marital: 'বিধবা' }),
+  });
+  vm.runInContext(depCode, depSandbox);
+  assert.equal(depSandbox.getPrimaryApplicantNid(), '1990123456789');
+  assert.equal(depSandbox.resolveSmartStep6Ownership('স্বামী'), 'নিজ');
+  assert.equal(depSandbox.resolveSmartStep6Ownership('নিজ'), 'নিজ');
+
+  assert.match(bmSrc, /async function restoreSurveyBackupByNid\(/);
+  assert.match(bmSrc, /fc_nid_backup_\$\{primaryNid\}/);
+  assert.match(bmSrc, /id="fc-bm-btn-restore-nid"/);
+  assert.match(bmSrc, /isRentedHouse/);
+  assert.match(bmSrc, /ctx\.areaType/);
+  assert.match(bmSrc, /ctx\.headEducation/);
+  assert.match(extSrc, /async function restoreSurveyBackupByNid\(/);
+  assert.match(extSrc, /fc_nid_backup_\$\{primaryNid\}/);
+  assert.match(extSrc, /function resolveSmartStep6Ownership\(/);
 });

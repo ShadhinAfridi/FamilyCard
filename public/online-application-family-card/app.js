@@ -25,7 +25,8 @@
     geminiKey: 'fc_gemini_api_key',
     deepseekKey: 'fc_deepseek_api_key',
     aiProvider: 'fc_ai_provider',
-    geminiModel: 'fc_gemini_model'
+    geminiModel: 'fc_gemini_model',
+    customDefaults: 'fc_oa_custom_defaults_v1'
   };
 
   let activeAppId = '';
@@ -38,6 +39,7 @@
   let queueItemsCache = [];
   let dupCheckTimer = null;
   let draftSaveTimer = null;
+  let customizedStepsSet = new Set();
 
   const $ = (id) => document.getElementById(id);
 
@@ -366,7 +368,7 @@
     const m = $('s2Marital')?.value || '';
     const spEdu = $('s8SpouseEdu');
     if (!spEdu || spEdu.dataset.userEdited === 'true') return;
-    if (/বিধবা|অবিবাহিত|তালাক|পরিত্যক্তা/.test(m)) {
+    if (/বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(m)) {
       spEdu.value = 'স্বামী নেই/ প্রযোজ্য নয়';
     } else if (m === 'বিবাহিত' && spEdu.value === 'স্বামী নেই/ প্রযোজ্য নয়') {
       spEdu.value = 'নিরক্ষর';
@@ -439,35 +441,130 @@
     }
   }
 
+  function getOaCustomDefaults() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.customDefaults) || '{}');
+      return (raw && typeof raw === 'object') ? raw : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveOaCustomDefaultsFromForm() {
+    const next = {
+      step1: { gender: $('s1Gender')?.value || 'নারী' },
+      step2: {
+        marital: $('s2Marital')?.value || 'বিবাহিত',
+        religion: $('s2Religion')?.value || 'ইসলাম'
+      },
+      step4: {
+        division: $('s4Division')?.value.trim() || SAJIB_DEFAULT_ADDRESS.division,
+        district: $('s4District')?.value.trim() || SAJIB_DEFAULT_ADDRESS.district,
+        areaType: $('s4AreaType')?.value.trim() || SAJIB_DEFAULT_ADDRESS.areaType,
+        upazila: $('s4Upazila')?.value.trim() || SAJIB_DEFAULT_ADDRESS.upazila,
+        subLocation: $('s4SubLocation')?.value.trim() || SAJIB_DEFAULT_ADDRESS.subLocation,
+        union: $('s4Union')?.value.trim() || SAJIB_DEFAULT_ADDRESS.union,
+        ward: $('s4Ward')?.value.trim() || SAJIB_DEFAULT_ADDRESS.ward,
+        postcode: normalizeDigits($('s4Postcode')?.value || '').replace(/[^0-9]/g, '') || SAJIB_DEFAULT_ADDRESS.postcode,
+        village: $('s4Village')?.value.trim() || SAJIB_DEFAULT_ADDRESS.village
+      },
+      step5: {
+        mfs: $('s5Mfs')?.value || 'না',
+        training: $('s5Training')?.value || 'না'
+      },
+      step6: {
+        accountType: $('s6AccountType')?.value || 'ব্যাংক অ্যাকাউন্ট',
+        ownership: $('s6Ownership')?.value || 'নিজ',
+        bankName: $('s6BankName')?.value.trim() || 'সোনালী ব্যাংক',
+        branchText: $('s6Branch')?.value.trim() || 'মাছপাড়া শাখা'
+      },
+      step8: {
+        ethnic: $('s8Ethnic')?.value || 'না',
+        location: $('s8Location')?.value || 'ইউনিয়ন/পল্লী এলাকায়',
+        ownership: $('s8Ownership')?.value || 'নিজস্ব',
+        rooms: $('s8Rooms')?.value || '2',
+        headEdu: $('s8HeadEdu')?.value || 'নিরক্ষর',
+        totalLand: $('s8TotalLand')?.value || '০.৫০ একর বা তার কম',
+        kitchen: $('s8Kitchen')?.value || 'হ্যাঁ',
+        dining: $('s8Dining')?.value || 'না',
+        roof: $('s8Roof')?.value || 'টিন/কাঠ',
+        wall: $('s8Wall')?.value || 'টিন/কাঠের',
+        water: $('s8Water')?.value || 'টিউবওয়েল',
+        toilet: $('s8Toilet')?.value || 'পিট/গর্ত',
+        fuel: $('s8Fuel')?.value || 'খড়/পাতা/তুষ/ভূষি',
+        electricity: $('s8Electricity')?.value || 'জাতীয় গ্রিড',
+        labor: $('s8Labor')?.value || 'কৃষি খাতে শ্রম',
+        safetyNet: $('s8SafetyNet')?.value || 'না',
+        floors: Array.from(document.querySelectorAll('.s8-floor-cb:checked')).map((c) => c.value),
+        assets: Array.from(document.querySelectorAll('.s8-asset-cb:checked')).map((c) => c.value)
+      }
+    };
+    localStorage.setItem(STORAGE_KEYS.customDefaults, JSON.stringify(next));
+    return next;
+  }
+
   function applyDefaultSajibAddressToForm(forcePermanent = true) {
-    if ($('s4Division')) $('s4Division').value = SAJIB_DEFAULT_ADDRESS.division;
-    if ($('s4District')) $('s4District').value = SAJIB_DEFAULT_ADDRESS.district;
-    if ($('s4AreaType')) $('s4AreaType').value = SAJIB_DEFAULT_ADDRESS.areaType;
-    if ($('s4Upazila')) $('s4Upazila').value = SAJIB_DEFAULT_ADDRESS.upazila;
-    if ($('s4SubLocation')) $('s4SubLocation').value = SAJIB_DEFAULT_ADDRESS.subLocation;
-    if ($('s4Union')) $('s4Union').value = SAJIB_DEFAULT_ADDRESS.union;
-    if ($('s4Ward')) $('s4Ward').value = SAJIB_DEFAULT_ADDRESS.ward;
-    if ($('s4Postcode')) $('s4Postcode').value = SAJIB_DEFAULT_ADDRESS.postcode;
-    if ($('s4Village')) $('s4Village').value = SAJIB_DEFAULT_ADDRESS.village;
+    const saved = getOaCustomDefaults().step4 || {};
+    const addr = { ...SAJIB_DEFAULT_ADDRESS, ...saved };
+    if ($('s4Division')) $('s4Division').value = addr.division;
+    if ($('s4District')) $('s4District').value = addr.district;
+    if ($('s4AreaType')) $('s4AreaType').value = addr.areaType;
+    if ($('s4Upazila')) $('s4Upazila').value = addr.upazila;
+    if ($('s4SubLocation')) $('s4SubLocation').value = addr.subLocation;
+    if ($('s4Union')) $('s4Union').value = addr.union;
+    if ($('s4Ward')) $('s4Ward').value = addr.ward;
+    if ($('s4Postcode')) $('s4Postcode').value = addr.postcode;
+    if ($('s4Village')) $('s4Village').value = addr.village;
     if (forcePermanent) {
       if ($('s4PermSame')) $('s4PermSame').checked = true;
-      if ($('s4PermDivision')) $('s4PermDivision').value = SAJIB_DEFAULT_ADDRESS.division;
-      if ($('s4PermDistrict')) $('s4PermDistrict').value = SAJIB_DEFAULT_ADDRESS.district;
-      if ($('s4PermAreaType')) $('s4PermAreaType').value = SAJIB_DEFAULT_ADDRESS.areaType;
-      if ($('s4PermUpazila')) $('s4PermUpazila').value = SAJIB_DEFAULT_ADDRESS.upazila;
-      if ($('s4PermSubLocation')) $('s4PermSubLocation').value = SAJIB_DEFAULT_ADDRESS.subLocation;
-      if ($('s4PermUnion')) $('s4PermUnion').value = SAJIB_DEFAULT_ADDRESS.union;
-      if ($('s4PermWard')) $('s4PermWard').value = SAJIB_DEFAULT_ADDRESS.ward;
-      if ($('s4PermPostcode')) $('s4PermPostcode').value = SAJIB_DEFAULT_ADDRESS.postcode;
-      if ($('s4PermVillage')) $('s4PermVillage').value = SAJIB_DEFAULT_ADDRESS.village;
+      if ($('s4PermDivision')) $('s4PermDivision').value = addr.division;
+      if ($('s4PermDistrict')) $('s4PermDistrict').value = addr.district;
+      if ($('s4PermAreaType')) $('s4PermAreaType').value = addr.areaType;
+      if ($('s4PermUpazila')) $('s4PermUpazila').value = addr.upazila;
+      if ($('s4PermSubLocation')) $('s4PermSubLocation').value = addr.subLocation;
+      if ($('s4PermUnion')) $('s4PermUnion').value = addr.union;
+      if ($('s4PermWard')) $('s4PermWard').value = addr.ward;
+      if ($('s4PermPostcode')) $('s4PermPostcode').value = addr.postcode;
+      if ($('s4PermVillage')) $('s4PermVillage').value = addr.village;
     }
     updatePermAddressVisibility();
+  }
+
+  function syncStep10IfAuto() {
+    const manual = Array.from(document.querySelectorAll('.s10-money')).some((inp) => inp.dataset?.userEdited === 'true');
+    if (!manual) autoDistribute2500();
+  }
+
+  function syncS2MobileDependents() {
+    const mob = normalizeMobile($('s2Mobile')?.value || '');
+    const accType = $('s6AccountType')?.value || '';
+    const isMfs = /এমএফএস|mfs/i.test(accType);
+    if (isMfs && $('s6AccountNumber') && ($('s6AccountNumber').dataset.userEdited !== 'true' || !$('s6AccountNumber').value.trim())) {
+      $('s6AccountNumber').value = mob;
+    }
+    if ($('s7NomMobile') && ($('s7NomMobile').dataset.userEdited !== 'true' || !$('s7NomMobile').value.trim())) {
+      $('s7NomMobile').value = mob;
+    }
+  }
+
+  function syncStep5MfsToStep6() {
+    const accType = $('s6AccountType')?.value || '';
+    const isBank = accType === 'ব্যাংক অ্যাকাউন্ট' || accType === 'ব্যাংক হিসাব';
+    if (isBank || !$('s6BankName')) return;
+    const s5Mfs = $('s5Mfs')?.value || '';
+    if (s5Mfs && !['না', 'নেই', 'প্রযোজ্য নয়'].includes(s5Mfs) && $('s6BankName').dataset.userEdited !== 'true') {
+      $('s6BankName').value = s5Mfs;
+      updateStep6Badge();
+    }
   }
 
   function updateSection5Totals() {
     const m = Math.max(0, Number($('s5Male').value || 0));
     const f = Math.max(0, Number($('s5Female').value || 0));
     const t = Math.max(0, Number($('s5Trans').value || 0));
+    if ($('s5AbroadMale') && Number($('s5AbroadMale').value || 0) > m) $('s5AbroadMale').value = String(m);
+    if ($('s5AbroadFemale') && Number($('s5AbroadFemale').value || 0) > f) $('s5AbroadFemale').value = String(f);
+    if ($('s5AbroadTrans') && Number($('s5AbroadTrans').value || 0) > t) $('s5AbroadTrans').value = String(t);
     const total = m + f + t;
     $('s5Total').value = String(total);
     $('badgeStep5').textContent = `${toBnDigits(total)} জন • ${$('s5Mfs').value}`;
@@ -476,6 +573,11 @@
       + Math.max(0, Number($('s5AbroadTrans')?.value || 0));
     if (abroad > 0) $('s8Remittance').value = 'হ্যাঁ';
     else if ($('s8Remittance').value === 'হ্যাঁ' && abroad === 0) $('s8Remittance').value = 'না';
+    if ($('s8Rooms') && $('s8Rooms').dataset.userEdited !== 'true' && total > 0) {
+      $('s8Rooms').value = total >= 5 ? '3' : '2';
+    }
+    updateStep8Badge();
+    syncStep10IfAuto();
   }
 
   function updateStep6Badge() {
@@ -813,8 +915,8 @@
     let reRender = false;
     if (changedField === 'relation') {
       const r = m.relation || '';
-      if (['স্বামী', 'পুত্র', 'পিতা', 'ভাই', 'নাতি'].includes(r) && m.gender !== 'পুরুষ') { m.gender = 'পুরুষ'; reRender = true; }
-      else if (['স্ত্রী', 'কন্যা', 'মাতা', 'বোন', 'নাতনি', 'ছেলের বউ'].includes(r) && m.gender !== 'নারী') { m.gender = 'নারী'; reRender = true; }
+      if (['স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাসুর', 'জামাই', 'জামাতা'].includes(r) && m.gender !== 'পুরুষ') { m.gender = 'পুরুষ'; reRender = true; }
+      else if (['স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'শাশুড়ি', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ননদ', 'জা'].includes(r) && m.gender !== 'নারী') { m.gender = 'নারী'; reRender = true; }
       if (['স্বামী', 'স্ত্রী', 'পিতা', 'মাতা', 'ছেলের বউ'].includes(r) && (!m.maritalStatus || m.maritalStatus === 'অবিবাহিত')) {
         m.maritalStatus = 'বিবাহিত';
         reRender = true;
@@ -852,6 +954,38 @@
       if (m.education === 'ছাত্র/ছাত্রী') {
         m.isStudent = 'হ্যাঁ';
         if (!m.govCardType) m.govCardType = 'উপবৃত্তি কার্ড (শিক্ষা)';
+      }
+    }
+    if (changedField === 'isStudent') {
+      if (m.isStudent === 'হ্যাঁ') {
+        m.literacy = 'পড়তে ও লিখতে পারেন';
+        if (!m.occupation || m.occupation === 'শিশু' || m.occupation === 'কর্মহীন') m.occupation = 'ছাত্র';
+        if (!m.education || m.education === 'অক্ষরজ্ঞানহীন') m.education = 'ছাত্র/ছাত্রী';
+        if (!m.govCardType) m.govCardType = 'উপবৃত্তি কার্ড (শিক্ষা)';
+        reRender = true;
+      } else if (m.isStudent === 'না') {
+        if (m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী') m.occupation = '';
+        reRender = true;
+      }
+    }
+    if (changedField === 'occupation') {
+      if (m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী') {
+        m.isStudent = 'হ্যাঁ';
+        m.annualIncome = '0';
+        m.literacy = 'পড়তে ও লিখতে পারেন';
+        reRender = true;
+      } else if (['গৃহিণী', 'শিশু', 'কর্মহীন'].includes(m.occupation) && !m.annualIncome) {
+        m.annualIncome = '0';
+        reRender = true;
+      }
+    }
+    if (changedField === 'safetyNet') {
+      if (m.safetyNet === 'না' && m.govCardType) {
+        m.govCardType = '';
+        reRender = true;
+      } else if (m.safetyNet === 'হ্যাঁ' && !m.govCardType) {
+        m.govCardType = m.isStudent === 'হ্যাঁ' ? 'উপবৃত্তি কার্ড (শিক্ষা)' : 'টিসিবি কার্ড';
+        reRender = true;
       }
     }
     if (changedField === 'dob' || changedField === 'age') {
@@ -988,6 +1122,8 @@
       lng: activeGps?.lng ?? null,
       plus_code: activeGps?.plusCode ?? '',
       payload: {
+        _manualOnlyMode: true,
+        _customizedSteps: Array.from(customizedStepsSet),
         step1: { docType, docNumber: canonDoc, dob, gender: $('s1Gender').value },
         step2: {
           nameBn,
@@ -1106,6 +1242,7 @@
     const s11 = p.step11_notes || {};
 
     activeAppId = app.appId || app.app_id || '';
+    customizedStepsSet = new Set(Array.isArray(p._customizedSteps) ? p._customizedSteps : []);
     $('s1DocType').value = s1.docType || app.docType || 'nid';
     $('s1DocNumber').value = s1.docNumber || app.canonicalDocNumber || '';
     $('s1Dob').value = s1.dob || app.dob || '';
@@ -1255,6 +1392,8 @@
 
   function resetBlankForm() {
     activeAppId = '';
+    customizedStepsSet.clear();
+    const customDef = getOaCustomDefaults();
     activeMedia = { photoData: '', signatureData: '', houseData: '' };
     membersList = [];
     activeGps = null;
@@ -1266,33 +1405,49 @@
     });
     if ($('s2Nationality')) $('s2Nationality').value = 'বাংলাদেশী';
     $('s1DocType').value = 'nid';
-    $('s1Gender').value = 'নারী';
-    $('s2Marital').value = 'বিবাহিত';
-    $('s2Religion').value = 'ইসলাম';
+    $('s1Gender').value = customDef.step1?.gender || 'নারী';
+    $('s2Marital').value = customDef.step2?.marital || 'বিবাহিত';
+    $('s2Religion').value = customDef.step2?.religion || 'ইসলাম';
     $('s5Male').value = '1';
     $('s5Female').value = '1';
     $('s5Trans').value = '0';
     $('s5AbroadMale').value = '0';
     $('s5AbroadFemale').value = '0';
     if ($('s5AbroadTrans')) $('s5AbroadTrans').value = '0';
+    if (customDef.step5?.mfs && $('s5Mfs')) $('s5Mfs').value = customDef.step5.mfs;
+    if (customDef.step5?.training && $('s5Training')) $('s5Training').value = customDef.step5.training;
     $('s6AccountType').value = 'ব্যাংক অ্যাকাউন্ট';
-    $('s6Ownership').value = 'নিজ';
-    $('s6BankName').value = 'সোনালী ব্যাংক';
-    $('s6Branch').value = 'মাছপাড়া শাখা';
-    $('s8Rooms').value = '2';
+    if (customDef.step6?.accountType) $('s6AccountType').value = customDef.step6.accountType;
+    $('s6Ownership').value = customDef.step6?.ownership || 'নিজ';
+    $('s6BankName').value = customDef.step6?.bankName || 'সোনালী ব্যাংক';
+    $('s6Branch').value = customDef.step6?.branchText || 'মাছপাড়া শাখা';
+    const d8 = customDef.step8 || {};
+    if ($('s8Rooms')) { delete $('s8Rooms').dataset.userEdited; $('s8Rooms').value = d8.rooms || '2'; }
+    document.querySelectorAll('.s10-money').forEach((inp) => { delete inp.dataset.userEdited; });
+    if ($('s8Ethnic') && d8.ethnic) $('s8Ethnic').value = d8.ethnic;
+    if ($('s8Location') && d8.location) $('s8Location').value = d8.location;
+    if ($('s8Ownership') && d8.ownership) $('s8Ownership').value = d8.ownership;
+    if ($('s8Kitchen') && d8.kitchen) $('s8Kitchen').value = d8.kitchen;
+    if ($('s8Dining') && d8.dining) $('s8Dining').value = d8.dining;
+    if ($('s8Water') && d8.water) $('s8Water').value = d8.water;
+    if ($('s8Fuel') && d8.fuel) $('s8Fuel').value = d8.fuel;
+    if ($('s8Electricity') && d8.electricity) $('s8Electricity').value = d8.electricity;
+    if ($('s8Labor') && d8.labor) $('s8Labor').value = d8.labor;
+    if ($('s8SafetyNet') && d8.safetyNet) $('s8SafetyNet').value = d8.safetyNet;
     if ($('s8Children')) $('s8Children').value = '০';
-    if ($('s8HeadEdu')) $('s8HeadEdu').value = 'নিরক্ষর';
+    if ($('s8HeadEdu')) $('s8HeadEdu').value = d8.headEdu || 'নিরক্ষর';
     if ($('s8SpouseEdu')) { delete $('s8SpouseEdu').dataset.userEdited; $('s8SpouseEdu').value = 'নিরক্ষর'; }
     if ($('s8Children')) { delete $('s8Children').dataset.userEdited; $('s8Children').value = '০'; }
-    if ($('s8TotalLand')) $('s8TotalLand').value = '০.৫০ একর বা তার কম';
-    if ($('s8Roof')) $('s8Roof').value = 'টিন/কাঠ';
-    if ($('s8Wall')) $('s8Wall').value = 'টিন/কাঠের';
-    if ($('s8Toilet')) $('s8Toilet').value = 'পিট/গর্ত';
+    if ($('s8TotalLand')) $('s8TotalLand').value = d8.totalLand || '০.৫০ একর বা তার কম';
+    if ($('s8Roof')) $('s8Roof').value = d8.roof || 'টিন/কাঠ';
+    if ($('s8Wall')) $('s8Wall').value = d8.wall || 'টিন/কাঠের';
+    if ($('s8Toilet')) $('s8Toilet').value = d8.toilet || 'পিট/গর্ত';
     if ($('s8Remittance')) $('s8Remittance').value = 'না';
+    const defFloors = new Set(Array.isArray(d8.floors) && d8.floors.length ? d8.floors : ['মাটি']);
     document.querySelectorAll('.s8-floor-cb').forEach((cb) => {
-      cb.checked = cb.value === 'মাটি';
+      cb.checked = defFloors.has(cb.value);
     });
-    const defAssets = new Set(['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'খাট']);
+    const defAssets = new Set(Array.isArray(d8.assets) && d8.assets.length ? d8.assets : ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'খাট']);
     document.querySelectorAll('.s8-asset-cb').forEach((cb) => {
       cb.checked = defAssets.has(cb.value);
     });
@@ -1670,12 +1825,17 @@
   }
 
   async function submitApplication(targetStatus = 'queued') {
+    if (Array.isArray(membersList) && membersList.length > 0) {
+      membersList.forEach((m) => {
+        if (m && typeof smartSyncMemberEntry === 'function') smartSyncMemberEntry(m);
+      });
+    }
     const body = collectFormPayload();
     body.queue_status = targetStatus;
 
     if (targetStatus === 'queued') {
-      if (!body.canonical_doc_number || body.canonical_doc_number.length < 10) {
-        alert('বুকমার্কলেটে পাঠাতে সঠিক ১০ বা ১৭ ডিজিটের NID / BRC নম্বর দিন (১৩ ডিজিট হলে জন্ম তারিখও দিন)।');
+      if (!/^(?:\d{10}|\d{13}|\d{17})$/.test(body.canonical_doc_number || '')) {
+        alert('বুকমার্কলেটে পাঠাতে সঠিক ১০, ১৩ বা ১৭ ডিজিটের NID / BRC নম্বর দিন (১৩ ডিজিট হলে জন্ম তারিখও দিন)।');
         focusFieldAndExpandStep($('s1DocNumber'));
         return;
       }
@@ -1689,9 +1849,15 @@
         focusFieldAndExpandStep($('s2NameBn'));
         return;
       }
-      if (!body.mobile_number || body.mobile_number.length !== 11) {
-        alert('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
+      if (!/^01[3-9]\d{8}$/.test(body.mobile_number || '')) {
+        alert('সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
         focusFieldAndExpandStep($('s2Mobile'));
+        return;
+      }
+      const nomDoc = normalizeDigits(body.payload?.step7_nominee?.docNumber || '').replace(/[^0-9]/g, '');
+      if (nomDoc && nomDoc === body.canonical_doc_number) {
+        alert('আবেদনকারী ও নমিনীর NID/জন্ম নিবন্ধন নম্বর একই হতে পারবে না। অনুগ্রহ করে পরিবারের অন্য সদস্যকে নমিনী দিন।');
+        if ($('s7NomDoc')) focusFieldAndExpandStep($('s7NomDoc'));
         return;
       }
       const s5TotalNum = Number($('s5Total')?.value || 0);
@@ -1735,7 +1901,7 @@
 
       activeAppId = json.application.appId;
       localStorage.removeItem(STORAGE_KEYS.draft);
-      await loadQueueList();
+      loadQueueList().catch(() => {});
 
       if (targetStatus === 'queued') {
         showBanner(
@@ -1894,11 +2060,31 @@
 
     initStepNavigation();
 
-    // Auto live draft & readiness sync across any form edit
+    // Auto live draft & readiness sync across any form edit (+ track manual overrides of hidden default steps)
     const formWrap = document.querySelector('.oa-wrap');
     if (formWrap) {
-      formWrap.addEventListener('input', scheduleDraftSaveAndReadiness);
-      formWrap.addEventListener('change', scheduleDraftSaveAndReadiness);
+      const markStepEdited = (e) => {
+        if (!e.isTrusted) return;
+        const stepSec = e.target?.closest?.('[data-step]');
+        const st = stepSec?.getAttribute('data-step');
+        const map = { '4': 'step4', '6': 'step6', '8': 'step8_eligibility', '10': 'step10_money' };
+        if (st && map[st]) customizedStepsSet.add(map[st]);
+      };
+      formWrap.addEventListener('input', (e) => { markStepEdited(e); scheduleDraftSaveAndReadiness(); });
+      formWrap.addEventListener('change', (e) => { markStepEdited(e); scheduleDraftSaveAndReadiness(); });
+    }
+    if ($('btnToggleAllDefaults') && formWrap) {
+      $('btnToggleAllDefaults').addEventListener('click', () => {
+        const shown = formWrap.classList.toggle('oa-show-all-defaults');
+        $('btnToggleAllDefaults').textContent = shown ? '🙈 ডিফল্ট ধাপ লুকান' : '🎛️ সব ডিফল্ট দেখুন/বদলান';
+        if ($('btnSaveOaDefaults')) $('btnSaveOaDefaults').style.display = shown ? 'inline-flex' : 'none';
+      });
+    }
+    if ($('btnSaveOaDefaults')) {
+      $('btnSaveOaDefaults').addEventListener('click', () => {
+        saveOaCustomDefaultsFromForm();
+        showBanner($('oaSaveStatusBanner'), '✅ আপনার নির্বাচিত সব ডিফল্ট মান সংরক্ষিত হয়েছে! নতুন ফর্মে এগুলো স্বয়ংক্রিয়ভাবে লোড হবে।', 'ok');
+      });
     }
 
     // Live Bangla -> English UPPERCASE transliteration
@@ -1943,15 +2129,34 @@
         age: computeAgeFromDob($('s1Dob').value),
         gender,
         maritalStatus: $('s2Marital').value,
+        religion: $('s2Religion')?.value || 'ইসলাম',
         literacy: selfHeadEdu === 'অক্ষরজ্ঞানহীন' ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন',
         education: selfHeadEdu
       };
       renderMembers();
       syncMemberCountsToStep5();
     };
-    ['s1DocType', 's1DocNumber', 's1Dob', 's1Gender', 's2NameBn', 's2NameEn', 's2FatherBn', 's2MotherBn', 's2Marital', 's8HeadEdu'].forEach((id) => {
+    ['s1DocType', 's1DocNumber', 's1Dob', 's1Gender', 's2NameBn', 's2NameEn', 's2FatherBn', 's2MotherBn', 's2Marital', 's2Religion', 's2SpouseBn', 's8HeadEdu'].forEach((id) => {
       if (!$(id)) return;
-      $(id).addEventListener('change', syncSelfMemberFromPrimary);
+      $(id).addEventListener('change', () => {
+        syncSelfMemberFromPrimary();
+        const appGender = $('s1Gender')?.value || 'নারী';
+        const appName = $('s2NameBn')?.value.trim() || '';
+        const spName = $('s2SpouseBn')?.value.trim() || '';
+        let touchedChild = false;
+        membersList.forEach((m) => {
+          if (m.relation === 'পুত্র' || m.relation === 'কন্যা') {
+            if (appGender === 'নারী') {
+              if (!m.motherBn && appName) { m.motherBn = appName; touchedChild = true; }
+              if (!m.fatherBn && spName) { m.fatherBn = spName; touchedChild = true; }
+            } else {
+              if (!m.fatherBn && appName) { m.fatherBn = appName; touchedChild = true; }
+              if (!m.motherBn && spName) { m.motherBn = spName; touchedChild = true; }
+            }
+          }
+        });
+        if (touchedChild) renderMembers();
+      });
     });
     if ($('s2ScannedSummary')) {
       $('s2ScannedSummary').addEventListener('click', (e) => {
@@ -1973,6 +2178,18 @@
     $('btnCheckDupNid').addEventListener('click', () => checkDuplicateNid(false));
 
     $('s2Marital').addEventListener('change', updateSpouseVisibility);
+    if ($('s2Mobile')) {
+      $('s2Mobile').addEventListener('input', syncS2MobileDependents);
+      $('s2Mobile').addEventListener('change', syncS2MobileDependents);
+    }
+    if ($('s7NomMobile')) {
+      $('s7NomMobile').addEventListener('input', (e) => {
+        if (e.isTrusted) {
+          if (e.target.value.trim()) e.target.dataset.userEdited = 'true';
+          else delete e.target.dataset.userEdited;
+        }
+      });
+    }
     $('s4PermSame').addEventListener('change', () => {
       updatePermAddressVisibility();
       collectFormPayload();
@@ -2005,19 +2222,28 @@
       $(id).addEventListener('input', updateSection5Totals);
       $(id).addEventListener('change', updateSection5Totals);
     });
+    if ($('s5Mfs')) $('s5Mfs').addEventListener('change', syncStep5MfsToStep6);
     $('s6AccountType').addEventListener('change', () => {
       const isBank = $('s6AccountType').value === 'ব্যাংক অ্যাকাউন্ট';
       const curBank = $('s6BankName').value.trim();
       if (isBank && (!curBank || ['নগদ', 'বিকাশ', 'রকেট', 'উপায়'].includes(curBank))) {
         $('s6BankName').value = 'সোনালী ব্যাংক';
       } else if (!isBank && (!curBank || curBank === 'সোনালী ব্যাংক')) {
-        $('s6BankName').value = $('s5Mfs').value || 'নগদ';
+        $('s6BankName').value = ($('s5Mfs').value && !['না', 'নেই', 'প্রযোজ্য নয়'].includes($('s5Mfs').value)) ? $('s5Mfs').value : 'নগদ';
       }
+      syncStep5MfsToStep6();
+      syncS2MobileDependents();
       updateStep6Badge();
     });
     ['s6Ownership', 's6BankName', 's6Branch', 's6Email', 's6AccountNumber'].forEach((id) => {
       if (!$(id)) return;
-      $(id).addEventListener('input', updateStep6Badge);
+      $(id).addEventListener('input', (e) => {
+        if (e.isTrusted && (id === 's6BankName' || id === 's6AccountNumber')) {
+          if (e.target.value.trim()) e.target.dataset.userEdited = 'true';
+          else delete e.target.dataset.userEdited;
+        }
+        updateStep6Badge();
+      });
       $(id).addEventListener('change', updateStep6Badge);
     });
     $('btnCopyMobileToS6').addEventListener('click', () => {
@@ -2050,8 +2276,21 @@
       syncSmartStep8Children();
       updateStep8Badge();
     });
+    if ($('s8Rooms')) {
+      $('s8Rooms').addEventListener('input', (e) => { if (e.isTrusted) $('s8Rooms').dataset.userEdited = 'true'; updateStep8Badge(); });
+      $('s8Rooms').addEventListener('change', (e) => { if (e.isTrusted) $('s8Rooms').dataset.userEdited = 'true'; updateStep8Badge(); });
+    }
     if ($('s8SpouseEdu')) $('s8SpouseEdu').addEventListener('change', () => { $('s8SpouseEdu').dataset.userEdited = 'true'; updateStep8Badge(); });
-    if ($('s8Children')) $('s8Children').addEventListener('change', () => { $('s8Children').dataset.userEdited = 'true'; updateStep8Badge(); });
+    if ($('s8Children')) $('s8Children').addEventListener('change', () => { $('s8Children').dataset.userEdited = 'true'; updateStep8Badge(); syncStep10IfAuto(); });
+    if ($('s8Labor')) $('s8Labor').addEventListener('change', () => {
+      const lv = $('s8Labor').value;
+      if ($('s8Diesel') && (lv.includes('অকৃষি') || lv === 'না' || lv.includes('প্রযোজ্য নয়'))) {
+        $('s8Diesel').value = '০ কেজি';
+      }
+      updateStep8Badge();
+      syncStep10IfAuto();
+    });
+    if ($('s8Remittance')) $('s8Remittance').addEventListener('change', () => { updateStep8Badge(); syncStep10IfAuto(); });
     if ($('s8Fuel')) {
       $('s8Fuel').addEventListener('change', () => {
         const isLpg = $('s8Fuel').value.includes('এলপিজি');
@@ -2060,7 +2299,7 @@
         updateStep8Badge();
       });
     }
-    ['s8Rooms', 's8Toilet', 's8Roof', 's8Wall', 's8Water', 's8TotalLand'].forEach((id) => {
+    ['s8Toilet', 's8Roof', 's8Wall', 's8Water', 's8TotalLand'].forEach((id) => {
       if (!$(id)) return;
       $(id).addEventListener('input', updateStep8Badge);
       $(id).addEventListener('change', updateStep8Badge);
@@ -2069,8 +2308,14 @@
       cb.addEventListener('change', updateStep8Badge);
     });
 
-    document.querySelectorAll('.s10-money').forEach((inp) => inp.addEventListener('input', updateStep10Total));
-    $('btnAutoDistribute2500').addEventListener('click', autoDistribute2500);
+    document.querySelectorAll('.s10-money').forEach((inp) => inp.addEventListener('input', (e) => {
+      if (e.isTrusted) inp.dataset.userEdited = 'true';
+      updateStep10Total();
+    }));
+    $('btnAutoDistribute2500').addEventListener('click', () => {
+      document.querySelectorAll('.s10-money').forEach((inp) => { delete inp.dataset.userEdited; });
+      autoDistribute2500();
+    });
     if ($('btnBalanceStep10')) $('btnBalanceStep10').addEventListener('click', balanceStep10To2500);
 
     // Members
@@ -2159,6 +2404,11 @@
         if (needRender) renderMembers();
         if (field === 'gender' || field === 'relation') syncMemberCountsToStep5();
         if (field === 'dob' || field === 'age') syncSmartStep8Children();
+        if (field === 'safetyNet' || field === 'govCardType') {
+          const anyMemSafety = membersList.some((m) => m.safetyNet === 'হ্যাঁ');
+          if (anyMemSafety && $('s8SafetyNet') && $('s8SafetyNet').value === 'না') $('s8SafetyNet').value = 'হ্যাঁ';
+        }
+        syncStep10IfAuto();
       }
     });
     $('oaMembersList').addEventListener('click', (e) => {
@@ -2169,6 +2419,8 @@
         membersList.splice(idx, 1);
         renderMembers();
         syncMemberCountsToStep5();
+        syncSmartStep8Children();
+        syncStep10IfAuto();
       }
     });
 

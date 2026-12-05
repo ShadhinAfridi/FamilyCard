@@ -348,6 +348,14 @@ body {
   display: none !important;
 }
 
+.oa-wrap.oa-show-all-defaults .oa-hidden-auto {
+  display: block !important;
+}
+
+.oa-wrap.oa-show-all-defaults .oa-step-pills .oa-step-pill.oa-hidden-auto {
+  display: inline-flex !important;
+}
+
 .oa-mode-banner {
   background: linear-gradient(135deg, #f0fdfa, #eff6ff);
   border: 1.5px solid #99f6e4;

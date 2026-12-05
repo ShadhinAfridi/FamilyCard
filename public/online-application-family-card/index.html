@@ -117,7 +117,11 @@
     </div>
     <div class="oa-mode-banner" id="oaTwoPersonModeBanner">
       <span>⚡ সহকারী অটোমেশন মোড: আপনি শুধু <strong>ধাপ ১, ২ (বৈবাহিক ও মোবাইল), ৫, ৮ (১১টি) ও ৯ (সদস্য)</strong> পূরণ করে কিউতে পাঠান।</span>
-      <span style="color:#0f766e;">🤖 ধাপ ৩, ৪, ৬, ৭, ১০ ও ১১ মূল সার্ভারে অটো পূরণ হবে</span>
+      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+        <span style="color:#0f766e;">🤖 ধাপ ৩, ৪, ৬, ৭, ১০ ও ১১ মূল সার্ভারে অটো পূরণ হবে</span>
+        <button type="button" id="btnToggleAllDefaults" class="oa-btn oa-btn-outline oa-btn-sm">🎛️ সব ডিফল্ট দেখুন/বদলান</button>
+        <button type="button" id="btnSaveOaDefaults" class="oa-btn oa-btn-primary oa-btn-sm" style="display:none;">💾 ডিফল্ট সেভ</button>
+      </div>
     </div>
 
     <!-- STEP 1: Verification & NID OCR -->
@@ -174,8 +178,6 @@
       </div>
     </section>
 
-    <!-- STEP 2: Personal Information -->
-    <section class="oa-step-card" data-step="2">
     <!-- STEP 2: Applicant Manual Info ONLY (Auto-filled identity fields hidden & preserved for server/OCR sync) -->
     <section class="oa-step-card" data-step="2">
       <div class="oa-step-hdr">

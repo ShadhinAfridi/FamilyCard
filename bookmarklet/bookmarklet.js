@@ -1543,6 +1543,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     #fc-bm-dock.collapsed #fc-bm-summary-btn,
     #fc-bm-dock.collapsed #fc-bm-house-dock-btn,
     #fc-bm-dock.collapsed #fc-bm-backup-dock-btn,
+    #fc-bm-dock.collapsed #fc-bm-turbo-btn,
     #fc-bm-dock.collapsed #fc-bm-chat-btn,
     #fc-bm-dock.collapsed #fc-bm-fab { display: none; }
     #fc-bm-dock-toggle {
@@ -1552,15 +1553,16 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       padding: 0; flex-shrink: 0; transition: background 0.15s ease, transform 0.15s ease;
     }
     #fc-bm-dock-toggle:hover { background: rgba(45, 212, 191, 0.24); transform: scale(1.04); }
-    #fc-bm-fab, #fc-bm-chat-btn, #fc-bm-summary-btn, #fc-bm-house-dock-btn, #fc-bm-backup-dock-btn, #fc-bm-timer-btn {
+    #fc-bm-fab, #fc-bm-chat-btn, #fc-bm-summary-btn, #fc-bm-house-dock-btn, #fc-bm-backup-dock-btn, #fc-bm-turbo-btn, #fc-bm-timer-btn {
       color: #fff; padding: 8px 13px; border-radius: 999px;
       font-size: 12px; font-weight: 700; cursor: pointer; display: flex; align-items: center;
       gap: 5px; border: 1px solid rgba(255,255,255,0.22); user-select: none;
       animation: fc-bm-pop 0.25s ease; transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
       white-space: nowrap;
     }
-    #fc-bm-fab:hover, #fc-bm-chat-btn:hover, #fc-bm-summary-btn:hover, #fc-bm-house-dock-btn:hover, #fc-bm-backup-dock-btn:hover, #fc-bm-timer-btn:hover { transform: translateY(-1px); filter: brightness(1.06); }
-    #fc-bm-fab:active, #fc-bm-chat-btn:active, #fc-bm-summary-btn:active, #fc-bm-house-dock-btn:active, #fc-bm-backup-dock-btn:active, #fc-bm-timer-btn:active { transform: scale(0.97); }
+    #fc-bm-fab:hover, #fc-bm-chat-btn:hover, #fc-bm-summary-btn:hover, #fc-bm-house-dock-btn:hover, #fc-bm-backup-dock-btn:hover, #fc-bm-turbo-btn:hover, #fc-bm-timer-btn:hover { transform: translateY(-1px); filter: brightness(1.06); }
+    #fc-bm-fab:active, #fc-bm-chat-btn:active, #fc-bm-summary-btn:active, #fc-bm-house-dock-btn:active, #fc-bm-backup-dock-btn:active, #fc-bm-turbo-btn:active, #fc-bm-timer-btn:active { transform: scale(0.97); }
+    #fc-bm-turbo-btn { background: linear-gradient(135deg, #7c3aed, #5b21b6); box-shadow: 0 4px 12px rgba(124,58,237,0.4); }
     #fc-bm-timer-btn { background: linear-gradient(135deg, #1e293b, #0f172a); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; box-shadow: 0 3px 10px rgba(15,23,42,0.4); }
     #fc-bm-timer-btn.running { background: linear-gradient(135deg, #10b981, #059669); box-shadow: 0 3px 12px rgba(16,185,129,0.42); }
     #fc-bm-timer-btn.ended { background: linear-gradient(135deg, #0284c7, #0369a1); box-shadow: 0 3px 12px rgba(2,132,199,0.38); }
@@ -2089,6 +2091,29 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     showToast('☁️ ধাপ ১-১১ ফায়ারবেস ব্যাকআপ সম্পন্ন!');
   });
 
+  const turboDockBtn = document.createElement('div');
+  turboDockBtn.id = 'fc-bm-turbo-btn';
+  turboDockBtn.title = 'দৃশ্যমান সব ধাপ এক ক্লিকে অটো-ফিল করুন';
+  turboDockBtn.innerHTML = '<span>⚡ সব পূরণ</span>';
+  turboDockBtn.addEventListener('click', async () => {
+    showToast('⚡ দৃশ্যমান সব ধাপ দ্রুত অটো-ফিল হচ্ছে...');
+    const isVis = (t) => {
+      const p = document.querySelector(`[data-family-card-tab="${t}"]`);
+      return Boolean(p && isPanelActiveVisible(p));
+    };
+    if (isVis('2') && typeof handleSection4Address === 'function') await handleSection4Address({ force: true });
+    if ((isVis('3') || isVis('6')) && typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
+    if (isVis('4') && typeof handleSection6Bank === 'function') await handleSection6Bank({ force: true });
+    if (isVis('8') && typeof handleSectionNominee === 'function') await handleSectionNominee({ force: true });
+    if (isVis('5') && typeof handleSection7Eligibility === 'function') await handleSection7Eligibility(true);
+    if (isVis('6') && typeof handleSection8Members === 'function') await handleSection8Members({ force: true });
+    if (isVis('10') && typeof handleSection9MoneyUsage === 'function') handleSection9MoneyUsage(true);
+    if (typeof handleSection10EntryUser === 'function') handleSection10EntryUser(true);
+    if (typeof handleSection11Consent === 'function') handleSection11Consent();
+    updateSummaryBadge(true);
+    showToast('✅ সব দৃশ্যমান ধাপ অটো-ফিল সম্পন্ন!');
+  });
+
   const fab = document.createElement('div');
   fab.id = 'fc-bm-fab';
   fab.innerHTML = '<span>📸 NID / সদস্য স্ক্যান</span>';
@@ -2098,6 +2123,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   dock.appendChild(summaryBtn);
   dock.appendChild(houseNoteDockBtn);
   dock.appendChild(backupDockBtn);
+  dock.appendChild(turboDockBtn);
   dock.appendChild(chatBtn);
   dock.appendChild(fab);
   document.body.appendChild(dock);
@@ -2255,6 +2281,18 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         <!-- PANE 2: ALL DEFAULTS (STEPS 2, 4, 5, 6, 8, 9, 11) -->
         <div class="fc-bm-pane" data-bm-pane="step2">
           <div id="fc-bm-applicant-settings" style="display: flex; flex-direction: column; gap: 10px;">
+            <div class="fc-bm-section-card" style="background:linear-gradient(135deg,#ecfeff,#f0fdf4); border-color:#5eead4;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-size:12px; font-weight:800; color:#0f766e;">🎯 ১৮৯টি PDF থেকে প্রিসেট (১-ক্লিক ডিফল্ট)</span>
+                <span id="fc-preset-active-pill" style="font-size:10px; font-weight:800; background:#0f766e; color:#fff; padding:2px 7px; border-radius:999px;">কাস্টম</span>
+              </div>
+              <div id="fc-preset-grid" style="display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px;">
+                <button type="button" class="fc-s2-btn primary" data-fc-preset="rural_tin" style="justify-content:center; font-size:11px;">🌾 গ্রামীণ সাধারণ (টিন/কাঠ)</button>
+                <button type="button" class="fc-s2-btn accent" data-fc-preset="pucca_brick" style="justify-content:center; font-size:11px;">🧱 পাকা/আধাপাকা (ইট)</button>
+                <button type="button" class="fc-s2-btn" data-fc-preset="ultra_poor" style="justify-content:center; font-size:11px; background:#b45309;">🏚️ অতি দরিদ্র / ভূমিহীন</button>
+                <button type="button" class="fc-s2-btn" data-fc-preset="urban_pouro" style="justify-content:center; font-size:11px; background:#4f46e5;">🏙️ শহর / পৌরসভা</button>
+              </div>
+            </div>
             <div class="fc-bm-section-card">
               <div style="display:flex; justify-content:space-between; align-items:center;">
                 <span style="font-size:12px; font-weight:800; color:#0c4a6e;">📝 স্টেপ ২: ব্যক্তিগত তথ্য ডিফল্ট</span>
@@ -2659,6 +2697,127 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   const elHdrFid = document.getElementById('fc-bm-hdr-fid');
   const elMobileInput = document.getElementById('fc-bm-mobile');
   const elMobileValid = document.getElementById('fc-bm-mobile-valid');
+
+  const FC_SURVEY_PRESETS = {
+    rural_tin: {
+      label: 'গ্রামীণ সাধারণ (টিন/কাঠ)',
+      s5Mfs: 'নগদ',
+      s6AccountType: 'ব্যাংক অ্যাকাউন্ট',
+      s6Ownership: 'নিজ',
+      s7: {
+        residence_location: 'ইউনিয়ন/পল্লী এলাকায়',
+        land_ownership: 'নিজস্ব',
+        wall_material: 'টিন/কাঠের',
+        roof_material: 'টিন/কাঠ',
+        floor_materials: ['মাটি'],
+        water_source: 'টিউবওয়েল',
+        cooking_fuel: 'খড়/পাতা/তুষ/ভূষি',
+        lpg_usage: '০ কেজি',
+        toilet_type: 'পিট/গর্ত',
+        electricity_source: 'জাতীয় গ্রিড',
+        labor_sector: 'কৃষি খাতে শ্রম',
+        total_land: '০.৫০ একর বা তার কম',
+        assets_owned: ['খাট', 'মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'টিউবওয়েল']
+      }
+    },
+    pucca_brick: {
+      label: 'পাকা/আধাপাকা (ইট)',
+      s5Mfs: 'নগদ',
+      s6AccountType: 'ব্যাংক অ্যাকাউন্ট',
+      s6Ownership: 'নিজ',
+      s7: {
+        residence_location: 'ইউনিয়ন/পল্লী এলাকায়',
+        land_ownership: 'নিজস্ব',
+        wall_material: 'ইট/সিমেন্ট',
+        roof_material: 'ইট/সিমেন্ট',
+        floor_materials: ['সিমেন্ট/পাকা'],
+        water_source: 'টিউবওয়েল',
+        cooking_fuel: 'খড়/পাতা/তুষ/ভূষি',
+        lpg_usage: '০ কেজি',
+        toilet_type: 'স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)',
+        electricity_source: 'জাতীয় গ্রিড',
+        labor_sector: 'অকৃষি খাতে শ্রম',
+        total_land: '০.৫০ একর বা তার কম',
+        assets_owned: ['খাট', 'মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'টিউবওয়েল']
+      }
+    },
+    ultra_poor: {
+      label: 'অতি দরিদ্র / ভূমিহীন',
+      s5Mfs: 'নগদ',
+      s6AccountType: 'ব্যাংক অ্যাকাউন্ট',
+      s6Ownership: 'নিজ',
+      s7: {
+        residence_location: 'ইউনিয়ন/পল্লী এলাকায়',
+        land_ownership: 'নিজস্ব',
+        wall_material: 'মিশ্র ইট/টিন/বাঁশ/কাঠ/মাটি',
+        roof_material: 'টিন/কাঠ',
+        floor_materials: ['মাটি'],
+        water_source: 'টিউবওয়েল',
+        cooking_fuel: 'খড়/পাতা/তুষ/ভূষি',
+        lpg_usage: '০ কেজি',
+        toilet_type: 'পিট/গর্ত',
+        electricity_source: 'জাতীয় গ্রিড',
+        labor_sector: 'কৃষি খাতে শ্রম',
+        total_land: 'ভূমিহীন (০.০০ একর)',
+        assets_owned: ['খাট', 'মোবাইল ফোন']
+      }
+    },
+    urban_pouro: {
+      label: 'শহর / পৌরসভা',
+      s5Mfs: 'বিকাশ',
+      s6AccountType: 'ব্যাংক অ্যাকাউন্ট',
+      s6Ownership: 'নিজ',
+      s7: {
+        residence_location: 'পৌরসভা',
+        land_ownership: 'নিজস্ব',
+        wall_material: 'ইট/সিমেন্ট',
+        roof_material: 'ইট/সিমেন্ট',
+        floor_materials: ['সিমেন্ট/পাকা'],
+        water_source: 'সাপ্লাই',
+        cooking_fuel: 'এলপিজি গ্যাস',
+        lpg_usage: '১২ কেজি',
+        toilet_type: 'স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)',
+        electricity_source: 'জাতীয় গ্রিড',
+        labor_sector: 'অকৃষি খাতে শ্রম',
+        total_land: 'ভূমিহীন (০.০০ একর)',
+        assets_owned: ['খাট', 'মোবাইল ফোন', 'বৈদ্যুতিক পাখা']
+      }
+    }
+  };
+
+  function applySurveyPreset(presetKey, applyPortalNow = true) {
+    const preset = FC_SURVEY_PRESETS[presetKey];
+    if (!preset) return false;
+    const prevS7 = safeJsonParse(localStorage.getItem('fc_section7_custom_defaults'), {});
+    localStorage.setItem('fc_section7_custom_defaults', JSON.stringify({ ...prevS7, ...preset.s7 }));
+    if (preset.s5Mfs) localStorage.setItem('fc_s5_default_mfs', preset.s5Mfs);
+    if (preset.s6AccountType) localStorage.setItem('fc_default_account_type', preset.s6AccountType);
+    if (preset.s6Ownership) localStorage.setItem('fc_default_account_ownership', preset.s6Ownership);
+    localStorage.setItem('fc_active_survey_preset', presetKey);
+    const pill = document.getElementById('fc-preset-active-pill');
+    if (pill) pill.textContent = preset.label;
+    if (applyPortalNow) {
+      if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
+      if (typeof handleSection6Bank === 'function') handleSection6Bank({ force: true });
+      if (typeof handleSection7Eligibility === 'function') handleSection7Eligibility(true);
+      showToast(`🎯 প্রিসেট সক্রিয়: ${preset.label}`);
+    }
+    return true;
+  }
+
+  const presetGridEl = document.getElementById('fc-preset-grid');
+  if (presetGridEl) {
+    const savedPresetKey = localStorage.getItem('fc_active_survey_preset');
+    const pill = document.getElementById('fc-preset-active-pill');
+    if (pill && savedPresetKey && FC_SURVEY_PRESETS[savedPresetKey]) {
+      pill.textContent = FC_SURVEY_PRESETS[savedPresetKey].label;
+    }
+    presetGridEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-fc-preset]');
+      if (!btn) return;
+      applySurveyPreset(btn.getAttribute('data-fc-preset'), true);
+    });
+  }
 
   function getSavedSection5Config() {
     return {
@@ -6196,7 +6355,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (!norm) return '';
     const transTerms = ['হিজড়া', 'তৃতীয় লিঙ্গ'];
     const maleTerms = ['পুরুষ', 'স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাসুর', 'জামাই', 'জামাতা', 'ভাতিজা', 'ভাগ্নে'];
-    const femaleTerms = ['নারী', 'মহিলা', 'স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'শাশুড়ি', 'চাচী', 'মামী', 'ফুফু', 'খালা', 'ননদ', 'জা', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ভাতিজি', 'ভাগ্নি'];
+    const femaleTerms = ['নারী', 'মহিলা', 'স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'শাশুড়ি', 'শ্বাশুড়ি', 'শ্বাশুড়ি', 'চাচী', 'মামী', 'ফুফু', 'খালা', 'ননদ', 'জা', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ভাতিজি', 'ভাগ্নি'];
     if (transTerms.some(t => norm === t || norm.includes(t))) return 'হিজড়া';
     if (maleTerms.some(t => norm === t)) return 'পুরুষ';
     if (femaleTerms.some(t => norm === t)) return 'নারী';
@@ -6502,7 +6661,7 @@ ${JSON.stringify(sourceOnly)}`;
     const s2Def = getSavedStep2Defaults();
     const memDef = getSavedMemberDefaults();
     // 10. Marital Status (unmarried if age <= 18, married/default otherwise unless explicitly set)
-    const spouseOrParent = ['স্বামী', 'স্ত্রী', 'পিতা', 'মাতা', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'জামাতা', 'শ্বশুর', 'শাশুড়ি', 'দাদা', 'দাদী', 'নানা', 'নানী'].some(r => normalizeBn(rel) === normalizeBn(r));
+    const spouseOrParent = ['স্বামী', 'স্ত্রী', 'পিতা', 'মাতা', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'জামাতা', 'শ্বশুর', 'শাশুড়ি', 'শ্বাশুড়ি', 'দাদা', 'দাদী', 'নানা', 'নানী'].some(r => normalizeBn(rel) === normalizeBn(r));
     const defaultMarital = (cardAge !== null && cardAge <= 18) ? 'অবিবাহিত' : (spouseOrParent ? 'বিবাহিত' : (memDef.adultMarital || s2Def.marital || 'বিবাহিত'));
     const marital = data.marital_status || data.marital_status_suggestion || defaultMarital;
     await selectCardDropdown(['বৈবাহিক অবস্থা'], [marital]);
@@ -6516,10 +6675,13 @@ ${JSON.stringify(sourceOnly)}`;
     const eduAliasCandidates = (rawEdu) => {
       const e = normalizeBn(rawEdu || '');
       if (!e) return [];
-      if (e.includes('অক্ষরজ্ঞানহীন') || e === 'নিরক্ষর') return ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর', 'অক্ষরজ্ঞানহীন'];
-      if (e.includes('প্রাথমিক')) return ['প্রাথমিক', 'পঞ্চম শ্রেণি', 'প্রাথমিক (১ম-৫ম শ্রেণি)'];
-      if (e.includes('মাধ্যমিক') && !e.includes('উচ্চ')) return ['এসএসসি / সমমান', 'অষ্টম শ্রেণি / জেএসসি / জেডিসি', 'মাধ্যমিক'];
-      if (e.includes('উচ্চ মাধ্যমিক')) return ['এইচএসসি / সমমান', 'উচ্চ মাধ্যমিক'];
+      if (e.includes('অক্ষরজ্ঞানহীন') || e.includes('নিরক্ষর')) return ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর', 'অক্ষরজ্ঞানহীন'];
+      if (e.includes('প্রাথমিক') || e.includes('৫ম') || e.includes('১ম')) return ['৫ম/পিইসি/ইবতেদায়ী', '১ম–৪র্থ শ্রেণি পাশ', 'প্রাথমিক', 'পঞ্চম শ্রেণি'];
+      if (e.includes('অষ্টম') || e.includes('জেএসসি') || e.includes('৬ষ্ঠ') || e.includes('৭ম')) return ['অষ্টম শ্রেণি / জেএসসি / জেডিসি', '৬ষ্ঠ–৭ম', e];
+      if (e.includes('উচ্চ মাধ্যমিক') || e.includes('এইচএসসি') || e.includes('আলিম')) return ['এইচএসসি / আলিম / এ-লেভেল', 'এইচএসসি / সমমান', 'উচ্চ মাধ্যমিক'];
+      if (e.includes('মাধ্যমিক') || e.includes('এসএসসি') || e.includes('দাখিল') || e.includes('৯ম')) return ['এসএসসি / দাখিল / ও-লেভেল', 'এসএসসি / সমমান', '৯ম', 'অষ্টম শ্রেণি / জেএসসি / জেডিসি', 'মাধ্যমিক'];
+      if (e.includes('স্নাতকোত্তর') || e.includes('কামিল')) return ['স্নাতকোত্তর / কামিল', e];
+      if (e.includes('স্নাতক') || e.includes('ডিগ্রি')) return ['স্নাতক (সম্মান)', 'স্নাতক', e];
       if (e.includes('ছাত্র')) return ['চলমান শিক্ষা / অধ্যয়নরত', 'পঞ্চম শ্রেণি', 'অষ্টম শ্রেণি / জেএসসি / জেডিসি', e];
       return [rawEdu];
     };
@@ -6806,11 +6968,11 @@ ${JSON.stringify(sourceOnly)}`;
       if (isStudentOcc || (curStuVal && curStuVal.startsWith('হ্যা'))) {
         govCardCands = ['উপবৃত্তি কার্ড (শিক্ষা)', 'উপবৃত্তি কার্ড', defaultGovCard, 'টিসিবি কার্ড'];
       } else if (sig.isElderly) {
-        govCardCands = ['বয়স্ক ভাতা', 'বয়স্ক ভাতা', defaultGovCard, 'টিসিবি কার্ড'];
+        govCardCands = ['সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)', 'বয়স্ক ভাতা', 'বয়স্ক ভাতা', defaultGovCard, 'টিসিবি কার্ড'];
       } else if (sig.maritalVal && sig.maritalVal.includes('বিধবা')) {
-        govCardCands = ['বিধবা ভাতা', 'বিধবা ও স্বামী নিগৃহীতা ভাতা', defaultGovCard, 'টিসিবি কার্ড'];
+        govCardCands = ['সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)', 'বিধবা ভাতা', 'বিধবা ও স্বামী নিগৃহীতা ভাতা', defaultGovCard, 'টিসিবি কার্ড'];
       } else if (sig.isDisabled) {
-        govCardCands = ['প্রতিবন্ধী ভাতা', defaultGovCard, 'টিসিবি কার্ড'];
+        govCardCands = ['সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)', 'প্রতিবন্ধী ভাতা', defaultGovCard, 'টিসিবি কার্ড'];
       }
       if (await applyMemberControlDefault(govCardCtrl, govCardCands, { force })) filled++;
     }
@@ -11085,11 +11247,36 @@ ${JSON.stringify(sourceOnly)}`;
     return knownAges > 0 ? minors : null;
   }
 
-  function resolveSmartSpouseEducation(maritalStatus, customDefault = '') {
+  function mapMemberEduToStep7Bucket(rawEdu, role = 'head') {
+    const e = normalizeBn(rawEdu || '');
+    if (!e) return '';
+    if (e.includes('নিরক্ষর') || e.includes('অক্ষরজ্ঞানহীন') || e.includes('প্রাতিষ্ঠানিক')) return 'নিরক্ষর';
+    if (e.includes('স্নাতক') || e.includes('কামিল') || e.includes('মাস্টার্স') || e.includes('উপরে') || e.includes('বেশি')) {
+      return role === 'spouse' ? 'ক্লাস ১৩ শ্রেণির বেশি' : 'ক্লাস ১৩ এর উপরে';
+    }
+    if (e.includes('৬') || e.includes('৭') || e.includes('৮') || e.includes('৯') || e.includes('১০') || e.includes('১১') || e.includes('১২') || e.includes('অষ্টম') || e.includes('এসএসসি') || e.includes('এইচএসসি') || e.includes('দাখিল') || e.includes('আলিম') || e.includes('ডিপ্লোমা') || e.includes('মাধ্যমিক')) {
+      return role === 'spouse' ? 'ক্লাস ৬-১২ শ্রেণি পর্যন্ত' : 'ক্লাস ৬-১২ এর মধ্যে';
+    }
+    if (e.includes('১') || e.includes('২') || e.includes('৩') || e.includes('৪') || e.includes('৫') || e.includes('প্রাথমিক') || e.includes('প্লে') || e.includes('নার্সারি') || e.includes('কেজি')) {
+      return role === 'spouse' ? 'ক্লাস ১-৫ শ্রেণি পর্যন্ত' : 'ক্লাস ১-৫ এর মধ্যে';
+    }
+    return '';
+  }
+
+  function resolveHeadAgeBand(ageNum) {
+    if (typeof ageNum !== 'number' || !Number.isFinite(ageNum) || ageNum < 18) return [];
+    if (ageNum <= 40) return ['১৮-৪০ বছর'];
+    if (ageNum <= 59) return ['৪১-৫৯ বছর'];
+    return ['৬০ বছরের বেশী', '৬০ বছরের বেশি'];
+  }
+
+  function resolveSmartSpouseEducation(maritalStatus, customDefault = '', spouseRawEdu = '') {
     const m = normalizeBn(maritalStatus || '');
     if (/বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(m)) {
       return ['স্বামী নেই/ প্রযোজ্য নয়', 'স্বামী নেই/প্রযোজ্য নয়', 'প্রযোজ্য নয়'];
     }
+    const bucket = mapMemberEduToStep7Bucket(spouseRawEdu, 'spouse');
+    if (bucket) return [bucket, 'নিরক্ষর'];
     return customDefault ? [customDefault] : ['নিরক্ষর', 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'];
   }
 
@@ -11103,7 +11290,11 @@ ${JSON.stringify(sourceOnly)}`;
     const domScan = typeof scanFamilyMembers === 'function' ? scanFamilyMembers() : null;
     const members = appMembers || domScan?.membersDetail || [];
     const headMember = members.find((m) => normalizeBn(m.relation || m.rel || '').includes('খানাপ্রধান') || normalizeBn(m.relation || m.rel || '').includes('নিজ')) || members[0] || null;
-    const headEducation = normalizeBn(headMember?.education || headMember?.eduVal || '');
+    const spouseMember = members.find((m) => ['স্বামী', 'স্ত্রী'].includes(normalizeBn(m.relation || m.rel || ''))) || null;
+    const headEducation = mapMemberEduToStep7Bucket(headMember?.education || headMember?.eduVal || '', 'head');
+    const spouseEducation = normalizeBn(spouseMember?.education || spouseMember?.eduVal || '');
+    const appSig = typeof getApplicantProfileSignals === 'function' ? getApplicantProfileSignals() : {};
+    const headAge = appSig?.age || computeExactAgeFromDob(activeLockedApp?.payload?.step1?.dob || headMember?.dob || '', headMember?.age || '');
     const s4Els = typeof getSection4AddressElements === 'function' ? getSection4AddressElements(true) : null;
     const s4Cfg = typeof getSavedAddressConfig === 'function' ? getSavedAddressConfig() : null;
     const areaType = normalizeBn(s4Els?.colSelects?.areaType || activeLockedApp?.payload?.step4?.areaType || s4Cfg?.areaType || '');
@@ -11111,6 +11302,8 @@ ${JSON.stringify(sourceOnly)}`;
       maritalStatus,
       minorCount: countMinorMembers(members),
       headEducation,
+      spouseEducation,
+      headAge,
       areaType
     };
   }
@@ -11127,7 +11320,8 @@ ${JSON.stringify(sourceOnly)}`;
     const childLabel = childNum !== null
       ? (childNum >= 5 ? '৫+' : toBnDigits(childNum))
       : (customDefaults.children_count || '০');
-    const spouseEduCands = resolveSmartSpouseEducation(ctx.maritalStatus, customDefaults.spouse_education);
+    const spouseEduCands = resolveSmartSpouseEducation(ctx.maritalStatus, customDefaults.spouse_education, ctx.spouseEducation);
+    const headAgeCands = resolveHeadAgeBand(ctx.headAge);
     const defaultRooms = totalMembers >= 5 ? ['৩', '3', '২', '2'] : ['২', '2', '৩', '3'];
 
     return [
@@ -11171,6 +11365,13 @@ ${JSON.stringify(sourceOnly)}`;
         candidates: childNum !== null ? [childLabel, String(childNum)] : [childLabel, '০', '0'],
         isDynamic: true,
         dynamicVal: childLabel
+      },
+      {
+        key: 'head_age_band',
+        match: (lbl) => lbl.includes('খানার প্রধানের বয়স') || lbl.includes('খানার প্রধানের বয়স') || lbl.includes('খানা প্রধানের বয়স'),
+        candidates: customDefaults.head_age_band ? [customDefaults.head_age_band] : headAgeCands,
+        isDynamic: headAgeCands.length > 0,
+        dynamicVal: headAgeCands[0] || ''
       },
       {
         key: 'head_education',

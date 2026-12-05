@@ -3415,6 +3415,8 @@ test('Step 7 (যোগ্যতার অন্যান্য তথ্য / t
     'standardizeDate',
     'normOptionText',
     'countMinorMembers',
+    'mapMemberEduToStep7Bucket',
+    'resolveHeadAgeBand',
     'resolveSmartSpouseEducation',
     'getSection7Rules',
     'selectSingleVuetifyOption',
@@ -3436,7 +3438,7 @@ test('Step 7 (যোগ্যতার অন্যান্য তথ্য / t
     { totalCount: 5, abroadMale: 1, abroadFemale: 0, abroadTrans: 0 },
     { maritalStatus: 'বিধবা', minorCount: 2 }
   );
-  assert.equal(rules.length, 21);
+  assert.equal(rules.length, 22);
 
   const byKey = Object.fromEntries(rules.map((r) => [r.key, r]));
   assert.equal(byKey.household_members.candidates[0], '৫');
@@ -4638,6 +4640,8 @@ test('Full Step 1-11 Audit Fixes: Configurable defaults, speedups, loop guard, M
     'safeJsonParse',
     'standardizeDate',
     'countMinorMembers',
+    'mapMemberEduToStep7Bucket',
+    'resolveHeadAgeBand',
     'resolveSmartSpouseEducation',
     'getSection7Rules',
   ]);
@@ -4906,4 +4910,28 @@ test('Cross-Step Similar & Dependent Field Synchronization across Bookmarklet, E
   assert.match(extSrc, /async function restoreSurveyBackupByNid\(/);
   assert.match(extSrc, /fc_nid_backup_\$\{primaryNid\}/);
   assert.match(extSrc, /function resolveSmartStep6Ownership\(/);
+
+  // 6. PDF-derived exact portal options & Step 7 head age/education bucket mapping
+  const pdfCode = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'inferGenderFromRelation',
+    'mapMemberEduToStep7Bucket',
+    'resolveHeadAgeBand',
+    'resolveSmartSpouseEducation',
+  ]);
+  const pdfSandbox = createSandbox({});
+  vm.runInContext(pdfCode, pdfSandbox);
+  assert.equal(pdfSandbox.inferGenderFromRelation('শ্বাশুড়ি'), 'নারী');
+  assert.deepEqual([...pdfSandbox.resolveHeadAgeBand(21)], ['১৮-৪০ বছর']);
+  assert.deepEqual([...pdfSandbox.resolveHeadAgeBand(49)], ['৪১-৫৯ বছর']);
+  assert.deepEqual([...pdfSandbox.resolveHeadAgeBand(65)], ['৬০ বছরের বেশী', '৬০ বছরের বেশি']);
+  assert.equal(pdfSandbox.mapMemberEduToStep7Bucket('এইচএসসি / আলিম / এ-লেভেল', 'head'), 'ক্লাস ৬-১২ এর মধ্যে');
+  assert.equal(pdfSandbox.mapMemberEduToStep7Bucket('স্নাতক (সম্মান)', 'spouse'), 'ক্লাস ১৩ শ্রেণির বেশি');
+  assert.equal(pdfSandbox.resolveSmartSpouseEducation('তালাকপ্রাপ্ত', '', 'স্নাতক')[0], 'স্বামী নেই/ প্রযোজ্য নয়');
+
+  // 7. PDF-audited presets & Turbo Fill control
+  assert.match(bmSrc, /FC_SURVEY_PRESETS\s*=\s*\{/);
+  assert.match(bmSrc, /function applySurveyPreset\(/);
+  assert.match(bmSrc, /fc-bm-turbo-btn/);
+  assert.match(bmSrc, /সমাজসেবা ভাতা কার্ড \(বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার\)/);
 });

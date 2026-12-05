@@ -4410,3 +4410,113 @@ test('Sajib-side address defaults (Pangsha/Kalimohar/Ward 07/Basakushtia), zero 
   assert.match(bmSrc, /if \(!activeLockedMedia && !activeMediaFetchAttempted\[appId\]\)/);
   assert.match(bmSrc, /applyActiveAppNominee\(tab8,\s*p\.step7_nominee,\s*\{\s*force:\s*forceRefill\s*\}\)/);
 });
+
+test('Two-person streamlined workflow: Clone App hides server steps & auto-fields (keeps 11 manual Step 8 + 2 Step 2 fields) and Bookmarklet auto-fills nominee/MFS/2500 BDT', async () => {
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  const oaApp = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Server-automated steps (3, 4, 6, 7, 10, 11) must be hidden via .oa-hidden-auto (preserving DOM IDs)
+  for (const stepNum of ['3', '4', '6', '7', '10', '11']) {
+    assert.match(oaHtml, new RegExp(`<section class="oa-step-card[^>]*oa-hidden-auto" data-step="${stepNum}">`));
+    assert.match(oaHtml, new RegExp(`<button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="${stepNum}">`));
+  }
+
+  // 2. Step 2 visible section has ONLY s2Marital & s2Mobile + scanned summary; auto identity is wrapped in #s2AutoIdentityWrap.oa-hidden-auto
+  const step2Chunk = oaHtml.slice(oaHtml.indexOf('data-step="2"'), oaHtml.indexOf('data-step="3"'));
+  const s2AutoIdx = step2Chunk.indexOf('id="s2AutoIdentityWrap"');
+  assert.ok(s2AutoIdx > 0);
+  const s2Visible = step2Chunk.slice(0, s2AutoIdx);
+  const s2Hidden = step2Chunk.slice(s2AutoIdx);
+  assert.match(s2Visible, /id="s2ScannedSummary"/);
+  assert.match(s2Visible, /id="s2Marital"/);
+  assert.match(s2Visible, /id="s2Mobile"/);
+  for (const hiddenId of ['s2NameBn', 's2FatherBn', 's2MotherBn', 's2Religion', 's2Nationality', 's2Age', 's2SpouseBn']) {
+    assert.doesNotMatch(s2Visible, new RegExp(`id="${hiddenId}"`));
+    assert.match(s2Hidden, new RegExp(`id="${hiddenId}"`));
+  }
+
+  // 3. Step 8 visible section has ONLY the exact 11 requested manual fields; the 12 server-automated fields sit inside #s8AutoFieldsWrap.oa-hidden-auto
+  const step8Chunk = oaHtml.slice(oaHtml.indexOf('data-step="8"'), oaHtml.indexOf('data-step="9"'));
+  const s8AutoIdx = step8Chunk.indexOf('id="s8AutoFieldsWrap"');
+  assert.ok(s8AutoIdx > 0);
+  const s8HiddenEnd = step8Chunk.indexOf('id="s8FloorGroup"');
+  const s8Visible = step8Chunk.slice(0, s8AutoIdx) + step8Chunk.slice(s8HiddenEnd);
+  const s8Hidden = step8Chunk.slice(s8AutoIdx, s8HiddenEnd);
+  for (const manualId of ['s8Rooms', 's8Children', 's8HeadEdu', 's8SpouseEdu', 's8TotalLand', 's8Roof', 's8Wall', 's8Toilet', 's8Remittance', 's8FloorGroup', 's8AssetsGroup']) {
+    assert.match(s8Visible, new RegExp(`id="${manualId}"`));
+  }
+  for (const autoId of ['s8Ethnic', 's8Location', 's8Ownership', 's8Kitchen', 's8Dining', 's8Water', 's8Fuel', 's8LpgKg', 's8Electricity', 's8Labor', 's8Diesel', 's8SafetyNet']) {
+    assert.doesNotMatch(s8Visible, new RegExp(`id="${autoId}"`));
+    assert.match(s8Hidden, new RegExp(`id="${autoId}"`));
+  }
+
+  // 4. Step 9 improvements: member summary bar, inline OCR status & smart parent/spouse sync
+  assert.match(oaHtml, /id="oaStep9MemberSummary"/);
+  assert.match(oaHtml, /id="oaMemberOcrStatus"/);
+  assert.doesNotMatch(oaApp, /confirm\(`ধাপ ১০-এর যোগফল/);
+
+  // 5. VM check: Clone App smartSyncMemberEntry parent inference & mapHeadEduToMemberEdu
+  const oaCode = extractDeclCode(oaApp, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'simpleBnToEnUpper',
+    'updateS2ScannedSummary',
+    'mapHeadEduToMemberEdu',
+    'smartSyncMemberEntry',
+  ]);
+  const oaMockEls = {
+    s1Gender: { value: 'নারী' },
+    s2NameBn: { value: 'মোছাঃ নুরজাহান' },
+    s2SpouseBn: { value: '' },
+    s2SpouseEn: { value: '' },
+  };
+  const oaSandbox = createSandbox({
+    canonicalizeDocNumber: () => '',
+    standardizeDate: () => '',
+    computeAgeFromDob: () => '',
+    $: (id) => oaMockEls[id] || null,
+  });
+  vm.runInContext(oaCode, oaSandbox);
+  assert.equal(oaSandbox.mapHeadEduToMemberEdu('নিরক্ষর'), 'অক্ষরজ্ঞানহীন');
+  assert.equal(oaSandbox.mapHeadEduToMemberEdu('এসএসসি / সমমান'), 'মাধ্যমিক');
+
+  const spouseEntry = { nameBn: 'মোঃ করিম মিয়া', relation: 'স্ত্রী', gender: 'নারী', occupation: '' };
+  spouseEntry.relation = 'স্বামী';
+  oaSandbox.smartSyncMemberEntry(spouseEntry, 'relation');
+  assert.equal(oaMockEls.s2SpouseBn.value, 'মোঃ করিম মিয়া');
+
+  const childEntry = { nameBn: 'সাকিব', relation: 'পুত্র', fatherBn: '', motherBn: '' };
+  oaSandbox.smartSyncMemberEntry(childEntry, 'relation');
+  assert.equal(childEntry.motherBn, 'মোছাঃ নুরজাহান');
+  assert.equal(childEntry.fatherBn, 'মোঃ করিম মিয়া');
+
+  // 6. VM check: Bookmarklet resolveSmartNomineeFromPayload & exact Step 8 alias ordering
+  const bmCode = extractDeclCode(bmSrc, [
+    'isValidCalendarDate',
+    'normalizeDigits',
+    'standardizeDate',
+    'resolveSmartNomineeFromPayload',
+  ]);
+  const bmSandbox = createSandbox();
+  vm.runInContext(bmCode, bmSandbox);
+  const derivedSpouseNom = bmSandbox.resolveSmartNomineeFromPayload({
+    step1: { docNumber: '1234567890', gender: 'নারী' },
+    step2: { mobile: '01711000111' },
+    step7_nominee: { nameBn: '', docNumber: '', mobile: '' },
+    step9_members: [
+      { relation: 'নিজে', docNum: '1234567890', nameBn: 'মোছাঃ নুরজাহান', age: '38' },
+      { relation: 'পুত্র', docNum: '20161234567890123', nameBn: 'সাকিব', age: '10' },
+      { relation: 'স্বামী', docNum: '9876543210', nameBn: 'মোঃ করিম', dob: '1982-04-01', age: '44' },
+    ],
+  });
+  assert.equal(derivedSpouseNom.nameBn, 'মোঃ করিম');
+  assert.equal(derivedSpouseNom.docNumber, '9876543210');
+  assert.equal(derivedSpouseNom.relation, 'স্বামী');
+  assert.equal(derivedSpouseNom.mobile, '01711000111');
+
+  // Exact option priority check in Step 8 aliases (selected option must come first)
+  assert.match(bmSrc, /'কাঁচা\/অস্বাস্থ্যকর':\s*\['কাঁচা\/অস্বাস্থ্যকর',\s*'পিট\/গর্ত'\]/);
+  assert.match(bmSrc, /'ভূমিহীন \(০\.০০ একর\)':\s*\['ভূমিহীন \(০\.০০ একর\)',\s*'০\.৫০ একর বা তার কম'\]/);
+});

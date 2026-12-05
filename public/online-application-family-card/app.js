@@ -608,11 +608,88 @@
     applyStep10MoneyValues(balanceMoneyBucketsTo2500(dist));
   }
 
+  function mapHeadEduToMemberEdu(headEdu) {
+    const v = String(headEdu || '').trim();
+    if (!v || v === 'নিরক্ষর' || v === 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই') return 'অক্ষরজ্ঞানহীন';
+    if (v === 'এসএসসি / সমমান') return 'মাধ্যমিক';
+    if (v === 'এইচএসসি / সমমান') return 'উচ্চ মাধ্যমিক';
+    if (v === 'স্নাতক / তদূর্ধ্ব') return 'স্নাতক';
+    return v;
+  }
+
+  function updateS2ScannedSummary() {
+    const box = $('s2ScannedSummary');
+    if (!box) return;
+    const nameBn = $('s2NameBn')?.value.trim() || '';
+    const fatherBn = $('s2FatherBn')?.value.trim() || '';
+    const motherBn = $('s2MotherBn')?.value.trim() || '';
+    const spouseBn = $('s2SpouseBn')?.value.trim() || '';
+    const docNum = canonicalizeDocNumber($('s1DocNumber')?.value || '', $('s1Dob')?.value || '', $('s1DocType')?.value || 'nid');
+    const dob = standardizeDate($('s1Dob')?.value || '');
+    const age = computeAgeFromDob(dob);
+    const gender = $('s1Gender')?.value || '';
+    const isOpen = $('s2AutoIdentityWrap') && !$('s2AutoIdentityWrap').classList.contains('oa-hidden-auto');
+
+    if (!nameBn && !docNum) {
+      box.className = 'oa-scanned-summary empty';
+      box.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span>🪪 ধাপ ১ থেকে NID/BRC স্ক্যান করলে আবেদনকারীর নাম, পিতা-মাতা ও বয়স এখানে অটো দেখাবে।</span>
+        <button type="button" id="btnToggleS2Edit" class="oa-btn oa-btn-outline oa-btn-sm">${isOpen ? '🙈 পরিচয় লুকান' : '✏️ ম্যানুয়ালি লিখুন'}</button>
+      </div>`;
+      return;
+    }
+    box.className = 'oa-scanned-summary';
+    box.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <strong>🪪 স্ক্যান থেকে প্রাপ্ত পরিচয় (${escapeHtml(docNum || 'নম্বর বাকি')})</strong>
+        <button type="button" id="btnToggleS2Edit" class="oa-btn oa-btn-outline oa-btn-sm">${isOpen ? '✅ সম্পাদনা শেষ' : '✏️ নাম/পিতা ঠিক করুন'}</button>
+      </div>
+      <div class="oa-scanned-grid">
+        <div><small style="color:#64748b;">নাম:</small> <b>${escapeHtml(nameBn || '-')}</b></div>
+        <div><small style="color:#64748b;">পিতা:</small> ${escapeHtml(fatherBn || '-')}</div>
+        <div><small style="color:#64748b;">মাতা:</small> ${escapeHtml(motherBn || '-')}</div>
+        <div><small style="color:#64748b;">জন্ম ও বয়স:</small> ${escapeHtml(dob || '-')} ${age ? `(${toBnDigits(age)} বছর)` : ''}</div>
+        <div><small style="color:#64748b;">লিঙ্গ/ধর্ম:</small> ${escapeHtml(gender || '-')} / ${escapeHtml($('s2Religion')?.value || 'ইসলাম')}</div>
+        <div><small style="color:#64748b;">স্বামী/স্ত্রী:</small> ${escapeHtml(spouseBn || '-')}</div>
+      </div>
+    `;
+  }
+
   function renderMembers() {
     const listEl = $('oaMembersList');
     const badge = $('badgeStep9');
+    const summaryEl = $('oaStep9MemberSummary');
     if (badge) badge.textContent = `${toBnDigits(membersList.length)} জন`;
     syncSmartStep8Children();
+
+    // Check duplicates & counts for Step 9 summary bar
+    const docCounts = new Map();
+    let minorCnt = 0;
+    let missingDocCnt = 0;
+    for (const m of membersList) {
+      const d = normalizeDigits(String(m.docNum || '')).replace(/[^0-9]/g, '');
+      if (d) docCounts.set(d, (docCounts.get(d) || 0) + 1);
+      else missingDocCnt++;
+      const ageN = parseInt(normalizeDigits(String(m.age || computeAgeFromDob(m.dob) || '')).replace(/[^0-9]/g, ''), 10);
+      if (!isNaN(ageN) && ageN < 18) minorCnt++;
+    }
+    const dupDocs = Array.from(docCounts.entries()).filter(([, c]) => c > 1).map(([d]) => d);
+    const s5TotalVal = Number($('s5Total')?.value || 0);
+    const hasMismatch = membersList.length > 0 && s5TotalVal !== membersList.length;
+
+    if (summaryEl) {
+      const warnState = dupDocs.length > 0 || hasMismatch || missingDocCnt > 0;
+      summaryEl.className = `oa-member-summary-bar${warnState ? ' warn' : ''}`;
+      const hints = [];
+      if (dupDocs.length > 0) hints.push(`⚠️ ডুপ্লিকেট ID: ${dupDocs.join(', ')}`);
+      if (hasMismatch) hints.push(`⚠️ ধাপ ৫-এ ${toBnDigits(s5TotalVal)} জন কিন্তু ধাপ ৯-এ ${toBnDigits(membersList.length)} জন`);
+      if (missingDocCnt > 0) hints.push(`ℹ️ ${toBnDigits(missingDocCnt)} জনের NID/BRC বাকি`);
+      summaryEl.innerHTML = `
+        <span>👨‍👩‍👧‍👦 মোট তালিকাভুক্ত: <b>${toBnDigits(membersList.length)}</b> জন • অপ্রাপ্তবয়স্ক (&lt;১৮): <b>${toBnDigits(minorCnt)}</b> জন</span>
+        <span>${hints.length ? hints.join(' • ') : '✅ সদস্য সংখ্যা ও তথ্য ঠিক আছে'}</span>
+      `;
+    }
+
     if (!listEl) return;
     if (membersList.length === 0) {
       listEl.innerHTML = '<div style="font-size:0.8rem; color:#64748b; padding:10px; border:1px dashed #cbd5e1; border-radius:10px; text-align:center;">এখনো কোনো সদস্য যোগ করা হয়নি। "আবেদনকারীকে ১ম সদস্য যোগ" বা "নতুন সদস্য যোগ" চাপুন।</div>';
@@ -751,6 +828,23 @@
         if (m.education === 'ছাত্র/ছাত্রী') m.education = 'অক্ষরজ্ঞানহীন';
         reRender = true;
       }
+      if ((r === 'পুত্র' || r === 'কন্যা')) {
+        const appGender = $('s1Gender')?.value || 'নারী';
+        const appName = $('s2NameBn')?.value.trim() || '';
+        const spouseName = $('s2SpouseBn')?.value.trim() || '';
+        if (appGender === 'নারী') {
+          if (!m.motherBn && appName) { m.motherBn = appName; reRender = true; }
+          if (!m.fatherBn && spouseName) { m.fatherBn = spouseName; reRender = true; }
+        } else {
+          if (!m.fatherBn && appName) { m.fatherBn = appName; reRender = true; }
+          if (!m.motherBn && spouseName) { m.motherBn = spouseName; reRender = true; }
+        }
+      }
+      if ((r === 'স্বামী' || r === 'স্ত্রী') && m.nameBn && $('s2SpouseBn') && !$('s2SpouseBn').value.trim()) {
+        $('s2SpouseBn').value = m.nameBn;
+        if ($('s2SpouseEn')) $('s2SpouseEn').value = (m.nameEn || simpleBnToEnUpper(m.nameBn)).toUpperCase();
+        updateS2ScannedSummary();
+      }
     }
     if (changedField === 'education') {
       if (m.education === 'অক্ষরজ্ঞানহীন') m.literacy = 'কোনোটিই পারেন না';
@@ -821,19 +915,25 @@
     money.total = Object.values(money).reduce((a, b) => a + b, 0);
 
     const step1Done = Boolean(canonDoc.length >= 10 && dob);
-    const step2Done = Boolean(nameBn && ($('s2FatherBn').value.trim() || $('s2MotherBn').value.trim()) && mobile.length >= 11);
+    const step2Done = Boolean(nameBn && mobile.length === 11);
     const step4Done = Boolean($('s4Village').value.trim() && $('s4Postcode').value.trim());
+    const step5Done = Number($('s5Total')?.value || 0) > 0;
+    const step8Done = Number($('s8Rooms')?.value || 0) > 0 && Boolean($('s8TotalLand')?.value);
+    const step9Done = membersList.length > 0;
     const step10Done = money.total === 2500;
-    let score = 20;
+    let score = 0;
     if (step1Done) score += 25;
     if (step2Done) score += 25;
-    if (step4Done) score += 10;
-    if (membersList.length > 0) score += 10;
-    if (step10Done) score += 10;
+    if (step5Done) score += 15;
+    if (step8Done) score += 15;
+    if (step9Done) score += 20;
 
+    updateS2ScannedSummary();
     $('badgeStep1').textContent = step1Done ? 'সম্পন্ন ✅' : 'বাকি';
     $('badgeStep1').className = `oa-step-badge ${step1Done ? 'ok' : 'warn'}`;
-    $('badgeStep2').textContent = step2Done ? 'সম্পন্ন ✅' : 'বাকি';
+    $('badgeStep2').textContent = step2Done
+      ? 'সম্পন্ন ✅'
+      : (!nameBn ? 'ধাপ ১ স্ক্যান বাকি' : '১১ ডিজিট মোবাইল দিন');
     $('badgeStep2').className = `oa-step-badge ${step2Done ? 'ok' : 'warn'}`;
     const photoCount = [activeMedia.photoData, activeMedia.signatureData, activeMedia.houseData].filter(Boolean).length;
     $('badgeStep3').textContent = `${toBnDigits(photoCount)}/৩`;
@@ -1185,7 +1285,10 @@
     if ($('s8SpouseEdu')) { delete $('s8SpouseEdu').dataset.userEdited; $('s8SpouseEdu').value = 'নিরক্ষর'; }
     if ($('s8Children')) { delete $('s8Children').dataset.userEdited; $('s8Children').value = '০'; }
     if ($('s8TotalLand')) $('s8TotalLand').value = '০.৫০ একর বা তার কম';
+    if ($('s8Roof')) $('s8Roof').value = 'টিন/কাঠ';
+    if ($('s8Wall')) $('s8Wall').value = 'টিন/কাঠের';
     if ($('s8Toilet')) $('s8Toilet').value = 'পিট/গর্ত';
+    if ($('s8Remittance')) $('s8Remittance').value = 'না';
     document.querySelectorAll('.s8-floor-cb').forEach((cb) => {
       cb.checked = cb.value === 'মাটি';
     });
@@ -1197,6 +1300,7 @@
     autoDistribute2500();
     if ($('s7NomDocType')) $('s7NomDocType').value = 'nid';
     applyDefaultSajibAddressToForm(true);
+    if ($('s2AutoIdentityWrap')) $('s2AutoIdentityWrap').classList.add('oa-hidden-auto');
     updatePhotoPreviews();
     updateCanonicalDocPreview();
     updateSpouseVisibility();
@@ -1208,6 +1312,7 @@
     showBanner($('oaDupWarning'), '');
     showBanner($('oaNeedsFixBanner'), '');
     showBanner($('oaSaveStatusBanner'), '');
+    showBanner($('oaMemberOcrStatus'), '');
   }
 
   function updatePhotoPreviews() {
@@ -1369,7 +1474,7 @@
 
   // OCR Scanning (Applicant or Member)
   async function runOcrForDataUrl(dataUrl, target = 'applicant', opts = {}) {
-    const statusEl = $('oaOcrStatus');
+    const statusEl = (target === 'member' && $('oaMemberOcrStatus')) ? $('oaMemberOcrStatus') : $('oaOcrStatus');
     if (!opts.silentStatus) showBanner(statusEl, '⏳ AI দিয়ে ডকুমেন্ট স্ক্যান হচ্ছে...', 'warn');
     try {
       const { json } = await apiFetchJson('/api/ocr-nid', {
@@ -1418,7 +1523,7 @@
         updateSpouseVisibility();
         updateCanonicalDocPreview();
         const canonDoc = canonicalizeDocNumber($('s1DocNumber').value, $('s1Dob').value, $('s1DocType').value);
-        const selfHeadEdu = $('s8HeadEdu')?.value === 'নিরক্ষর' ? 'অক্ষরজ্ঞানহীন' : ($('s8HeadEdu')?.value || 'অক্ষরজ্ঞানহীন');
+        const selfHeadEdu = mapHeadEduToMemberEdu($('s8HeadEdu')?.value);
         const selfEntry = {
           nameBn: $('s2NameBn').value.trim(),
           nameEn: ($('s2NameEn').value.trim() || simpleBnToEnUpper($('s2NameBn').value)).toUpperCase(),
@@ -1448,6 +1553,9 @@
         if (!opts.silentStatus) {
           showBanner(statusEl, `✅ স্ক্যান ও ১ম সদস্য যুক্ত সম্পন্ন (${escapeHtml(d.ocr_model_used || 'AI')}): <b>${escapeHtml(d.name_bn || d.name_en || '')}</b> (${escapeHtml($('s1DocNumber').value)})`, 'ok');
         }
+        if (!$('s2Mobile')?.value.trim()) {
+          focusFieldAndExpandStep($('s2Mobile'));
+        }
         return { ok: true, data: d };
       } else {
         const memObj = inferScannedMemberDefaults(d, {
@@ -1455,6 +1563,22 @@
           maritalStatus: $('s2Marital')?.value || 'বিবাহিত',
           age: computeAgeFromDob($('s1Dob')?.value || '')
         });
+        if (memObj.relation === 'পুত্র' || memObj.relation === 'কন্যা') {
+          const appGender = $('s1Gender')?.value || 'নারী';
+          const appName = $('s2NameBn')?.value.trim() || '';
+          const spouseName = $('s2SpouseBn')?.value.trim() || '';
+          if (appGender === 'নারী') {
+            if (!memObj.motherBn && appName) memObj.motherBn = appName;
+            if (!memObj.fatherBn && spouseName) memObj.fatherBn = spouseName;
+          } else {
+            if (!memObj.fatherBn && appName) memObj.fatherBn = appName;
+            if (!memObj.motherBn && spouseName) memObj.motherBn = spouseName;
+          }
+        }
+        if ((memObj.relation === 'স্বামী' || memObj.relation === 'স্ত্রী') && memObj.nameBn && $('s2SpouseBn') && !$('s2SpouseBn').value.trim()) {
+          $('s2SpouseBn').value = memObj.nameBn;
+          if ($('s2SpouseEn')) $('s2SpouseEn').value = (memObj.nameEn || simpleBnToEnUpper(memObj.nameBn)).toUpperCase();
+        }
         const dupIdx = memObj.docNum ? membersList.findIndex((m) => m.docNum === memObj.docNum) : -1;
         if (dupIdx !== -1) membersList[dupIdx] = { ...membersList[dupIdx], ...memObj };
         else membersList.push(memObj);
@@ -1565,7 +1689,7 @@
         focusFieldAndExpandStep($('s2NameBn'));
         return;
       }
-      if (body.mobile_number && body.mobile_number.length !== 11) {
+      if (!body.mobile_number || body.mobile_number.length !== 11) {
         alert('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
         focusFieldAndExpandStep($('s2Mobile'));
         return;
@@ -1577,7 +1701,6 @@
       }
       const sum10 = updateStep10Total();
       if (sum10 !== 2500) {
-        if (!confirm(`ধাপ ১০-এর যোগফল ${sum10} টাকা (২,৫০০ হতে হবে)। অটো ২,৫০০ টাকা বণ্টন করে পাঠাবেন?`)) return;
         autoDistribute2500();
         Object.assign(body, collectFormPayload(), { queue_status: targetStatus });
       }
@@ -1617,9 +1740,15 @@
       if (targetStatus === 'queued') {
         showBanner(
           $('oaSaveStatusBanner'),
-          `✅ <b>${escapeHtml(body.name_bn)}</b> (${escapeHtml(body.canonical_doc_number)}) বুকমার্কলেটের উপরের কিউতে পাঠানো হয়েছে! এখন পরের ব্যক্তির জন্য "🆕 নতুন ফর্ম" চাপুন।`,
+          `✅ <b>${escapeHtml(body.name_bn)}</b> (${escapeHtml(body.canonical_doc_number)}) বুকমার্কলেটের উপরের কিউতে পাঠানো হয়েছে! <button type="button" id="btnStartNextApp" class="oa-btn oa-btn-primary oa-btn-sm" style="margin-left:8px;">🆕 পরের ব্যক্তির ফর্ম শুরু করুন</button>`,
           'ok'
         );
+        if ($('btnStartNextApp')) {
+          $('btnStartNextApp').onclick = () => {
+            resetBlankForm();
+            window.scrollTo?.({ top: 0, behavior: 'smooth' });
+          };
+        }
       } else {
         showBanner($('oaSaveStatusBanner'), `💾 ড্রাফট ক্লাউডে সেভ হয়েছে (${escapeHtml(activeAppId)})।`, 'ok');
       }
@@ -1801,7 +1930,7 @@
       if (selfIdx === -1) return;
       const canonDoc = canonicalizeDocNumber($('s1DocNumber').value, $('s1Dob').value, $('s1DocType').value);
       const gender = $('s1Gender').value || 'নারী';
-      const selfHeadEdu = $('s8HeadEdu')?.value === 'নিরক্ষর' ? 'অক্ষরজ্ঞানহীন' : ($('s8HeadEdu')?.value || 'অক্ষরজ্ঞানহীন');
+      const selfHeadEdu = mapHeadEduToMemberEdu($('s8HeadEdu')?.value);
       membersList[selfIdx] = {
         ...membersList[selfIdx],
         nameBn: $('s2NameBn').value.trim(),
@@ -1820,10 +1949,18 @@
       renderMembers();
       syncMemberCountsToStep5();
     };
-    ['s1DocType', 's1DocNumber', 's1Dob', 's1Gender', 's2NameBn', 's2NameEn', 's2FatherBn', 's2MotherBn', 's2Marital'].forEach((id) => {
+    ['s1DocType', 's1DocNumber', 's1Dob', 's1Gender', 's2NameBn', 's2NameEn', 's2FatherBn', 's2MotherBn', 's2Marital', 's8HeadEdu'].forEach((id) => {
       if (!$(id)) return;
       $(id).addEventListener('change', syncSelfMemberFromPrimary);
     });
+    if ($('s2ScannedSummary')) {
+      $('s2ScannedSummary').addEventListener('click', (e) => {
+        const btn = e.target.closest('#btnToggleS2Edit');
+        if (!btn || !$('s2AutoIdentityWrap')) return;
+        $('s2AutoIdentityWrap').classList.toggle('oa-hidden-auto');
+        updateS2ScannedSummary();
+      });
+    }
 
     $('s1DocNumber').addEventListener('input', () => {
       updateCanonicalDocPreview();
@@ -1945,7 +2082,7 @@
         return;
       }
       const gender = $('s1Gender').value || 'নারী';
-      const selfHeadEdu = $('s8HeadEdu')?.value === 'নিরক্ষর' ? 'অক্ষরজ্ঞানহীন' : ($('s8HeadEdu')?.value || 'অক্ষরজ্ঞানহীন');
+      const selfHeadEdu = mapHeadEduToMemberEdu($('s8HeadEdu')?.value);
       membersList.unshift({
         nameBn,
         nameEn: ($('s2NameEn').value.trim() || simpleBnToEnUpper(nameBn)).toUpperCase(),
@@ -1972,8 +2109,14 @@
     });
 
     $('btnAddMemberManual').addEventListener('click', () => {
+      const appGender = $('s1Gender')?.value || 'নারী';
+      const appName = $('s2NameBn')?.value.trim() || '';
+      const spouseName = $('s2SpouseBn')?.value.trim() || '';
       membersList.push({
-        nameBn: '', nameEn: '', relation: 'পুত্র', docType: 'birth_certificate',
+        nameBn: '', nameEn: '',
+        fatherBn: appGender === 'পুরুষ' ? appName : spouseName,
+        motherBn: appGender === 'নারী' ? appName : spouseName,
+        relation: 'পুত্র', docType: 'birth_certificate',
         docNum: '', dob: '', age: '', gender: 'পুরুষ', maritalStatus: 'অবিবাহিত',
         literacy: 'পড়তে ও লিখতে পারেন', education: 'ছাত্র/ছাত্রী', isStudent: 'হ্যাঁ',
         occupation: 'ছাত্র', annualIncome: '0', disability: 'না', govCardType: 'উপবৃত্তি কার্ড (শিক্ষা)'
@@ -2065,7 +2208,7 @@
         runOcrForDataUrl(dataUrl, 'member');
         return;
       }
-      const statusEl = $('oaOcrStatus');
+      const statusEl = $('oaMemberOcrStatus') || $('oaOcrStatus');
       let okCount = 0;
       let doneCount = 0;
       for (let i = 0; i < files.length; i += 2) {
@@ -2090,9 +2233,25 @@
     async function startLiveOcrCamera(target = 'applicant') {
       camTarget = target;
       const box = $('oaCamBox');
+      let step9Bar = $('oaStep9CamActionBar');
       if (target === 'member' && $('oaStep9CamAnchor') && box) {
         $('oaStep9CamAnchor').appendChild(box);
+        if (!step9Bar) {
+          step9Bar = document.createElement('div');
+          step9Bar.id = 'oaStep9CamActionBar';
+          step9Bar.className = 'oa-chips';
+          step9Bar.style.marginTop = '6px';
+          step9Bar.innerHTML = '<button type="button" class="oa-btn oa-btn-warn oa-btn-sm" data-cam-proxy="snap">⚡ সদস্যের ছবি তুলুন</button><button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-cam-proxy="close">✕ ক্যামেরা বন্ধ</button>';
+          step9Bar.addEventListener('click', (ev) => {
+            const act = ev.target.closest('[data-cam-proxy]')?.getAttribute('data-cam-proxy');
+            if (act === 'snap') $('btnSnapCam')?.click();
+            if (act === 'close') $('btnCloseCam')?.click();
+          });
+          $('oaStep9CamAnchor').appendChild(step9Bar);
+        }
+        step9Bar.style.display = 'flex';
       } else if (box && $('oaOcrStatus')?.parentNode) {
+        if (step9Bar) step9Bar.style.display = 'none';
         $('oaOcrStatus').parentNode.insertBefore(box, $('oaOcrStatus'));
       }
       try {
@@ -2122,6 +2281,7 @@
       $('oaCamBox').style.display = 'none';
       $('btnSnapCam').style.display = 'none';
       $('btnCloseCam').style.display = 'none';
+      if ($('oaStep9CamActionBar')) $('oaStep9CamActionBar').style.display = 'none';
     });
     $('btnSnapCam').addEventListener('click', () => {
       const vid = $('oaVideo');

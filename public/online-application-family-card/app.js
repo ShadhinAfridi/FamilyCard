@@ -2,8 +2,20 @@
   'use strict';
 
   const API_ORIGIN = window.location.origin;
-  const EDGE_API_FALLBACK = 'https://familycard.afridi.app';
+  const EDGE_API_FALLBACK = 'https://familycard-10n.pages.dev';
   const FIRESTORE_APPS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
+
+  const SAJIB_DEFAULT_ADDRESS = {
+    division: 'ঢাকা',
+    district: 'রাজবাড়ী',
+    areaType: 'উপজেলা',
+    upazila: 'পাংশা',
+    subLocation: 'ইউনিয়ন',
+    union: 'কলিমহর',
+    ward: 'ওয়ার্ড নং ০৭',
+    postcode: '7721',
+    village: 'বসাকুষ্টিয়া'
+  };
 
   const STORAGE_KEYS = {
     collector: 'fc_oa_collector_name',
@@ -194,7 +206,7 @@
         const res = await fetch(u, { cache: 'no-store', ...options, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (timer) clearTimeout(timer);
         const json = await res.json().catch(() => null);
-        if (json) return { ok: res.ok, status: res.status, json };
+        if (json && res.status !== 404) return { ok: res.ok, status: res.status, json };
       } catch (e) {
         if (timer) clearTimeout(timer);
         lastErr = e && e.name === 'AbortError' ? new Error('নেটওয়ার্ক টাইমআউট হয়েছে') : e;
@@ -233,7 +245,10 @@
   }
 
   function buildDevicePairingUrl() {
-    const base = 'https://familycard.afridi.app/online-application-family-card';
+    const origin = (window.location.origin && window.location.origin.startsWith('http'))
+      ? window.location.origin
+      : EDGE_API_FALLBACK;
+    const base = `${origin}/online-application-family-card/`;
     const q = new URLSearchParams();
     const room = ($('oaRoomCode')?.value || 'FC-101').trim().toUpperCase();
     const collector = ($('oaCollectorName')?.value || '').trim();
@@ -396,7 +411,9 @@
     const pairs = [
       ['s4Division', 's4PermDivision'],
       ['s4District', 's4PermDistrict'],
+      ['s4AreaType', 's4PermAreaType'],
       ['s4Upazila', 's4PermUpazila'],
+      ['s4SubLocation', 's4PermSubLocation'],
       ['s4Union', 's4PermUnion'],
       ['s4Ward', 's4PermWard'],
       ['s4Postcode', 's4PermPostcode'],
@@ -411,6 +428,40 @@
       dst.style.background = same ? '#f1f5f9' : '#fff';
       dst.style.color = same ? '#475569' : '#0f172a';
     }
+    const b4 = $('badgeStep4');
+    if (b4) {
+      const u = $('s4Union')?.value.trim() || SAJIB_DEFAULT_ADDRESS.union;
+      const w = $('s4Ward')?.value.trim() || SAJIB_DEFAULT_ADDRESS.ward;
+      const v = $('s4Village')?.value.trim() || SAJIB_DEFAULT_ADDRESS.village;
+      const p = normalizeDigits($('s4Postcode')?.value || '').replace(/[^0-9]/g, '');
+      b4.textContent = `${u} • ${w} • ${v}${p ? ` (${toBnDigits(p)})` : ''}`;
+      b4.className = `oa-step-badge ${(u && w && v && p.length >= 4) ? 'ok' : 'warn'}`;
+    }
+  }
+
+  function applyDefaultSajibAddressToForm(forcePermanent = true) {
+    if ($('s4Division')) $('s4Division').value = SAJIB_DEFAULT_ADDRESS.division;
+    if ($('s4District')) $('s4District').value = SAJIB_DEFAULT_ADDRESS.district;
+    if ($('s4AreaType')) $('s4AreaType').value = SAJIB_DEFAULT_ADDRESS.areaType;
+    if ($('s4Upazila')) $('s4Upazila').value = SAJIB_DEFAULT_ADDRESS.upazila;
+    if ($('s4SubLocation')) $('s4SubLocation').value = SAJIB_DEFAULT_ADDRESS.subLocation;
+    if ($('s4Union')) $('s4Union').value = SAJIB_DEFAULT_ADDRESS.union;
+    if ($('s4Ward')) $('s4Ward').value = SAJIB_DEFAULT_ADDRESS.ward;
+    if ($('s4Postcode')) $('s4Postcode').value = SAJIB_DEFAULT_ADDRESS.postcode;
+    if ($('s4Village')) $('s4Village').value = SAJIB_DEFAULT_ADDRESS.village;
+    if (forcePermanent) {
+      if ($('s4PermSame')) $('s4PermSame').checked = true;
+      if ($('s4PermDivision')) $('s4PermDivision').value = SAJIB_DEFAULT_ADDRESS.division;
+      if ($('s4PermDistrict')) $('s4PermDistrict').value = SAJIB_DEFAULT_ADDRESS.district;
+      if ($('s4PermAreaType')) $('s4PermAreaType').value = SAJIB_DEFAULT_ADDRESS.areaType;
+      if ($('s4PermUpazila')) $('s4PermUpazila').value = SAJIB_DEFAULT_ADDRESS.upazila;
+      if ($('s4PermSubLocation')) $('s4PermSubLocation').value = SAJIB_DEFAULT_ADDRESS.subLocation;
+      if ($('s4PermUnion')) $('s4PermUnion').value = SAJIB_DEFAULT_ADDRESS.union;
+      if ($('s4PermWard')) $('s4PermWard').value = SAJIB_DEFAULT_ADDRESS.ward;
+      if ($('s4PermPostcode')) $('s4PermPostcode').value = SAJIB_DEFAULT_ADDRESS.postcode;
+      if ($('s4PermVillage')) $('s4PermVillage').value = SAJIB_DEFAULT_ADDRESS.village;
+    }
+    updatePermAddressVisibility();
   }
 
   function updateSection5Totals() {
@@ -787,6 +838,12 @@
     const photoCount = [activeMedia.photoData, activeMedia.signatureData, activeMedia.houseData].filter(Boolean).length;
     $('badgeStep3').textContent = `${toBnDigits(photoCount)}/৩`;
     $('badgeStep3').className = `oa-step-badge ${photoCount >= 2 ? 'ok' : ''}`;
+    const badge7 = $('badgeStep7');
+    if (badge7) {
+      const nomName = $('s7NomNameBn')?.value.trim() || '';
+      badge7.textContent = nomName ? `✅ ${nomName}` : 'ঐচ্ছিক';
+      badge7.className = `oa-step-badge ${nomName ? 'ok' : ''}`;
+    }
     const consentAgreed = Boolean($('s12Consent')?.checked !== false);
     const badge11 = $('badgeStep11');
     if (badge11) {
@@ -800,6 +857,10 @@
       '2': step2Done,
       '3': photoCount >= 2,
       '4': step4Done,
+      '5': Number($('s5Total')?.value || 0) > 0,
+      '6': Boolean($('s6BankName')?.value.trim()),
+      '7': Boolean($('s7NomNameBn')?.value.trim()),
+      '8': true,
       '9': membersList.length > 0,
       '10': step10Done,
       '11': consentAgreed
@@ -844,7 +905,9 @@
         step4: {
           division: $('s4Division').value.trim(),
           district: $('s4District').value.trim(),
+          areaType: $('s4AreaType')?.value.trim() || SAJIB_DEFAULT_ADDRESS.areaType,
           upazila: $('s4Upazila').value.trim(),
+          subLocation: $('s4SubLocation')?.value.trim() || SAJIB_DEFAULT_ADDRESS.subLocation,
           union: $('s4Union').value.trim(),
           ward: $('s4Ward').value.trim(),
           postcode: normalizeDigits($('s4Postcode').value).replace(/[^0-9]/g, ''),
@@ -852,7 +915,9 @@
           permSame,
           permDivision: permSame ? $('s4Division').value.trim() : ($('s4PermDivision')?.value.trim() || ''),
           permDistrict: permSame ? $('s4District').value.trim() : ($('s4PermDistrict')?.value.trim() || ''),
+          permAreaType: permSame ? ($('s4AreaType')?.value.trim() || SAJIB_DEFAULT_ADDRESS.areaType) : ($('s4PermAreaType')?.value.trim() || ''),
           permUpazila: permSame ? $('s4Upazila').value.trim() : ($('s4PermUpazila')?.value.trim() || ''),
+          permSubLocation: permSame ? ($('s4SubLocation')?.value.trim() || SAJIB_DEFAULT_ADDRESS.subLocation) : ($('s4PermSubLocation')?.value.trim() || ''),
           permUnion: permSame ? $('s4Union').value.trim() : ($('s4PermUnion')?.value.trim() || ''),
           permWard: permSame ? $('s4Ward').value.trim() : ($('s4PermWard')?.value.trim() || ''),
           permPostcode: permSame ? normalizeDigits($('s4Postcode').value).replace(/[^0-9]/g, '') : normalizeDigits($('s4PermPostcode').value).replace(/[^0-9]/g, ''),
@@ -882,6 +947,7 @@
           nameBn: $('s7NomNameBn').value.trim(),
           nameEn: ($('s7NomNameEn').value.trim() || simpleBnToEnUpper($('s7NomNameBn').value)).toUpperCase(),
           relation: $('s7NomRelation').value,
+          docType: $('s7NomDocType')?.value || 'nid',
           docNumber: normalizeDigits($('s7NomDoc').value).replace(/[^0-9]/g, ''),
           dob: standardizeDate($('s7NomDob').value),
           mobile: normalizeMobile($('s7NomMobile').value)
@@ -957,21 +1023,25 @@
     $('s2SpouseBn').value = s2.spouseBn || '';
     $('s2SpouseEn').value = s2.spouseEn || '';
 
-    if (s4.division) $('s4Division').value = s4.division;
-    if (s4.district) $('s4District').value = s4.district;
-    if (s4.upazila) $('s4Upazila').value = s4.upazila;
-    if (s4.union) $('s4Union').value = s4.union;
-    if (s4.ward) $('s4Ward').value = s4.ward;
-    if (s4.postcode) $('s4Postcode').value = s4.postcode;
-    if (s4.village) $('s4Village').value = s4.village;
+    $('s4Division').value = s4.division || SAJIB_DEFAULT_ADDRESS.division;
+    $('s4District').value = s4.district || SAJIB_DEFAULT_ADDRESS.district;
+    if ($('s4AreaType')) $('s4AreaType').value = s4.areaType || SAJIB_DEFAULT_ADDRESS.areaType;
+    $('s4Upazila').value = s4.upazila || SAJIB_DEFAULT_ADDRESS.upazila;
+    if ($('s4SubLocation')) $('s4SubLocation').value = s4.subLocation || SAJIB_DEFAULT_ADDRESS.subLocation;
+    $('s4Union').value = s4.union || SAJIB_DEFAULT_ADDRESS.union;
+    $('s4Ward').value = s4.ward || SAJIB_DEFAULT_ADDRESS.ward;
+    $('s4Postcode').value = s4.postcode || SAJIB_DEFAULT_ADDRESS.postcode;
+    $('s4Village').value = s4.village || SAJIB_DEFAULT_ADDRESS.village;
     $('s4PermSame').checked = s4.permSame !== false;
-    if ($('s4PermDivision')) $('s4PermDivision').value = s4.permDivision || s4.division || 'ঢাকা';
-    if ($('s4PermDistrict')) $('s4PermDistrict').value = s4.permDistrict || s4.district || 'রাজবাড়ী';
-    if ($('s4PermUpazila')) $('s4PermUpazila').value = s4.permUpazila || s4.upazila || 'পাংশা';
-    if ($('s4PermUnion')) $('s4PermUnion').value = s4.permUnion || s4.union || 'কসবামাজাইল';
-    if ($('s4PermWard')) $('s4PermWard').value = s4.permWard || s4.ward || '০৩';
-    $('s4PermPostcode').value = s4.permPostcode || s4.postcode || '7721';
-    $('s4PermVillage').value = s4.permVillage || s4.village || '';
+    if ($('s4PermDivision')) $('s4PermDivision').value = s4.permDivision || s4.division || SAJIB_DEFAULT_ADDRESS.division;
+    if ($('s4PermDistrict')) $('s4PermDistrict').value = s4.permDistrict || s4.district || SAJIB_DEFAULT_ADDRESS.district;
+    if ($('s4PermAreaType')) $('s4PermAreaType').value = s4.permAreaType || s4.areaType || SAJIB_DEFAULT_ADDRESS.areaType;
+    if ($('s4PermUpazila')) $('s4PermUpazila').value = s4.permUpazila || s4.upazila || SAJIB_DEFAULT_ADDRESS.upazila;
+    if ($('s4PermSubLocation')) $('s4PermSubLocation').value = s4.permSubLocation || s4.subLocation || SAJIB_DEFAULT_ADDRESS.subLocation;
+    if ($('s4PermUnion')) $('s4PermUnion').value = s4.permUnion || s4.union || SAJIB_DEFAULT_ADDRESS.union;
+    if ($('s4PermWard')) $('s4PermWard').value = s4.permWard || s4.ward || SAJIB_DEFAULT_ADDRESS.ward;
+    $('s4PermPostcode').value = s4.permPostcode || s4.postcode || SAJIB_DEFAULT_ADDRESS.postcode;
+    $('s4PermVillage').value = s4.permVillage || s4.village || SAJIB_DEFAULT_ADDRESS.village;
 
     $('s5Male').value = String(s5.maleCount ?? 1);
     $('s5Female').value = String(s5.femaleCount ?? 1);
@@ -992,6 +1062,7 @@
     $('s7NomNameBn').value = s7.nameBn || '';
     $('s7NomNameEn').value = s7.nameEn || '';
     if (s7.relation) $('s7NomRelation').value = s7.relation;
+    if ($('s7NomDocType')) $('s7NomDocType').value = s7.docType || 'nid';
     $('s7NomDoc').value = s7.docNumber || '';
     $('s7NomDob').value = s7.dob || '';
     $('s7NomMobile').value = s7.mobile || '';
@@ -1124,15 +1195,8 @@
     });
     if ($('s12Consent')) $('s12Consent').checked = true;
     autoDistribute2500();
-    $('s4PermSame').checked = true;
-    if ($('s4PermDivision')) $('s4PermDivision').value = $('s4Division')?.value || 'ঢাকা';
-    if ($('s4PermDistrict')) $('s4PermDistrict').value = $('s4District')?.value || 'রাজবাড়ী';
-    if ($('s4PermUpazila')) $('s4PermUpazila').value = $('s4Upazila')?.value || 'পাংশা';
-    if ($('s4PermUnion')) $('s4PermUnion').value = $('s4Union')?.value || 'কসবামাজাইল';
-    if ($('s4PermWard')) $('s4PermWard').value = $('s4Ward')?.value || '০৩';
-    if ($('s4PermPostcode')) $('s4PermPostcode').value = $('s4Postcode')?.value || '7721';
-    if ($('s4PermVillage')) $('s4PermVillage').value = $('s4Village')?.value || 'বসাকুষ্টিয়া';
-    updatePermAddressVisibility();
+    if ($('s7NomDocType')) $('s7NomDocType').value = 'nid';
+    applyDefaultSajibAddressToForm(true);
     updatePhotoPreviews();
     updateCanonicalDocPreview();
     updateSpouseVisibility();
@@ -1283,17 +1347,24 @@
       if (candidate.relation && Array.from($('s7NomRelation').options).some(o => o.value === candidate.relation)) {
         $('s7NomRelation').value = candidate.relation;
       }
+      if ($('s7NomDocType')) $('s7NomDocType').value = candidate.docType === 'birth_certificate' ? 'birth_certificate' : 'nid';
       if (candidate.docNum) $('s7NomDoc').value = candidate.docNum;
       if (candidate.dob) $('s7NomDob').value = candidate.dob;
     } else if (spBn) {
       $('s7NomNameBn').value = spBn;
       $('s7NomNameEn').value = (spEn || simpleBnToEnUpper(spBn)).toUpperCase();
       $('s7NomRelation').value = $('s1Gender')?.value === 'পুরুষ' ? 'স্ত্রী' : 'স্বামী';
+      if ($('s7NomDocType')) $('s7NomDocType').value = 'nid';
     }
     if (!$('s7NomMobile').value.trim()) {
       $('s7NomMobile').value = normalizeMobile($('s2Mobile')?.value || '');
     }
+    const step7Card = document.querySelector('.oa-step-card[data-step="7"]');
+    if (step7Card) step7Card.classList.remove('collapsed');
     updateReadinessAndCollect();
+    if ($('s7NomNameBn')?.value.trim()) {
+      showBanner($('oaSaveStatusBanner'), `✅ নমিনী অটো-সেট হয়েছে: <b>${escapeHtml($('s7NomNameBn').value.trim())}</b> (${escapeHtml($('s7NomRelation').value)})`, 'ok');
+    }
   }
 
   // OCR Scanning (Applicant or Member)
@@ -1642,12 +1713,15 @@
 
     $('oaCollectorName').value = localStorage.getItem(STORAGE_KEYS.collector) || 'সজীব';
     $('oaRoomCode').value = localStorage.getItem(STORAGE_KEYS.room) || 'FC-101';
-    $('oaCollectorName').addEventListener('change', () => {
-      localStorage.setItem(STORAGE_KEYS.collector, $('oaCollectorName').value.trim() || 'সজীব');
+    const syncCollectorToEntry = () => {
+      const colName = $('oaCollectorName').value.trim() || 'সজীব';
+      localStorage.setItem(STORAGE_KEYS.collector, colName);
       if ($('s11EntryUser') && !$('s11EntryUser').dataset.userEdited) {
-        $('s11EntryUser').value = $('oaCollectorName').value.trim() || 'সজীব';
+        $('s11EntryUser').value = colName;
       }
-    });
+    };
+    $('oaCollectorName').addEventListener('input', syncCollectorToEntry);
+    $('oaCollectorName').addEventListener('change', syncCollectorToEntry);
     $('oaRoomCode').addEventListener('change', () => {
       localStorage.setItem(STORAGE_KEYS.room, ($('oaRoomCode').value || 'FC-101').trim().toUpperCase());
       loadQueueList();
@@ -1716,7 +1790,40 @@
         if (enEl.dataset.userEdited !== 'true') enEl.value = simpleBnToEnUpper(bnEl.value);
       });
     }
-    if ($('btnAutoNominee')) $('btnAutoNominee').addEventListener('click', applySmartNomineeFromFamily);
+    document.querySelectorAll('.js-auto-nominee, #btnAutoNominee').forEach((btn) => {
+      if (btn.__fcAutoNomBound) return;
+      btn.__fcAutoNomBound = true;
+      btn.addEventListener('click', applySmartNomineeFromFamily);
+    });
+
+    const syncSelfMemberFromPrimary = () => {
+      const selfIdx = membersList.findIndex((m) => m.relation === 'নিজে');
+      if (selfIdx === -1) return;
+      const canonDoc = canonicalizeDocNumber($('s1DocNumber').value, $('s1Dob').value, $('s1DocType').value);
+      const gender = $('s1Gender').value || 'নারী';
+      const selfHeadEdu = $('s8HeadEdu')?.value === 'নিরক্ষর' ? 'অক্ষরজ্ঞানহীন' : ($('s8HeadEdu')?.value || 'অক্ষরজ্ঞানহীন');
+      membersList[selfIdx] = {
+        ...membersList[selfIdx],
+        nameBn: $('s2NameBn').value.trim(),
+        nameEn: ($('s2NameEn').value.trim() || simpleBnToEnUpper($('s2NameBn').value)).toUpperCase(),
+        fatherBn: $('s2FatherBn')?.value.trim() || '',
+        motherBn: $('s2MotherBn')?.value.trim() || '',
+        docType: $('s1DocType').value,
+        docNum: canonDoc,
+        dob: standardizeDate($('s1Dob').value),
+        age: computeAgeFromDob($('s1Dob').value),
+        gender,
+        maritalStatus: $('s2Marital').value,
+        literacy: selfHeadEdu === 'অক্ষরজ্ঞানহীন' ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন',
+        education: selfHeadEdu
+      };
+      renderMembers();
+      syncMemberCountsToStep5();
+    };
+    ['s1DocType', 's1DocNumber', 's1Dob', 's1Gender', 's2NameBn', 's2NameEn', 's2FatherBn', 's2MotherBn', 's2Marital'].forEach((id) => {
+      if (!$(id)) return;
+      $(id).addEventListener('change', syncSelfMemberFromPrimary);
+    });
 
     $('s1DocNumber').addEventListener('input', () => {
       updateCanonicalDocPreview();
@@ -1733,10 +1840,18 @@
       updatePermAddressVisibility();
       collectFormPayload();
     });
-    ['s4Division', 's4District', 's4Upazila', 's4Union', 's4Ward', 's4Postcode', 's4Village'].forEach((id) => {
+    if ($('btnResetS4Sajib')) {
+      $('btnResetS4Sajib').addEventListener('click', () => {
+        applyDefaultSajibAddressToForm(true);
+        collectFormPayload();
+        showBanner($('oaSaveStatusBanner'), '✅ সজীব-পক্ষের ঠিকানা (পাংশা → কলিমহর → ওয়ার্ড নং ০৭, বসাকুষ্টিয়া, ৭৭২১) রিসেট হয়েছে।', 'ok');
+      });
+    }
+    ['s4Division', 's4District', 's4AreaType', 's4Upazila', 's4SubLocation', 's4Union', 's4Ward', 's4Postcode', 's4Village'].forEach((id) => {
       if ($(id)) {
         $(id).addEventListener('input', () => {
-          if ($('s4PermSame').checked) updatePermAddressVisibility();
+          updatePermAddressVisibility();
+          collectFormPayload();
         });
       }
     });
@@ -1825,14 +1940,15 @@
     $('btnAddSelfMember').addEventListener('click', () => {
       const nameBn = $('s2NameBn').value.trim();
       const docNum = canonicalizeDocNumber($('s1DocNumber').value, $('s1Dob').value, $('s1DocType').value);
-      if (membersList.some((m) => m.docNum && m.docNum === docNum)) {
+      if (membersList.some((m) => m.relation === 'নিজে' || (docNum && m.docNum === docNum))) {
         alert('আবেদনকারী ইতিমধ্যেই সদস্য তালিকায় আছেন।');
         return;
       }
+      const gender = $('s1Gender').value || 'নারী';
       const selfHeadEdu = $('s8HeadEdu')?.value === 'নিরক্ষর' ? 'অক্ষরজ্ঞানহীন' : ($('s8HeadEdu')?.value || 'অক্ষরজ্ঞানহীন');
       membersList.unshift({
         nameBn,
-        nameEn: $('s2NameEn').value.trim().toUpperCase(),
+        nameEn: ($('s2NameEn').value.trim() || simpleBnToEnUpper(nameBn)).toUpperCase(),
         fatherBn: $('s2FatherBn')?.value.trim() || '',
         motherBn: $('s2MotherBn')?.value.trim() || '',
         relation: 'নিজে',
@@ -1840,26 +1956,32 @@
         docNum,
         dob: standardizeDate($('s1Dob').value),
         age: computeAgeFromDob($('s1Dob').value),
-        gender: $('s1Gender').value,
+        gender,
         maritalStatus: $('s2Marital').value,
         literacy: selfHeadEdu === 'অক্ষরজ্ঞানহীন' ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন',
         education: selfHeadEdu,
-        occupation: 'গৃহিণী',
+        isStudent: selfHeadEdu === 'ছাত্র/ছাত্রী' ? 'হ্যাঁ' : 'না',
+        occupation: gender === 'পুরুষ' ? 'কৃষি' : 'গৃহিণী',
         annualIncome: '0',
         disability: 'না'
       });
       renderMembers();
       syncMemberCountsToStep5();
+      autoDistribute2500();
+      collectFormPayload();
     });
 
     $('btnAddMemberManual').addEventListener('click', () => {
       membersList.push({
         nameBn: '', nameEn: '', relation: 'পুত্র', docType: 'birth_certificate',
         docNum: '', dob: '', age: '', gender: 'পুরুষ', maritalStatus: 'অবিবাহিত',
-        education: 'ছাত্র/ছাত্রী', occupation: 'ছাত্র', disability: 'না'
+        literacy: 'পড়তে ও লিখতে পারেন', education: 'ছাত্র/ছাত্রী', isStudent: 'হ্যাঁ',
+        occupation: 'ছাত্র', annualIncome: '0', disability: 'না', govCardType: 'উপবৃত্তি কার্ড (শিক্ষা)'
       });
       renderMembers();
       syncMemberCountsToStep5();
+      autoDistribute2500();
+      collectFormPayload();
     });
 
     $('btnSyncMemberCounts').addEventListener('click', syncMemberCountsToStep5);
@@ -2029,16 +2151,9 @@
       $(inpId).addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
+        e.target.value = '';
         activeMedia[dataKey] = await compressImageFile(f, w, h, 0.68);
-        $('s4PermSame').checked = true;
-    if ($('s4PermDivision')) $('s4PermDivision').value = $('s4Division')?.value || 'ঢাকা';
-    if ($('s4PermDistrict')) $('s4PermDistrict').value = $('s4District')?.value || 'রাজবাড়ী';
-    if ($('s4PermUpazila')) $('s4PermUpazila').value = $('s4Upazila')?.value || 'পাংশা';
-    if ($('s4PermUnion')) $('s4PermUnion').value = $('s4Union')?.value || 'কসবামাজাইল';
-    if ($('s4PermWard')) $('s4PermWard').value = $('s4Ward')?.value || '০৩';
-    if ($('s4PermPostcode')) $('s4PermPostcode').value = $('s4Postcode')?.value || '7721';
-    if ($('s4PermVillage')) $('s4PermVillage').value = $('s4Village')?.value || 'বসাকুষ্টিয়া';
-    updatePermAddressVisibility();
+        updatePhotoPreviews();
       });
     });
 
@@ -2204,7 +2319,25 @@
     } else {
       try {
         const savedDraft = JSON.parse(localStorage.getItem(STORAGE_KEYS.draft) || 'null');
-        if (savedDraft && savedDraft.payload) applyApplicationToForm(savedDraft, savedDraft.media || null);
+        if (savedDraft && savedDraft.payload) {
+          const s4Old = savedDraft.payload.step4 || {};
+          if (!savedDraft.app_id && !savedDraft.canonical_doc_number && (s4Old.union === 'কসবামাজাইল' || s4Old.ward === '০৩')) {
+            savedDraft.payload.step4 = {
+              ...SAJIB_DEFAULT_ADDRESS,
+              permSame: true,
+              permDivision: SAJIB_DEFAULT_ADDRESS.division,
+              permDistrict: SAJIB_DEFAULT_ADDRESS.district,
+              permAreaType: SAJIB_DEFAULT_ADDRESS.areaType,
+              permUpazila: SAJIB_DEFAULT_ADDRESS.upazila,
+              permSubLocation: SAJIB_DEFAULT_ADDRESS.subLocation,
+              permUnion: SAJIB_DEFAULT_ADDRESS.union,
+              permWard: SAJIB_DEFAULT_ADDRESS.ward,
+              permPostcode: SAJIB_DEFAULT_ADDRESS.postcode,
+              permVillage: SAJIB_DEFAULT_ADDRESS.village
+            };
+          }
+          applyApplicationToForm(savedDraft, savedDraft.media || null);
+        }
       } catch (_) {}
     }
   }

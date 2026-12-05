@@ -924,12 +924,23 @@
   let savedGeminiModel = localStorage.getItem('fc_gemini_model') || DEFAULT_GEMINI_MODEL;
   let savedDeepSeekModel = localStorage.getItem('fc_deepseek_model') || 'deepseek-flash';
   let activeMediaStream = null;
-  let savedPostcode = localStorage.getItem('fc_default_postcode') || '7721';
-  let savedVillageList = safeJsonParse(localStorage.getItem('fc_village_list'), ['বসাকুষ্টিয়া', 'চর কলিমহর']);
+  const SAJIB_PORTAL_ADDRESS_DEFAULTS = {
+    division: 'ঢাকা',
+    district: 'রাজবাড়ী',
+    areaType: 'উপজেলা',
+    upazila: 'পাংশা',
+    subLocation: 'ইউনিয়ন',
+    union: 'কলিমহর',
+    ward: 'ওয়ার্ড নং ০৭',
+    postcode: '7721',
+    village: 'বসাকুষ্টিয়া'
+  };
+  let savedPostcode = localStorage.getItem('fc_default_postcode') || SAJIB_PORTAL_ADDRESS_DEFAULTS.postcode;
+  let savedVillageList = safeJsonParse(localStorage.getItem('fc_village_list'), ['বসাকুষ্টিয়া', 'কলিমহর', 'চর কলিমহর']);
   if (!Array.isArray(savedVillageList) || savedVillageList.length === 0) {
-    savedVillageList = ['বসাকুষ্টিয়া', 'চর কলিমহর'];
+    savedVillageList = ['বসাকুষ্টিয়া', 'কলিমহর', 'চর কলিমহর'];
   }
-  let savedDefaultVillage = localStorage.getItem('fc_default_village') || savedVillageList[0] || 'বসাকুষ্টিয়া';
+  let savedDefaultVillage = localStorage.getItem('fc_default_village') || savedVillageList[0] || SAJIB_PORTAL_ADDRESS_DEFAULTS.village;
 
   const BDT_PER_USD = 122;
   const AI_MODEL_CATALOG = {
@@ -2994,10 +3005,10 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   }
 
   function getSavedAddressConfig() {
-    const rawList = safeJsonParse(localStorage.getItem('fc_village_list'), ['বসাকুষ্টিয়া', 'চর কলিমহর']);
+    const rawList = safeJsonParse(localStorage.getItem('fc_village_list'), ['বসাকুষ্টিয়া', 'কলিমহর', 'চর কলিমহর']);
     const seen = new Set();
     const villages = [];
-    (Array.isArray(rawList) && rawList.length ? rawList : ['বসাকুষ্টিয়া', 'চর কলিমহর']).forEach((v) => {
+    (Array.isArray(rawList) && rawList.length ? rawList : ['বসাকুষ্টিয়া', 'কলিমহর', 'চর কলিমহর']).forEach((v) => {
       const clean = String(v || '').replace(/\s+/g, ' ').trim();
       if (clean && !seen.has(clean)) { seen.add(clean); villages.push(clean); }
     });
@@ -3009,7 +3020,16 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     savedPostcode = rawPost || '7721';
     const rawPermSame = localStorage.getItem('fc_s4_perm_same_default');
     const permSameDefault = rawPermSame === null ? true : rawPermSame !== 'false';
-    return { postcode: savedPostcode, village: savedDefaultVillage, villages: savedVillageList, permSameDefault };
+    const baseAddr = (typeof SAJIB_PORTAL_ADDRESS_DEFAULTS !== 'undefined' && SAJIB_PORTAL_ADDRESS_DEFAULTS)
+      ? SAJIB_PORTAL_ADDRESS_DEFAULTS
+      : { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭' };
+    return {
+      ...baseAddr,
+      postcode: savedPostcode,
+      village: savedDefaultVillage,
+      villages: savedVillageList,
+      permSameDefault
+    };
   }
 
   function saveAddressConfig({ postcode = null, village = null, addVillage = null, removeVillage = null, permSameDefault = null } = {}) {
@@ -3068,6 +3088,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   function updateVillageSelectDropdown() {
     const savedCfg = getSavedAddressConfig();
+    const villages = savedCfg.villages || savedVillageList || ['বসাকুষ্টিয়া'];
     const activeS4 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step4) ? activeLockedApp.payload.step4 : null;
     const postcode = activeS4?.postcode || savedCfg.postcode;
     const village = activeS4?.village || savedCfg.village;
@@ -7837,14 +7858,23 @@ ${JSON.stringify(sourceOnly)}`;
 
     const colSelectCols = getSec4ColsBetween(collectionChip, permanentChip);
     const permSelectCols = permanentChip ? getSec4ColsBetween(permanentChip, null) : [];
+    const colColsByKey = {
+      division: pickSec4SelectCol(colSelectCols, ['বিভাগ']),
+      district: pickSec4SelectCol(colSelectCols, ['জেলা']),
+      areaType: pickSec4SelectCol(colSelectCols, ['এলাকার ধরন', 'এলাকার ধরণ']),
+      upazila: pickSec4SelectCol(colSelectCols, ['উপজেলা']),
+      subLocation: pickSec4SelectCol(colSelectCols, ['সাব লোকেশন']),
+      union: pickSec4SelectCol(colSelectCols, ['ইউনিয়ন', 'ইউনিয়ন']),
+      ward: pickSec4SelectCol(colSelectCols, ['ওয়ার্ড', 'ওয়ার্ড'])
+    };
     const colSelects = {
-      division: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['বিভাগ'])),
-      district: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['জেলা'])),
-      areaType: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['এলাকার ধরন', 'এলাকার ধরণ'])),
-      upazila: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['উপজেলা'])),
-      subLocation: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['সাব লোকেশন'])),
-      union: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['ইউনিয়ন', 'ইউনিয়ন'])),
-      ward: readSec4SelectVal(pickSec4SelectCol(colSelectCols, ['ওয়ার্ড', 'ওয়ার্ড']))
+      division: readSec4SelectVal(colColsByKey.division),
+      district: readSec4SelectVal(colColsByKey.district),
+      areaType: readSec4SelectVal(colColsByKey.areaType),
+      upazila: readSec4SelectVal(colColsByKey.upazila),
+      subLocation: readSec4SelectVal(colColsByKey.subLocation),
+      union: readSec4SelectVal(colColsByKey.union),
+      ward: readSec4SelectVal(colColsByKey.ward)
     };
     const permColsByKey = {
       division: pickSec4SelectCol(permSelectCols, ['বিভাগ']),
@@ -7866,9 +7896,67 @@ ${JSON.stringify(sourceOnly)}`;
       permSameCheckbox,
       permPostInput,
       permVillageInput,
+      colColsByKey,
       colSelects,
       permColsByKey
     };
+  }
+
+  function buildAddressSelectCandidates(key, rawVal) {
+    const val = String(rawVal || '').trim();
+    if (!val) return [];
+    const norm = normalizeBn(val);
+    if (key === 'ward') {
+      const digits = normalizeDigits(val).replace(/[^0-9]/g, '');
+      const num = digits ? Number(digits) : NaN;
+      if (Number.isFinite(num) && num > 0) {
+        const twoEn = String(num).padStart(2, '0');
+        const twoBn = toBnDigits(twoEn);
+        const oneBn = toBnDigits(String(num));
+        return Array.from(new Set([
+          norm,
+          val,
+          `ওয়ার্ড নং ${twoBn}`,
+          `ওয়ার্ড নং ${twoBn}`,
+          `ওয়ার্ড নং ${oneBn}`,
+          `ওয়ার্ড ${twoBn}`,
+          twoBn,
+          oneBn,
+          `Ward ${twoEn}`
+        ]));
+      }
+    }
+    if (key === 'subLocation' && /ইউনি/.test(norm)) {
+      return Array.from(new Set([norm, 'ইউনিয়ন', 'ইউনিয়ন', val]));
+    }
+    if (key === 'areaType' && /উপজেলা/.test(norm)) {
+      return Array.from(new Set([norm, 'উপজেলা', val]));
+    }
+    return Array.from(new Set([val, norm]));
+  }
+
+  async function syncCollectionAddressDropdowns(scope = null, addrData = {}, waitMs = 2400) {
+    const els = getSection4AddressElements(false);
+    if (!els || !els.colColsByKey) return false;
+    const keysOrder = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'];
+    let changed = false;
+    for (const k of keysOrder) {
+      const dstCol = els.colColsByKey[k];
+      const rawVal = addrData[k];
+      if (!dstCol || !rawVal) continue;
+      if (dstCol.classList?.contains('v-input--is-disabled') || dstCol.querySelector('input[disabled]')) continue;
+      const cands = buildAddressSelectCandidates(k, rawVal);
+      const cur = normalizeBn(dstCol.querySelector('.v-select__selection')?.textContent || '');
+      const alreadyOk = cur && cands.some((c) => normalizeBn(c) === cur);
+      if (!alreadyOk) {
+        const ok = await selectSingleVuetifyOption(dstCol, cands, { tagAttr: `fcS4Col_${k}`, waitForOptionsMs: waitMs });
+        if (ok) {
+          changed = true;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+    }
+    return changed;
   }
 
   async function syncPermanentAddressFromCollection(scope = null, opts = {}) {
@@ -7889,7 +7977,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (!isChecked) {
         els.permSameCheckbox.click();
         els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 90));
+        await new Promise((r) => setTimeout(r, 120));
       }
     }
 
@@ -7901,15 +7989,20 @@ ${JSON.stringify(sourceOnly)}`;
       setReactiveValue(latestEls.permVillageInput, villageVal, { ignoreUserGuard: force, respectNonEmpty: false });
     }
 
-    // Also ensure Permanent dropdowns match Collection dropdowns if Vuetify didn't copy them yet
+    // Also ensure Permanent dropdowns match Collection/Step4 dropdowns even if Vuetify cascade needs async ticks
+    const step4Src = opts.step4 || {};
     const keysOrder = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'];
     for (const k of keysOrder) {
-      const srcVal = latestEls.colSelects?.[k];
+      const srcVal = latestEls.colSelects?.[k] || step4Src[k] || '';
       const dstCol = latestEls.permColsByKey?.[k];
       if (!srcVal || !dstCol) continue;
+      if (dstCol.classList?.contains('v-input--is-disabled') || dstCol.querySelector?.('input[disabled]')) continue;
+      const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, srcVal) : [srcVal];
       const curDst = normalizeBn(dstCol.querySelector('.v-select__selection')?.textContent || '');
-      if (!curDst || curDst !== srcVal) {
-        await selectSingleVuetifyOption(dstCol, [srcVal], { tagAttr: `fcS4Perm_${k}` });
+      const matchesNow = curDst && cands.some((c) => normalizeBn(c) === curDst);
+      if (!curDst || !matchesNow) {
+        const picked = await selectSingleVuetifyOption(dstCol, cands, { tagAttr: `fcS4Perm_${k}`, waitForOptionsMs: 2400 });
+        if (picked) await new Promise((r) => setTimeout(r, 110));
       }
     }
     return true;
@@ -7977,19 +8070,29 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   let lastAddressToolbarTab = null;
+  let isSyncingSection4Dropdowns = false;
 
   function handleSection4Address(opts = {}) {
     const force = Boolean(opts && opts.force);
     const els = getSection4AddressElements(false);
     const { tab2, postCodeInput, villageInput } = els;
     if (!force && tab2 && !isPanelActiveVisible(tab2)) return;
-    if (!postCodeInput && !villageInput) return;
+    if (!postCodeInput && !villageInput && !els.colColsByKey?.union) return;
 
     const savedCfg = getSavedAddressConfig();
     const activeS4 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step4) ? activeLockedApp.payload.step4 : null;
     const postcode = normalizeDigits(String(activeS4?.postcode || savedCfg.postcode)).replace(/[^0-9]/g, '') || savedCfg.postcode;
     const village = activeS4?.village || savedCfg.village;
     const permSameActive = (typeof activeS4?.permSame === 'boolean') ? activeS4.permSame : savedCfg.permSameDefault;
+    const addrDropdownData = {
+      division: activeS4?.division || savedCfg.division || 'ঢাকা',
+      district: activeS4?.district || savedCfg.district || 'রাজবাড়ী',
+      areaType: activeS4?.areaType || savedCfg.areaType || 'উপজেলা',
+      upazila: activeS4?.upazila || savedCfg.upazila || 'পাংশা',
+      subLocation: activeS4?.subLocation || savedCfg.subLocation || 'ইউনিয়ন',
+      union: activeS4?.union || savedCfg.union || 'কলিমহর',
+      ward: activeS4?.ward || savedCfg.ward || 'ওয়ার্ড নং ০৭'
+    };
 
     if (postCodeInput) {
       attachSection4EditGuard(postCodeInput);
@@ -8037,6 +8140,31 @@ ${JSON.stringify(sourceOnly)}`;
           setReactiveValue(els.permVillageInput, vilOut, { ignoreUserGuard: true });
         }
       }
+    }
+
+    // Also auto-fill any editable empty Collection / Permanent dropdowns cleanly without overlapping
+    const hasMissingColSelect = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'].some((k) => {
+      const col = els.colColsByKey?.[k];
+      if (!col || col.classList?.contains('v-input--is-disabled') || col.querySelector?.('input[disabled]')) return false;
+      return !els.colSelects?.[k];
+    });
+    const hasMissingPermSelect = permSameActive && ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'].some((k) => {
+      const col = els.permColsByKey?.[k];
+      if (!col || col.classList?.contains('v-input--is-disabled') || col.querySelector?.('input[disabled]')) return false;
+      return !normalizeBn(col.querySelector('.v-select__selection')?.textContent || '');
+    });
+    if (!isSyncingSection4Dropdowns && (force || hasMissingColSelect || hasMissingPermSelect) && !activeLockedApp) {
+      isSyncingSection4Dropdowns = true;
+      (async () => {
+        try {
+          if (force || hasMissingColSelect) await syncCollectionAddressDropdowns(tab2, addrDropdownData, 2200);
+          if (permSameActive && (force || hasMissingPermSelect)) {
+            await syncPermanentAddressFromCollection(tab2, { postcode, village, step4: addrDropdownData, force });
+          }
+        } finally {
+          isSyncingSection4Dropdowns = false;
+        }
+      })();
     }
 
     if (postCodeInput && !postCodeInput.__fcS4MirrorBound) {
@@ -11544,7 +11672,7 @@ ${JSON.stringify(sourceOnly)}`;
     const now = new Date();
     const todayStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
     return {
-      name: saved.name || activePayload?.step11_notes?.entryUser || portalUser || '',
+      name: saved.name || activePayload?.step11_notes?.entryUser || activeLockedApp?.collectorName || portalUser || 'সজীব',
       designation: saved.designation || sidebarRole || 'ইনুমারেটর',
       mobile: saved.mobile || '',
       email: saved.email || '',
@@ -13994,8 +14122,8 @@ ${JSON.stringify(sourceOnly)}`;
 
   // --- SECTION 12: TOP APPLICATION QUEUE BAR & ZERO-MISMATCH LOCK ENGINE ---
   const APPS_API_BASES = [
-    'https://familycard.afridi.app/api/applications',
-    'https://familycard-10n.pages.dev/api/applications'
+    'https://familycard-10n.pages.dev/api/applications',
+    'https://familycard.afridi.app/api/applications'
   ];
   const FIRESTORE_APPS_DIRECT = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
   const ACTIVE_APP_SESSION_KEY = 'fc_bm_active_locked_app_v1';
@@ -14006,6 +14134,7 @@ ${JSON.stringify(sourceOnly)}`;
   let topQueueCollapsed = localStorage.getItem('fc_top_queue_collapsed') === '1';
   let activeLockedApp = safeJsonParse(sessionStorage.getItem(ACTIVE_APP_SESSION_KEY), null);
   let activeLockedMedia = null;
+  let activeMediaFetchAttempted = {};
   let activeAppMismatchMsg = '';
   let isApplyingActiveStep = false;
   let activeStepDoneFlags = {};
@@ -14022,6 +14151,7 @@ ${JSON.stringify(sourceOnly)}`;
     for (const base of APPS_API_BASES) {
       try {
         const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts });
+        if (res.status === 404) continue;
         const json = await res.json().catch(() => null);
         if (json) return { ok: res.ok, status: res.status, json };
       } catch (_) {}
@@ -14256,6 +14386,7 @@ ${JSON.stringify(sourceOnly)}`;
   function clearActiveLockedApp() {
     saveActiveLockedApp(null);
     activeLockedMedia = null;
+    activeMediaFetchAttempted = {};
     activeAppMismatchMsg = '';
     activeStepDoneFlags = {};
     window.__fcStep1FilledKey = '';
@@ -14572,27 +14703,30 @@ ${JSON.stringify(sourceOnly)}`;
     };
   }
 
-  async function applyActiveAppNominee(tab8, nom) {
+  async function applyActiveAppNominee(tab8, nom, opts = {}) {
     if (!tab8 || !nom || (!nom.nameBn && !nom.docNumber && !nom.mobile)) return false;
-    if (nom.docNumber && tab8.querySelector('[role="radiogroup"]')) {
+    const force = Boolean(opts.force);
+    const digits = normalizeDigits(nom.docNumber || '').replace(/[^0-9]/g, '');
+    if (digits && tab8.querySelector('[role="radiogroup"]')) {
       const isBrc = nom.docType === 'birth_certificate';
       await ensureVerificationRadio(tab8, isBrc);
       await new Promise((r) => setTimeout(r, 120));
     }
     const entries = collectTabFieldEntries(tab8);
+    const valOpts = force ? { ignoreUserGuard: true, respectNonEmpty: false } : { respectNonEmpty: true };
     const fillBy = (specOrKws, val) => {
       if (!val) return false;
       const found = findEntryByKeywords(entries, specOrKws);
-      return found?.input ? setReactiveValue(found.input, val, { respectNonEmpty: true }) : false;
+      return found?.input ? setReactiveValue(found.input, val, valOpts) : false;
     };
     let count = 0;
     if (fillBy({ keys: ['নমিনীর নাম (বাংলা)', 'নাম (বাংলা)', 'পূর্ণ নাম (বাংলা)', 'নাম'], exclude: ['ইংরেজি', 'english', 'পিতা', 'মাতা'] }, nom.nameBn)) count++;
     if (fillBy({ keys: ['নমিনীর নাম (ইংরেজি)', 'নাম (ইংরেজি)', 'name (english)', 'english'], exclude: ['বাংলা', 'পিতা', 'মাতা'] }, nom.nameEn ? String(nom.nameEn).toUpperCase() : '')) count++;
-    if (fillBy(['পরিচিতি', 'nid', 'জন্ম নিবন্ধন', 'নম্বর'], nom.docNumber)) count++;
+    if (fillBy(['পরিচিতি', 'nid', 'জন্ম নিবন্ধন', 'নম্বর'], digits || nom.docNumber)) count++;
     if (fillBy(['জন্ম তারিখ', 'dob'], nom.dob ? standardizeDate(nom.dob) : '')) count++;
     if (fillBy(['মোবাইল', 'mobile'], nom.mobile)) count++;
     if (nom.relation) {
-      if (await selectDropdown(['সম্পর্ক'], nom.relation, tab8, { respectNonEmpty: true })) count++;
+      if (await selectDropdown(['সম্পর্ক'], nom.relation, tab8, { respectNonEmpty: !force, ignoreUserGuard: force })) count++;
     }
     return count > 0;
   }
@@ -14642,6 +14776,15 @@ ${JSON.stringify(sourceOnly)}`;
     const appId = activeLockedApp.appId;
     isApplyingActiveStep = true;
     try {
+      // Tab 0 (Step 1: Verification)
+      const tab0 = document.querySelector('[data-family-card-tab="0"]');
+      if (tab0 && isPanelActiveVisible(tab0) && (forceRefill || !activeStepDoneFlags[`${appId}_tab0`])) {
+        const norm0 = buildNormalizedStepDataFromApp(activeLockedApp);
+        lastExtractedData = norm0;
+        await fillPortalFields(norm0, { overwriteExisting: forceRefill, respectUserOnly: !forceRefill });
+        activeStepDoneFlags[`${appId}_tab0`] = true;
+      }
+
       // Tab 1 (Step 2: Personal)
       const tab1 = document.querySelector('[data-family-card-tab="1"]');
       if (tab1 && isPanelActiveVisible(tab1) && (forceRefill || !activeStepDoneFlags[`${appId}_tab1`])) {
@@ -14651,9 +14794,14 @@ ${JSON.stringify(sourceOnly)}`;
         activeStepDoneFlags[`${appId}_tab1`] = true;
       }
 
-      // Tab 9 (Step 3: Media — inject bar & auto-attach any missing slots once)
+      // Tab 9 (Step 3: Media — re-hydrate media after reload & auto-attach missing slots once)
       const tab9 = document.querySelector('[data-family-card-tab="9"]');
       if (tab9 && isPanelActiveVisible(tab9)) {
+        if (!activeLockedMedia && !activeMediaFetchAttempted[appId]) {
+          activeMediaFetchAttempted[appId] = true;
+          const mRes = await callAppsApi(`?id=${encodeURIComponent(appId)}&includeMedia=1`).catch(() => null);
+          if (mRes?.json?.media) activeLockedMedia = mRes.json.media;
+        }
         injectActiveAppMediaHelper(tab9);
         if (activeLockedMedia && (forceRefill || !activeStepDoneFlags[`${appId}_tab9`])) {
           await attachActiveAppMediaToTab9(tab9, { force: forceRefill });
@@ -14661,23 +14809,39 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
 
-      // Tab 2 (Step 4: Address)
+      // Tab 2 (Step 4: Address — full Sajib/App Collection + Permanent 7-dropdown & Postcode/Village cascade)
       const tab2 = document.querySelector('[data-family-card-tab="2"]');
       if (tab2 && isPanelActiveVisible(tab2) && p.step4 && (forceRefill || !activeStepDoneFlags[`${appId}_tab2`])) {
+        const sajibAddr = (typeof SAJIB_PORTAL_ADDRESS_DEFAULTS !== 'undefined' && SAJIB_PORTAL_ADDRESS_DEFAULTS)
+          ? SAJIB_PORTAL_ADDRESS_DEFAULTS
+          : { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' };
+        const colAddrData = {
+          division: p.step4.division || sajibAddr.division,
+          district: p.step4.district || sajibAddr.district,
+          areaType: p.step4.areaType || sajibAddr.areaType,
+          upazila: p.step4.upazila || sajibAddr.upazila,
+          subLocation: p.step4.subLocation || sajibAddr.subLocation,
+          union: p.step4.union || sajibAddr.union,
+          ward: p.step4.ward || sajibAddr.ward
+        };
+        if (typeof syncCollectionAddressDropdowns === 'function') {
+          await syncCollectionAddressDropdowns(tab2, colAddrData, 2400);
+        }
         const els = getSection4AddressElements(false);
-        const colPost = normalizeDigits(String(p.step4.postcode || '')).replace(/[^0-9]/g, '');
+        const colPost = normalizeDigits(String(p.step4.postcode || sajibAddr.postcode)).replace(/[^0-9]/g, '');
+        const colVil = p.step4.village || sajibAddr.village;
         if (els.postCodeInput && colPost) setReactiveValue(els.postCodeInput, colPost, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
-        if (els.villageInput && p.step4.village) setReactiveValue(els.villageInput, p.step4.village, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+        if (els.villageInput && colVil) setReactiveValue(els.villageInput, colVil, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
         const wantSame = p.step4.permSame !== false;
         if (wantSame) {
-          await syncPermanentAddressFromCollection(tab2, { postcode: colPost, village: p.step4.village || '', force: true });
+          await syncPermanentAddressFromCollection(tab2, { postcode: colPost, village: colVil, step4: colAddrData, force: true });
         } else if (els.permSameCheckbox) {
           const isSameNow = Boolean(els.permSameCheckbox.checked || els.permSameCheckbox.getAttribute('aria-checked') === 'true');
           if (isSameNow) {
             els.permSameCheckbox.click();
             els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
           }
-          await new Promise((r) => setTimeout(r, 120));
+          await new Promise((r) => setTimeout(r, 140));
           const elsPerm = getSection4AddressElements(false);
           const pPost = normalizeDigits(String(p.step4.permPostcode || '')).replace(/[^0-9]/g, '');
           if (elsPerm.permPostInput && pPost) setReactiveValue(elsPerm.permPostInput, pPost, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
@@ -14685,13 +14849,17 @@ ${JSON.stringify(sourceOnly)}`;
           const permOptMap = [
             ['division', p.step4.permDivision],
             ['district', p.step4.permDistrict],
+            ['areaType', p.step4.permAreaType],
             ['upazila', p.step4.permUpazila],
+            ['subLocation', p.step4.permSubLocation],
             ['union', p.step4.permUnion],
             ['ward', p.step4.permWard]
           ];
           for (const [k, val] of permOptMap) {
             if (val && elsPerm.permColsByKey?.[k]) {
-              await selectSingleVuetifyOption(elsPerm.permColsByKey[k], [val], { tagAttr: `fcS4AppPerm_${k}`, waitForOptionsMs: 2400 });
+              const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, val) : [val];
+              const ok = await selectSingleVuetifyOption(elsPerm.permColsByKey[k], cands, { tagAttr: `fcS4AppPerm_${k}`, waitForOptionsMs: 2600 });
+              if (ok) await new Promise((r) => setTimeout(r, 110));
             }
           }
         }
@@ -14774,7 +14942,7 @@ ${JSON.stringify(sourceOnly)}`;
       // Tab 8 (Step 7: Nominee)
       const tab8 = document.querySelector('[data-family-card-tab="8"]');
       if (tab8 && isPanelActiveVisible(tab8) && p.step7_nominee && (forceRefill || !activeStepDoneFlags[`${appId}_tab8`])) {
-        await applyActiveAppNominee(tab8, p.step7_nominee);
+        await applyActiveAppNominee(tab8, p.step7_nominee, { force: forceRefill });
         activeStepDoneFlags[`${appId}_tab8`] = true;
       }
 
@@ -14812,6 +14980,7 @@ ${JSON.stringify(sourceOnly)}`;
           [['বিদেশে অবস্থানরত'], s8.foreign_remittance],
           [['শ্রমিক হিসেবে'], s8.labor_sector],
           [['ডিজেল ব্যবহার'], s8.diesel_usage],
+          [['অন্য কোনো ভাতা', 'অন্য ভাতা'], s8.safety_net],
           [['মোট রুম/কক্ষ সংখ্যা', 'রুম/কক্ষ সংখ্যা', 'কক্ষ সংখ্যা'], s8.rooms_val ? toBnDigits(s8.rooms_val) : '']
         ];
         const step8ValAliases = {

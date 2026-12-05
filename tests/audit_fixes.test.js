@@ -3969,6 +3969,7 @@ test('Clone App (/online-application-family-card): cross-device pairing (?room &
 
   const cloneCode = extractDeclCode(appSrc, [
     'STORAGE_KEYS',
+    'EDGE_API_FALLBACK',
     'normalizeDigits',
     'normalizeBn',
     'standardizeDate',
@@ -3984,6 +3985,7 @@ test('Clone App (/online-application-family-card): cross-device pairing (?room &
   let replacedUrl = null;
   const fakeWindow = {
     location: {
+      origin: 'https://familycard-10n.pages.dev',
       pathname: '/online-application-family-card',
       search: '?room=fc-202&collector=Karim&entryUser=Hasan',
       hash: '#gkey=AIzaTEST123&dkey=sk-TEST456&provider=gemini',
@@ -4017,7 +4019,7 @@ test('Clone App (/online-application-family-card): cross-device pairing (?room &
   assert.equal(replacedUrl, '/online-application-family-card?room=fc-202&collector=Karim&entryUser=Hasan');
 
   const pairUrl = sandbox.buildDevicePairingUrl();
-  assert.ok(pairUrl.startsWith('https://familycard.afridi.app/online-application-family-card?room=FC-202&collector=Karim#'));
+  assert.ok(pairUrl.startsWith('https://familycard-10n.pages.dev/online-application-family-card/?room=FC-202&collector=Karim#'));
   assert.match(pairUrl, /gkey=AIzaTEST123/);
 
   // Smart transliteration & inferred scanned members (spouse vs school child)
@@ -4340,4 +4342,71 @@ test('Location & Smart Notes upgrades: Plus Code generation, indoor network GPS 
 
   assert.match(bmSrc, /fc-s10-smart-note-btn/);
   assert.match(bmSrc, /fc-hn-auto-note-btn/);
+});
+
+test('Sajib-side address defaults (Pangsha/Kalimohar/Ward 07/Basakushtia), zero clone bugs, and full bookmarklet cascade sync', async () => {
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  const oaApp = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Sajib-side Step 4 Collection & Permanent defaults in HTML + JS (zero stale কসবামাজাইল / ০৩ fallbacks)
+  assert.doesNotMatch(oaHtml, /value="কসবামাজাইল"|value="০৩"/);
+  assert.doesNotMatch(oaApp, /\|\|\s*'(?:কসবামাজাইল|০৩)'/);
+  for (const id of ['s4Division', 's4PermDivision']) assert.match(oaHtml, new RegExp(`id="${id}" value="ঢাকা"`));
+  for (const id of ['s4District', 's4PermDistrict']) assert.match(oaHtml, new RegExp(`id="${id}" value="রাজবাড়ী"`));
+  for (const id of ['s4AreaType', 's4PermAreaType']) assert.match(oaHtml, new RegExp(`id="${id}" value="উপজেলা"`));
+  for (const id of ['s4Upazila', 's4PermUpazila']) assert.match(oaHtml, new RegExp(`id="${id}" value="পাংশা"`));
+  for (const id of ['s4SubLocation', 's4PermSubLocation']) assert.match(oaHtml, new RegExp(`id="${id}" value="ইউনিয়ন"`));
+  for (const id of ['s4Union', 's4PermUnion']) assert.match(oaHtml, new RegExp(`id="${id}" value="কলিমহর"`));
+  for (const id of ['s4Ward', 's4PermWard']) assert.match(oaHtml, new RegExp(`id="${id}" value="ওয়ার্ড নং ০৭"`));
+  for (const id of ['s4Postcode', 's4PermPostcode']) assert.match(oaHtml, new RegExp(`id="${id}" value="7721"`));
+  for (const id of ['s4Village', 's4PermVillage']) assert.match(oaHtml, new RegExp(`id="${id}" value="বসাকুষ্টিয়া"`));
+
+  // 2. Duplicate ID & Step 3 photo preview fixes
+  const nomIdMatches = oaHtml.match(/id="btnAutoNominee"/g) || [];
+  assert.equal(nomIdMatches.length, 1, 'btnAutoNominee ID must be unique');
+  const nomBtnMatches = oaHtml.match(/js-auto-nominee/g) || [];
+  assert.equal(nomBtnMatches.length, 3, 'All 3 auto-nominee buttons must share .js-auto-nominee handler');
+  assert.match(oaApp, /activeMedia\[dataKey\] = await compressImageFile[\s\S]{0,120}updatePhotoPreviews\(\);/);
+  assert.match(oaApp, /EDGE_API_FALLBACK = 'https:\/\/familycard-10n\.pages\.dev'/);
+
+  // 3. Bookmarklet updateVillageSelectDropdown must define `villages` cleanly (no ReferenceError)
+  const vDropCode = extractDeclCode(bmSrc, [
+    'SAJIB_PORTAL_ADDRESS_DEFAULTS',
+    'normalizeDigits',
+    'toBnDigits',
+    'safeJsonParse',
+    'escapeHtml',
+    'getSavedAddressConfig',
+    'updateVillageSelectDropdown',
+  ]);
+  const vSelMock = { innerHTML: '' };
+  const vDropSandbox = createSandbox({
+    savedVillageList: [],
+    savedDefaultVillage: '',
+    savedPostcode: '7721',
+    inputPostcode: { value: '' },
+    selectVillage: vSelMock,
+    updateBmQuickChips: () => {},
+    localStorage: { getItem: () => null, setItem: () => {} },
+    document: { getElementById: () => null },
+  });
+  vm.runInContext(vDropCode, vDropSandbox);
+  assert.doesNotThrow(() => vDropSandbox.updateVillageSelectDropdown());
+  assert.match(vSelMock.innerHTML, /বসাকুষ্টিয়া/);
+  assert.match(vSelMock.innerHTML, /কলিমহর/);
+
+  // 4. Ward & sub-location candidate generator + Collection->Permanent sync + API ordering + media reload
+  const addrCandCode = extractDeclCode(bmSrc, ['normalizeBn', 'normalizeDigits', 'toBnDigits', 'buildAddressSelectCandidates']);
+  const candSandbox = createSandbox();
+  vm.runInContext(addrCandCode, candSandbox);
+  const wardCands = candSandbox.buildAddressSelectCandidates('ward', '০৭');
+  assert.ok(wardCands.includes('ওয়ার্ড নং ০৭'));
+  assert.ok(wardCands.includes('ওয়ার্ড নং ০৭'));
+  const subLocCands = candSandbox.buildAddressSelectCandidates('subLocation', 'ইউনিয়ন');
+  assert.ok(subLocCands.includes('ইউনিয়ন') && subLocCands.includes('ইউনিয়ন'));
+
+  assert.match(bmSrc, /APPS_API_BASES\s*=\s*\[\s*'https:\/\/familycard-10n\.pages\.dev\/api\/applications'/);
+  assert.match(bmSrc, /if \(!activeLockedMedia && !activeMediaFetchAttempted\[appId\]\)/);
+  assert.match(bmSrc, /applyActiveAppNominee\(tab8,\s*p\.step7_nominee,\s*\{\s*force:\s*forceRefill\s*\}\)/);
 });

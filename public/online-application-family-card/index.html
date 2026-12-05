@@ -178,7 +178,7 @@
       </div>
       <div class="oa-step-body">
         <div class="oa-chips">
-          <button type="button" id="btnAutoNominee" class="oa-btn oa-btn-outline oa-btn-sm">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
+          <button type="button" class="oa-btn oa-btn-outline oa-btn-sm js-auto-nominee">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
         </div>
         <div class="oa-row">
           <div class="oa-field">
@@ -297,47 +297,60 @@
     <!-- STEP 4: Address -->
     <section class="oa-step-card collapsed" data-step="4">
       <div class="oa-step-hdr">
-        <h2>৪. যোগাযোগ ও স্থায়ী ঠিকানা</h2>
-        <span class="oa-step-badge" id="badgeStep4">ডিফল্ট প্রস্তুত</span>
+        <h2>৪. যোগাযোগ ও স্থায়ী ঠিকানা (সজীব ডিফল্ট প্রস্তুত)</h2>
+        <span class="oa-step-badge ok" id="badgeStep4">কলিমহর • ওয়ার্ড নং ০৭ • বসাকুষ্টিয়া</span>
       </div>
       <div class="oa-step-body">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:2px;">
+          <strong style="font-size:0.82rem; color:#0f172a;">📍 ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা</strong>
+          <button type="button" id="btnResetS4Sajib" class="oa-btn oa-btn-outline oa-btn-sm">📍 সজীব ঠিকানা রিসেট (কলিমহর-০৭)</button>
+        </div>
         <div class="oa-row-3">
           <div class="oa-field">
-            <label for="s4Division">বিভাগ</label>
+            <label for="s4Division">বিভাগ*</label>
             <input type="text" id="s4Division" value="ঢাকা">
           </div>
           <div class="oa-field">
-            <label for="s4District">জেলা</label>
-            <input type="text" id="s4District" value="রাজবাড়ী">
+            <label for="s4District">জেলা*</label>
+            <input type="text" id="s4District" value="রাজবাড়ী">
           </div>
           <div class="oa-field">
-            <label for="s4Upazila">উপজেলা</label>
-            <input type="text" id="s4Upazila" value="পাংশা">
+            <label for="s4AreaType">এলাকার ধরন*</label>
+            <input type="text" id="s4AreaType" value="উপজেলা">
           </div>
         </div>
         <div class="oa-row-3">
           <div class="oa-field">
-            <label for="s4Union">ইউনিয়ন</label>
-            <input type="text" id="s4Union" value="কসবামাজাইল">
+            <label for="s4Upazila">উপজেলা*</label>
+            <input type="text" id="s4Upazila" value="পাংশা">
           </div>
           <div class="oa-field">
-            <label for="s4Ward">ওয়ার্ড নম্বর</label>
-            <input type="text" id="s4Ward" value="০৩" placeholder="০৩">
+            <label for="s4SubLocation">সাব লোকেশন*</label>
+            <input type="text" id="s4SubLocation" value="ইউনিয়ন">
+          </div>
+          <div class="oa-field">
+            <label for="s4Union">ইউনিয়ন*</label>
+            <input type="text" id="s4Union" value="কলিমহর">
+          </div>
+        </div>
+        <div class="oa-row-3">
+          <div class="oa-field">
+            <label for="s4Ward">ওয়ার্ড*</label>
+            <input type="text" id="s4Ward" value="ওয়ার্ড নং ০৭" placeholder="ওয়ার্ড নং ০৭">
           </div>
           <div class="oa-field">
             <label for="s4Postcode">পোস্ট কোড*</label>
             <input type="text" id="s4Postcode" value="7721" maxlength="6" inputmode="numeric">
           </div>
-        </div>
-        <div class="oa-field">
-          <label for="s4Village">গ্রাম / বাড়ি নং, রোড নং, ব্লক নং, সেকশন*</label>
-          <input type="text" id="s4Village" value="বসাকুষ্টিয়া" placeholder="গ্রামের নাম লিখুন">
-          <div class="oa-chips" style="margin-top:4px;">
-            <button type="button" class="oa-chip" data-village-pick="বসাকুষ্টিয়া">বসাকুষ্টিয়া</button>
-            <button type="button" class="oa-chip" data-village-pick="চর কলিমহর">চর কলিমহর</button>
-            <button type="button" class="oa-chip" data-village-pick="কসবামাজাইল">কসবামাজাইল</button>
-            <button type="button" class="oa-chip" data-village-pick="ভবানীপুর">ভবানীপুর</button>
+          <div class="oa-field">
+            <label for="s4Village">গ্রাম/বাড়ি নং, রোড নং, ব্লক নং, সেকশন*</label>
+            <input type="text" id="s4Village" value="বসাকুষ্টিয়া" placeholder="গ্রামের নাম লিখুন">
           </div>
+        </div>
+        <div class="oa-chips" style="margin-top:2px;">
+          <button type="button" class="oa-chip" data-village-pick="বসাকুষ্টিয়া">বসাকুষ্টিয়া</button>
+          <button type="button" class="oa-chip" data-village-pick="কলিমহর">কলিমহর</button>
+          <button type="button" class="oa-chip" data-village-pick="চর কলিমহর">চর কলিমহর</button>
         </div>
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; margin-top:4px;">
           <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:700; cursor:pointer; margin:0;">
@@ -353,30 +366,40 @@
             </div>
             <div class="oa-field">
               <label for="s4PermDistrict">স্থায়ী জেলা*</label>
-              <input type="text" id="s4PermDistrict" value="রাজবাড়ী">
+              <input type="text" id="s4PermDistrict" value="রাজবাড়ী">
             </div>
             <div class="oa-field">
-              <label for="s4PermUpazila">স্থায়ী উপজেলা*</label>
-              <input type="text" id="s4PermUpazila" value="পাংশা">
+              <label for="s4PermAreaType">স্থায়ী এলাকার ধরন*</label>
+              <input type="text" id="s4PermAreaType" value="উপজেলা">
             </div>
           </div>
           <div class="oa-row-3">
             <div class="oa-field">
-              <label for="s4PermUnion">স্থায়ী ইউনিয়ন*</label>
-              <input type="text" id="s4PermUnion" value="কসবামাজাইল">
+              <label for="s4PermUpazila">স্থায়ী উপজেলা*</label>
+              <input type="text" id="s4PermUpazila" value="পাংশা">
             </div>
             <div class="oa-field">
-              <label for="s4PermWard">স্থায়ী ওয়ার্ড*</label>
-              <input type="text" id="s4PermWard" value="০৩">
+              <label for="s4PermSubLocation">স্থায়ী সাব লোকেশন*</label>
+              <input type="text" id="s4PermSubLocation" value="ইউনিয়ন">
+            </div>
+            <div class="oa-field">
+              <label for="s4PermUnion">স্থায়ী ইউনিয়ন*</label>
+              <input type="text" id="s4PermUnion" value="কলিমহর">
+            </div>
+          </div>
+          <div class="oa-row-3">
+            <div class="oa-field">
+              <label for="s4PermWard">স্থায়ী ওয়ার্ড*</label>
+              <input type="text" id="s4PermWard" value="ওয়ার্ড নং ০৭">
             </div>
             <div class="oa-field">
               <label for="s4PermPostcode">স্থায়ী পোস্ট কোড*</label>
               <input type="text" id="s4PermPostcode" value="7721" maxlength="6" inputmode="numeric">
             </div>
-          </div>
-          <div class="oa-field">
-            <label for="s4PermVillage">স্থায়ী গ্রাম/বাড়ি নং, রোড নং*</label>
-            <input type="text" id="s4PermVillage" value="বসাকুষ্টিয়া" placeholder="স্থায়ী গ্রামের নাম">
+            <div class="oa-field">
+              <label for="s4PermVillage">স্থায়ী গ্রাম/বাড়ি নং, রোড নং*</label>
+              <input type="text" id="s4PermVillage" value="বসাকুষ্টিয়া" placeholder="স্থায়ী গ্রামের নাম">
+            </div>
           </div>
         </div>
       </div>
@@ -452,7 +475,7 @@
       </div>
       <div class="oa-step-body">
         <div class="oa-chips">
-          <button type="button" id="btnAutoNominee" class="oa-btn oa-btn-outline oa-btn-sm">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
+          <button type="button" class="oa-btn oa-btn-outline oa-btn-sm js-auto-nominee">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
         </div>
         <div class="oa-row">
           <div class="oa-field">
@@ -510,7 +533,7 @@
       </div>
       <div class="oa-step-body">
         <div class="oa-chips">
-          <button type="button" id="btnAutoNominee" class="oa-btn oa-btn-outline oa-btn-sm">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
+          <button type="button" id="btnAutoNominee" class="oa-btn oa-btn-outline oa-btn-sm js-auto-nominee">⚡ পরিবার / স্বামী-স্ত্রী থেকে নমিনী</button>
         </div>
         <div class="oa-row">
           <div class="oa-field">
@@ -537,18 +560,25 @@
             </select>
           </div>
           <div class="oa-field">
-            <label for="s7NomDoc">নমিনীর NID / BRC নম্বর</label>
-            <input type="text" id="s7NomDoc" placeholder="১০ বা ১৭ সংখ্যা" maxlength="20">
+            <label for="s7NomDocType">সনদের ধরন</label>
+            <select id="s7NomDocType">
+              <option value="nid">NID</option>
+              <option value="birth_certificate">জন্ম নিবন্ধন (BRC)</option>
+            </select>
           </div>
           <div class="oa-field">
-            <label for="s7NomMobile">নমিনীর মোবাইল নম্বর</label>
-            <input type="tel" id="s7NomMobile" placeholder="01XXXXXXXXX" maxlength="14">
+            <label for="s7NomDoc">নমিনীর NID / BRC নম্বর</label>
+            <input type="text" id="s7NomDoc" placeholder="১০ বা ১৭ সংখ্যা" maxlength="20" inputmode="numeric">
           </div>
         </div>
         <div class="oa-row">
           <div class="oa-field">
             <label for="s7NomDob">নমিনীর জন্ম তারিখ</label>
             <input type="text" id="s7NomDob" placeholder="YYYY-MM-DD বা DD/MM/YYYY">
+          </div>
+          <div class="oa-field">
+            <label for="s7NomMobile">নমিনীর মোবাইল নম্বর</label>
+            <input type="tel" id="s7NomMobile" placeholder="01XXXXXXXXX" maxlength="14" inputmode="tel">
           </div>
         </div>
       </div>

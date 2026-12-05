@@ -93,9 +93,68 @@
     if (Number.isNaN(d.getTime())) return '';
     const now = new Date();
     let age = now.getFullYear() - d.getFullYear();
-    const mDiff = now.getMonth() - d.getMonth();
-    if (mDiff < 0 || (mDiff === 0 && now.getDate() < d.getDate())) age--;
+    const md = now.getMonth() - d.getMonth();
+    if (md < 0 || (md === 0 && now.getDate() < d.getDate())) age--;
     return age >= 0 && age <= 125 ? String(age) : '';
+  }
+
+  function encodePlusCode(lat, lng) {
+    try {
+      if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) return '';
+      if (Number(lat) === 0 && Number(lng) === 0) return '';
+      const CODE_ALPHABET = '23456789CFGHJMPQRVWX';
+      const latitude = Math.min(89.999999, Math.max(-90, Number(lat))) + 90;
+      const longitude = Math.min(179.999999, Math.max(-180, Number(lng))) + 180;
+      let code = '';
+      let latVal = latitude;
+      let lngVal = longitude;
+      for (let i = 0; i < 4; i++) {
+        code += CODE_ALPHABET.charAt(Math.min(19, Math.floor(latVal / 20))) + CODE_ALPHABET.charAt(Math.min(19, Math.floor(lngVal / 20)));
+        latVal = (latVal % 20) * 20;
+        lngVal = (lngVal % 20) * 20;
+        if (i === 3) code += '+';
+      }
+      code += CODE_ALPHABET.charAt(Math.min(19, Math.floor(latVal / 20))) + CODE_ALPHABET.charAt(Math.min(19, Math.floor(lngVal / 20)));
+      return code;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function formatGpsDisplayText(gps) {
+    if (!gps || !Number.isFinite(Number(gps.lat)) || !Number.isFinite(Number(gps.lng))) return '';
+    const plus = gps.plusCode || encodePlusCode(gps.lat, gps.lng);
+    const accStr = gps.accuracy ? ` (±${gps.accuracy}m)` : '';
+    return `${gps.lat}, ${gps.lng}${accStr}${plus ? ` • ${plus}` : ''}`;
+  }
+
+  function buildSmartStep11Note() {
+    const total = $('s5Total')?.value || String(membersList.length || 4);
+    const studentCnt = membersList.filter((m) => m.isStudent === 'হ্যাঁ' || /শিক্ষার্থী|ছাত্র|student/i.test(`${m.education || ''} ${m.occupation || ''}`)).length;
+    const specialCnt = membersList.filter((m) => m.disability === 'হ্যাঁ' || Number(m.age || 0) >= 60).length;
+    const village = $('s4Village')?.value.trim() || '';
+    const ward = $('s4Ward')?.value.trim() || '';
+    const mobile = normalizeMobile($('s2Mobile')?.value || '');
+    const accType = $('s6AccountType')?.value || '';
+    const bankName = $('s6BankName')?.value.trim() || '';
+    const branchName = $('s6Branch')?.value.trim() || '';
+
+    const parts = [`সদস্য ${toBnDigits(total)} জন`];
+    if (studentCnt > 0) parts.push(`শিক্ষার্থী ${toBnDigits(studentCnt)} জন`);
+    if (specialCnt > 0) parts.push(`প্রবীণ/বিশেষ চাহিদা ${toBnDigits(specialCnt)} জন`);
+    if (mobile) parts.push(`মোবাইল ${mobile}`);
+    if (village) parts.push(`${village}${ward ? ` (ওয়ার্ড ${ward})` : ''}`);
+    if (bankName) {
+      const bankLabel = (accType === 'ব্যাংক অ্যাকাউন্ট' || accType === 'ব্যাংক হিসাব')
+        ? `${bankName}${branchName ? ` (${branchName})` : ''}`
+        : bankName;
+      parts.push(bankLabel);
+    }
+    if (activeGps && Number.isFinite(Number(activeGps.lat)) && Number.isFinite(Number(activeGps.lng))) {
+      const plus = activeGps.plusCode || encodePlusCode(activeGps.lat, activeGps.lng);
+      parts.push(`GPS: ${activeGps.lat}, ${activeGps.lng}${plus ? ` (${plus})` : ''}`);
+    }
+    return parts.join(' • ');
   }
 
   function simpleBnToEnUpper(bnText) {
@@ -992,8 +1051,11 @@
     if ($('s11EntryUser')) {
       $('s11EntryUser').value = s11.entryUser || localStorage.getItem('fc_oa_entry_user') || $('oaCollectorName')?.value.trim() || '';
     }
-    activeGps = s11.gps || (app.lat && app.lng ? { lat: app.lat, lng: app.lng, plusCode: app.plusCode || '' } : null);
-    $('s11GpsDisplay').value = activeGps ? `${activeGps.lat}, ${activeGps.lng}` : '';
+    const rawGps = s11.gps || (app.lat && app.lng ? { lat: Number(app.lat), lng: Number(app.lng), plusCode: app.plusCode || '' } : null);
+    activeGps = rawGps && Number.isFinite(Number(rawGps.lat)) && Number.isFinite(Number(rawGps.lng))
+      ? { ...rawGps, lat: Number(rawGps.lat), lng: Number(rawGps.lng), plusCode: rawGps.plusCode || encodePlusCode(rawGps.lat, rawGps.lng) }
+      : null;
+    $('s11GpsDisplay').value = formatGpsDisplayText(activeGps);
 
     if (media) {
       activeMedia = {
@@ -1991,15 +2053,7 @@
     }
     if ($('btnSmartNoteStep11')) {
       $('btnSmartNoteStep11').addEventListener('click', () => {
-        const total = $('s5Total')?.value || String(membersList.length || 4);
-        const village = $('s4Village')?.value.trim() || '';
-        const mobile = normalizeMobile($('s2Mobile')?.value || '');
-        const gpsStr = activeGps ? `GPS:${activeGps.lat},${activeGps.lng}` : '';
-        const parts = [`সদস্য ${toBnDigits(total)} জন`];
-        if (mobile) parts.push(`মোবাইল ${mobile}`);
-        if (village) parts.push(village);
-        if (gpsStr) parts.push(gpsStr);
-        $('s11Notes').value = parts.join(' • ');
+        $('s11Notes').value = buildSmartStep11Note();
         updateReadinessAndCollect();
       });
     }
@@ -2010,26 +2064,98 @@
     $('btnCaptureGps').addEventListener('click', () => {
       if (!navigator.geolocation) return alert('ব্রাউজারে GPS নেই।');
       $('s11GpsDisplay').value = 'লোকেশন ধরা হচ্ছে...';
-      const onSuccess = (pos) => {
-        activeGps = {
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-          accuracy: Math.round(pos.coords.accuracy || 10)
-        };
-        $('s11GpsDisplay').value = `${activeGps.lat}, ${activeGps.lng} (±${activeGps.accuracy}m)`;
+      let bestSample = null;
+      let samples = 0;
+      let watchId = null;
+      let settled = false;
+
+      const commitSample = (loc) => {
+        activeGps = loc;
+        $('s11GpsDisplay').value = formatGpsDisplayText(activeGps);
         updateReadinessAndCollect();
       };
-      navigator.geolocation.getCurrentPosition(
-        onSuccess,
-        (err) => {
-          navigator.geolocation.getCurrentPosition(
-            onSuccess,
-            (err2) => { $('s11GpsDisplay').value = 'GPS ত্রুটি: ' + (err2?.message || err.message); },
-            { enableHighAccuracy: false, timeout: 8000, maximumAge: 120000 }
-          );
-        },
-        { enableHighAccuracy: true, timeout: 9000, maximumAge: 15000 }
-      );
+
+      const finish = (errMsg = '') => {
+        if (settled) return;
+        settled = true;
+        if (watchId !== null) {
+          try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
+          watchId = null;
+        }
+        if (bestSample) {
+          commitSample(bestSample);
+          return;
+        }
+        if (errMsg) $('s11GpsDisplay').value = errMsg;
+      };
+
+      const toGpsObj = (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        return {
+          lat,
+          lng,
+          accuracy: Math.max(1, Math.round(pos.coords.accuracy || 10)),
+          plusCode: encodePlusCode(lat, lng),
+          timestamp: Date.now()
+        };
+      };
+
+      const runNetworkFallback = (origErr) => {
+        if (bestSample) return finish();
+        if (typeof navigator.geolocation?.getCurrentPosition !== 'function') {
+          return finish('⚠️ GPS লোকেশন পাওয়া যায়নি');
+        }
+        navigator.geolocation.getCurrentPosition(
+          (pos2) => {
+            bestSample = toGpsObj(pos2);
+            finish();
+          },
+          (err2) => {
+            const code = err2?.code || origErr?.code;
+            const msg = code === 1
+              ? 'GPS পারমিশন বন্ধ — ব্রাউজার থেকে Allow দিন'
+              : (code === 2 ? 'GPS/লোকেশন সিগন্যাল পাওয়া যায়নি (ফোনের Location অন করুন)' : `GPS টাইমআউট: ${err2?.message || origErr?.message || ''}`);
+            finish('⚠️ ' + msg);
+          },
+          { enableHighAccuracy: false, timeout: 8000, maximumAge: 180000 }
+        );
+      };
+
+      const timer = setTimeout(() => {
+        if (bestSample) finish();
+        else runNetworkFallback({ code: 3, message: 'timeout' });
+      }, 9000);
+
+      if (typeof navigator.geolocation.watchPosition === 'function') {
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            samples++;
+            const loc = toGpsObj(pos);
+            if (!bestSample || loc.accuracy < bestSample.accuracy) bestSample = loc;
+            if (loc.accuracy <= 15 || samples >= 3) {
+              clearTimeout(timer);
+              finish();
+            }
+          },
+          (err) => {
+            clearTimeout(timer);
+            if (watchId !== null) {
+              try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
+              watchId = null;
+            }
+            if (err?.code === 1) finish('⚠️ GPS পারমিশন বন্ধ — ব্রাউজার থেকে Allow দিন');
+            else runNetworkFallback(err);
+          },
+          { enableHighAccuracy: true, timeout: 9000, maximumAge: 15000 }
+        );
+      } else {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => { clearTimeout(timer); bestSample = toGpsObj(pos); finish(); },
+          (err) => { clearTimeout(timer); if (err?.code === 1) finish('⚠️ GPS পারমিশন বন্ধ'); else runNetworkFallback(err); },
+          { enableHighAccuracy: true, timeout: 9000, maximumAge: 15000 }
+        );
+      }
     });
 
     if ($('oaQueueFilters')) {

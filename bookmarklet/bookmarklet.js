@@ -6763,30 +6763,51 @@ ${JSON.stringify(sourceOnly)}`;
       let watchId = null;
       let settled = false;
 
-      const finish = () => {
+      const finish = (sampleOverride = null) => {
         if (settled) return;
         settled = true;
         if (watchId !== null) {
           try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
           watchId = null;
         }
-        if (bestSample) {
-          lastCapturedHouseGps = bestSample;
-          return resolve(bestSample);
+        const winner = sampleOverride || bestSample;
+        if (winner) {
+          lastCapturedHouseGps = winner;
+          return resolve(winner);
         }
         resolve(freshCached);
       };
 
-      const timer = setTimeout(finish, timeoutMs);
+      const toSample = (pos) => ({
+        lat: Number(pos.coords.latitude.toFixed(6)),
+        lng: Number(pos.coords.longitude.toFixed(6)),
+        accuracy: Math.max(1, Math.round(pos.coords.accuracy || 10)),
+        plusCode: encodePlusCode(pos.coords.latitude, pos.coords.longitude),
+        timestamp: Date.now()
+      });
+
+      const runNetworkFallback = (reasonErr = null) => {
+        if (bestSample) return finish();
+        if (reasonErr && reasonErr.code === 1) return finish();
+        if (watchId !== null) {
+          try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
+          watchId = null;
+        }
+        if (typeof navigator.geolocation?.getCurrentPosition !== 'function') return finish();
+        navigator.geolocation.getCurrentPosition(
+          (pos2) => finish(toSample(pos2)),
+          () => finish(),
+          { enableHighAccuracy: false, timeout: 5500, maximumAge: 180000 }
+        );
+      };
+
+      const timer = setTimeout(() => {
+        if (bestSample) finish();
+        else runNetworkFallback();
+      }, timeoutMs);
       const onSuccess = (pos) => {
         samples++;
-        const loc = {
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-          accuracy: Math.max(1, Math.round(pos.coords.accuracy || 10)),
-          plusCode: encodePlusCode(pos.coords.latitude, pos.coords.longitude),
-          timestamp: Date.now()
-        };
+        const loc = toSample(pos);
         if (!bestSample || loc.accuracy < bestSample.accuracy) bestSample = loc;
         if (loc.accuracy <= 12 || samples >= 3) {
           clearTimeout(timer);
@@ -6796,7 +6817,8 @@ ${JSON.stringify(sourceOnly)}`;
       const onError = (err) => {
         console.warn('[Geolocation] notice:', err.message);
         clearTimeout(timer);
-        finish();
+        if (err && err.code === 1) finish();
+        else runNetworkFallback(err);
       };
 
       if (typeof navigator.geolocation.watchPosition === 'function') {
@@ -6912,7 +6934,13 @@ ${JSON.stringify(sourceOnly)}`;
             <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="fc-hn-chk-mem"> 👥 সদস্যের ডকুমেন্টস অপূর্ণ</label>
           </div>
           <div>
-            <label style="font-weight:700; display:block; margin-bottom:3px;">📝 সার্ভেয়ার নোট ও ফলো-আপ</label>
+            <label style="font-weight:700; display:block; margin-bottom:4px;">📝 সার্ভেয়ার নোট ও ফলো-আপ (স্বয়ংক্রিয়/কাস্টম)</label>
+            <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:5px;">
+              <button type="button" class="fc-chat-chip" data-hn-chip="আগামী সপ্তাহে ফলো-আপ">📅 আগামী সপ্তাহে</button>
+              <button type="button" class="fc-chat-chip" data-hn-chip="সিম বায়োমেট্রিক ট্রান্সফার বাকি">📱 সিম ট্রান্সফার</button>
+              <button type="button" class="fc-chat-chip" data-hn-chip="শিশুর ডিজিটাল জন্ম নিবন্ধন আবেদন চলমান">👶 BRC চলমান</button>
+              <button type="button" class="fc-chat-chip primary" id="fc-hn-auto-note-btn">✨ স্মার্ট নোট</button>
+            </div>
             <textarea id="fc-hn-notes" rows="2" placeholder="যেমন: আগামী রবিবার সিম বায়োমেট্রিক করবে..." style="width:100%; box-sizing:border-box; padding:6px 8px; border:1.5px solid #cbd5e1; border-radius:7px; font-size:11.5px;"></textarea>
           </div>
         </div>
@@ -6926,15 +6954,65 @@ ${JSON.stringify(sourceOnly)}`;
     modal.style.display = 'flex';
 
     const coordsEl = modal.querySelector('#fc-hn-gps-coords');
+    const notesEl = modal.querySelector('#fc-hn-notes');
     let modalGps = isFreshPortalGps(lastCapturedHouseGps, 180000) ? lastCapturedHouseGps : null;
+
+    const buildHouseSmartNote = () => {
+      const parts = [];
+      if (modal.querySelector('#fc-hn-chk-sim')?.checked) parts.push('সিম নিজ NID-তে নেই');
+      if (modal.querySelector('#fc-hn-chk-brc')?.checked) parts.push('শিশুদের ১৭ ডিজিট BRC সংগ্রহ বাকি');
+      if (modal.querySelector('#fc-hn-chk-nid')?.checked) parts.push('প্রধান নারীর NID কার্ড অনুপস্থিত');
+      if (modal.querySelector('#fc-hn-chk-age')?.checked) parts.push('বয়স ১৮-এর কম');
+      if (modal.querySelector('#fc-hn-chk-mem')?.checked) parts.push('সদস্যের ডকুমেন্টস অপূর্ণ');
+      if (parts.length === 0) parts.push('সকল প্রাথমিক শর্ত যাচাই সম্পন্ন');
+      const plus = modalGps?.plusCode || (modalGps?.lat ? encodePlusCode(modalGps.lat, modalGps.lng) : '');
+      if (plus) parts.push(`লোকেশন: ${plus}`);
+      return parts.join(' • ');
+    };
+
+    const syncHouseSmartNote = (force = false) => {
+      if (!notesEl) return;
+      if (force || (!notesEl.dataset.userEdited && (!notesEl.value.trim() || notesEl.dataset.autoNote === 'true'))) {
+        notesEl.value = buildHouseSmartNote();
+        notesEl.dataset.autoNote = 'true';
+        delete notesEl.dataset.userEdited;
+      }
+    };
+
     const updateCoordsText = (loc) => {
       modalGps = loc || null;
       if (!loc) coordsEl.textContent = '⚠️ লোকেশন পাওয়া যায়নি (🔄 রিলক চাপুন বা Allow দিন)';
       else coordsEl.textContent = `${loc.lat}, ${loc.lng} (±${loc.accuracy}m • ${loc.plusCode || ''})`;
+      syncHouseSmartNote(false);
     };
 
+    if (notesEl) {
+      notesEl.addEventListener('input', () => {
+        notesEl.dataset.userEdited = notesEl.value.trim() ? 'true' : '';
+        delete notesEl.dataset.autoNote;
+      });
+    }
+    ['#fc-hn-chk-sim', '#fc-hn-chk-brc', '#fc-hn-chk-nid', '#fc-hn-chk-age', '#fc-hn-chk-mem'].forEach((sel) => {
+      modal.querySelector(sel)?.addEventListener('change', () => syncHouseSmartNote(false));
+    });
+    modal.querySelector('#fc-hn-auto-note-btn')?.addEventListener('click', () => syncHouseSmartNote(true));
+    modal.querySelectorAll('[data-hn-chip]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        if (!notesEl) return;
+        const txt = chip.getAttribute('data-hn-chip') || '';
+        const cur = notesEl.value.trim();
+        if (txt && !cur.includes(txt)) {
+          notesEl.value = cur ? `${cur} • ${txt}` : txt;
+          notesEl.dataset.userEdited = 'true';
+        }
+      });
+    });
+
     if (modalGps) updateCoordsText(modalGps);
-    else acquirePortalGpsLocation(9000, { forceFresh: true }).then(updateCoordsText);
+    else {
+      syncHouseSmartNote(false);
+      acquirePortalGpsLocation(9000, { forceFresh: true }).then(updateCoordsText);
+    }
 
     modal.querySelector('#fc-hn-relock-gps').onclick = async () => {
       coordsEl.textContent = '🔄 পুনরায় লক হচ্ছে...';
@@ -11326,7 +11404,8 @@ ${JSON.stringify(sourceOnly)}`;
     if (t.includes('তারিখ') || t.includes('date')) return 'date';
     if (t.includes('অক্ষাংশ') || t.includes('latitude') || t === 'lat') return 'latitude';
     if (t.includes('দ্রাঘিমাংশ') || t.includes('longitude') || t === 'lng' || t === 'lon') return 'longitude';
-    if (t.includes('প্লাস কোড') || t.includes('plus code') || t.includes('gps') || t.includes('জিপিএস') || t.includes('লোকেশন') || t.includes('অবস্থান')) return 'gps';
+    if (t.includes('প্লাস কোড') || t.includes('plus code')) return 'plus_code';
+    if (t.includes('gps') || t.includes('জিপিএস') || t.includes('লোকেশন') || t.includes('অবস্থান')) return 'gps';
     if (t.includes('পদবি') || t.includes('পদবী') || t.includes('designation') || t.includes('ভূমিকা') || t.includes('role')) return 'designation';
     if (t.includes('কার্যালয়') || t.includes('অফিস') || t.includes('দপ্তর') || t.includes('উপজেলা') || t.includes('প্রতিষ্ঠান')) return 'office';
     if (t.includes('নোট') || t.includes('মন্তব্য') || t.includes('বর্ণনা') || t.includes('অতিরিক্ত') || (inp && inp.tagName === 'TEXTAREA')) return 'notes';
@@ -11427,6 +11506,32 @@ ${JSON.stringify(sourceOnly)}`;
     };
   }
 
+  function buildSmartPortalSummaryNote(gpsObj = null) {
+    const activePayload = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload) ? activeLockedApp.payload : null;
+    const sec5 = typeof trackSection5Data === 'function' ? trackSection5Data() : null;
+    const sec8 = typeof trackSection8Data === 'function' ? trackSection8Data() : null;
+    const s4 = typeof inspectSection4Address === 'function' ? inspectSection4Address() : null;
+    const s6 = typeof inspectSection6Bank === 'function' ? inspectSection6Bank() : null;
+
+    const total = sec5?.totalCount || activePayload?.step5?.totalMembers || sec8?.memberCount || 0;
+    const parts = [];
+    if (total > 0) parts.push(`সদস্য ${toBnDigits(total)} জন`);
+    if (sec8?.studentCount > 0) parts.push(`শিক্ষার্থী ${toBnDigits(sec8.studentCount)} জন`);
+    if ((sec8?.disabledCount || 0) + (sec8?.elderlyCount || 0) > 0) {
+      parts.push(`প্রবীণ/প্রতিবন্ধী ${toBnDigits((sec8.disabledCount || 0) + (sec8.elderlyCount || 0))} জন`);
+    }
+    const village = s4?.village || activePayload?.step4?.village || '';
+    if (village) parts.push(`গ্রাম: ${village}`);
+    const branch = s6?.branchText || activePayload?.step6?.branchText || '';
+    if (branch) parts.push(`শাখা: ${branch}`);
+    const loc = gpsObj || (isFreshPortalGps(lastCapturedHouseGps, 3600000) ? lastCapturedHouseGps : null);
+    if (loc && loc.lat != null && loc.lng != null) {
+      const plus = loc.plusCode || encodePlusCode(loc.lat, loc.lng);
+      parts.push(`GPS: ${loc.lat}, ${loc.lng}${plus ? ` (${plus})` : ''}`);
+    }
+    return parts.join(' • ');
+  }
+
   function getEnumeratorDefaultsForS10() {
     const saved = safeJsonParse(localStorage.getItem('fc_entry_user_profile'), {}) || {};
     const portalUser = (document.querySelector('.fc-bar__profile-name')?.textContent || '').trim();
@@ -11434,7 +11539,7 @@ ${JSON.stringify(sourceOnly)}`;
     const activePayload = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload) ? activeLockedApp.payload : null;
     const gpsObj = isFreshPortalGps(lastCapturedHouseGps, 3600000)
       ? lastCapturedHouseGps
-      : (activePayload?.step11_notes?.gps || (activeLockedApp?.lat && activeLockedApp?.lng ? { lat: activeLockedApp.lat, lng: activeLockedApp.lng, plusCode: activeLockedApp.plusCode || '' } : null));
+      : (activePayload?.step11_notes?.gps || (activeLockedApp?.lat && activeLockedApp?.lng ? { lat: activeLockedApp.lat, lng: activeLockedApp.lng, plusCode: activeLockedApp.plusCode || encodePlusCode(activeLockedApp.lat, activeLockedApp.lng) } : null));
 
     const now = new Date();
     const todayStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
@@ -11445,7 +11550,7 @@ ${JSON.stringify(sourceOnly)}`;
       email: saved.email || '',
       office: saved.office || '',
       date: todayStr,
-      notes: activePayload?.step11_notes?.notes || '',
+      notes: activePayload?.step11_notes?.notes || buildSmartPortalSummaryNote(gpsObj),
       gps: gpsObj
     };
   }
@@ -11494,9 +11599,12 @@ ${JSON.stringify(sourceOnly)}`;
       else if (f.role === 'date') candidate = defaults.date;
       else if (f.role === 'latitude' && defaults.gps?.lat != null) candidate = String(defaults.gps.lat);
       else if (f.role === 'longitude' && defaults.gps?.lng != null) candidate = String(defaults.gps.lng);
-      else if (f.role === 'gps' && defaults.gps?.lat != null) {
-        candidate = defaults.gps.plusCode
-          ? `${defaults.gps.lat}, ${defaults.gps.lng} (${defaults.gps.plusCode})`
+      else if (f.role === 'plus_code' && defaults.gps?.lat != null) {
+        candidate = defaults.gps.plusCode || encodePlusCode(defaults.gps.lat, defaults.gps.lng);
+      } else if (f.role === 'gps' && defaults.gps?.lat != null) {
+        const plus = defaults.gps.plusCode || encodePlusCode(defaults.gps.lat, defaults.gps.lng);
+        candidate = plus
+          ? `${defaults.gps.lat}, ${defaults.gps.lng} (${plus})`
           : `${defaults.gps.lat}, ${defaults.gps.lng}`;
       } else if (f.role === 'notes') candidate = defaults.notes;
 
@@ -11535,12 +11643,26 @@ ${JSON.stringify(sourceOnly)}`;
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button type="button" id="fc-s10-autofill-btn" class="fc-s2-btn" style="background:#4338ca;">⚡ স্মার্ট অটো-ফিল</button>
           <button type="button" id="fc-s10-gps-btn" class="fc-s2-btn" style="background:#0f766e;">📍 লাইভ GPS বসান</button>
+          <button type="button" id="fc-s10-smart-note-btn" class="fc-s2-btn" style="background:#0284c7;">📝 স্মার্ট নোট</button>
           <button type="button" id="fc-s10-save-prof-btn" class="fc-s2-btn" style="background:#1e3a8a;">💾 প্রোফাইল সেভ</button>
         </div>
       `;
       bar.querySelector('#fc-s10-autofill-btn').onclick = () => {
         handleSection10EntryUser(true);
         showToast('⚡ এন্ট্রি ব্যবহারকারীর স্মার্ট অটো-ফিল সম্পন্ন!');
+      };
+      bar.querySelector('#fc-s10-smart-note-btn').onclick = () => {
+        const curS10 = inspectSection10EntryUser();
+        const noteField = curS10.fields.find(f => f.role === 'notes' && f.el);
+        const defs = getEnumeratorDefaultsForS10();
+        const smartText = buildSmartPortalSummaryNote(defs.gps);
+        if (noteField && smartText) {
+          setReactiveValue(noteField.el, smartText);
+          handleSection10EntryUser(false);
+          showToast('📝 স্মার্ট নোট নোটস বক্সে যুক্ত হয়েছে!');
+        } else {
+          showToast('⚠️ এই ধাপে কোনো নোট ফিল্ড পাওয়া যায়নি!');
+        }
       };
       bar.querySelector('#fc-s10-gps-btn').onclick = async () => {
         showToast('📍 লাইভ GPS অবস্থান সংগ্রহ করা হচ্ছে...');

@@ -3064,34 +3064,58 @@ function acquireHighAccuracyLocation(maxWaitMs = 6000, opts = {}) {
     let watchId = null;
     let done = false;
 
-    const finalize = (errReason = '') => {
+    const toSampleObj = (pos) => ({
+      lat: Number(pos.coords.latitude.toFixed(6)),
+      lng: Number(pos.coords.longitude.toFixed(6)),
+      accuracy: Math.max(1, Math.round(pos.coords.accuracy || 15)),
+      plusCode: encodePlusCode(pos.coords.latitude, pos.coords.longitude),
+      timestamp: Date.now(),
+      isFallback: false
+    });
+
+    const finalize = (errReason = '', overrideSample = null) => {
       if (done) return;
       done = true;
       if (watchId !== null) {
         try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
         watchId = null;
       }
-      if (bestSample) {
-        currentLiveGps = bestSample;
-        return resolve(bestSample);
+      const winner = overrideSample || bestSample;
+      if (winner) {
+        currentLiveGps = winner;
+        return resolve(winner);
       }
       if (freshLive) return resolve(freshLive);
       resolve({ lat: 23.757, lng: 89.644, accuracy: 50, plusCode: encodePlusCode(23.757, 89.644), isFallback: true, reason: errReason || 'timeout' });
     };
 
-    const timer = setTimeout(() => finalize('timeout'), maxWaitMs);
+    const runNetworkFallback = (origReason = 'timeout') => {
+      if (bestSample) return finalize();
+      if (origReason === 'denied') return finalize('denied');
+      if (watchId !== null) {
+        try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
+        watchId = null;
+      }
+      if (typeof navigator.geolocation?.getCurrentPosition !== 'function') return finalize(origReason);
+      navigator.geolocation.getCurrentPosition(
+        (pos2) => finalize('', toSampleObj(pos2)),
+        (err2) => {
+          const reason = err2?.code === 1 ? 'denied' : (err2?.code === 2 ? 'unavailable' : origReason);
+          finalize(reason);
+        },
+        { enableHighAccuracy: false, timeout: 4500, maximumAge: 180000 }
+      );
+    };
+
+    const timer = setTimeout(() => {
+      if (bestSample) finalize();
+      else runNetworkFallback('timeout');
+    }, maxWaitMs);
 
     watchId = navigator.geolocation.watchPosition(
       (pos) => {
         samplesCount++;
-        const sample = {
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-          accuracy: Math.max(1, Math.round(pos.coords.accuracy || 15)),
-          plusCode: encodePlusCode(pos.coords.latitude, pos.coords.longitude),
-          timestamp: Date.now(),
-          isFallback: false
-        };
+        const sample = toSampleObj(pos);
 
         if (!bestSample || sample.accuracy < bestSample.accuracy) {
           bestSample = sample;
@@ -3106,7 +3130,9 @@ function acquireHighAccuracyLocation(maxWaitMs = 6000, opts = {}) {
       (err) => {
         console.warn('[Geolocation] notice:', err.message);
         clearTimeout(timer);
-        finalize(err.code === 1 ? 'denied' : (err.code === 2 ? 'unavailable' : 'timeout'));
+        const reason = err.code === 1 ? 'denied' : (err.code === 2 ? 'unavailable' : 'timeout');
+        if (reason === 'denied') finalize('denied');
+        else runNetworkFallback(reason);
       },
       {
         enableHighAccuracy: true,
@@ -3984,6 +4010,24 @@ async function fetchAllSurveyHouses() {
 }
 
 // Modal Checklist & Tag Update
+function buildSmartDashboardHouseNote(issues = []) {
+  const mapText = {
+    no_female_nid: 'প্রধান নারীর NID কার্ড অনুপস্থিত',
+    female_under_18: 'প্রধান নারীর বয়স ১৮ বছরের কম',
+    sim_not_own_nid: 'সিম নিজ NID-তে বায়োমেট্রিক ট্রান্সফার বাকি',
+    child_brc_missing: 'শিশুদের ১৭ ডিজিট BRC সংগ্রহ বাকি',
+    member_doc_missing: 'সদস্যদের NID/জন্ম সনদ অপূর্ণ'
+  };
+  const parts = issues.map(k => mapText[k]).filter(Boolean);
+  if (parts.length === 0) parts.push('সকল প্রাথমিক শর্ত যাচাই সম্পন্ন');
+  const vill = (modalVillage?.value || '').trim();
+  if (vill) parts.push(`গ্রাম: ${vill}`);
+  if (selectedPinGps && !selectedPinGps.isFallback && selectedPinGps.plusCode) {
+    parts.push(`পিন: ${selectedPinGps.plusCode}`);
+  }
+  return parts.join(' • ');
+}
+
 function updateModalChecklistPreview() {
   const issues = [];
   if (!chkLadyNid.checked) issues.push('no_female_nid');
@@ -3991,6 +4035,11 @@ function updateModalChecklistPreview() {
   if (!chkLadySim.checked) issues.push('sim_not_own_nid');
   if (!chkChildBrc.checked) issues.push('child_brc_missing');
   if (!chkMembersDoc.checked) issues.push('member_doc_missing');
+
+  if (modalHouseNotes && !modalHouseNotes.dataset.userEdited && (!modalHouseNotes.value.trim() || modalHouseNotes.dataset.autoNote === 'true')) {
+    modalHouseNotes.value = buildSmartDashboardHouseNote(issues);
+    modalHouseNotes.dataset.autoNote = 'true';
+  }
 
   if (issues.length > 0) {
     modalMissingTagsPreview.style.display = 'block';
@@ -4030,6 +4079,20 @@ async function openQuickHouseModal(existingHouse = null) {
   modalContactPhone.value = existingHouse?.contactPhone || existingHouse?.mobile_number || '';
   modalVillage.value = existingHouse?.village || '';
   modalHouseNotes.value = existingHouse?.notes || '';
+  if (existingHouse?.notes) {
+    modalHouseNotes.dataset.userEdited = 'true';
+    delete modalHouseNotes.dataset.autoNote;
+  } else {
+    delete modalHouseNotes.dataset.userEdited;
+    modalHouseNotes.dataset.autoNote = 'true';
+  }
+  if (!modalHouseNotes.__fcNoteListener) {
+    modalHouseNotes.__fcNoteListener = true;
+    modalHouseNotes.addEventListener('input', () => {
+      modalHouseNotes.dataset.userEdited = modalHouseNotes.value.trim() ? 'true' : '';
+      delete modalHouseNotes.dataset.autoNote;
+    });
+  }
 
   // Set Checkboxes
   if (existingHouse) {
@@ -4090,6 +4153,9 @@ function renderGpsInModal(loc) {
   modalGpsCoords.textContent = `অক্ষাংশ: ${loc.lat}, দ্রাঘিমাংশ: ${loc.lng}`;
   modalGpsAccuracyBadge.textContent = `নির্ভুলতা: ±${loc.accuracy}m`;
   modalPlusCodeBadge.textContent = `প্লাস কোড: ${loc.plusCode || encodePlusCode(loc.lat, loc.lng)}`;
+  if (!loc.isFallback && modalHouseNotes && !modalHouseNotes.dataset.userEdited && modalHouseNotes.dataset.autoNote === 'true') {
+    updateModalChecklistPreview();
+  }
 }
 
 // Save House Record to Firestore & Sync with Tablet (returns true if saved, false if cancelled/invalid)

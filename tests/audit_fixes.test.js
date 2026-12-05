@@ -4218,3 +4218,126 @@ test('Speed, Accuracy, Unified Theme & Batch OCR upgrades: prefix-safe dropdowns
   assert.match(appSrc, /ব্যাচ সদস্য স্ক্যান চলছে/);
   assert.match(appHtml, /id="oaMemberFileInput"[^>]*multiple/);
 });
+
+test('Location & Smart Notes upgrades: Plus Code generation, indoor network GPS fallback, plus_code role & smart follow-up notes', async () => {
+  const oaSrc = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const dashSrc = readRepoFile('app.js');
+
+  // 1. Clone app encodePlusCode, formatGpsDisplayText & buildSmartStep11Note
+  const oaCode = extractDeclCode(oaSrc, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeMobile',
+    'encodePlusCode',
+    'formatGpsDisplayText',
+    'buildSmartStep11Note',
+  ]);
+  const oaFields = {
+    s5Total: { value: '5' },
+    s4Village: { value: 'বসাকুষ্টিয়া' },
+    s4Ward: { value: '০৩' },
+    s2Mobile: { value: '01711223344' },
+    s6AccountType: { value: 'ব্যাংক অ্যাকাউন্ট' },
+    s6BankName: { value: 'সোনালী ব্যাংক' },
+    s6Branch: { value: 'মাছপাড়া শাখা' },
+  };
+  const oaSandbox = createSandbox({
+    membersList: [{ isStudent: 'হ্যাঁ' }, { age: '66', disability: 'না' }],
+    activeGps: { lat: 23.757, lng: 89.644, accuracy: 12, plusCode: '7MMFQJ4V+RJ' },
+    $: (id) => oaFields[id] || null,
+  });
+  vm.runInContext(oaCode, oaSandbox);
+
+  assert.equal(oaSandbox.encodePlusCode(23.757, 89.644), '7MMFQJ4V+RJ');
+  assert.equal(oaSandbox.encodePlusCode(0, 0), '');
+  assert.match(oaSandbox.formatGpsDisplayText(oaSandbox.activeGps), /23\.757, 89\.644 \(±12m\) • 7MMFQJ4V\+RJ/);
+  const s11Note = oaSandbox.buildSmartStep11Note();
+  assert.match(s11Note, /সদস্য ৫ জন/);
+  assert.match(s11Note, /শিক্ষার্থী ১ জন/);
+  assert.match(s11Note, /প্রবীণ\/বিশেষ চাহিদা ১ জন/);
+  assert.match(s11Note, /সোনালী ব্যাংক \(মাছপাড়া শাখা\)/);
+  assert.match(s11Note, /7MMFQJ4V\+RJ/);
+
+  // 2. Bookmarklet indoor GPS network fallback & plus_code role separation
+  const bmCode = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'encodePlusCode',
+    'isFreshPortalGps',
+    'acquirePortalGpsLocation',
+    'classifyS10FieldRole',
+  ]);
+  let bmFallbackCalled = false;
+  const bmSandbox = createSandbox({
+    lastCapturedHouseGps: null,
+    setTimeout,
+    clearTimeout,
+    navigator: {
+      geolocation: {
+        watchPosition: (_ok, err) => {
+          setTimeout(() => err({ code: 2, message: 'Position unavailable' }), 5);
+          return 1;
+        },
+        clearWatch: () => {},
+        getCurrentPosition: (ok, _err, opts) => {
+          if (opts && opts.enableHighAccuracy === false) {
+            bmFallbackCalled = true;
+            ok({ coords: { latitude: 23.7571, longitude: 89.6442, accuracy: 38 } });
+          }
+        },
+      },
+    },
+  });
+  vm.runInContext(bmCode, bmSandbox);
+
+  const bmLoc = await bmSandbox.acquirePortalGpsLocation(200, { forceFresh: true });
+  assert.equal(bmFallbackCalled, true);
+  assert.equal(bmLoc.lat, 23.7571);
+  assert.ok(bmLoc.plusCode && bmLoc.plusCode.includes('+'));
+  assert.equal(bmSandbox.classifyS10FieldRole('প্লাস কোড (plus code)'), 'plus_code');
+  assert.equal(bmSandbox.classifyS10FieldRole('জিপিএস অবস্থান'), 'gps');
+
+  // 3. Dashboard acquireHighAccuracyLocation indoor fallback & buildSmartDashboardHouseNote
+  const dashCode = extractDeclCode(dashSrc, [
+    'encodePlusCode',
+    'acquireHighAccuracyLocation',
+    'buildSmartDashboardHouseNote',
+  ]);
+  let dashFallbackCalled = false;
+  const dashSandbox = createSandbox({
+    currentLiveGps: null,
+    selectedPinGps: { plusCode: '7MMFQJ4V+RJ', isFallback: false },
+    modalVillage: { value: 'বসাকুষ্টিয়া' },
+    setTimeout,
+    clearTimeout,
+    navigator: {
+      geolocation: {
+        watchPosition: (_ok, err) => {
+          setTimeout(() => err({ code: 3, message: 'Timeout' }), 5);
+          return 1;
+        },
+        clearWatch: () => {},
+        getCurrentPosition: (ok, _err, opts) => {
+          if (opts && opts.enableHighAccuracy === false) {
+            dashFallbackCalled = true;
+            ok({ coords: { latitude: 23.7572, longitude: 89.6441, accuracy: 45 } });
+          }
+        },
+      },
+    },
+  });
+  vm.runInContext(dashCode, dashSandbox);
+
+  const dashLoc = await dashSandbox.acquireHighAccuracyLocation(200, { forceFresh: true });
+  assert.equal(dashFallbackCalled, true);
+  assert.equal(dashLoc.isFallback, false);
+  assert.equal(dashLoc.lat, 23.7572);
+  const dashNote = dashSandbox.buildSmartDashboardHouseNote(['sim_not_own_nid', 'child_brc_missing']);
+  assert.match(dashNote, /সিম নিজ NID-তে বায়োমেট্রিক ট্রান্সফার বাকি/);
+  assert.match(dashNote, /শিশুদের ১৭ ডিজিট BRC সংগ্রহ বাকি/);
+  assert.match(dashNote, /বসাকুষ্টিয়া/);
+  assert.match(dashNote, /7MMFQJ4V\+RJ/);
+
+  assert.match(bmSrc, /fc-s10-smart-note-btn/);
+  assert.match(bmSrc, /fc-hn-auto-note-btn/);
+});

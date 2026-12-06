@@ -1114,10 +1114,11 @@ test('extension/content.js & bookmarklet/bookmarklet.js: portal survey timer aut
     ]],
     ['bookmarklet/bookmarklet.js', [
       'normalizeBn', 'toBnDigits', 'normalizeDigits', 'PORTAL_TIMER_STORAGE_KEY', 'PORTAL_TIMER_PENDING_KEY',
-      'PORTAL_TIMER_HISTORY_KEY', 'FIRESTORE_SURVEY_TIMERS_LOG_BASE', 'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
+      'PORTAL_TIMER_HISTORY_KEY', 'MAX_PORTAL_TIMER_AGE_MS', 'MAX_ENDED_TIMER_BADGE_AGE_MS',
+      'FIRESTORE_SURVEY_TIMERS_LOG_BASE', 'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
       'EDGE_SURVEY_TIMER_API', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
       'pendingPortalSubmitAt', 'formatPortalTimerClock', 'formatPortalTimerDurationLabel', 'getPortalTimerElapsedSec',
-      'getPortalSurveyTimerState', 'savePortalSurveyTimerState', 'pushPortalTimerLocalHistory',
+      'getPortalSurveyTimerState', 'savePortalSurveyTimerState', 'pushPortalTimerLocalHistory', 'removePortalTimerLocalHistory',
       'updateBmTimerBadgeUI', 'startPortalTimerTicker', 'startPortalSurveyTimer', 'adoptOrStartPortalTimerForScan',
       'persistPortalSurveyTimerToDb', 'flushPendingPortalTimers', 'endPortalSurveyTimer', 'isPortalSurveyFormVisible',
       'isStep0BlankForNewSurvey', 'syncPortalSurveyLifecycle', 'attachPortalSubmitTimerHooks',
@@ -5088,4 +5089,28 @@ test('Step 7 education options (খানা প্রধানের শিক�
   assert.match(bmSrc, /isGovEmpYesPre && occCtrl/);
   assert.match(bmSrc, /isDisYesPre && occCtrl/);
   assert.match(bmSrc, /latestGovCardAfter\.includes\('সমাজসেবা ভাতা কার্ড'\)/);
+});
+
+test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, queue lock/complete, cancel rollback, and Edge fallback', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  assert.match(bmSrc, /MAX_PORTAL_TIMER_AGE_MS\s*=\s*2\s*\*\s*3600\s*\*\s*1000/);
+  assert.match(bmSrc, /function removePortalTimerLocalHistory\(sessionId\)/);
+  assert.match(bmSrc, /function formatPortalTimerTimestamp\(ms\)/);
+  assert.match(bmSrc, /id="fc-bm-tm-reset"/);
+  assert.match(bmSrc, /id="fc-bm-tm-sync"/);
+
+  // Cancel confirmation dialog rolls back premature local history & pending queue entry
+  assert.match(bmSrc, /removePortalTimerLocalHistory\(st\.sessionId\)/);
+
+  // persistPortalSurveyTimerToDb checks both Firestore log & collection responses
+  assert.match(bmSrc, /const \[fsRes, fsColRes\] = await Promise\.all/);
+  assert.match(bmSrc, /if \(\(fsRes && fsRes\.ok\) \|\| \(fsColRes && fsColRes\.ok\)\) synced = true/);
+
+  // loadBmTimerModalList falls back to EDGE_SURVEY_TIMER_API and merges local + remote cleanly
+  assert.match(bmSrc, /const edgeResp = await fetch\(`\$\{EDGE_SURVEY_TIMER_API\}\?limit=100/);
+
+  // Queue app claim adopts/starts timer; completeActiveLockedApp ends & records timer
+  assert.match(bmSrc, /adoptOrStartPortalTimerForScan\(norm,\s*\{\s*startReason:\s*'queue_app_claim'\s*\}\)/);
+  assert.match(bmSrc, /async function completeActiveLockedApp[\s\S]{0,400}endPortalSurveyTimer\(/);
 });

@@ -15417,6 +15417,8 @@ ${JSON.stringify(sourceOnly)}`;
   const PORTAL_TIMER_STORAGE_KEY = 'fc_portal_active_survey_timer_v1';
   const PORTAL_TIMER_PENDING_KEY = 'fc_portal_pending_survey_timers_v1';
   const PORTAL_TIMER_HISTORY_KEY = 'fc_portal_survey_timer_history_v1';
+  const MAX_PORTAL_TIMER_AGE_MS = 2 * 3600 * 1000;
+  const MAX_ENDED_TIMER_BADGE_AGE_MS = 12 * 3600 * 1000;
   const FIRESTORE_SURVEY_TIMERS_LOG_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/SURVEY_TIMERS/logs';
   const FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_timers';
   const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
@@ -15445,6 +15447,21 @@ ${JSON.stringify(sourceOnly)}`;
     return `${toBnDigits(sec)} সেঃ`;
   }
 
+  function formatPortalTimerTimestamp(ms) {
+    const ts = Number(ms || 0);
+    if (!ts) return '';
+    try {
+      const d = new Date(ts);
+      const now = new Date();
+      const sameDay = d.toDateString() === now.toDateString();
+      const timeStr = d.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
+      if (sameDay) return timeStr;
+      return `${d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' })} ${timeStr}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
   function getPortalTimerElapsedSec(state = activePortalTimer, nowMs = Date.now()) {
     if (!state || !state.startedAtMs) return 0;
     if (state.status === 'ended') {
@@ -15455,13 +15472,28 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function getPortalSurveyTimerState() {
-    if (activePortalTimer) return activePortalTimer;
-    try {
-      const raw = localStorage.getItem(PORTAL_TIMER_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.sessionId) activePortalTimer = parsed;
-    } catch (_) {}
+    const now = Date.now();
+    if (!activePortalTimer) {
+      try {
+        const raw = localStorage.getItem(PORTAL_TIMER_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.sessionId) activePortalTimer = parsed;
+        }
+      } catch (_) {}
+    }
+    if (activePortalTimer) {
+      const startedAt = Number(activePortalTimer.startedAtMs || 0);
+      const endedAt = Number(activePortalTimer.endedAtMs || 0);
+      const isStaleRunning = activePortalTimer.status === 'running'
+        && (!startedAt || startedAt > now + 60000 || (now - startedAt) > MAX_PORTAL_TIMER_AGE_MS);
+      const isStaleEnded = activePortalTimer.status === 'ended'
+        && endedAt > 0
+        && (now - endedAt) > MAX_ENDED_TIMER_BADGE_AGE_MS;
+      if (isStaleRunning || isStaleEnded) {
+        savePortalSurveyTimerState(null);
+      }
+    }
     return activePortalTimer;
   }
 
@@ -15480,6 +15512,20 @@ ${JSON.stringify(sourceOnly)}`;
       const next = Array.isArray(arr) ? arr.filter((x) => x && x.sessionId !== entry.sessionId) : [];
       next.unshift(entry);
       localStorage.setItem(PORTAL_TIMER_HISTORY_KEY, JSON.stringify(next.slice(0, 60)));
+    } catch (_) {}
+  }
+
+  function removePortalTimerLocalHistory(sessionId) {
+    if (!sessionId) return;
+    try {
+      const arr = JSON.parse(localStorage.getItem(PORTAL_TIMER_HISTORY_KEY) || '[]');
+      if (Array.isArray(arr)) {
+        localStorage.setItem(PORTAL_TIMER_HISTORY_KEY, JSON.stringify(arr.filter((x) => x && x.sessionId !== sessionId)));
+      }
+      const pend = JSON.parse(localStorage.getItem(PORTAL_TIMER_PENDING_KEY) || '[]');
+      if (Array.isArray(pend)) {
+        localStorage.setItem(PORTAL_TIMER_PENDING_KEY, JSON.stringify(pend.filter((x) => x && x.sessionId !== sessionId)));
+      }
     } catch (_) {}
   }
 
@@ -15667,7 +15713,7 @@ ${JSON.stringify(sourceOnly)}`;
     let synced = false;
     try {
       const bodyStr = JSON.stringify({ fields });
-      const [fsRes] = await Promise.all([
+      const [fsRes, fsColRes] = await Promise.all([
         fetch(`${FIRESTORE_SURVEY_TIMERS_LOG_BASE}/${encodeURIComponent(payload.sessionId)}?${mask}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -15681,7 +15727,7 @@ ${JSON.stringify(sourceOnly)}`;
           keepalive: true
         }).catch(() => null)
       ]);
-      if (fsRes && fsRes.ok) synced = true;
+      if ((fsRes && fsRes.ok) || (fsColRes && fsColRes.ok)) synced = true;
 
       const targetDocIds = !opts.skipDocPatch
         ? Array.from(new Set([payload.familyId, payload.docId].filter((id) => id && id !== 'SURVEY_TIMERS')))
@@ -15751,6 +15797,20 @@ ${JSON.stringify(sourceOnly)}`;
     const durationSec = Math.round(durationMs / 1000);
     const durationLabel = formatPortalTimerDurationLabel(durationSec);
     const summarySnap = typeof collectFullFamilyCardSummary === 'function' ? collectFullFamilyCardSummary() : null;
+    const liveFid = typeof scrapeFamilyId === 'function' ? (scrapeFamilyId() || '') : '';
+    const resolvedFamilyId = String(opts.familyId || st.familyId || summarySnap?.familyId || liveFid || '').trim();
+    const resolvedDocId = String(
+      opts.docId || st.docId || resolvedFamilyId || summarySnap?.applicant?.nid || st.docNumber || ''
+    ).trim();
+    const resolvedApplicantName = String(
+      opts.applicantName
+      || st.applicantName
+      || summarySnap?.applicant?.nameBn
+      || lastExtractedData?.name_bn
+      || lastExtractedData?.name_en
+      || (typeof activeLockedApp !== 'undefined' ? activeLockedApp?.applicantNameBn : '')
+      || ''
+    ).trim();
 
     const finalState = {
       ...st,
@@ -15759,9 +15819,9 @@ ${JSON.stringify(sourceOnly)}`;
       durationMs,
       durationSec,
       durationLabel,
-      familyId: String(opts.familyId || st.familyId || summarySnap?.familyId || '').trim(),
-      docId: String(opts.docId || st.docId || opts.familyId || st.familyId || summarySnap?.familyId || summarySnap?.applicant?.nid || st.docNumber || '').trim(),
-      applicantName: String(opts.applicantName || st.applicantName || summarySnap?.applicant?.nameBn || '').trim(),
+      familyId: resolvedFamilyId,
+      docId: resolvedDocId,
+      applicantName: resolvedApplicantName,
       readinessPct: Number(opts.readinessPct ?? summarySnap?.readinessPct ?? st.readinessPct ?? 0),
       surveyStatus: String(opts.surveyStatus || ((summarySnap?.readinessPct || 0) >= 85 && (summarySnap?.blockers?.length || 0) === 0 ? 'COMPLETED' : 'ENDED')),
       endReason: String(endReason || 'portal_submit'),
@@ -15789,6 +15849,8 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     const synced = await persistPortalSurveyTimerToDb(finalState, { skipDocPatch: Boolean(opts.skipDocPatch) });
+    finalState.syncedToDb = synced;
+    pushPortalTimerLocalHistory(finalState);
     if (activePortalTimer && activePortalTimer.sessionId === finalState.sessionId) {
       activePortalTimer.syncedToDb = synced;
       savePortalSurveyTimerState(activePortalTimer);
@@ -15804,9 +15866,22 @@ ${JSON.stringify(sourceOnly)}`;
   function isStep0BlankForNewSurvey() {
     const tab0 = document.querySelector('[data-family-card-tab="0"]');
     if (!tab0 || !isPanelActiveVisible(tab0)) return false;
-    const inputs = Array.from(tab0.querySelectorAll('input')).filter(i => !/hidden|checkbox|radio|button|submit|file/i.test(i.type || ''));
-    if (inputs.length === 0) return false;
-    return inputs.every(i => !String(i.value || '').trim());
+    if (typeof getVisiblePortalDocDigits === 'function' && getVisiblePortalDocDigits(tab0, null)) {
+      return false;
+    }
+    const inputs = Array.from(tab0.querySelectorAll('input')).filter((i) => (
+      !/hidden|checkbox|radio|button|submit|file/i.test(i.type || '')
+      && !i.readOnly
+      && !(typeof i.closest === 'function' && i.closest('.v-select'))
+    ));
+    if (inputs.length === 0) return true;
+    const identityInputs = inputs.filter((i) => {
+      const inpWrap = typeof i.closest === 'function' ? i.closest('.v-input') : null;
+      const ctx = `${i.name || ''} ${i.id || ''} ${i.placeholder || ''} ${inpWrap?.textContent || ''}`;
+      return /nid|birth|dob|নাম|মোবাইল|জাতীয়|জাতীয়|জন্ম|সনদ|নম্বর/i.test(ctx);
+    });
+    const targetInputs = identityInputs.length > 0 ? identityInputs : inputs;
+    return targetInputs.every((i) => !String(i.value || '').trim());
   }
 
   function syncPortalSurveyLifecycle() {
@@ -15828,6 +15903,15 @@ ${JSON.stringify(sourceOnly)}`;
             familyId: curFid,
             portalUrlKey: curUrlKey,
             startReason: 'new_family_id'
+          });
+          return;
+        }
+        if (st.familyId && !curFid && isStep0BlankForNewSurvey() && (now - Number(st.startedAtMs || 0)) > 4000) {
+          startPortalSurveyTimer({
+            archivePreviousIfMeaningful: true,
+            familyId: '',
+            portalUrlKey: curUrlKey,
+            startReason: 'step0_reset_running'
           });
           return;
         }
@@ -15863,7 +15947,7 @@ ${JSON.stringify(sourceOnly)}`;
           startPortalSurveyTimer({ familyId: curFid, portalUrlKey: curUrlKey, startReason: 'new_route_after_end' });
           return;
         }
-        if (!curFid && (st.familyId || st.docNumber) && msSinceEnd > 3200 && isStep0BlankForNewSurvey()) {
+        if (!curFid && msSinceEnd > 3200 && isStep0BlankForNewSurvey()) {
           startPortalSurveyTimer({ familyId: '', portalUrlKey: curUrlKey, startReason: 'step0_reset_after_end' });
         }
       }
@@ -15907,7 +15991,9 @@ ${JSON.stringify(sourceOnly)}`;
             st.status = 'running';
             st.endedAtMs = null;
             st.endReason = '';
+            st.syncedToDb = false;
             pendingPortalSubmitAt = 0;
+            removePortalTimerLocalHistory(st.sessionId);
             savePortalSurveyTimerState(st);
             startPortalTimerTicker();
             updateBmTimerBadgeUI();
@@ -15961,8 +16047,12 @@ ${JSON.stringify(sourceOnly)}`;
             <div style="display:flex; gap:6px;">
               <button type="button" id="fc-bm-tm-start" style="flex:1; background:#16a34a; color:#fff; border:none; border-radius:8px; padding:9px; font-weight:700; font-size:12px; cursor:pointer;">▶️ নতুন সার্ভে শুরু</button>
               <button type="button" id="fc-bm-tm-end" style="flex:1; background:#dc2626; color:#fff; border:none; border-radius:8px; padding:9px; font-weight:700; font-size:12px; cursor:pointer;">⏹️ শেষ ও সেভ</button>
+              <button type="button" id="fc-bm-tm-reset" style="background:#475569; color:#fff; border:none; border-radius:8px; padding:9px 11px; font-weight:700; font-size:12px; cursor:pointer;" title="টাইমার ০ থেকে রিসেট করুন">🔄</button>
             </div>
-            <div id="fc-bm-tm-stats" style="font-size:11.5px; font-weight:700; color:#1e3a8a;">⏳ ডাটাবেস হিসাব লোড হচ্ছে...</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <div id="fc-bm-tm-stats" style="font-size:11.5px; font-weight:700; color:#1e3a8a;">⏳ ডাটাবেস হিসাব লোড হচ্ছে...</div>
+              <button type="button" id="fc-bm-tm-sync" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; border-radius:6px; padding:4px 8px; font-weight:700; font-size:11px; cursor:pointer;">☁️ সিঙ্ক</button>
+            </div>
             <div id="fc-bm-tm-list" style="display:flex; flex-direction:column; gap:5px;"></div>
           </div>
         </div>
@@ -15971,7 +16061,12 @@ ${JSON.stringify(sourceOnly)}`;
       tm.querySelector('#fc-bm-tm-close').onclick = () => { tm.style.display = 'none'; };
       tm.onclick = (e) => { if (e.target === tm) tm.style.display = 'none'; };
       tm.querySelector('#fc-bm-tm-start').onclick = () => {
-        startPortalSurveyTimer({ familyId: scrapeFamilyId() || '', startReason: 'manual_start' });
+        startPortalSurveyTimer({
+          archivePreviousIfMeaningful: true,
+          familyId: scrapeFamilyId() || '',
+          applicantName: lastExtractedData?.name_bn || activeLockedApp?.applicantNameBn || '',
+          startReason: 'manual_start'
+        });
         showToast('⏱️ নতুন সার্ভে টাইমার শুরু হয়েছে!');
         updateBmTimerBadgeUI();
       };
@@ -15981,6 +16076,17 @@ ${JSON.stringify(sourceOnly)}`;
           showToast(`✅ জরিপ শেষ: ${done.durationLabel} (ডাটাবেসে সেভ)`);
           loadBmTimerModalList();
         }
+      };
+      tm.querySelector('#fc-bm-tm-reset').onclick = () => {
+        savePortalSurveyTimerState(null);
+        pendingPortalSubmitAt = 0;
+        updateBmTimerBadgeUI();
+        showToast('🔄 সার্ভে টাইমার রিসেট করা হয়েছে');
+      };
+      tm.querySelector('#fc-bm-tm-sync').onclick = async () => {
+        await flushPendingPortalTimers();
+        await loadBmTimerModalList();
+        showToast('☁️ সার্ভে টাইমার রেকর্ড সিঙ্ক করা হয়েছে');
       };
     }
     tm.style.display = 'flex';
@@ -16013,18 +16119,47 @@ ${JSON.stringify(sourceOnly)}`;
             docId: f.doc_id?.stringValue || '',
             applicantName: f.applicant_name?.stringValue || '',
             source: f.source?.stringValue || '',
+            endReason: f.end_reason?.stringValue || '',
+            startedAtMs: Number(f.started_at_ms?.integerValue || f.started_at_ms?.doubleValue || 0),
             endedAtMs: Number(f.ended_at_ms?.integerValue || f.ended_at_ms?.doubleValue || 0),
             durationSec: Number(f.duration_sec?.integerValue || 0),
-            durationLabel: f.duration_label?.stringValue || ''
+            durationLabel: f.duration_label?.stringValue || '',
+            syncedToDb: true
           });
         }
         if (!j.nextPageToken) break;
         pageToken = j.nextPageToken;
       }
     } catch (_) {}
+    if (remoteArr.length === 0) {
+      try {
+        const edgeResp = await fetch(`${EDGE_SURVEY_TIMER_API}?limit=100&t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+        if (edgeResp && edgeResp.ok) {
+          const edgeJson = await edgeResp.json().catch(() => ({}));
+          if (Array.isArray(edgeJson?.timers)) {
+            remoteArr = edgeJson.timers.map((t) => ({ ...t, syncedToDb: true }));
+          }
+        }
+      } catch (_) {}
+    }
     const merged = new Map();
-    for (const x of [...localArr, ...remoteArr]) {
-      if (x && x.sessionId) merged.set(x.sessionId, x);
+    for (const x of localArr) {
+      if (x && x.sessionId) merged.set(x.sessionId, { ...x });
+    }
+    for (const r of remoteArr) {
+      if (!r || !r.sessionId) continue;
+      const prev = merged.get(r.sessionId) || {};
+      merged.set(r.sessionId, {
+        ...prev,
+        ...r,
+        applicantName: r.applicantName || prev.applicantName || '',
+        familyId: r.familyId || prev.familyId || '',
+        docId: r.docId || prev.docId || '',
+        durationSec: Number(r.durationSec || prev.durationSec || 0),
+        durationLabel: r.durationLabel || prev.durationLabel || '',
+        endedAtMs: Number(r.endedAtMs || prev.endedAtMs || 0),
+        syncedToDb: true
+      });
     }
     const items = Array.from(merged.values()).sort((a, b) => (b.endedAtMs || 0) - (a.endedAtMs || 0));
     if (items.length === 0) {
@@ -16034,10 +16169,13 @@ ${JSON.stringify(sourceOnly)}`;
     }
     const avg = Math.round(items.reduce((a, b) => a + (Number(b.durationSec) || 0), 0) / items.length);
     statsEl.textContent = `📊 মোট ${toBnDigits(items.length)}টি সার্ভে • গড় সময়: ${formatPortalTimerDurationLabel(avg)}`;
-    listEl.innerHTML = items.slice(0, 15).map((t) => {
+    listEl.innerHTML = items.slice(0, 20).map((t) => {
       const who = t.applicantName || t.familyId || t.docId || 'সার্ভে';
       const dur = t.durationLabel || formatPortalTimerDurationLabel(t.durationSec || 0);
-      return `<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-radius:7px; background:#f8fafc; border:1px solid #e2e8f0; font-size:11.5px;"><span>👤 <b>${escapeHtml(who)}</b> <small style="color:#64748b;">(${escapeHtml(t.source || '')})</small></span><b style="color:#0369a1;">⏱️ ${escapeHtml(dur)}</b></div>`;
+      const when = formatPortalTimerTimestamp(t.endedAtMs || t.startedAtMs);
+      const syncIcon = t.syncedToDb ? '☁️' : '⏳';
+      const metaParts = [t.source || '', when].filter(Boolean).join(' • ');
+      return `<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-radius:7px; background:#f8fafc; border:1px solid #e2e8f0; font-size:11.5px; gap:6px;"><span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">👤 <b>${escapeHtml(who)}</b> <small style="color:#64748b;">(${escapeHtml(metaParts)})</small></span><b style="color:#0369a1; white-space:nowrap;">${syncIcon} ⏱️ ${escapeHtml(dur)}</b></div>`;
     }).join('');
   }
 
@@ -16432,6 +16570,7 @@ ${JSON.stringify(sourceOnly)}`;
 
       const norm = buildNormalizedStepDataFromApp(appObj);
       lastExtractedData = norm;
+      adoptOrStartPortalTimerForScan(norm, { startReason: 'queue_app_claim' });
       renderLastScanPreview(norm);
       renderTopQueueBar();
 
@@ -17174,6 +17313,11 @@ ${JSON.stringify(sourceOnly)}`;
     const appId = activeLockedApp.appId;
     const govFamilyId = scrapeFamilyId() || activeLockedApp.govFamilyId || '';
     const applicantName = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
+    endPortalSurveyTimer(reason || 'portal_submit_complete', {
+      familyId: govFamilyId,
+      docId: govFamilyId || activeLockedApp.canonicalDocNumber || '',
+      applicantName
+    });
     await callAppsApi('', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -5116,4 +5116,43 @@ test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, 
 
   // Step 7 default owned assets: মোবাইল ফোন, বৈদ্যুতিক পাখা, টিউবওয়েল
   assert.match(bmSrc, /customDefaults\.assets_owned\s*\|\|\s*\['মোবাইল ফোন',\s*'বৈদ্যুতিক পাখা',\s*'টিউবওয়েল'\]/);
+
+  // Step 7 preset multi-grid fix: passes col & forceAll to পরিসম্পদ and avoids double-toggle change event
+  assert.match(bmSrc, /setPortalMultiCheckboxes\(col,\s*\['পরিসম্পদ'\],\s*customDefaults\.assets_owned\s*\|\|\s*\['মোবাইল ফোন',\s*'বৈদ্যুতিক পাখা',\s*'টিউবওয়েল'\],\s*forceAll\)/);
+  const multiCode = extractDeclCode(bmSrc, ['normalizeBn', 'normOptionText', 'setPortalMultiCheckboxes']);
+  const multiSandbox = createSandbox({});
+  vm.runInContext(multiCode, multiSandbox);
+  const makeBox = (labelText, initiallyChecked) => {
+    let checked = initiallyChecked;
+    let clicks = 0;
+    let dispatches = 0;
+    const cb = {
+      get checked() { return checked; },
+      getAttribute: (a) => (a === 'aria-checked' ? String(checked) : null),
+      click: () => { clicks++; checked = !checked; },
+      dispatchEvent: () => { dispatches++; checked = !checked; },
+    };
+    return {
+      cb,
+      get clicks() { return clicks; },
+      get dispatches() { return dispatches; },
+      box: {
+        classList: { contains: (c) => c === 'v-input--is-dirty' && checked },
+        querySelector: (sel) => (sel === 'label' ? { textContent: labelText } : cb),
+      },
+    };
+  };
+  const dhalai = makeBox('ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)', false);
+  const mati = makeBox('মাটি', true);
+  const floorCol = {
+    closest: () => null,
+    querySelector: (sel) => (sel === '.fc-pmt-multi-grid' ? {} : { textContent: 'খানার প্রধান বসতঘরের মেঝে বা ফ্লোর কি দিয়ে তৈরী *' }),
+    querySelectorAll: (sel) => (sel === '.fc-pmt-multi-checkbox' ? [dhalai.box, mati.box] : []),
+  };
+  const changedCount = multiSandbox.setPortalMultiCheckboxes(floorCol, ['মেঝে বা ফ্লোর', 'ফ্লোর'], ['ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)'], true);
+  assert.equal(changedCount, 2);
+  assert.equal(dhalai.cb.checked, true);
+  assert.equal(mati.cb.checked, false);
+  assert.equal(dhalai.dispatches, 0);
+  assert.equal(mati.dispatches, 0);
 });

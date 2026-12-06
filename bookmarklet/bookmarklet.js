@@ -12442,13 +12442,13 @@ ${JSON.stringify(sourceOnly)}`;
         const canAutoGrid = forceAll || (checkedCount === 0 && col.dataset.fcS7UserEdited !== 'true' && col.dataset.fcS7DefaultApplied !== 'true');
         if (canAutoGrid) {
           if (lbl.includes('মেঝে') || lbl.includes('ফ্লোর')) {
-            gridToggled += setPortalMultiCheckboxes(panel, ['মেঝে বা ফ্লোর', 'ফ্লোর'], customDefaults.floor_materials || ['মাটি'], forceAll);
+            gridToggled += setPortalMultiCheckboxes(col, ['মেঝে বা ফ্লোর', 'ফ্লোর'], customDefaults.floor_materials || ['মাটি'], forceAll);
             col.dataset.fcS7DefaultApplied = 'true';
           } else if (lbl.includes('পরিসম্পদ')) {
-            gridToggled += setPortalMultiCheckboxes(panel, ['পরিসম্পদ'], customDefaults.assets_owned || ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'টিউবওয়েল'], false);
+            gridToggled += setPortalMultiCheckboxes(col, ['পরিসম্পদ'], customDefaults.assets_owned || ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'টিউবওয়েল'], forceAll);
             col.dataset.fcS7DefaultApplied = 'true';
           } else if ((lbl.includes('সামাজিক নিরাপত্তা') || lbl.includes('ভাতা')) && Array.isArray(customDefaults.safety_net) && customDefaults.safety_net.length > 0) {
-            gridToggled += setPortalMultiCheckboxes(panel, ['সামাজিক নিরাপত্তা', 'ভাতা'], customDefaults.safety_net, false);
+            gridToggled += setPortalMultiCheckboxes(col, ['সামাজিক নিরাপত্তা', 'ভাতা'], customDefaults.safety_net, forceAll);
             col.dataset.fcS7DefaultApplied = 'true';
           }
         }
@@ -16858,11 +16858,18 @@ ${JSON.stringify(sourceOnly)}`;
     if (!panel || !Array.isArray(selectedValues) || selectedValues.length === 0) return 0;
     const normTargets = selectedValues.map((v) => normalizeBn(String(v || '').trim())).filter(Boolean);
     if (normTargets.length === 0) return 0;
-    const cols = Array.from(panel.querySelectorAll('.col, [class*="col-"]')).filter((c) => !c.closest('.fc-pmt-multi-grid'));
-    const targetCol = cols.find((c) => {
-      const lbl = normalizeBn(c.querySelector('label')?.textContent || '');
-      return questionKeywords.some((kw) => lbl.includes(normalizeBn(kw)));
-    });
+    let targetCol = null;
+    if (panel.querySelector?.('.fc-pmt-multi-grid') && !panel.closest?.('.fc-pmt-multi-grid')) {
+      const ownLbl = normalizeBn(panel.querySelector('label')?.textContent || '');
+      if (questionKeywords.some((kw) => ownLbl.includes(normalizeBn(kw)))) targetCol = panel;
+    }
+    if (!targetCol) {
+      const cols = Array.from(panel.querySelectorAll('.col, [class*="col-"]')).filter((c) => !c.closest('.fc-pmt-multi-grid'));
+      targetCol = cols.find((c) => {
+        const lbl = normalizeBn(c.querySelector('label')?.textContent || '');
+        return questionKeywords.some((kw) => lbl.includes(normalizeBn(kw)));
+      });
+    }
     if (!targetCol) return 0;
     let changed = 0;
     targetCol.querySelectorAll('.fc-pmt-multi-checkbox').forEach((box) => {
@@ -16877,14 +16884,12 @@ ${JSON.stringify(sourceOnly)}`;
         || t.startsWith(`${lbl} `)
         || t.startsWith(`${lbl}(`)
       );
-      const isChecked = Boolean(cb.checked || cb.getAttribute('aria-checked') === 'true');
+      const isChecked = Boolean(cb.checked || cb.getAttribute('aria-checked') === 'true' || box.classList?.contains('v-input--is-dirty'));
       if (shouldCheck && !isChecked) {
         cb.click();
-        cb.dispatchEvent(new Event('change', { bubbles: true }));
         changed++;
       } else if (forceSync && !shouldCheck && isChecked) {
         cb.click();
-        cb.dispatchEvent(new Event('change', { bubbles: true }));
         changed++;
       }
     });

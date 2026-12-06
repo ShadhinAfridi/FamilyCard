@@ -4935,3 +4935,157 @@ test('Cross-Step Similar & Dependent Field Synchronization across Bookmarklet, E
   assert.match(bmSrc, /fc-bm-turbo-btn/);
   assert.match(bmSrc, /সমাজসেবা ভাতা কার্ড \(বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার\)/);
 });
+
+test('Step 4 স্থায়ী ঠিকানা: prevents infinite loop on dropdown click, uncheck, and concurrent syncs', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  const code = extractDeclCode(bmSrc, [
+    'isS4CheckboxChecked',
+  ]);
+  const sandbox = createSandbox({});
+  vm.runInContext(code, sandbox);
+
+  // aria-checked="false" MUST win over stale .checked=true during Vue nextTick
+  assert.equal(sandbox.isS4CheckboxChecked({ checked: true, getAttribute: (a) => (a === 'aria-checked' ? 'false' : null) }), false);
+  assert.equal(sandbox.isS4CheckboxChecked({ checked: false, getAttribute: (a) => (a === 'aria-checked' ? 'true' : null) }), true);
+  assert.equal(sandbox.isS4CheckboxChecked({ checked: false, getAttribute: () => null, closest: () => ({}) }), true);
+
+  // Re-entrancy mutex & permanent-section checkbox-only sync in bookmarklet.js
+  assert.match(bmSrc, /if \(typeof isSyncingSection4Dropdowns !== 'undefined' && isSyncingSection4Dropdowns && !opts\.allowReentry\)/);
+  assert.match(bmSrc, /if \(!explicitUserAction && dstCol\.dataset\?\.fcS4UserEdited === 'true'\) continue;/);
+  assert.match(bmSrc, /After all Collection Address data is filled, simply check "তথ্য সংগ্রহের ঠিকানা একই হলে ক্লিক করুন"/);
+
+  // Instant Vue/Vuetify dropdown selection without visual menu popup
+  const instantCode = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'normOptionText',
+    'findVuetifySelectVm',
+    'tryInstantVuetifySelect',
+  ]);
+  const instantSandbox = createSandbox({});
+  vm.runInContext(instantCode, instantSandbox);
+
+  let selectedItem = null;
+  const mockVm = {
+    items: [
+      { id: 1, text: 'ইসলাম' },
+      { id: 2, text: 'হিন্দু' },
+    ],
+    isMenuActive: true,
+    getText: (it) => it.text,
+    selectItem: (it) => { selectedItem = it; },
+  };
+  const mockCol = {
+    classList: { contains: () => true },
+    __vue__: mockVm,
+  };
+  assert.equal(instantSandbox.tryInstantVuetifySelect(mockCol, ['হিন্দু']), true);
+  assert.deepEqual(selectedItem, { id: 2, text: 'হিন্দু' });
+  assert.equal(mockVm.isMenuActive, false);
+  // Empty items falls back cleanly to DOM click path
+  assert.equal(instantSandbox.tryInstantVuetifySelect({ classList: { contains: () => true }, __vue__: { items: [], selectItem: () => {} } }, ['ইসলাম']), false);
+});
+
+test('Step 7 education options (খানা প্রধানের শিক্ষা & স্বামীর শিক্ষা) stored & detected from listbox/selection', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  const code = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'mapMemberEduToStep7Bucket',
+    'STEP7_EDUCATION_OPTIONS',
+    'readSelectedVuetifyOption',
+    'resolveSmartSpouseEducation',
+  ]);
+  const sandbox = createSandbox({});
+  vm.runInContext(code, sandbox);
+
+  assert.deepEqual([...sandbox.STEP7_EDUCATION_OPTIONS.head], [
+    'ক্লাস ১-৫ এর মধ্যে',
+    'ক্লাস ৬-১২ এর মধ্যে',
+    'ক্লাস ১৩ এর উপরে',
+    'নিরক্ষর',
+  ]);
+  assert.ok(sandbox.STEP7_EDUCATION_OPTIONS.spouse.includes('ক্লাস ৬-১২ এর মধ্যে'));
+  assert.ok(sandbox.STEP7_EDUCATION_OPTIONS.spouse.includes('নিরক্ষর'));
+
+  // Detect selected option from aria-owns listbox (aria-selected="true") when .v-select__selection is empty
+  const fakeDoc = {
+    getElementById: (id) => (id === 'list-291' ? {
+      querySelector: (sel) => (sel.includes('aria-selected="true"') ? { textContent: 'নিরক্ষর' } : null),
+    } : null),
+  };
+  const colFromListbox = {
+    querySelector: (sel) => {
+      if (sel === '[aria-owns]') return { getAttribute: () => 'list-291' };
+      return null;
+    },
+  };
+  assert.equal(sandbox.readSelectedVuetifyOption(colFromListbox, fakeDoc), 'নিরক্ষর');
+
+  // Spouse candidates include both "শ্রেণি পর্যন্ত" and "এর মধ্যে" variants
+  const spouseCands = [...sandbox.resolveSmartSpouseEducation('বিবাহিত', '', 'অষ্টম শ্রেণি')];
+  assert.ok(spouseCands.includes('ক্লাস ৬-১২ শ্রেণি পর্যন্ত'));
+  assert.ok(spouseCands.includes('ক্লাস ৬-১২ এর মধ্যে'));
+
+  // inspectSection7Eligibility & backup store headEduVal / spouseEduVal
+  assert.match(bmSrc, /fc_s7_education_detected/);
+  assert.match(bmSrc, /headEduVal/);
+  assert.match(bmSrc, /spouseEduVal/);
+
+  // House presets: বিল্ডিং, টিনের ঘর মাটির ফ্লোর, টিনের ঘর ঢালাই ফ্লোর visible in modal & Step 7 toolbar
+  const presetCode = extractDeclCode(bmSrc, ['FC_SURVEY_PRESETS']);
+  const presetSandbox = createSandbox({});
+  vm.runInContext(presetCode, presetSandbox);
+
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.building.label, 'বিল্ডিং');
+  assert.deepEqual([...presetSandbox.FC_SURVEY_PRESETS.building.s7.floor_materials], ['ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)']);
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.building.s7.roof_material, 'ইট/সিমেন্ট');
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.building.s7.wall_material, 'ইট/সিমেন্ট');
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.building.s7.toilet_type, 'স্যানিটারি/ উন্নত ল্যাট্রিন');
+
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_mud.label, 'টিনের ঘর মাটির ফ্লোর');
+  assert.deepEqual([...presetSandbox.FC_SURVEY_PRESETS.tin_mud.s7.floor_materials], ['মাটি']);
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_mud.s7.roof_material, 'টিন/কাঠ');
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_mud.s7.wall_material, 'টিন/কাঠের');
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_mud.s7.toilet_type, 'পিট/গর্ত');
+
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_concrete.label, 'টিনের ঘর ঢালাই ফ্লোর');
+  assert.deepEqual([...presetSandbox.FC_SURVEY_PRESETS.tin_concrete.s7.floor_materials], ['ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)']);
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_concrete.s7.roof_material, 'টিন/কাঠ');
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_concrete.s7.wall_material, 'টিন/কাঠের');
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_concrete.s7.toilet_type, 'স্যানিটারি/ উন্নত ল্যাট্রিন');
+
+  assert.match(bmSrc, /id="fc-s7-preset-bar"/);
+  assert.match(bmSrc, /id="fc-s7-preset-select"/);
+  assert.match(bmSrc, /data-s7-house-preset="building"/);
+  assert.match(bmSrc, /data-s7-house-preset="tin_mud"/);
+  assert.match(bmSrc, /data-s7-house-preset="tin_concrete"/);
+
+  // Step 8 previous-page analyzer, skip-filled toolbar & spouse education mapping
+  const s8EduCode = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'mapHeadEduToMemberEdu',
+    'buildMemberEduCandidatesFromStep7',
+  ]);
+  const s8EduSandbox = createSandbox({});
+  vm.runInContext(s8EduCode, s8EduSandbox);
+  const headCands = [...s8EduSandbox.buildMemberEduCandidatesFromStep7('ক্লাস ১-৫ এর মধ্যে')];
+  const spouseCands2 = [...s8EduSandbox.buildMemberEduCandidatesFromStep7('ক্লাস ১-৫ শ্রেণি পর্যন্ত')];
+  assert.ok(headCands.includes('প্রাথমিক'));
+  assert.ok(spouseCands2.includes('প্রাথমিক'));
+  assert.match(bmSrc, /function analyzeSection8WithPreviousPages\(/);
+  assert.match(bmSrc, /function injectSection8Toolbar\(/);
+  assert.match(bmSrc, /id="fc-s8-fill-missing-btn"/);
+
+  // Step 8 0-4 infant, সরকারি চাকরি, student-only & card-type rules
+  assert.match(bmSrc, /প্রযোজ্য নয়\(শিশুদের ক্ষেত্রে\)/);
+  assert.match(bmSrc, /আংশিক কর্মক্ষম/);
+  assert.match(bmSrc, /isGovJobOcc\s*=\s*isGovEmpYesPre \|\| \/সরকারি/);
+  assert.match(bmSrc, /if \(isStudentOccPre && !isInfant/);
+  assert.match(bmSrc, /'কৃষি কার্ড'/);
+  assert.match(bmSrc, /'সম্পূর্ণ অক্ষম'/);
+  assert.match(bmSrc, /জেলে কার্ড/);
+  assert.match(bmSrc, /isGovEmpYesPre && occCtrl/);
+  assert.match(bmSrc, /isDisYesPre && occCtrl/);
+  assert.match(bmSrc, /latestGovCardAfter\.includes\('সমাজসেবা ভাতা কার্ড'\)/);
+});

@@ -6307,6 +6307,45 @@ ${JSON.stringify(sourceOnly)}`;
     return v;
   }
 
+  function buildStudentClassCandidatesByAge(age) {
+    const n = Number(age);
+    if (!Number.isFinite(n) || n < 0) return [];
+    if (n < 5) {
+      return ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'প্রযোজ্য নয়', 'নিরক্ষর'];
+    }
+    if (n === 5) {
+      return ['প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক', 'প্রাক-প্রাথমিক'];
+    }
+    if (n === 6) {
+      return ['১ম শ্রেণির শিক্ষার্থী', '১ম শ্রেণি'];
+    }
+    if (n >= 7 && n <= 9) {
+      return ['১ম–৪র্থ শ্রেণি পাশ', '১ম-৪র্থ শ্রেণি পাশ'];
+    }
+    if (n === 10) {
+      return ['৫ম/পিইসি/ইবতেদায়ী', '৫ম/পিইসি/ইবতেদায়ী', '১ম–৪র্থ শ্রেণি পাশ'];
+    }
+    if (n === 11 || n === 12) {
+      return ['৬ষ্ঠ–৭ম', '৬ষ্ঠ-৭ম'];
+    }
+    if (n === 13) {
+      return ['অষ্টম শ্রেণি / জেএসসি / জেডিসি', 'অষ্টম শ্রেণি'];
+    }
+    if (n === 14) {
+      return ['৯ম'];
+    }
+    if (n === 15) {
+      return ['এসএসসি / দাখিল / ও-লেভেল', 'এসএসসি / দাখিল'];
+    }
+    if (n >= 16 && n <= 18) {
+      return ['এইচএসসি / আলিম / এ-লেভেল', 'এইচএসসি / আলিম'];
+    }
+    if (n >= 19 && n <= 22) {
+      return ['স্নাতক (সম্মান)', 'এইচএসসি / আলিম / এ-লেভেল'];
+    }
+    return ['স্নাতকোত্তর / কামিল', 'স্নাতক (সম্মান)'];
+  }
+
   function buildMemberEduCandidatesFromStep7(step7Edu) {
     const v = normalizeBn(step7Edu || '').trim();
     if (!v) return [];
@@ -6816,7 +6855,10 @@ ${JSON.stringify(sourceOnly)}`;
       if (e.includes('মাধ্যমিক') || e.includes('এসএসসি') || e.includes('দাখিল') || e.includes('৯ম')) return ['এসএসসি / দাখিল / ও-লেভেল', 'এসএসসি / সমমান', '৯ম', 'অষ্টম শ্রেণি / জেএসসি / জেডিসি', 'মাধ্যমিক'];
       if (e.includes('স্নাতকোত্তর') || e.includes('কামিল')) return ['স্নাতকোত্তর / কামিল', e];
       if (e.includes('স্নাতক') || e.includes('ডিগ্রি')) return ['স্নাতক (সম্মান)', 'স্নাতক', e];
-      if (e.includes('ছাত্র')) return ['চলমান শিক্ষা / অধ্যয়নরত', 'পঞ্চম শ্রেণি', 'অষ্টম শ্রেণি / জেএসসি / জেডিসি', e];
+      if (e.includes('ছাত্র')) {
+        const byAge = (typeof cardAge === 'number' && Number.isFinite(cardAge)) ? buildStudentClassCandidatesByAge(cardAge) : [];
+        return byAge.length ? [...byAge, 'চলমান শিক্ষা / অধ্যয়নরত', e] : ['চলমান শিক্ষা / অধ্যয়নরত', 'পঞ্চম শ্রেণি', 'অষ্টম শ্রেণি / জেএসসি / জেডিসি', e];
+      }
       return [rawEdu];
     };
 
@@ -6825,6 +6867,8 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (data.education) {
       await selectCardDropdown(['শিক্ষাগত', 'শিক্ষা'], eduAliasCandidates(data.education), { exclude: ['শিক্ষার্থী', 'শিক্ষক'] });
+    } else if (typeof cardAge === 'number' && Number.isFinite(cardAge) && (cardAge < 5 || cardAge <= 18 || /ছাত্র|শিক্ষার্থী/i.test(data.occupation || '') || /^হ্যা/i.test(data.is_student || ''))) {
+      await selectCardDropdown(['শিক্ষাগত', 'শিক্ষা'], buildStudentClassCandidatesByAge(cardAge), { exclude: ['শিক্ষার্থী', 'শিক্ষক'] });
     }
     if (data.is_student) {
       const stuCtrl = findMemberFieldControl(card, lbl => lbl.includes('বর্তমানে শিক্ষার্থী'));
@@ -6895,6 +6939,28 @@ ${JSON.stringify(sourceOnly)}`;
     if (opts.extraDob) app.dob = standardizeDate(opts.extraDob);
     const sig = getMemberCardSignals(card, app);
     const memDef = getSavedMemberDefaults();
+    const isSelfOrSpouseCard = Boolean(sig.isSelf || sig.relNorm === 'স্বামী' || sig.relNorm === 'স্ত্রী');
+    const isSpouseCardRole = !sig.isSelf && (sig.relNorm === 'স্বামী' || sig.relNorm === 'স্ত্রী');
+    let s7EduForCard = '';
+    if (isSelfOrSpouseCard) {
+      s7EduForCard = isSpouseCardRole
+        ? (activeLockedApp?.payload?.step8_eligibility?.spouse_education || '')
+        : (activeLockedApp?.payload?.step8_eligibility?.head_education || '');
+      const tab5El = document.querySelector('[data-family-card-tab="5"]') ||
+                     Array.from(document.querySelectorAll('.v-expansion-panel')).find(p => normalizeBn(p.textContent).includes('যোগ্যতার অন্যান্য তথ্য'));
+      if (tab5El) {
+        const kw = isSpouseCardRole ? 'স্বামীর শিক্ষা' : 'খানা প্রধানের শিক্ষা';
+        const eCol = Array.from(tab5El.querySelectorAll('.col, [class*="col-"]')).find(c => normalizeBn(c.querySelector('label')?.textContent || '').includes(kw));
+        const eSel = typeof readSelectedVuetifyOption === 'function'
+          ? readSelectedVuetifyOption(eCol)
+          : normalizeBn(eCol?.querySelector('.v-select__selection')?.textContent || '');
+        if (eSel) s7EduForCard = eSel;
+      }
+      if (!s7EduForCard && typeof localStorage !== 'undefined') {
+        const det = safeJsonParse(localStorage.getItem('fc_s7_education_detected'), null);
+        if (det) s7EduForCard = isSpouseCardRole ? (det.spouse_education || '') : (det.head_education || '');
+      }
+    }
     const sigKey = [
       sig.isSelf ? '1' : '0',
       sig.gender || '',
@@ -6902,6 +6968,7 @@ ${JSON.stringify(sourceOnly)}`;
       sig.maritalVal || '',
       sig.occVal || '',
       sig.rel || '',
+      s7EduForCard || '',
       app.religion || '',
       memDef.religion || '',
       memDef.disability || '',
@@ -7065,8 +7132,15 @@ ${JSON.stringify(sourceOnly)}`;
           }
         }
       }
-      if (isInfant && eduCtrl && !readMemberControlValue(eduCtrl)) {
-        if (await applyMemberControlDefault(eduCtrl, ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'প্রযোজ্য নয়', 'নিরক্ষর'], { force })) filled++;
+      if (isInfant && eduCtrl) {
+        const curInfEdu = readMemberControlValue(eduCtrl);
+        const allowAgeEdu = !curInfEdu || (eduCtrl.col.dataset.fcS8UserEdited !== 'true' && eduCtrl.col.dataset.fcS8AgeEduSig && eduCtrl.col.dataset.fcS8AgeEduSig !== String(sig.age));
+        if (allowAgeEdu || force) {
+          if (await applyMemberControlDefault(eduCtrl, buildStudentClassCandidatesByAge(sig.age), { force: true })) {
+            eduCtrl.col.dataset.fcS8AgeEduSig = String(sig.age);
+            filled++;
+          }
+        }
       }
     }
 
@@ -7082,35 +7156,55 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
     const curStuVal = readMemberControlValue(curStuCtrl);
-    if ((sig.isSelf || sig.relNorm === 'স্বামী' || sig.relNorm === 'স্ত্রী') && eduCtrl && !readMemberControlValue(eduCtrl)) {
-      const isSpouseCard = !sig.isSelf && (sig.relNorm === 'স্বামী' || sig.relNorm === 'স্ত্রী');
-      let s7EduRaw = isSpouseCard
-        ? (activeLockedApp?.payload?.step8_eligibility?.spouse_education || '')
-        : (activeLockedApp?.payload?.step8_eligibility?.head_education || '');
-      const tab5El = document.querySelector('[data-family-card-tab="5"]');
-      if (tab5El) {
-        const kw = isSpouseCard ? 'স্বামীর শিক্ষা' : 'খানা প্রধানের শিক্ষা';
-        const eCol = Array.from(tab5El.querySelectorAll('.col, [class*="col-"]')).find(c => normalizeBn(c.querySelector('label')?.textContent || '').includes(kw));
-        const eSel = typeof readSelectedVuetifyOption === 'function'
-          ? readSelectedVuetifyOption(eCol)
-          : normalizeBn(eCol?.querySelector('.v-select__selection')?.textContent || '');
-        if (eSel) s7EduRaw = eSel;
+    const literacyCtrl = findMemberFieldControl(card, lbl =>
+      lbl.includes(normalizeBn('পড়তে লিখতে পারেন')) || lbl.includes(normalizeBn('পড়তে ও লিখতে')) || lbl.includes('সাক্ষরতা')
+    );
+    const isStep7Illiterate = Boolean(s7EduForCard && (normalizeBn(s7EduForCard).includes('নিরক্ষর') || normalizeBn(s7EduForCard).includes('কোনো প্রাতিষ্ঠানিক')));
+    if (isSelfOrSpouseCard && s7EduForCard) {
+      if (eduCtrl) {
+        const curSelfEdu = readMemberControlValue(eduCtrl);
+        const allowStep7EduSync = !curSelfEdu || (eduCtrl.col.dataset.fcS8UserEdited !== 'true' && eduCtrl.col.dataset.fcS8Step7EduSig !== s7EduForCard);
+        if (allowStep7EduSync || (force && eduCtrl.col.dataset.fcS8UserEdited !== 'true')) {
+          const step7Cands = buildMemberEduCandidatesFromStep7(s7EduForCard);
+          const mappedHeadEdu = mapHeadEduToMemberEdu(s7EduForCard);
+          const eduCands = isStep7Illiterate
+            ? Array.from(new Set([...step7Cands, mappedHeadEdu].filter(Boolean)))
+            : Array.from(new Set([mappedHeadEdu, ...step7Cands].filter(Boolean)));
+          if (eduCands.length > 0 && await applyMemberControlDefault(eduCtrl, eduCands, { force: true })) {
+            eduCtrl.col.dataset.fcS8Step7EduSig = s7EduForCard;
+            filled++;
+          }
+        }
       }
-      if (!s7EduRaw && typeof localStorage !== 'undefined') {
-        const det = safeJsonParse(localStorage.getItem('fc_s7_education_detected'), null);
-        if (det) s7EduRaw = isSpouseCard ? (det.spouse_education || '') : (det.head_education || '');
+      if (literacyCtrl) {
+        const curLitVal = readMemberControlValue(literacyCtrl);
+        const allowStep7LitSync = !curLitVal || (literacyCtrl.col.dataset.fcS8UserEdited !== 'true' && literacyCtrl.col.dataset.fcS8Step7LitSig !== s7EduForCard);
+        if (allowStep7LitSync || (force && literacyCtrl.col.dataset.fcS8UserEdited !== 'true')) {
+          const litCands = isStep7Illiterate
+            ? ['কোনোটিই পারেন না', 'পড়তে ও লিখতে পারেন না']
+            : ['পড়তে ও লিখতে পারেন', 'পড়তে ও লিখতে পারেন'];
+          if (await applyMemberControlDefault(literacyCtrl, litCands, { force: true })) {
+            literacyCtrl.col.dataset.fcS8Step7LitSig = s7EduForCard;
+            filled++;
+          }
+        }
       }
-      if (s7EduRaw) {
-        const mappedHeadEdu = mapHeadEduToMemberEdu(s7EduRaw);
-        const eduCands = Array.from(new Set([mappedHeadEdu, ...buildMemberEduCandidatesFromStep7(s7EduRaw)].filter(Boolean)));
-        if (eduCands.length > 0 && await applyMemberControlDefault(eduCtrl, eduCands, { force })) filled++;
+    }
+    const curEduAfterStep7 = eduCtrl ? readMemberControlValue(eduCtrl) : '';
+    const isSelfOrSpouse = isSelfOrSpouseCard;
+    const isAgeStudentEligible = sig.age !== null && sig.age >= 5 && (isSchoolAge || isStudentOccPre || (curStuVal && curStuVal.startsWith('হ্যা')));
+    if (eduCtrl && isAgeStudentEligible && (!isSelfOrSpouse || !curEduAfterStep7)) {
+      const allowAgeClassAuto = !curEduAfterStep7 || (eduCtrl.col.dataset.fcS8UserEdited !== 'true' && eduCtrl.col.dataset.fcS8AgeEduSig && eduCtrl.col.dataset.fcS8AgeEduSig !== String(sig.age));
+      if (allowAgeClassAuto || (force && eduCtrl.col.dataset.fcS8UserEdited !== 'true' && !isSelfOrSpouse)) {
+        const ageClassCands = buildStudentClassCandidatesByAge(sig.age);
+        if (ageClassCands.length > 0 && await applyMemberControlDefault(eduCtrl, ageClassCands, { force: true })) {
+          eduCtrl.col.dataset.fcS8AgeEduSig = String(sig.age);
+          filled++;
+        }
       }
     }
     const curEduVal = eduCtrl ? readMemberControlValue(eduCtrl) : '';
     const isEduIlliterate = Boolean(curEduVal && (curEduVal.includes('নিরক্ষর') || curEduVal.includes('যায়নি') || curEduVal.includes('যায়নি') || curEduVal.includes('অক্ষরজ্ঞানহীন')));
-    const literacyCtrl = findMemberFieldControl(card, lbl =>
-      lbl.includes(normalizeBn('পড়তে লিখতে পারেন')) || lbl.includes(normalizeBn('পড়তে ও লিখতে')) || lbl.includes('সাক্ষরতা')
-    );
     if (literacyCtrl && !readMemberControlValue(literacyCtrl)) {
       if ((curStuVal && curStuVal.startsWith('হ্যা')) || isSchoolAge || (curEduVal && !isEduIlliterate)) {
         if (await applyMemberControlDefault(literacyCtrl, ['পড়তে ও লিখতে পারেন', 'পড়তে ও লিখতে পারেন'], { force })) filled++;

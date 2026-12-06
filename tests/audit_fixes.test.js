@@ -5170,4 +5170,28 @@ test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, 
   assert.match(bmSrc, /safetyNet:\s*\(raw && raw\.safetyNet\)\s*\|\|\s*'না'/);
   assert.match(bmSrc, /govCardDefault:\s*\(raw && typeof raw\.govCardDefault === 'string'\)\s*\?\s*raw\.govCardDefault\s*:\s*''/);
   assert.match(bmSrc, /let govCardCands = defaultGovCard \? \[defaultGovCard\] : \[\]/);
+
+  // Step 8 age-based student class selection (age 5 = প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক, ages 6-18 = class 1-12)
+  const ageClassCode = extractDeclCode(bmSrc, ['buildStudentClassCandidatesByAge']);
+  const ageClassSandbox = createSandbox({});
+  vm.runInContext(ageClassCode, ageClassSandbox);
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(4)[0], 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(5)[0], 'প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(6)[0], '১ম শ্রেণির শিক্ষার্থী');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(7)[0], '১ম–৪র্থ শ্রেণি পাশ');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(9)[0], '১ম–৪র্থ শ্রেণি পাশ');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(10)[0], '৫ম/পিইসি/ইবতেদায়ী');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(11)[0], '৬ষ্ঠ–৭ম');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(12)[0], '৬ষ্ঠ–৭ম');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(13)[0], 'অষ্টম শ্রেণি / জেএসসি / জেডিসি');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(14)[0], '৯ম');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(15)[0], 'এসএসসি / দাখিল / ও-লেভেল');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(16)[0], 'এইচএসসি / আলিম / এ-লেভেল');
+  assert.equal(ageClassSandbox.buildStudentClassCandidatesByAge(18)[0], 'এইচএসসি / আলিম / এ-লেভেল');
+  assert.match(bmSrc, /fcS8AgeEduSig/);
+
+  // Step 7 নিরক্ষর -> Step 8 self & স্বামী literacy="কোনোটিই পারেন না" and education="নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি"
+  assert.match(bmSrc, /fcS8Step7EduSig/);
+  assert.match(bmSrc, /fcS8Step7LitSig/);
+  assert.match(bmSrc, /isStep7Illiterate/);
 });

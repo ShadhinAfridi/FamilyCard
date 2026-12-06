@@ -5113,4 +5113,7 @@ test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, 
   // Queue app claim adopts/starts timer; completeActiveLockedApp ends & records timer
   assert.match(bmSrc, /adoptOrStartPortalTimerForScan\(norm,\s*\{\s*startReason:\s*'queue_app_claim'\s*\}\)/);
   assert.match(bmSrc, /async function completeActiveLockedApp[\s\S]{0,400}endPortalSurveyTimer\(/);
+
+  // Step 7 default owned assets: মোবাইল ফোন, বৈদ্যুতিক পাখা, টিউবওয়েল
+  assert.match(bmSrc, /customDefaults\.assets_owned\s*\|\|\s*\['মোবাইল ফোন',\s*'বৈদ্যুতিক পাখা',\s*'টিউবওয়েল'\]/);
 });

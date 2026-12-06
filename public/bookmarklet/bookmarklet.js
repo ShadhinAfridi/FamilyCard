@@ -12445,7 +12445,7 @@ ${JSON.stringify(sourceOnly)}`;
             gridToggled += setPortalMultiCheckboxes(panel, ['মেঝে বা ফ্লোর', 'ফ্লোর'], customDefaults.floor_materials || ['মাটি'], forceAll);
             col.dataset.fcS7DefaultApplied = 'true';
           } else if (lbl.includes('পরিসম্পদ')) {
-            gridToggled += setPortalMultiCheckboxes(panel, ['পরিসম্পদ'], customDefaults.assets_owned || ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'খাট'], false);
+            gridToggled += setPortalMultiCheckboxes(panel, ['পরিসম্পদ'], customDefaults.assets_owned || ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'টিউবওয়েল'], false);
             col.dataset.fcS7DefaultApplied = 'true';
           } else if ((lbl.includes('সামাজিক নিরাপত্তা') || lbl.includes('ভাতা')) && Array.isArray(customDefaults.safety_net) && customDefaults.safety_net.length > 0) {
             gridToggled += setPortalMultiCheckboxes(panel, ['সামাজিক নিরাপত্তা', 'ভাতা'], customDefaults.safety_net, false);

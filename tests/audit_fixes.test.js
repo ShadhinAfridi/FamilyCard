@@ -5044,6 +5044,13 @@ test('Step 7 education options (খানা প্রধানের শিক�
   assert.equal(presetSandbox.FC_SURVEY_PRESETS.building.s7.wall_material, 'ইট/সিমেন্ট');
   assert.equal(presetSandbox.FC_SURVEY_PRESETS.building.s7.toilet_type, 'স্যানিটারি/ উন্নত ল্যাট্রিন');
 
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.semi_building.label, 'সেমিবিল্ডিং');
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.semi_building.s7.roof_material, 'টিন/কাঠ');
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.semi_building.s7.wall_material, presetSandbox.FC_SURVEY_PRESETS.building.s7.wall_material);
+  assert.deepEqual([...presetSandbox.FC_SURVEY_PRESETS.semi_building.s7.floor_materials], [...presetSandbox.FC_SURVEY_PRESETS.building.s7.floor_materials]);
+  assert.deepEqual([...presetSandbox.FC_SURVEY_PRESETS.semi_building.s7.assets_owned], [...presetSandbox.FC_SURVEY_PRESETS.building.s7.assets_owned]);
+  assert.equal(presetSandbox.FC_SURVEY_PRESETS.semi_building.s7.toilet_type, presetSandbox.FC_SURVEY_PRESETS.building.s7.toilet_type);
+
   assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_mud.label, 'টিনের ঘর মাটির ফ্লোর');
   assert.deepEqual([...presetSandbox.FC_SURVEY_PRESETS.tin_mud.s7.floor_materials], ['মাটি']);
   assert.equal(presetSandbox.FC_SURVEY_PRESETS.tin_mud.s7.roof_material, 'টিন/কাঠ');
@@ -5059,6 +5066,8 @@ test('Step 7 education options (খানা প্রধানের শিক�
   assert.match(bmSrc, /id="fc-s7-preset-bar"/);
   assert.match(bmSrc, /id="fc-s7-preset-select"/);
   assert.match(bmSrc, /data-s7-house-preset="building"/);
+  assert.match(bmSrc, /data-s7-house-preset="semi_building"/);
+  assert.match(bmSrc, /data-fc-preset="semi_building"/);
   assert.match(bmSrc, /data-s7-house-preset="tin_mud"/);
   assert.match(bmSrc, /data-s7-house-preset="tin_concrete"/);
 
@@ -5091,7 +5100,7 @@ test('Step 7 education options (খানা প্রধানের শিক�
   assert.match(bmSrc, /latestGovCardAfter\.includes\('সমাজসেবা ভাতা কার্ড'\)/);
 });
 
-test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, queue lock/complete, cancel rollback, and Edge fallback', () => {
+test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, queue lock/complete, cancel rollback, and Edge fallback', async () => {
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
 
   assert.match(bmSrc, /MAX_PORTAL_TIMER_AGE_MS\s*=\s*2\s*\*\s*3600\s*\*\s*1000/);
@@ -5117,10 +5126,11 @@ test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, 
   // Step 7 default owned assets: মোবাইল ফোন, বৈদ্যুতিক পাখা, টিউবওয়েল
   assert.match(bmSrc, /customDefaults\.assets_owned\s*\|\|\s*\['মোবাইল ফোন',\s*'বৈদ্যুতিক পাখা',\s*'টিউবওয়েল'\]/);
 
-  // Step 7 preset multi-grid fix: passes col & forceAll to পরিসম্পদ and avoids double-toggle change event
-  assert.match(bmSrc, /setPortalMultiCheckboxes\(col,\s*\['পরিসম্পদ'\],\s*customDefaults\.assets_owned\s*\|\|\s*\['মোবাইল ফোন',\s*'বৈদ্যুতিক পাখা',\s*'টিউবওয়েল'\],\s*forceAll\)/);
+  // Step 7 preset multi-grid fix: passes col & forceAll to পরিসম্পদ, awaits Vue ticks, and supports pending preset when tab5 opens
+  assert.match(bmSrc, /await setPortalMultiCheckboxes\(col,\s*\['পরিসম্পদ'\],\s*customDefaults\.assets_owned\s*\|\|\s*\['মোবাইল ফোন',\s*'বৈদ্যুতিক পাখা',\s*'টিউবওয়েল'\],\s*forceAll\)/);
+  assert.match(bmSrc, /fc_pending_survey_preset/);
   const multiCode = extractDeclCode(bmSrc, ['normalizeBn', 'normOptionText', 'setPortalMultiCheckboxes']);
-  const multiSandbox = createSandbox({});
+  const multiSandbox = createSandbox({ setTimeout });
   vm.runInContext(multiCode, multiSandbox);
   const makeBox = (labelText, initiallyChecked) => {
     let checked = initiallyChecked;
@@ -5149,10 +5159,15 @@ test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, 
     querySelector: (sel) => (sel === '.fc-pmt-multi-grid' ? {} : { textContent: 'খানার প্রধান বসতঘরের মেঝে বা ফ্লোর কি দিয়ে তৈরী *' }),
     querySelectorAll: (sel) => (sel === '.fc-pmt-multi-checkbox' ? [dhalai.box, mati.box] : []),
   };
-  const changedCount = multiSandbox.setPortalMultiCheckboxes(floorCol, ['মেঝে বা ফ্লোর', 'ফ্লোর'], ['ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)'], true);
+  const changedCount = await multiSandbox.setPortalMultiCheckboxes(floorCol, ['মেঝে বা ফ্লোর', 'ফ্লোর'], ['ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)'], true);
   assert.equal(changedCount, 2);
   assert.equal(dhalai.cb.checked, true);
   assert.equal(mati.cb.checked, false);
   assert.equal(dhalai.dispatches, 0);
   assert.equal(mati.dispatches, 0);
+
+  // Step 8 default safetyNet='না' & govCardDefault='' (no forced টিসিবি কার্ড)
+  assert.match(bmSrc, /safetyNet:\s*\(raw && raw\.safetyNet\)\s*\|\|\s*'না'/);
+  assert.match(bmSrc, /govCardDefault:\s*\(raw && typeof raw\.govCardDefault === 'string'\)\s*\?\s*raw\.govCardDefault\s*:\s*''/);
+  assert.match(bmSrc, /let govCardCands = defaultGovCard \? \[defaultGovCard\] : \[\]/);
 });

@@ -28,8 +28,8 @@
     <section class="oa-card">
       <div class="oa-identity-grid">
         <div class="oa-field">
-          <label for="oaCollectorName">👤 তথ্য সংগ্রহকারীর নাম*</label>
-          <input type="text" id="oaCollectorName" value="সজীব" placeholder="যেমন: সজীব / আমি" maxlength="40">
+          <label for="oaCollectorName">👤 তথ্য সংগ্রহকারীর নাম (অ্যাসিস্ট্যান্ট)*</label>
+          <input type="text" id="oaCollectorName" value="" placeholder="যেমন: রহিম / করিম / সজীব" maxlength="40">
         </div>
         <div class="oa-field">
           <label for="oaRoomCode">🔗 রুম কোড</label>
@@ -74,11 +74,34 @@
           <input type="password" id="oaDeepseekKey" placeholder="sk-..." autocomplete="off">
         </div>
       </div>
+      <div class="oa-row-3" style="margin-top:8px;">
+        <div class="oa-field">
+          <label for="oaAssistantInviteName">👥 নতুন সহকারীর নাম (ইনভাইট লিংকের জন্য)</label>
+          <input type="text" id="oaAssistantInviteName" placeholder="যেমন: রহিম / করিম" maxlength="40">
+        </div>
+        <div class="oa-field">
+          <label for="oaCollectorToken">🔑 সার্ভার টোকেন / পাসকোড (ঐচ্ছিক)</label>
+          <input type="password" id="oaCollectorToken" placeholder="ফাঁকা রাখুন অথবা পাসকোড দিন" autocomplete="off">
+        </div>
+        <div class="oa-field" style="justify-content:flex-end;">
+          <label class="oa-chip" style="font-size:0.75rem; background:#fff; border:1px solid #cbd5e1; padding:7px 9px; border-radius:8px;">
+            <input type="checkbox" id="oaShareApiKeysInLink"> লিংকে API কী শেয়ার করুন (সার্ভার কী না থাকলে)
+          </label>
+        </div>
+      </div>
       <div class="oa-chips" style="margin-top:8px;">
         <button type="button" id="btnSaveDeviceConfig" class="oa-btn oa-btn-primary oa-btn-sm">💾 সেটিংস সেভ</button>
-        <button type="button" id="btnCopyPairingLink" class="oa-btn oa-btn-accent oa-btn-sm">🔗 অন্য ডিভাইসের জন্য পেয়ারিং লিংক কপি</button>
+        <button type="button" id="btnCopyPairingLink" class="oa-btn oa-btn-accent oa-btn-sm">🔗 পেয়ারিং লিংক + QR তৈরি করুন</button>
+        <button type="button" id="btnInviteWhatsapp" class="oa-btn oa-btn-outline oa-btn-sm" style="display:none;">📲 WhatsApp-এ পাঠান</button>
       </div>
       <small id="oaPairingHint" style="display:block; margin-top:6px; color:#475569; font-size:0.75rem;"></small>
+      <div id="oaInviteQrWrap" style="display:none; margin-top:8px; padding:8px; background:#fff; border:1px solid #cbd5e1; border-radius:10px; align-items:center; gap:10px; flex-wrap:wrap;">
+        <img id="oaInviteQrImg" alt="Assistant Invite QR" style="width:128px; height:128px; border-radius:8px; border:1px solid #e2e8f0;">
+        <div style="flex:1; min-width:190px; font-size:0.74rem; color:#334155;">
+          <strong style="display:block; color:#0f172a; margin-bottom:3px;">📱 সহকারীর ফোনে স্ক্যান বা লিংক ওপেন করুন:</strong>
+          <div id="oaInviteUrlPreview" style="word-break:break-all; background:#f8fafc; padding:5px; border-radius:6px; border:1px solid #e2e8f0; font-family:monospace; font-size:0.7rem;"></div>
+        </div>
+      </div>
     </section>
 
     <!-- Live Queue & Offline Outbox Panel (Collapsible) -->
@@ -143,6 +166,12 @@
           <div class="oa-cam-guide"><span>NID / জন্ম সনদ ফ্রেমের ভেতর রাখুন</span></div>
         </div>
         <div id="oaOcrStatus" class="oa-alert warn"></div>
+        <div id="oaOcrVerifyGate" style="display:none; background:#fffbeb; border:1.5px solid #f59e0b; border-radius:10px; padding:8px 10px; margin-bottom:8px;">
+          <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:0.8rem; font-weight:700; color:#92400e;">
+            <input type="checkbox" id="chkOcrVerifiedGate" style="margin-top:3px;">
+            <span>আমি মূল NID / জন্ম সনদের সাথে বাংলা নাম, ইংরেজি নাম, তারিখ ও নম্বর ভালোভাবে মিলিয়ে দেখেছি।</span>
+          </label>
+        </div>
 
         <div class="oa-row-3">
           <div class="oa-field">
@@ -270,6 +299,35 @@
             </div>
           </div>
         </div>
+        <div class="oa-chips" style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1;">
+          <button type="button" id="btnStep2ScanMember" class="oa-btn oa-btn-primary oa-btn-sm">📷 পরিবারের সদস্য স্ক্যান / যোগ করুন (Add Family Member)</button>
+          <button type="button" id="btnStep2AddMember" class="oa-btn oa-btn-outline oa-btn-sm">➕ ম্যানুয়াল সদস্য যোগ</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 2A (data-step="9"): Family Members List right after Main Applicant (preloads Steps 5, 7, 8) -->
+    <section class="oa-step-card" data-step="9">
+      <div class="oa-step-hdr">
+        <h2>২ক. পরিবারের সদস্য তালিকা ও প্রিলোড ডাটা (ধাপ ৫, ৭, ৮ অটো-সিঙ্ক)</h2>
+        <span class="oa-step-badge" id="badgeStep9">০ জন</span>
+      </div>
+      <div class="oa-step-body">
+        <div class="oa-member-summary-bar" id="oaStep9MemberSummary">
+          <span>👨‍👩‍👧‍👦 মোট তালিকাভুক্ত: ০ জন • অপ্রাপ্তবয়স্ক (&lt;১৮): ০ জন</span>
+          <span>💡 কোনো সংখ্যা আগেই দিতে হবে না — মূল আবেদনকারীর পর সদস্য যোগ/স্ক্যান করলেই ধাপ ৫, ৭ ও ৮ অটো পূরণ হবে</span>
+        </div>
+        <div class="oa-chips">
+          <button type="button" id="btnAddSelfMember" class="oa-btn oa-btn-outline oa-btn-sm">👤 আবেদনকারীকে ১ম সদস্য যোগ</button>
+          <button type="button" id="btnAddMemberManual" class="oa-btn oa-btn-primary oa-btn-sm">➕ নতুন সদস্য যোগ (Add Family Member)</button>
+          <button type="button" id="btnScanMemberCam" class="oa-btn oa-btn-primary oa-btn-sm">📷 সদস্য ক্যামেরা স্ক্যান</button>
+          <button type="button" id="btnScanMemberFile" class="oa-btn oa-btn-accent oa-btn-sm">📁 একাধিক ফাইল / PDF ব্যাচ স্ক্যান</button>
+          <button type="button" id="btnSyncMemberCounts" class="oa-btn oa-btn-outline oa-btn-sm">🔄 ধাপ ৫ ও ৭ অটো-সিঙ্ক</button>
+        </div>
+        <div class="oa-alert" id="oaMemberOcrStatus"></div>
+        <div id="oaStep9CamAnchor"></div>
+        <input type="file" id="oaMemberFileInput" accept="image/*,application/pdf" multiple style="display:none;">
+        <div id="oaMembersList" style="display:flex; flex-direction:column; gap:10px;"></div>
       </div>
     </section>
 
@@ -795,31 +853,6 @@
             <label class="oa-chip"><input type="checkbox" class="s8-asset-cb" value="ভিসিআর/ভিসিপি/ডিশ সংযোগ"> ডিশ সংযোগ</label>
           </div>
         </div>
-      </div>
-    </section>
-
-    <!-- STEP 9: Family Members List -->
-    <section class="oa-step-card" data-step="9">
-      <div class="oa-step-hdr">
-        <h2>৯. পরিবারের সদস্য তালিকা (NID / জন্ম নিবন্ধন সহ)</h2>
-        <span class="oa-step-badge" id="badgeStep9">০ জন</span>
-      </div>
-      <div class="oa-step-body">
-        <div class="oa-member-summary-bar" id="oaStep9MemberSummary">
-          <span>👨‍👩‍👧‍👦 মোট তালিকাভুক্ত: ০ জন • অপ্রাপ্তবয়স্ক (&lt;১৮): ০ জন</span>
-          <span>💡 ১ম সদস্য + বাকি সদস্যের NID/জন্ম নিবন্ধন যোগ করুন</span>
-        </div>
-        <div class="oa-chips">
-          <button type="button" id="btnAddSelfMember" class="oa-btn oa-btn-outline oa-btn-sm">👤 আবেদনকারীকে ১ম সদস্য যোগ</button>
-          <button type="button" id="btnAddMemberManual" class="oa-btn oa-btn-primary oa-btn-sm">➕ নতুন সদস্য যোগ</button>
-          <button type="button" id="btnScanMemberCam" class="oa-btn oa-btn-primary oa-btn-sm">📷 সদস্য ক্যামেরা</button>
-          <button type="button" id="btnScanMemberFile" class="oa-btn oa-btn-accent oa-btn-sm">📁 একাধিক ফাইল / PDF ব্যাচ স্ক্যান</button>
-          <button type="button" id="btnSyncMemberCounts" class="oa-btn oa-btn-outline oa-btn-sm">🔄 ধাপ ৫ সংখ্যা সিঙ্ক</button>
-        </div>
-        <div class="oa-alert" id="oaMemberOcrStatus"></div>
-        <div id="oaStep9CamAnchor"></div>
-        <input type="file" id="oaMemberFileInput" accept="image/*,application/pdf" multiple style="display:none;">
-        <div id="oaMembersList" style="display:flex; flex-direction:column; gap:10px;"></div>
       </div>
     </section>
 

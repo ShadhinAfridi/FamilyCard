@@ -4441,7 +4441,7 @@ test('Two-person streamlined workflow: Clone App hides server steps & auto-field
   }
 
   // 3. Step 8 visible section has ONLY the exact 11 requested manual fields; the 12 server-automated fields sit inside #s8AutoFieldsWrap.oa-hidden-auto
-  const step8Chunk = oaHtml.slice(oaHtml.indexOf('data-step="8"'), oaHtml.indexOf('data-step="9"'));
+  const step8Chunk = oaHtml.slice(oaHtml.indexOf('data-step="8"'), oaHtml.indexOf('data-step="10"'));
   const s8AutoIdx = step8Chunk.indexOf('id="s8AutoFieldsWrap"');
   assert.ok(s8AutoIdx > 0);
   const s8HiddenEnd = step8Chunk.indexOf('id="s8FloorGroup"');
@@ -5483,4 +5483,307 @@ test('Step 4 (tab="2"): inspectSection4Address flags empty permanent dropdowns e
   assert.equal(after.isLoading, false);
   assert.equal(after.permDropdownsOk, true);
   assert.equal(after.allValid, true);
+});
+
+test('Step 2 Preloaded Family Members (Bookmarklet & Clone App): no upfront count, Add Family Member flow, safetyNet->govCardType & cross-step derivation', () => {
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  const oaApp = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Clone App: data-step="9" appears right after data-step="2" and before data-step="3"
+  const idxStep2 = oaHtml.indexOf('data-step="2"');
+  const idxStep9 = oaHtml.indexOf('data-step="9"');
+  const idxStep3 = oaHtml.indexOf('data-step="3"');
+  assert.ok(idxStep2 !== -1 && idxStep9 > idxStep2 && idxStep9 < idxStep3, 'Clone App family members section must be placed right after Step 2');
+  assert.match(oaHtml, /id="btnStep2ScanMember"/);
+  assert.match(oaHtml, /id="btnStep2AddMember"/);
+  assert.match(oaApp, /data-m-field="safetyNet"/);
+  assert.match(oaApp, /data-m-field="govCardType"/);
+  assert.match(oaApp, /সমাজসেবা ভাতা কার্ড/);
+  assert.match(oaApp, /data-m-field="isStudent"/);
+  assert.match(oaApp, /data-m-field="socialTraining"/);
+
+  // 2. Bookmarklet: Preloaded Family Members Engine & cross-step propagation
+  assert.match(bmSrc, /id="fc-s2-scan-member-btn"/);
+  assert.match(bmSrc, /id="fc-s2-add-member-btn"/);
+  assert.match(bmSrc, /data-pre-field="safetyNet"/);
+  assert.match(bmSrc, /data-pre-field="govCardType"/);
+
+  const code = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'safeJsonParse',
+    'isValidCalendarDate',
+    'standardizeDate',
+    'computeExactAgeFromDob',
+    'getPreloadedMembersStorageKey',
+    'normalizePreloadedMemberRecord',
+    'getPreloadedFamilyMembers',
+    'savePreloadedFamilyMembers',
+    'upsertPreloadedFamilyMember',
+    'removePreloadedFamilyMember',
+    'deriveStepMetricsFromPreloadedMembers',
+  ]);
+
+  const storage = {};
+  const sandbox = createSandbox({
+    lastExtractedData: { nid_number: '7762907660' },
+    scrapeFamilyId: () => '8435787879',
+    getPrimaryApplicantNid: () => '7762907660',
+    localStorage: {
+      getItem: (k) => (k in storage ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+    },
+    document: { querySelector: () => null },
+  });
+  vm.runInContext(code, sandbox);
+
+  sandbox.upsertPreloadedFamilyMember({
+    relation: 'নিজে',
+    nameBn: 'মোছাঃ রাহিমা খাতুন',
+    docNum: '7762907660',
+    dob: '1977-01-03',
+    gender: 'নারী',
+    education: 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি'
+  });
+  sandbox.upsertPreloadedFamilyMember({
+    relation: 'শ্বাশুড়ি',
+    nameBn: 'আমেনা বেগম',
+    docNum: '3712928791',
+    dob: '1937-02-03',
+    gender: 'নারী',
+    safetyNet: 'হ্যাঁ',
+    govCardType: 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)',
+    socialTraining: 'হ্যাঁ'
+  });
+  sandbox.upsertPreloadedFamilyMember({
+    relation: 'পুত্র',
+    nameBn: 'মোঃ তানভীর',
+    docNum: '20161234567890123',
+    dob: '2016-05-10',
+    gender: 'পুরুষ',
+    livingAbroad: 'হ্যাঁ'
+  });
+
+  const list = sandbox.getPreloadedFamilyMembers();
+  assert.equal(list.length, 3);
+  assert.equal(list[1].safetyNet, 'হ্যাঁ');
+  assert.match(list[1].govCardType, /সমাজসেবা ভাতা কার্ড/);
+
+  const metrics = sandbox.deriveStepMetricsFromPreloadedMembers(list);
+  assert.equal(metrics.totalMembers, 3);
+  assert.equal(metrics.maleCount, 1);
+  assert.equal(metrics.femaleCount, 2);
+  assert.equal(metrics.transCount, 0);
+  assert.equal(metrics.abroadMale, 1);
+  assert.equal(metrics.minorCount, 1);
+  assert.equal(metrics.socialTraining, 'হ্যা');
+  assert.equal(metrics.anySafetyNet, true);
+
+  // 3. Verify Bookmarklet & Extension parity for Step 5 override & Step 8 preload guard
+  const extSrc = readRepoFile('extension/content.js');
+  for (const sym of ['getPreloadedFamilyMembers', 'deriveStepMetricsFromPreloadedMembers', 'fc-s2-scan-member-btn', 'hasPreloadedMembers', 'fcPreloadSig']) {
+    assert.ok(bmSrc.includes(sym), `bookmarklet.js missing ${sym}`);
+    assert.ok(extSrc.includes(sym), `extension/content.js missing ${sym}`);
+  }
+});
+
+test('OCR cleanup, English->Bangla geminate transliteration, numeric confidence, Classic 17-digit NID guard, and upgraded Gemini/DeepSeek prompts', () => {
+  // 1. Bangla & English OCR cleanup fixes across worker, server, background, bookmarklet
+  const cleanupCases = [
+    ['অামেনা বেগম', 'আমেনা বেগম'],
+    ['মোং করিম', 'মোঃ করিম'],
+    ['মোছাং রাহিমা', 'মোছাঃ রাহিমা'],
+    ['মোসাং খাতুন', 'মোসাঃ খাতুন'],
+    ['মোছাঃরাহিমা', 'মোছাঃ রাহিমা'],
+    ['মোঙ্গল মিয়া', 'মোঙ্গল মিয়া'],
+    ['MD.. RAHIM', 'MD. RAHIM'],
+    ['MST.. FATEMA', 'MST. FATEMA'],
+  ];
+  for (const [rel, st] of [
+    ['cloudflare/worker.js', 'module'],
+    ['server/server.js', 'module'],
+    ['extension/background.js', 'script'],
+    ['bookmarklet/bookmarklet.js', 'script'],
+  ]) {
+    const code = extractDeclCode(readRepoFile(rel), ['cleanOcrFieldText'], st);
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    for (const [inp, exp] of cleanupCases) {
+      const once = ctx.cleanOcrFieldText(inp);
+      assert.equal(once, exp, `${rel}: cleanOcrFieldText(${JSON.stringify(inp)})`);
+      assert.equal(ctx.cleanOcrFieldText(once), once, `${rel}: idempotent on ${JSON.stringify(inp)}`);
+    }
+  }
+
+  // 2. English -> Bangla geminate conjunct transliteration across all 5 modules
+  const geminateCases = [
+    ['JANNAT', 'জান্নাত'],
+    ['SAIFULLAH', 'সাইফুল্লাহ'],
+    ['ABBAS', 'আব্বাস'],
+    ['MANNAN', 'মান্নান'],
+  ];
+  for (const [rel, st] of [
+    ['cloudflare/worker.js', 'module'],
+    ['server/server.js', 'module'],
+    ['extension/background.js', 'script'],
+    ['extension/content.js', 'script'],
+    ['bookmarklet/bookmarklet.js', 'script'],
+  ]) {
+    const src = readRepoFile(rel);
+    const code = extractDeclCode(src, ['hasBengaliScript', 'BN_NAME_WORD_MAP', 'EN_NAME_WORD_MAP', 'transliterateEnWordToBn'], st);
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    for (const [enWord, bnExpected] of geminateCases) {
+      assert.equal(ctx.transliterateEnWordToBn(enWord), bnExpected, `${rel}: transliterateEnWordToBn(${enWord})`);
+    }
+  }
+
+  // 3. Server validateAndNormalizeOcrData: numeric confidence < 0.6 & Classic 17-digit NID guard
+  const srv = loadServerOcrSandbox();
+  const lowNumRes = srv.validateAndNormalizeOcrData({
+    doc_type: 'nid',
+    nid_number: '7762907660',
+    name_bn: 'মোছাঃ রাহিমা খাতুন',
+    name_en: 'MST. RAHIMA KHATUN',
+    father_name_bn: 'আব্দুল করিম',
+    father_name_en: 'ABDUL KARIM',
+    mother_name_bn: 'আমেনা বেগম',
+    mother_name_en: 'AMENA BEGUM',
+    dob: '03/01/1977',
+    gender: 'নারী',
+    confidence: 0.3,
+  }, { docType: 'nid' });
+  assert.equal(lowNumRes.confidence, 'low');
+  assert.equal(lowNumRes.needs_review, true);
+  assert.ok(lowNumRes.ocr_warnings.some(w => /ঝাপসা/.test(w)), 'Numeric confidence 0.3 must push blurry warning');
+
+  const classic17Res = srv.validateAndNormalizeOcrData({
+    doc_type: 'birth_certificate',
+    nid_number: '19852694501234567',
+    birth_reg_no: '19852694501234567',
+    name_bn: 'মোছাঃ রাহিমা খাতুন',
+    name_en: 'MST. RAHIMA KHATUN',
+    spouse_name_bn: 'মোঃ করিম',
+    spouse_name_en: 'MD. KARIM',
+    mother_name_bn: 'আমেনা বেগম',
+    mother_name_en: 'AMENA BEGUM',
+    dob: '12/05/1985',
+    gender: 'নারী',
+    confidence: 'high',
+  }, { docType: 'auto' });
+  assert.equal(classic17Res.doc_type, 'nid', 'Classic 17-digit NID with spouse & no BRC metadata must NOT misclassify as BRC');
+  assert.equal(classic17Res.nid_number, '19852694501234567');
+
+  // 4. Verify DeepSeek temperature: 0, Gemini 3.x/4 compliance & upgraded specialist prompts across all 5 OCR sources
+  for (const rel of ['server/server.js', 'cloudflare/worker.js', 'extension/background.js', 'bookmarklet/bookmarklet.js', 'public/app.js']) {
+    const src = readRepoFile(rel);
+    assert.ok(!/generationConfig\s*:\s*\{[^}]*\btemperature\s*:\s*0\b/.test(src), `${rel} must keep Gemini generationConfig free of deprecated temperature: 0`);
+    assert.ok(/temperature:\s*0/.test(src), `${rel} DeepSeek calls must set temperature: 0`);
+    assert.ok(src.includes('IGNORE NOISE & ARTIFACTS'), `${rel} Gemini prompt must include noise/watermark guard`);
+    assert.ok(src.includes('SMART NID'), `${rel} Gemini prompt must include Smart/Classic NID & BRC layout disambiguation`);
+    assert.ok(src.includes('ফরম-৩') && src.includes('BDRIS'), `${rel} Gemini prompt must train old manual BRC (ফরম-৩) & new online BDRIS BRC`);
+    assert.ok(/Ignore stamps, seals, watermarks/.test(src), `${rel} DeepSeek Vision system prompt must include watermark/stamp/seal guard`);
+  }
+
+  // 5. Verify Visarga fix (মো:, মোছা:, মোসা:, আ: -> মোঃ, মোছাঃ, মোসাঃ, আঃ) & nationality guard across cleanOcrFieldText, cleanField & normalizeBn
+  const visargaCases = [
+    ['মো: করিম', 'মোঃ করিম'],
+    ['মোছা: রাহিমা', 'মোছাঃ রাহিমা'],
+    ['মোসা: খাতুন', 'মোসাঃ খাতুন'],
+    ['আ: খালেক', 'আঃ খালেক'],
+    ['মো:আব্দুল', 'মোঃ আব্দুল'],
+    ['মোছা:রাহিমা', 'মোছাঃ রাহিমা'],
+    ['মো. করিম', 'মোঃ করিম'],
+    ['মোছা. ফাতেমা', 'মোছাঃ ফাতেমা'],
+    ['মোঙ্গল মিয়া', 'মোঙ্গল মিয়া'],
+  ];
+  for (const [rel, st] of [
+    ['cloudflare/worker.js', 'module'],
+    ['server/server.js', 'module'],
+    ['extension/background.js', 'script'],
+    ['bookmarklet/bookmarklet.js', 'script'],
+  ]) {
+    const code = extractDeclCode(readRepoFile(rel), ['cleanOcrFieldText'], st);
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    for (const [inp, exp] of visargaCases) {
+      assert.equal(ctx.cleanOcrFieldText(inp), exp, `${rel}: cleanOcrFieldText(${JSON.stringify(inp)})`);
+    }
+    assert.equal(ctx.cleanOcrFieldText('বাংলাদেশী'), '', `${rel}: must strip BRC nationality leak "বাংলাদেশী"`);
+    assert.equal(ctx.cleanOcrFieldText('BANGLADESHI'), '', `${rel}: must strip BRC nationality leak "BANGLADESHI"`);
+  }
+  for (const rel of ['extension/content.js', 'bookmarklet/bookmarklet.js', 'public/online-application-family-card/app.js']) {
+    const src = readRepoFile(rel);
+    const code = extractDeclCode(src, ['normalizeBn'], 'script');
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    for (const [inp, exp] of [...visargaCases, ['অামেনা বেগম', 'আমেনা বেগম']]) {
+      assert.equal(ctx.normalizeBn(inp), exp, `${rel}: normalizeBn(${JSON.stringify(inp)})`);
+      assert.equal(ctx.normalizeBn(exp), exp, `${rel}: normalizeBn idempotent on ${JSON.stringify(exp)}`);
+    }
+  }
+
+  // 6. Verify Clone App (/online-application-family-card/app.js) standardizeDate, simpleBnToEnUpper & needsAccurateEscalation numeric confidence
+  const oaSrc = readRepoFile('public/online-application-family-card/app.js');
+  const oaCode = extractDeclCode(oaSrc, ['normalizeDigits', 'normalizeBn', 'standardizeDate', 'simpleBnToEnUpper'], 'script');
+  const oaCtx = createSandbox();
+  vm.runInContext(oaCode, oaCtx, { filename: 'public/online-application-family-card/app.js' });
+  assert.equal(oaCtx.standardizeDate('15 Aug 1985'), '1985-08-15', 'Clone App standardizeDate parses English month name');
+  assert.equal(oaCtx.standardizeDate('১৪ মে ১৯৯০'), '1990-05-14', 'Clone App standardizeDate parses Bengali month & digits');
+  assert.equal(oaCtx.simpleBnToEnUpper('মো: আব্দুল করিম'), 'MD. ABDUL KARIM', 'Clone App simpleBnToEnUpper normalizes মো: -> MD.');
+  assert.equal(oaCtx.simpleBnToEnUpper('মোছা: ফাতেমা বেগম'), 'MST. FATEMA BEGUM', 'Clone App simpleBnToEnUpper normalizes মোছা: -> MST.');
+
+  assert.equal(srv.needsAccurateEscalation({
+    doc_type: 'nid', nid_number: '7762907660', name_bn: 'মোছাঃ নুরজাহান', name_en: 'MST. NURJAHAN',
+    father_name_bn: 'আঃ খালেক', mother_name_bn: 'আমেনা বেগম', dob: '03/01/1977', confidence: 0.45,
+  }, 'nid'), true, 'needsAccurateEscalation must escalate when numeric confidence < 0.6');
+});
+
+test('Multi-assistant system: collector tokens, block/unblock API, 15m lock expiry, NID ref viewer, invite QR, quality gate & Auto-Pilot', () => {
+  // 1. Server & Worker multi-assistant endpoints, token protection, 15m lock & nid_ref flag
+  for (const rel of ['server/server.js', 'cloudflare/worker.js']) {
+    const src = readRepoFile(rel);
+    assert.ok(src.includes('/api/collectors'), `${rel} must expose /api/collectors`);
+    assert.ok(src.includes('getRoomBlockedCollectors') && src.includes('saveRoomBlockedCollectors'), `${rel} must manage blocked_collectors`);
+    assert.ok(src.includes('FC_COLLECTOR_TOKENS'), `${rel} must support FC_COLLECTOR_TOKENS`);
+    assert.ok(src.includes('15 * 60 * 1000'), `${rel} claim lock expiry must be 15 minutes`);
+    assert.ok(src.includes("'nid_ref'"), `${rel} must track nid_ref in photo_flags`);
+    assert.ok(src.includes('collector_roster_control'), `${rel} /api/info features must list collector_roster_control`);
+  }
+
+  // 2. Clone App invite URL builder (key protection when shareKeys=false), HTML controls & quality gate
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  const oaSrc = readRepoFile('public/online-application-family-card/app.js');
+  for (const id of ['oaAssistantInviteName', 'oaCollectorToken', 'oaShareApiKeysInLink', 'oaInviteQrWrap', 'oaOcrVerifyGate', 'chkOcrVerifiedGate']) {
+    assert.ok(oaHtml.includes(id), `Clone HTML missing #${id}`);
+  }
+  assert.ok(oaSrc.includes('nidFrontData'), 'Clone app must store compact nidFrontData ref on applicant scan');
+  assert.ok(oaSrc.includes('pendingOcrReviewGate'), 'Clone app must enforce OCR review gate before queuing blurry scans');
+
+  const invCode = extractDeclCode(oaSrc, ['STORAGE_KEYS', 'EDGE_API_FALLBACK', 'buildDevicePairingUrl'], 'script');
+  const oaStore = {
+    fc_gemini_api_key: 'AIzaSecretTestKey',
+    fc_deepseek_api_key: 'sk-SecretDsTestKey',
+    fc_ai_provider: 'economy',
+  };
+  const invCtx = createSandbox({
+    $: () => null,
+    localStorage: { getItem: (k) => oaStore[k] || '' },
+    document: { getElementById: () => null },
+    window: { location: { origin: 'https://familycard-10n.pages.dev' } },
+  });
+  vm.runInContext(invCode, invCtx, { filename: 'public/online-application-family-card/app.js' });
+  const safeUrl = invCtx.buildDevicePairingUrl({ collectorName: 'রহিম', room: 'FC-202', shareKeys: false, token: 'tok_r1' });
+  assert.ok(!safeUrl.includes('AIzaSecretTestKey') && !safeUrl.includes('sk-SecretDsTestKey'), 'Server-key invite URL must NOT leak raw API keys');
+  assert.ok(safeUrl.includes('room=FC-202') && safeUrl.includes('#token=tok_r1'), 'Invite URL must encode room and token safely');
+  const keyUrl = invCtx.buildDevicePairingUrl({ collectorName: 'করিম', room: 'FC-202', shareKeys: true });
+  assert.ok(keyUrl.includes('gkey=AIzaSecretTestKey'), 'Explicit shareKeys=true invite URL includes keys when requested');
+
+  // 3. Bookmarklet dynamic collector labels, team panel, NID ref lightbox, Auto-Pilot
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.ok(!bmSrc.includes('সজীবকে ফেরত') && !bmSrc.includes('সজীবের ফোনে দেখাবে'), 'Bookmarklet must use dynamic collectorName instead of hardcoded Sajib return prompt');
+  for (const sym of ['fc-tq-collector', 'fc-tq-team-btn', 'fc-tq-team-panel', 'fc-tq-btn-nidref', 'fc-tq-btn-autopilot', 'runGuidedAutoPilot', 'showNidRefLightbox', 'callCollectorsApi']) {
+    assert.ok(bmSrc.includes(sym), `bookmarklet.js missing ${sym}`);
+  }
 });

@@ -54,7 +54,16 @@
       if (_next === s) break;
       s = _next;
     }
-    return s.replace(/\u09C7\u09BE/g, '\u09CB').replace(/\u09C7\u09D7/g, '\u09CC').replace(/\s+/g, ' ').trim();
+    return s
+      .replace(/\u09C7\u09BE/g, '\u09CB')
+      .replace(/\u09C7\u09D7/g, '\u09CC')
+      .replace(/\u0985\u09BE/g, '\u0986')
+      .replace(/(^|\s)(মোছা|মোসা|মো|আ)\s*[:.](?=\s|[\u0980-\u09FF]|$)/g, '$1$2ঃ')
+      .replace(/(^|\s)(মোছা|মোসা)ং(?=[\s.:\u0980-\u09FF]|$)/g, '$1$2ঃ')
+      .replace(/(^|\s)মোং(?=[\s.:]|$)/g, '$1মোঃ')
+      .replace(/(^|\s)(মোছা|মোসা|মো|আ)ঃ(?=[\u0980-\u09FF])/g, '$1$2ঃ ')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   const GENDER_ALIAS_MAP = {
@@ -470,7 +479,8 @@
       ['CHH', 'ছ'], ['KSH', 'ক্ষ'], ['SHR', 'শ্র'], ['STR', 'স্ত্র'], ['NTR', 'ন্ত্র'], ['NDR', 'ন্দ্র'],
       ['SHT', 'ষ্ট'], ['SHN', 'ষ্ণ'], ['NCH', 'ঞ্চ'],
       ['BH', 'ভ'], ['PH', 'ফ'], ['TH', 'থ'], ['DH', 'ধ'], ['KH', 'খ'], ['GH', 'ঘ'],
-      ['JH', 'ঝ'], ['CH', 'চ'], ['SH', 'শ'], ['NG', 'ং'], ['GY', 'জ্ঞ'], ['NJ', 'ঞ্জ'], ['HM', 'হ্ম'],
+      ['JH', 'ঝ'], ['CH', 'চ'], ['SH', 'শ'], ['ZH', 'জ'], ['NG', 'ং'], ['GY', 'জ্ঞ'], ['NJ', 'ঞ্জ'], ['HM', 'হ্ম'],
+      ['KK', 'ক্ক'], ['GG', 'গ্গ'], ['JJ', 'জ্জ'], ['TT', 'ত্ত'], ['DD', 'দ্দ'], ['NN', 'ন্ন'], ['PP', 'প্প'], ['BB', 'ব্ব'], ['MM', 'ম্ম'], ['LL', 'ল্ল'], ['SS', 'স'], ['ZZ', 'জ্জ'], ['CK', 'ক'],
       ['K', 'ক'], ['G', 'গ'], ['C', 'স'], ['J', 'জ'], ['Z', 'জ'],
       ['T', 'ত'], ['D', 'দ'], ['N', 'ন'], ['P', 'প'], ['F', 'ফ'],
       ['B', 'ব'], ['V', 'ভ'], ['M', 'ম'], ['R', 'র'], ['L', 'ল'],
@@ -595,11 +605,21 @@
       if (_next === s) break;
       s = _next;
     }
-    s = s.replace(/\u09C7\u09BE/g, '\u09CB').replace(/\u09C7\u09D7/g, '\u09CC').replace(/\s+/g, ' ').trim();
-    if (!s || /^(?:null|none|nil|n\/a|na|undefined|unknown|unreadable|illegible|blurry|unclear|blank|empty|missing|redacted|sample|example|placeholder|dummy|not\s+(?:available|printed|found|visible|clear|legible|applicable|provided|specified)|[-—–_.?*]+|x{3,}|নেই|নাই|অজানা|অস্পষ্ট|খালি|পা[ওো](?:য়া|য\u09BCা)\s*যা(?:য়|য\u09BC)নি|প(?:ড়|ড\u09BC|র)া\s*যা(?:য়|য\u09BC)নি|প্রযোজ্য\s*ন(?:য়|য\u09BC|য))$/i.test(s)) {
+    s = s
+      .replace(/\u09C7\u09BE/g, '\u09CB')
+      .replace(/\u09C7\u09D7/g, '\u09CC')
+      .replace(/\u0985\u09BE/g, '\u0986')
+      .replace(/(^|\s)(মোছা|মোসা|মো|আ)\s*[:.](?=\s|[\u0980-\u09FF]|$)/g, '$1$2ঃ')
+      .replace(/(^|\s)(মোছা|মোসা)ং(?=[\s.:\u0980-\u09FF]|$)/g, '$1$2ঃ')
+      .replace(/(^|\s)মোং(?=[\s.:]|$)/g, '$1মোঃ')
+      .replace(/(^|\s)(মোছা|মোসা|মো|আ)ঃ(?=[\u0980-\u09FF])/g, '$1$2ঃ ')
+      .replace(/\b(MD|MST|MOSA|MRS|MR|DR|LATE)\.{2,}(?=\s|$)/gi, '$1.')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!s || /^(?:null|none|nil|n\/a|na|undefined|unknown|unreadable|illegible|blurry|unclear|blank|empty|missing|redacted|sample|example|placeholder|dummy|not\s+(?:available|printed|found|visible|clear|legible|applicable|provided|specified)|[-—–_.?*]+|x{3,}|নেই|নাই|অজানা|অস্পষ্ট|খালি|বাংলাদেশ[ীি]|bangladeshi|জাত[ীি]য়তা|nationality|পা[ওো](?:য়া|য\u09BCা)\s*যা(?:য়|য\u09BC)নি|প(?:ড়|ড\u09BC|র)া\s*যা(?:য়|য\u09BC)নি|প্রযোজ্য\s*ন(?:য়|য\u09BC|য))$/i.test(s)) {
       return '';
     }
-    s = s.replace(/^(?:নিবন্ধিত\s*ব্যক্তির\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|আবেদনকারীর\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|নাম\s*\((?:বাংলা|ইংরেজি)\)|নাম|name(?:\s*\(in\s*(?:english|bangla)\))?|পিতার?\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|পিতা|father(?:'s)?\s*name(?:\s*\((?:english|bangla)\))?|মাতার?\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|মাতা|mother(?:'s)?\s*name(?:\s*\((?:english|bangla)\))?|স্বামী\s*\/\s*স্ত্রী(?:র\s*নাম)?|স্বামী(?:র\s*নাম)?|স্ত্রী(?:র\s*নাম)?|spouse(?:'s)?\s*name|husband(?:'s)?\s*name|wife(?:'s)?\s*name|জন্ম\s*তারিখ|date\s*of\s*birth|dob|id\s*no\.?|nid\s*no\.?|birth\s*registration\s*no\.?)\s*[:ঃ\-–]+\s*/i, '').trim();
+    s = s.replace(/^(?:নিবন্ধিত\s*ব্যক্তির\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|সন্তানের?\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|আবেদনকারীর\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|নাম\s*\((?:বাংলা|ইংরেজি)\)|নাম|registered\s*person(?:'s)?\s*name(?:\s*\(in\s*(?:english|bangla)\))?|child(?:'s)?\s*name(?:\s*\(in\s*(?:english|bangla)\))?|applicant(?:'s)?\s*name|name(?:\s*\(in\s*(?:english|bangla)\))?|পিতার?\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|পিতা|father(?:'s)?\s*name(?:\s*\((?:english|bangla)\))?|মাতার?\s*নাম(?:\s*\((?:বাংলা|ইংরেজি)\))?|মাতা|mother(?:'s)?\s*name(?:\s*\((?:english|bangla)\))?|স্বামী\s*\/\s*স্ত্রী(?:র\s*নাম)?|স্বামী(?:র\s*নাম)?|স্ত্রী(?:র\s*নাম)?|spouse(?:'s)?\s*name|husband(?:'s)?\s*name|wife(?:'s)?\s*name|জন্ম\s*তারিখ|date\s*of\s*birth|dob|id\s*no\.?|nid\s*no\.?|জাত[ীি]য়\s*পরিচ(?:য়|য়)(?:পত্র)?\s*ন(?:ং|ম্বর)|জন্ম\s*নিবন্ধন\s*ন(?:ং|ম্বর)|birth\s*registration\s*no\.?)\s*[:ঃ\-–]+\s*/i, '').trim();
     if (!s || /^(?:null|none|nil|n\/a|na|undefined|unknown|unreadable|illegible|blurry|unclear|blank|empty|missing|redacted|not\s+(?:available|printed|found|visible|clear|legible|applicable|provided|specified)|[-—–_.?*]+|x{3,}|নেই|নাই|অজানা|অস্পষ্ট|খালি|পা[ওো](?:য়া|য\u09BCা)\s*যা(?:য়|য\u09BC)নি|প(?:ড়|ড\u09BC|র)া\s*যা(?:য়|য\u09BC)নি|প্রযোজ্য\s*ন(?:য়|য\u09BC|য))$/i.test(s)) {
       return '';
     }
@@ -1479,28 +1499,42 @@ You are a deterministic bilingual (Bangla and English) document OCR and structur
 
 ${hintLine}
 
-1. VISUAL & RAW-OCR REPAIR RULES (CRITICAL):
-   - UNREADABLE OR OCCLUDED TEXT: If any character, digit, or field is blurred, stamped over, or cut off, return "" (or null) for that value and set "needs_review": true and "confidence": "low". NEVER guess, pad, or autocomplete missing NID/BRC digits or names!
-   - If the image is blank, dark, blurry, or NOT a Bangladeshi NID / Birth Registration Certificate, return "" for all person/number/date fields and set "confidence": "low", "needs_review": true.
-   - NEVER output placeholder strings like "unknown", "unreadable", "N/A", "null", or sequential dummy digits.
-   - UNICODE NFC NORMALIZATION: Merge decomposed nukta pairs (ড+় -> ড়, ঢ+় -> ঢ়, য+় -> য়), merge split two-part vowel signs (ে+া -> ো, ে+ৗ -> ৌ), and keep pre-base signs (ি, ে, ৈ) in logical Unicode order after their consonant or Juktoborno.
+1. VISUAL & RAW-OCR REPAIR RULES (CRITICAL — 100% DOCUMENT VERBATIM):
+   - UNREADABLE OR OCCLUDED TEXT: If any character, digit, or field is blurred, stamped over, glared, or cut off, return "" for that value and set "needs_review": true and "confidence": "low". NEVER guess, pad, or autocomplete missing NID/BRC digits or names!
+   - IGNORE NOISE & ARTIFACTS: Ignore cursive handwritten signatures ("স্বাক্ষর"), red/blue rubber stamps, circular officer seals, hologram/guilloche watermarks, QR codes, barcodes, dotted form underlines ("......"), blood group labels ("রক্তের গ্রুপ"), address lines, nationality labels ("বাংলাদেশী", "BANGLADESHI", "জাতীয়তা"), and headers ("গণপ্রজাতন্ত্রী বাংলাদেশ সরকার", "Government of the People's Republic of Bangladesh").
+   - If the image is blank, dark, blurry, or NOT a Bangladeshi NID / Birth Registration Certificate, set "doc_type": "unknown", return "" for all person/number/date fields, and set "confidence": "low", "needs_review": true.
+   - NEVER output placeholder strings like "unknown", "unreadable", "N/A", "null", "নেই", "বাংলাদেশী", or sequential dummy digits.
+   - MANDATORY HONORIFIC VISARGA (ঃ) RULE: Bangladeshi names use Bengali Visarga "ঃ" (U+0983) followed by ONE space — NEVER colon ":", dot ".", or Anusvara "ং":
+     * "মো:" / "মো." / "মোং" -> "মোঃ " (e.g., "মো:আব্দুল" -> "মোঃ আব্দুল")
+     * "মোছা:" / "মোছা." / "মোছাং" -> "মোছাঃ " (e.g., "মোছা: নুরজাহান" -> "মোছাঃ নুরজাহান")
+     * "মোসা:" / "মোসা." / "মোসাং" -> "মোসাঃ "
+     * "আ:" / "আ." -> "আঃ " (e.g., "আ: খালেক" -> "আঃ খালেক")
+     * (If printed in full as "মোহাম্মদ", "মোসাম্মাৎ", or "আব্দুল", keep the full word verbatim.)
+   - UNICODE NFC NORMALIZATION: Merge decomposed nukta pairs (ড+় -> ড়, ঢ+় -> ঢ়, য+় -> য়), fix broken অ+া -> আ (never "অা"), merge split two-part vowel signs (ে+া -> ো, ে+ৗ -> ৌ), and keep pre-base signs (ি, ে, ৈ) in logical Unicode order after their consonant or Juktoborno.
    - STRICT BANGLA GLYPH & JUKTOBORNO (যুক্তবর্ণ) INTEGRITY:
      * Preserve all 11 vowels (অ–ঔ), 10 dependent kar signs (া–ৌ), 39 consonants (ক–ঁ), Fola modifiers (্য, ্র, ্ল, ্ব, ্ম, ্ন), রেফ (র্), and Hasanta (্) inside conjuncts (ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, ঞ্ছ, ঙ্গ, ঙ্ক, ঙ্ঘ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, দ্র, ব্দ, শ্র, প্র, স্ত, স্থ, স্প, স্ম, স্ব, স্ত্র, ন্ত্র, ন্দ্র, ক্ত, ষ্ট, ষ্ঠ, ষ্ণ, ণ্ড, ন্ড, ন্ত, ন্দ, ন্ধ, ন্ন, ন্স, ম্প, ম্ব, ম্ভ, ম্ম, ল্ল, ল্প, শ্চ, চ্ছ, জ্জ, ট্ট, ত্ম, দ্ভ).
-     * Disambiguate visually similar pairs using Bangladeshi administrative context: ক্ষ vs হ্ম (e.g., ব্রাহ্মণবাড়িয়া), জ্ঞ vs ঞ্জ vs ঙ্গ (e.g., গঞ্জ, ময়মনসিংহ), ত্ত vs ত্থ vs ঙ (e.g., উত্তর), ব vs র vs ক (e.g., রহমান), ঘ vs ধ, and Khanda Ta (ৎ) vs ত্.
+     * Disambiguate visually similar Bangla/English optical traps using Bangladeshi context: মোঃ vs মোং (use মোঃ / মোছাঃ / মোসাঃ with Visarga ঃ + space, never মোং), ক্ষ vs হ্ম (ব্রাহ্মণবাড়িয়া), জ্ঞ vs ঞ্জ vs ঙ্গ (গঞ্জ, ময়মনসিংহ), ত্ত vs ত্থ vs ঙ (উত্তর, সাত্তার), ব vs র vs ক (রহমান, করিম), ঘ vs ধ, ণ vs ন, খ vs থ, Khanda Ta (ৎ) vs ত্, Bangla ৪ vs English 8, ও vs ০ vs 0 vs O, 1 vs I/l, 5 vs S, 8 vs B.
    - STRICT SCRIPT ISOLATION: Keep Bangla digits (০–৯) ONLY inside Bangla fields (*_bn) and ASCII digits (0–9) ONLY inside English (*_en), ID, and Date fields. Never mix ০/0 or ৪/8. NEVER put Bengali characters inside *_en fields, NEVER put English letters inside *_bn fields.
-2. PRESERVE EXISTING VALUES & CONDITIONAL BILINGUAL EXTRACTION:
-   - BOTH LANGUAGES PRINTED: If a field ALREADY contains BOTH Bangla and English on the document (e.g., Applicant Name on an NID or bilingual BRC), keep BOTH exact OCR-extracted values verbatim as-is (fixing only broken Unicode artifacts). NEVER overwrite, translate, or alter either value ("মন্ডল" vs "মণ্ডল", "মোসাঃ" vs "মোছাঃ", "আঃ", "নুর" vs "নূর", "MOHAMMAD", "MOSAMMAT").
-   - ONLY BANGLA PRINTED (e.g., Father, Mother, Spouse on an NID, or Bangla-only BRC): Extract exact Bangla verbatim into *_bn and return "" for *_en (missing English will be generated separately without touching existing fields).
-   - ONLY ENGLISH PRINTED (e.g., English-only BRC): Extract exact English verbatim into *_en and return "" for *_bn.
+2. PRESERVE EXISTING VALUES, DOCUMENT LAYOUTS & CONDITIONAL BILINGUAL EXTRACTION:
+   - NEW SMART NID (10-digit Plastic Chip Card): Prints "নাম:" + "Name:" (bilingual applicant), "পিতা:" (Bangla only), "মাতা:" (Bangla only), "Date of Birth:" (e.g., "15 Aug 1985" -> "15/08/1985"), and 10-digit "NID No" (strip internal spaces like "123 456 7890" -> "1234567890").
+   - OLD CLASSIC LAMINATED NID (13- or 17-digit Paper Card): Prints "নাম:", "Name:", "পিতা:" OR "স্বামী:" (put স্বামী ONLY into "spouse_name_bn", NEVER into "father_name_*"), "মাতা:", "Date of Birth:", and 13- or 17-digit "ID NO:".
+   - OLD MANUAL / HANDWRITTEN BIRTH CERTIFICATE (ফরম-৩): Handwritten/typed Bangla-only form on ruled/dotted lines. Convert 17-digit "জন্ম নিবন্ধন নম্বর" (Bangla or ASCII digits) to 17 ASCII digits starting with birth year YYYY. Father/Mother NIDs are often absent -> return "" (NEVER fabricate). Read handwritten "জন্ম তারিখ" into "dob" and "নিবন্ধনের/প্রদানের তারিখ" into "registration_date".
+   - NEW DIGITAL ONLINE BRC (BDRIS 2-Column Bilingual Sheet with QR/Barcode): Left column = Bangla, Right column = English. Top header has "নিবন্ধনের তারিখ / Date of Registration" & "সনদ প্রদানের তারিখ / Date of Issuance" -> put into "registration_date". Table has "Birth Registration Number / জন্ম নিবন্ধন নম্বর" (17 digits starting with YYYY), "জন্ম তারিখ / Date of Birth" -> "dob", "Sex / লিঙ্গ" -> "gender", Father/Mother Name & "Father's/Mother's NID" -> "father_nid"/"mother_nid". NEVER copy nationality ("বাংলাদেশী"/"BANGLADESHI") as a person's name!
+   - BOTH LANGUAGES PRINTED: Keep BOTH exact OCR-extracted values verbatim as printed (fixing only broken Unicode & colon-vs-visarga মোঃ/মোছাঃ/মোসাঃ/আঃ artifacts). NEVER overwrite, translate, or alter root spelling ("মন্ডল" vs "মণ্ডল", "মোসাঃ" vs "মোছাঃ", "নুর" vs "নূর", "MOHAMMAD", "MOSAMMAT").
+   - ONLY BANGLA PRINTED: Extract exact Bangla verbatim into *_bn and return "" for *_en (missing English will be generated separately).
+   - ONLY ENGLISH PRINTED: Extract exact English verbatim into *_en and return "" for *_bn.
    - Set "detected_language" strictly to "bilingual", "bn_only", "en_only", or "unknown".
 3. NON-TRANSLITERABLE FIELDS (DOCUMENT NUMBERS, DATES, GENDER & SPOUSE):
    - Birth Registration Certificates: strictly 17 ASCII digits starting with the 4-digit birth year (YYYY...). Put Father's/Mother's NID ONLY into "father_nid" and "mother_nid", NEVER into "birth_reg_no"/"doc_number".
    - NID Cards: 10 ASCII digits (Smart NID) or 13/17 ASCII digits (Classic NID). Extract ONLY clearly visible digits.
-   - Extract "dob" strictly in DD/MM/YYYY ASCII digits. On Birth Certificates, extract "জন্ম তারিখ / Date of Birth" into "dob", and extract "নিবন্ধনের তারিখ / Date of Registration" into "registration_date" (NEVER put registration date into "dob").
+   - Extract "dob" and "registration_date" strictly in DD/MM/YYYY ASCII digits (convert English/Bangla month names like "05 JAN 1990" or "১৪ মে ১৯৯০" -> "05/01/1990", "14/05/1990"). On Birth Certificates, extract "জন্ম তারিখ / Date of Birth" into "dob", and extract "নিবন্ধনের তারিখ / Date of Registration" into "registration_date" (NEVER put registration date into "dob").
    - Set "gender" to "পুরুষ", "নারী", or "হিজড়া" ONLY if printed or clearly evident; otherwise return "".
    - If classic laminated NID prints "স্বামী:" (Husband), put that name into "spouse_name_bn" (and "spouse_name_en" only if printed). NEVER copy husband's name into father fields!
    - Leave "relation_suggestion" and "marital_status_suggestion" as "" unless directly evidenced on the document (e.g. "স্বামী:" implies "বিবাহিত").
-   - "confidence": "low" if blurry/glare/cropped/uncertain digits; "medium" if minor uncertainty; "high" if crystal clear.
+   - "confidence": Set strictly to "low" if blurry/glare/cropped/uncertain digits; "medium" if minor uncertainty; "high" if crystal clear.
+   - FEW-SHOT PATTERN REFERENCE:
+     * Classic NID ("স্বামী:" present): {"doc_type":"nid","detected_language":"bn_only","nid_number":"19852694501234567","name_bn":"মোছাঃ নুরজাহান","name_en":"MST. NURJAHAN","spouse_name_bn":"মোঃ খালেক","father_name_bn":"","marital_status_suggestion":"বিবাহিত"}
+     * Digital BRC (2-column bilingual): {"doc_type":"birth_certificate","detected_language":"bilingual","birth_reg_no":"20122694501098765","dob":"15/03/2012","registration_date":"10/08/2014","father_nid":"19822694501123456","name_bn":"আঃ কাদের","name_en":"ABDUL KADER"}
 
 Return ONLY a single valid JSON object with keys: doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, relation_suggestion, marital_status_suggestion, confidence, needs_review.
 `;
@@ -4128,8 +4162,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     if (!file) return;
 
     try {
-      const maxDim = currentBmFrameMode === 'a4' ? 2200 : 1800;
-      const base64Data = await compressImage(file, maxDim, 0.92);
+      const maxDim = currentBmFrameMode === 'a4' ? 2400 : 1800;
+      const base64Data = await compressImage(file, maxDim, currentBmFrameMode === 'a4' ? 0.94 : 0.92);
       if (String(base64Data).startsWith('data:application/pdf')) {
         imgPreview.removeAttribute('src');
         imgPreview.alt = `📄 PDF: ${file.name || 'document.pdf'}`;
@@ -4172,6 +4206,11 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         img.onerror = reject;
         img.onload = () => {
           let { width, height } = img;
+          if (width < 1400 && width >= 240) {
+            const upScale = Math.min(2.5, 1600 / width);
+            width = Math.round(width * upScale);
+            height = Math.round(height * upScale);
+          }
           if (width > maxDim || height > maxDim) {
             if (width > height) {
               height = Math.round((height * maxDim) / width);
@@ -4187,6 +4226,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
           const ctx = canvas.getContext('2d');
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, width, height);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           if ('filter' in ctx) ctx.filter = 'contrast(1.06) brightness(1.02)';
           ctx.drawImage(img, 0, 0, width, height);
           resolve(canvas.toDataURL('image/jpeg', quality));
@@ -4288,7 +4329,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   function needsAccurateEscalation(parsed, docTypeHint = 'auto') {
     if (!parsed || typeof parsed !== 'object') return true;
-    if (parsed.confidence === 'low') return true;
+    const confRaw = parsed.confidence;
+    const confNum = typeof confRaw === 'number' ? confRaw : (/^\d+(?:\.\d+)?$/.test(String(confRaw || '').trim()) ? Number(confRaw) : NaN);
+    if (confRaw === 'low' || /^(?:low|very_low|poor)$/i.test(String(confRaw || '').trim()) || (Number.isFinite(confNum) && confNum > 0 && confNum < 0.6)) return true;
     const nb = String(parsed.name_bn || '').trim();
     const ne = normalizeDigits(String(parsed.name_en || '').trim());
     const lang = String(parsed.detected_language || '').toLowerCase();
@@ -4553,11 +4596,12 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     return `You are a deterministic bilingual (Bangla and English) phonetic transliteration engine for Bangladeshi official documents.
 STRICT RULES:
 1. GENERATE ONLY THE MISSING TARGET KEYS: ${missingTargets.join(', ')}. Already-complete bilingual fields are intentionally excluded — never invent or return unrequested keys.
-2. BANGLA -> ENGLISH (*_bn to *_en): Keep source Bangla untouched and output ONLY standard ALL-CAPS Bangladeshi phonetic English transliteration — NEVER literal meaning translation (e.g. "সাগর" -> "SAGAR" not "SEA", "আকাশ" -> "AKASH" not "SKY", "মুক্তা" -> "MUKTA" not "PEARL").
-   - Standard prefixes: "মোঃ"/"মো:" -> "MD.", "মোছাঃ" -> "MST.", "মোসাঃ" -> "MOSA.", "মৃত"/"লেট" -> "LATE".
-   - Standard local spellings: আব্দুল -> ABDUL, হোসেন -> HOSSAIN, রহমান -> RAHMAN, ইসলাম -> ISLAM, আক্তার -> AKTER, বেগম -> BEGUM, চৌধুরী -> CHOWDHURY, ভূঁইয়া -> BHUIYAN, উদ্দিন -> UDDIN, গঞ্জ -> GANJ, পুর -> PUR, বাজার -> BAZAR.
-   - Use strictly ASCII digits (0-9) inside *_en.
-3. ENGLISH -> BANGLA (*_en to *_bn): Keep source English untouched and output ONLY accurate Bangladeshi Bengali Unicode (NFC, precomposed ড়/ঢ়/য়, single-codepoint ো/ৌ) phonetic transliteration preserving proper vowels, consonants, diacritics (কার/ফলা/রেফ), Bangla digits (০–৯), and conjuncts (যুক্তবর্ণ: ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, ব্দ, শ্র, স্ত্র, ন্দ্র, ষ্ণ, ষ্ট, ষ্ঠ, ণ্ড, ন্ড, ন্ত, ন্দ, ম্প, ম্ব, স্ত, স্ব, ল্ল).
+2. BANGLA -> ENGLISH (*_bn to *_en): Keep source Bangla untouched and output ONLY standard ALL-CAPS Bangladeshi phonetic English transliteration — NEVER literal meaning translation (e.g. "সাগর" -> "SAGAR" not "SEA", "আকাশ" -> "AKASH" not "SKY", "মুক্তা" -> "MUKTA" not "PEARL", "সুরমা" -> "SURMA" not "EYELINER", "গোলাপ" -> "GOLAP" not "ROSE").
+   - Standard prefixes: "মোঃ"/"মো:"/"মোং" -> "MD.", "মোছাঃ"/"মোছাং" -> "MST.", "মোসাঃ"/"মোসাং" -> "MOSA.", "আঃ" -> "ABDUL", "মৃত"/"লেট" -> "LATE", "হাজী" -> "HAZI", "শ্রী" -> "SRI", "শ্রীমতী" -> "SRIMOTI".
+   - Standard local spellings: আব্দুল -> ABDUL, আবুল -> ABUL, আব্দুর -> ABDUR, হোসেন -> HOSSAIN, রহমান -> RAHMAN, রহিম -> RAHIM, করিম -> KARIM, ইসলাম -> ISLAM, আক্তার -> AKTER, খাতুন -> KHATUN, বেগম -> BEGUM, চৌধুরী -> CHOWDHURY, ভূঁইয়া -> BHUIYAN, মণ্ডল/মন্ডল -> MONDAL, সরকার -> SARKAR, উদ্দিন -> UDDIN, মিয়া -> MIA, শেখ -> SHEIKH, গঞ্জ -> GANJ, পুর -> PUR, বাজার -> BAZAR.
+   - Use strictly ASCII digits (0-9) and single-space formatting inside *_en (never duplicate periods like "MD..").
+3. ENGLISH -> BANGLA (*_en to *_bn): Keep source English untouched and output ONLY accurate Bangladeshi Bengali Unicode (NFC, precomposed ড়/ঢ়/য়, আ not অা, single-codepoint ো/ৌ) phonetic transliteration preserving proper vowels, consonants, diacritics (কার/ফলা/রেফ), double-consonant geminates (JANNAT -> জান্নাত, ABBAS -> আব্বাস, MANNAN -> মান্নান, SATTAR -> সাত্তার, SAIFULLAH -> সাইফুল্লাহ), Bangla digits (০–৯), and conjuncts (যুক্তবর্ণ: ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, ব্দ, শ্র, স্ত্র, ন্দ্র, ষ্ণ, ষ্ট, ষ্ঠ, ণ্ড, ন্ড, ন্ত, ন্দ, ন্ন, ম্প, ম্ব, ম্ম, স্ত, স্ব, ল্ল).
+   - English prefix transliteration: "MD." -> "মোঃ", "MST." -> "মোছাঃ", "MOSA." -> "মোসাঃ", "LATE" -> "মৃত".
 4. Return strictly ONE valid JSON object containing ONLY these keys: ${missingTargets.join(', ')}.
 Source fields (READ-ONLY):
 ${JSON.stringify(sourceOnly)}`;
@@ -4699,7 +4743,7 @@ ${JSON.stringify(sourceOnly)}`;
             messages: [
               {
                 role: 'system',
-                content: 'You are an ultra-precise OCR engine for Bangladeshi identity documents (NID and Birth Certificates). Extract text EXACTLY as printed on the document without modifying, rewriting, or correcting spellings. If a Bengali name begins with "মোছাঃ" (or "মোছা:"), its English prefix is "MST.". If it begins with "মোঃ", its English prefix is "MD.". NEVER invent, guess, or synthesize digits or fields. Output strictly one valid JSON object.'
+                content: 'You are a deterministic Bangladeshi document OCR specialist for Smart NID cards (10 digits), Classic Laminated NID cards (13/17 digits), Old Manual Birth Certificates (ফরম-৩), and New Online Digital BDRIS Birth Certificates (17-digit BRN starting with YYYY). Output 100% document-verbatim Bangla (NFC, ড়/ঢ়/য়, আ never অা, strictly Visarga "মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ " — NEVER "মো:", "মোছা:", or "মোং", exact যুক্তবর্ণ) and English. Ignore stamps, seals, watermarks, signatures, dotted lines, and nationality labels ("বাংলাদেশী"/"BANGLADESHI"). Put "স্বামী:" strictly in "spouse_name_bn" (never father_name_bn), keep registration_date separate from dob (DD/MM/YYYY ASCII), and keep father_nid/mother_nid separate from doc_number. If blurry or unreadable, return "" with "confidence": "low" and "needs_review": true — NEVER guess. Output strictly one valid JSON object.'
               },
               {
                 role: 'user',
@@ -5051,10 +5095,14 @@ ${JSON.stringify(sourceOnly)}`;
         data.doc_type = 'nid';
       }
     } else {
-      if (data.doc_type === 'birth_certificate' || (hasBrcEvidence && (!cleanNidNotParent || (rawAiBrc.length === 17 && hasStrongBrcMetadata)))) {
+      const hasSpouseOnDoc = Boolean(String(data.spouse_name_bn || data.spouse_name_en || '').trim());
+      if (
+        (data.doc_type === 'birth_certificate' && (!cleanNidNotParent || hasStrongBrcMetadata || (rawAiBrc.length === 17 && !hasSpouseOnDoc && cleanNidNotParent.length !== 10 && cleanNidNotParent.length !== 13))) ||
+        (hasBrcEvidence && (!cleanNidNotParent || (rawAiBrc.length === 17 && hasStrongBrcMetadata)))
+      ) {
         data.doc_type = 'birth_certificate';
       } else {
-        data.doc_type = data.doc_type || 'nid';
+        data.doc_type = data.doc_type === 'birth_certificate' ? 'nid' : (data.doc_type || 'nid');
       }
     }
 
@@ -5188,6 +5236,15 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (!String(data.mother_name_bn || '').trim() && !String(data.mother_name_en || '').trim()) {
       warnings.push('মাতার নাম পড়া যায়নি — প্রয়োজনে হাতে লিখুন।');
+    }
+    const rawConf = data.confidence;
+    const numConf = typeof rawConf === 'number' ? rawConf : (/^\d+(?:\.\d+)?$/.test(String(rawConf || '').trim()) ? Number(rawConf) : NaN);
+    if ((Number.isFinite(numConf) && numConf > 0 && numConf < 0.6) || /^(?:low|very_low|poor)$/i.test(String(rawConf || '').trim())) {
+      data.confidence = 'low';
+    } else if (Number.isFinite(numConf) && numConf >= 0.6) {
+      data.confidence = numConf >= 0.85 ? 'high' : 'medium';
+    } else if (typeof rawConf === 'string' && rawConf.trim()) {
+      data.confidence = rawConf.trim().toLowerCase();
     }
     if (data.confidence === 'low') {
       warnings.push('ছবিটি কিছুটা ঝাপসা/অস্পষ্ট মনে হচ্ছে — সাবমিটের আগে সব তথ্য যাচাই করুন।');
@@ -5366,6 +5423,23 @@ ${JSON.stringify(sourceOnly)}`;
         }
 
         modal.style.display = 'none';
+        if (typeof upsertPreloadedFamilyMember === 'function') {
+          upsertPreloadedFamilyMember({
+            relation: data.relationship || 'অন্যান্য',
+            nameBn: data.name_bn || '',
+            nameEn: data.name_en || '',
+            docType: data.doc_type || 'nid',
+            docNum: data.doc_number || data.nid_number || data.birth_reg_no || '',
+            dob: data.dob || '',
+            gender: data.gender || '',
+            fatherBn: data.father_name_bn || '',
+            motherBn: data.mother_name_bn || '',
+            maritalStatus: data.marital_status || data.marital_status_suggestion || '',
+            religion: data.religion || 'ইসলাম',
+            safetyNet: data.safety_net || 'না',
+            govCardType: data.gov_card_type || ''
+          });
+        }
         if (targetCard) {
           await fillMemberCard(targetCard, data);
           handleSection5AndCrossMatch();
@@ -5376,10 +5450,10 @@ ${JSON.stringify(sourceOnly)}`;
           if (data.ocr_warnings.length > 0) {
             showToast(`⚠️ ${data.name_bn || data.doc_number} পূরণ — সতর্কতা: ${data.ocr_warnings[0]}${costTag ? ` • ${costTag}` : ''}`);
           } else {
-            showToast(`✅ সদস্য (${data.name_bn || data.doc_number}) পূরণ হয়েছে!${costTag ? ` ${costTag}` : ''}`);
+            showToast(`✅ সদস্য (${data.name_bn || data.doc_number}) প্রিলোড ও পূরণ হয়েছে!${costTag ? ` ${costTag}` : ''}`);
           }
         } else {
-          showToast(`⚠️ সদস্য কার্ড পাওয়া যায়নি। অনুগ্রহ করে প্রথমে '+ নতুন সদস্য' যোগ করুন।`);
+          showToast(`✅ সদস্য (${data.name_bn || data.doc_number}) ধাপ ২ প্রিলোড তালিকায় যুক্ত হয়েছে — ধাপ ৫, ৭ ও ৮-এ অটো বসবে!`);
         }
       } else {
         // Applicant flow (normalizes Step 1 + Step 2 fields, caches by family_id)
@@ -5393,6 +5467,22 @@ ${JSON.stringify(sourceOnly)}`;
 
         lastExtractedData = data;
         cacheFamilyScan(data);
+        if (typeof upsertPreloadedFamilyMember === 'function') {
+          upsertPreloadedFamilyMember({
+            relation: 'নিজে',
+            nameBn: data.name_bn || '',
+            nameEn: data.name_en || '',
+            docType: data.doc_type || 'nid',
+            docNum: data.nid_number || data.doc_number || '',
+            dob: data.dob || '',
+            gender: data.gender || 'নারী',
+            fatherBn: data.father_name_bn || '',
+            motherBn: data.mother_name_bn || '',
+            maritalStatus: data.marital_status || 'বিবাহিত',
+            religion: data.religion || 'ইসলাম',
+            occupation: (data.gender === 'পুরুষ' ? 'কৃষি' : 'গৃহিণী')
+          });
+        }
         adoptOrStartPortalTimerForScan(data, { startReason: 'bm_ocr_scan' });
         renderLastScanPreview(data);
         window.__fcStep1FilledKey = '';
@@ -5553,9 +5643,12 @@ ${JSON.stringify(sourceOnly)}`;
     const s6Bank = typeof inspectSection6Bank === 'function' ? inspectSection6Bank() : {};
     const s7Elig = typeof inspectSection7Eligibility === 'function' ? inspectSection7Eligibility() : {};
     const s8Scan = typeof scanFamilyMembers === 'function' ? scanFamilyMembers() : null;
-    const s8Members = Array.isArray(summary?.members)
+    const preloadedMembers = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+    const s8Members = (Array.isArray(summary?.members) && summary.members.length > 0)
       ? summary.members
-      : (Array.isArray(s8Scan) ? s8Scan : (Array.isArray(s8Scan?.membersDetail) ? s8Scan.membersDetail : []));
+      : ((Array.isArray(s8Scan) && s8Scan.length > 0)
+        ? s8Scan
+        : ((Array.isArray(s8Scan?.membersDetail) && s8Scan.membersDetail.length > 0) ? s8Scan.membersDetail : preloadedMembers));
     const s9Elems = typeof getSection9MoneyElements === 'function' ? getSection9MoneyElements() : null;
     const s9Money = s9Elems && typeof readCurrentMoneyDistribution === 'function' ? readCurrentMoneyDistribution(s9Elems.fields) : (summary?.s9Dist || {});
     const s10User = typeof inspectSection10EntryUser === 'function' ? inspectSection10EntryUser() : {};
@@ -6439,6 +6532,154 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   let crossStepSyncTimer = null;
+  // --- STEP 2 PRELOADED FAMILY MEMBERS ENGINE (feeds Steps 5, 7, 8 & 9) ---
+  function getPreloadedMembersStorageKey() {
+    const fid = typeof scrapeFamilyId === 'function' ? scrapeFamilyId() : '';
+    const nid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : (lastExtractedData?.nid_number || '');
+    const id = fid || nid || 'default';
+    return `fc_preloaded_members_${id}`;
+  }
+
+  function normalizePreloadedMemberRecord(raw = {}) {
+    const rel = String(raw.relation || raw.relationship || 'অন্যান্য').trim() || 'অন্যান্য';
+    const dob = typeof standardizeDate === 'function' ? standardizeDate(raw.dob || '') : String(raw.dob || '').trim();
+    const ageNum = typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(dob, raw.age || '') : null;
+    const gender = String(raw.gender || '').trim() || (['স্বামী', 'পুত্র', 'পিতা', 'ভাই', 'শ্বশুর', 'নাতি'].includes(rel) ? 'পুরুষ' : 'নারী');
+    const edu = String(raw.education || '').trim() || (ageNum !== null && ageNum >= 5 && ageNum <= 18 ? 'ছাত্র/ছাত্রী' : 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
+    const literacy = String(raw.literacy || '').trim() || (/নিরক্ষর|অক্ষরজ্ঞানহীন/.test(edu) ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন');
+    const isStudent = String(raw.isStudent || raw.is_student || '').trim() || (edu === 'ছাত্র/ছাত্রী' || (ageNum !== null && ageNum >= 5 && ageNum <= 18) ? 'হ্যাঁ' : 'না');
+    const occupation = String(raw.occupation || '').trim() || (isStudent === 'হ্যাঁ' ? 'ছাত্র/ছাত্রী' : (gender === 'নারী' ? 'গৃহিণী' : 'কৃষি'));
+    const safetyRaw = String(raw.safetyNet || raw.safety_net || '').trim();
+    const safetyNet = (safetyRaw === 'হ্যা' || safetyRaw === 'হ্যাঁ') ? 'হ্যাঁ' : 'না';
+    const govCardType = safetyNet === 'হ্যাঁ'
+      ? (String(raw.govCardType || raw.gov_card_type || '').trim() || 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)')
+      : '';
+    const trainRaw = String(raw.socialTraining || raw.social_training || raw.dssTraining || '').trim();
+    const socialTraining = (trainRaw === 'হ্যা' || trainRaw === 'হ্যাঁ') ? 'হ্যাঁ' : 'না';
+    const abroadRaw = String(raw.livingAbroad || raw.living_abroad || '').trim();
+    const livingAbroad = (abroadRaw === 'হ্যা' || abroadRaw === 'হ্যাঁ') ? 'হ্যাঁ' : 'না';
+    return {
+      relation: rel,
+      nameBn: String(raw.nameBn || raw.name_bn || '').trim(),
+      nameEn: String(raw.nameEn || raw.name_en || '').trim().toUpperCase(),
+      docType: raw.docType || raw.doc_type || 'nid',
+      docNum: normalizeDigits(String(raw.docNum || raw.doc_number || raw.nid_number || '')).replace(/[^0-9]/g, ''),
+      dob,
+      age: ageNum !== null ? ageNum : (raw.age || ''),
+      gender,
+      fatherBn: String(raw.fatherBn || raw.father_name_bn || '').trim(),
+      motherBn: String(raw.motherBn || raw.mother_name_bn || '').trim(),
+      maritalStatus: String(raw.maritalStatus || raw.marital_status || (ageNum !== null && ageNum < 18 ? 'অবিবাহিত' : 'বিবাহিত')).trim(),
+      religion: String(raw.religion || 'ইসলাম').trim(),
+      literacy,
+      education: edu,
+      isStudent,
+      occupation,
+      annualIncome: raw.annualIncome ?? raw.annual_income ?? '0',
+      govtJob: (raw.govtJob === 'হ্যা' || raw.govtJob === 'হ্যাঁ' || raw.govt_job === 'হ্যাঁ') ? 'হ্যাঁ' : 'না',
+      disability: (raw.disability === 'হ্যা' || raw.disability === 'হ্যাঁ') ? 'হ্যাঁ' : 'না',
+      safetyNet,
+      govCardType,
+      socialTraining,
+      livingAbroad
+    };
+  }
+
+  function getPreloadedFamilyMembers() {
+    if (typeof localStorage === 'undefined') return [];
+    const primaryKey = getPreloadedMembersStorageKey();
+    let raw = safeJsonParse(localStorage.getItem(primaryKey), null);
+    if (!Array.isArray(raw) && primaryKey !== 'fc_preloaded_members_default') {
+      const nid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '';
+      if (nid) raw = safeJsonParse(localStorage.getItem(`fc_preloaded_members_${nid}`), null);
+      if (!Array.isArray(raw)) raw = safeJsonParse(localStorage.getItem('fc_preloaded_members_default'), null);
+      if (Array.isArray(raw) && raw.length > 0) {
+        localStorage.setItem(primaryKey, JSON.stringify(raw));
+      }
+    }
+    return Array.isArray(raw) ? raw.map(normalizePreloadedMemberRecord) : [];
+  }
+
+  function savePreloadedFamilyMembers(list) {
+    const clean = (Array.isArray(list) ? list : []).map(normalizePreloadedMemberRecord);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(getPreloadedMembersStorageKey(), JSON.stringify(clean));
+    }
+    const tab1 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="1"]') : null;
+    if (tab1 && typeof isPanelActiveVisible === 'function' && isPanelActiveVisible(tab1) && typeof injectSection2Toolbar === 'function') {
+      injectSection2Toolbar(tab1);
+    }
+    if (typeof syncCrossStepDependencies === 'function') syncCrossStepDependencies('step2');
+    return clean;
+  }
+
+  function upsertPreloadedFamilyMember(rawMember = {}) {
+    const entry = normalizePreloadedMemberRecord(rawMember);
+    const list = getPreloadedFamilyMembers();
+    const isSelf = entry.relation === 'নিজে' || entry.relation === 'নিজ';
+    if (isSelf) entry.relation = 'নিজে';
+    let idx = -1;
+    if (isSelf) {
+      idx = list.findIndex((m) => m.relation === 'নিজে' || m.relation === 'নিজ');
+    }
+    if (idx === -1 && entry.docNum) {
+      idx = list.findIndex((m) => m.docNum && m.docNum === entry.docNum);
+    }
+    if (idx !== -1) {
+      list[idx] = normalizePreloadedMemberRecord({ ...list[idx], ...entry });
+    } else if (isSelf) {
+      list.unshift(entry);
+    } else {
+      list.push(entry);
+    }
+    return savePreloadedFamilyMembers(list);
+  }
+
+  function removePreloadedFamilyMember(idx) {
+    const list = getPreloadedFamilyMembers();
+    if (idx >= 0 && idx < list.length) {
+      list.splice(idx, 1);
+      return savePreloadedFamilyMembers(list);
+    }
+    return list;
+  }
+
+  function deriveStepMetricsFromPreloadedMembers(list = null) {
+    const members = Array.isArray(list) ? list : getPreloadedFamilyMembers();
+    let maleCount = 0, femaleCount = 0, transCount = 0;
+    let abroadMale = 0, abroadFemale = 0, abroadTrans = 0;
+    let minorCount = 0;
+    let anyTraining = false;
+    let anySafetyNet = false;
+    for (const m of members) {
+      const g = normalizeBn(m.gender || '');
+      const abroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা';
+      if (g.includes('পুরুষ')) { maleCount++; if (abroad) abroadMale++; }
+      else if (g.includes('হিজ') || g.includes('তৃতীয়')) { transCount++; if (abroad) abroadTrans++; }
+      else { femaleCount++; if (abroad) abroadFemale++; }
+      const ageNum = typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(m.dob || '', m.age || '') : Number(m.age);
+      if (typeof ageNum === 'number' && Number.isFinite(ageNum) && ageNum < 18) minorCount++;
+      if (m.socialTraining === 'হ্যাঁ' || m.socialTraining === 'হ্যা') anyTraining = true;
+      if (m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা') anySafetyNet = true;
+    }
+    const headMember = members.find((m) => m.relation === 'নিজে' || m.relation === 'নিজ') || members[0] || null;
+    const spouseMember = members.find((m) => ['স্বামী', 'স্ত্রী'].includes(normalizeBn(m.relation || ''))) || null;
+    return {
+      totalMembers: members.length,
+      maleCount,
+      femaleCount,
+      transCount,
+      abroadMale,
+      abroadFemale,
+      abroadTrans,
+      minorCount,
+      socialTraining: anyTraining ? 'হ্যা' : 'না',
+      anySafetyNet,
+      headEducation: headMember?.education || '',
+      spouseEducation: spouseMember?.education || ''
+    };
+  }
+
   function syncCrossStepDependencies(sourceStep = 'all') {
     clearTimeout(crossStepSyncTimer);
     crossStepSyncTimer = setTimeout(async () => {
@@ -6959,18 +7200,35 @@ ${JSON.stringify(sourceOnly)}`;
       const incCtrl = findMemberFieldControl(card, lbl => lbl.includes('বাৎসরিক আয়') || lbl.includes('বাৎসরিক আয়'));
       if (incCtrl && incCtrl.input) setReactiveValue(incCtrl.input, String(data.annual_income), { ignoreUserGuard: true });
     }
+    if (data.govt_job) {
+      const govEmpCtrl = findMemberFieldControl(card, lbl => lbl.includes('সরকারি চাকুরিজীবী') || lbl.includes('mpo') || lbl.includes('এমপিও'));
+      if (govEmpCtrl) await applyMemberControlDefault(govEmpCtrl, [data.govt_job], { force: true });
+    }
     if (data.disability) {
       const disCtrl = findMemberFieldControl(card, lbl => lbl.includes('সদস্য প্রতিবন্ধী') || lbl.includes('প্রতিবন্ধী'));
       if (disCtrl) await applyMemberControlDefault(disCtrl, [data.disability], { force: true });
     }
     if (data.safety_net) {
       const safetyCtrl = findMemberFieldControl(card, lbl => lbl.includes('সামাজিক নিরাপত্তা কর্মসূচি'));
-      if (safetyCtrl) await applyMemberControlDefault(safetyCtrl, [data.safety_net], { force: true });
+      if (safetyCtrl) {
+        await applyMemberControlDefault(safetyCtrl, [data.safety_net], { force: true });
+        if (data.safety_net === 'হ্যা' || data.safety_net === 'হ্যাঁ') {
+          await new Promise((r) => setTimeout(r, 140));
+        }
+      }
     }
     if (data.gov_card_type) {
-      const govCtrl = findMemberFieldControl(card, lbl => lbl.includes('সরকারি কার্ডের ধরণ') || lbl.includes('সরকারি কার্ডের ধরন'));
+      let govCtrl = findMemberFieldControl(card, lbl => lbl.includes('সরকারি কার্ডের ধরণ') || lbl.includes('সরকারি কার্ডের ধরন'));
+      if (!govCtrl) {
+        await new Promise((r) => setTimeout(r, 150));
+        govCtrl = findMemberFieldControl(card, lbl => lbl.includes('সরকারি কার্ডের ধরণ') || lbl.includes('সরকারি কার্ডের ধরন'));
+      }
       const govCands = String(data.gov_card_type || '').split(/[,;|]+/).map(s => s.trim()).filter(Boolean);
       if (govCtrl && govCands.length > 0) await applyMemberControlDefault(govCtrl, govCands, { force: true, selectAllMatches: true });
+    }
+    if (data.social_training) {
+      const trCtrl = findMemberFieldControl(card, lbl => lbl.includes('সমাজসেবা অধিদপ্তর') || lbl.includes('প্রশিক্ষণ বা আর্থিক সুবিধা'));
+      if (trCtrl) await applyMemberControlDefault(trCtrl, [data.social_training], { force: true });
     }
 
     // 13. Apply Section 8 smart defaults & conditional rules for any remaining fields
@@ -7541,8 +7799,99 @@ ${JSON.stringify(sourceOnly)}`;
     const runSec8 = (async () => {
       let filled = 0;
       try {
-        for (const card of cards) {
-          filled += await applyMemberSmartDefaults(card, { force });
+        const preList = (!activeLockedApp && typeof getPreloadedFamilyMembers === 'function')
+          ? getPreloadedFamilyMembers()
+          : [];
+        if (preList.length > 0) {
+          const isSelfCardFn = (c) => Boolean(c && (c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
+          const selfPre = preList.find((m) => m.relation === 'নিজে' || m.relation === 'নিজ') || null;
+          const depPre = preList.filter((m) => m !== selfPre);
+          let curCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+          const selfCard = curCards.find(isSelfCardFn) || null;
+          if (selfCard && selfPre) {
+            const selfSig = JSON.stringify([selfPre.literacy, selfPre.education, selfPre.isStudent, selfPre.occupation, selfPre.safetyNet, selfPre.govCardType, selfPre.socialTraining]);
+            if (force || selfCard.dataset.fcPreloadSig !== selfSig) {
+              if (selfPre.literacy) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('পড়তে লিখতে পারেন') || l.includes('পড়তে লিখতে পারেন'));
+                if (c && await applyMemberControlDefault(c, [selfPre.literacy], { force: true })) filled++;
+              }
+              if (selfPre.education) {
+                const c = findMemberFieldControl(selfCard, l => (l.includes('শিক্ষাগত') || l.includes('শিক্ষা')) && !l.includes('শিক্ষার্থী') && !l.includes('শিক্ষক'));
+                if (c && await applyMemberControlDefault(c, [selfPre.education], { force: true })) filled++;
+              }
+              if (selfPre.isStudent) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('বর্তমানে শিক্ষার্থী'));
+                if (c && await applyMemberControlDefault(c, [selfPre.isStudent], { force: true })) filled++;
+              }
+              if (selfPre.occupation) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('জীবিকা') || l.includes('পেশা'));
+                if (c && await applyMemberControlDefault(c, [selfPre.occupation], { force: true })) filled++;
+              }
+              if (selfPre.safetyNet) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('সামাজিক নিরাপত্তা কর্মসূচি'));
+                if (c && await applyMemberControlDefault(c, [selfPre.safetyNet], { force: true })) filled++;
+                if ((selfPre.safetyNet === 'হ্যাঁ' || selfPre.safetyNet === 'হ্যা') && selfPre.govCardType) {
+                  await new Promise((r) => setTimeout(r, 140));
+                  const gc = findMemberFieldControl(selfCard, l => l.includes('সরকারি কার্ডের ধরণ') || l.includes('সরকারি কার্ডের ধরন'));
+                  if (gc && await applyMemberControlDefault(gc, [selfPre.govCardType], { force: true, selectAllMatches: true })) filled++;
+                }
+              }
+              if (selfPre.socialTraining) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('সমাজসেবা অধিদপ্তর') || l.includes('প্রশিক্ষণ বা আর্থিক সুবিধা'));
+                if (c && await applyMemberControlDefault(c, [selfPre.socialTraining], { force: true })) filled++;
+              }
+              selfCard.dataset.fcPreloadSig = selfSig;
+            }
+          }
+          const hasSelf = Boolean(selfCard);
+          const toFillDeps = hasSelf ? depPre : preList;
+          let depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+          for (let i = 0; i < toFillDeps.length; i++) {
+            const pm = toFillDeps[i];
+            let card = depCards[i];
+            if (!card && typeof triggerPortalAddMember === 'function') {
+              triggerPortalAddMember();
+              await new Promise((r) => setTimeout(r, 340));
+              curCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+              depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+              card = depCards[i] || depCards[depCards.length - 1];
+            }
+            const pmSig = JSON.stringify(pm);
+            if (card && (force || card.dataset.fcPreloadSig !== pmSig)) {
+              await fillMemberCard(card, {
+                doc_type: pm.docType || 'nid',
+                doc_number: pm.docNum || '',
+                dob: pm.dob || '',
+                name_bn: pm.nameBn || '',
+                name_en: pm.nameEn || '',
+                father_name_bn: pm.fatherBn || '',
+                mother_name_bn: pm.motherBn || '',
+                relationship: pm.relation || '',
+                age: pm.age || '',
+                gender: pm.gender || '',
+                marital_status: pm.maritalStatus || '',
+                religion: pm.religion || 'ইসলাম',
+                literacy: pm.literacy || '',
+                education: pm.education || '',
+                is_student: pm.isStudent || '',
+                occupation: pm.occupation || '',
+                annual_income: pm.annualIncome ?? '0',
+                govt_job: pm.govtJob || 'না',
+                disability: pm.disability || 'না',
+                safety_net: pm.safetyNet || 'না',
+                gov_card_type: pm.govCardType || '',
+                social_training: pm.socialTraining || 'না'
+              });
+              card.dataset.fcPreloadSig = pmSig;
+              filled++;
+            }
+          }
+        }
+        curCards: {
+          const allNow = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+          for (const card of allNow) {
+            filled += await applyMemberSmartDefaults(card, { force: card.dataset?.fcPreloadSig ? false : force });
+          }
         }
       } finally {
         lastSec8FillTs = Date.now();
@@ -8776,7 +9125,10 @@ ${JSON.stringify(sourceOnly)}`;
     const mobileWarn = state.mobile && !/^01[3-9]\d{8}$/.test(state.mobile)
       ? `মোবাইল "${state.mobile}" সঠিক ১১ সংখ্যার (01XXXXXXXXX) নয়`
       : '';
-    const renderHash = `${state.doneCount}|${state.totalDetected}|${state.nationality || ''}|${state.age || ''}|${Boolean(cached)}|${fid}|${spouseHint}|${mobileWarn}|${cached?.name_bn || ''}`;
+    const preList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+    const preMetrics = typeof deriveStepMetricsFromPreloadedMembers === 'function' ? deriveStepMetricsFromPreloadedMembers(preList) : { totalMembers: 0, maleCount: 0, femaleCount: 0, transCount: 0 };
+    const preSig = preList.map(m => `${m.nameBn}|${m.relation}|${m.education}|${m.occupation}|${m.safetyNet}|${m.govCardType}|${m.socialTraining}|${m.livingAbroad}|${m.gender}`).join(';');
+    const renderHash = `${state.doneCount}|${state.totalDetected}|${state.nationality || ''}|${state.age || ''}|${Boolean(cached)}|${fid}|${spouseHint}|${mobileWarn}|${cached?.name_bn || ''}|${preSig}`;
     if (bar && bar.dataset.renderHash === renderHash) return;
 
     if (!bar) {
@@ -8785,6 +9137,47 @@ ${JSON.stringify(sourceOnly)}`;
       wrap.insertBefore(bar, wrap.firstChild);
     }
     bar.dataset.renderHash = renderHash;
+
+    const relOpts = ['নিজে', 'স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
+    const eduOpts = ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'প্রাথমিক', 'মাধ্যমিক', 'উচ্চ মাধ্যমিক', 'স্নাতক', 'ছাত্র/ছাত্রী'];
+    const govCardOpts = [
+      'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)',
+      'টিসিবি কার্ড',
+      'উপবৃত্তি কার্ড (শিক্ষা)',
+      'বয়স্ক ভাতা',
+      'বিধবা ভাতা',
+      'প্রতিবন্ধী ভাতা',
+      'ভিজিএফ / খাদ্য সহায়তা'
+    ];
+    const preRowsHtml = preList.map((m, idx) => {
+      const isSafety = m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা';
+      const relSel = relOpts.concat(m.relation && !relOpts.includes(m.relation) ? [m.relation] : []).map(r => `<option value="${escapeHtml(r)}" ${m.relation === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
+      const eduSel = eduOpts.concat(m.education && !eduOpts.includes(m.education) ? [m.education] : []).map(ed => `<option value="${escapeHtml(ed)}" ${m.education === ed ? 'selected' : ''}>${escapeHtml(ed)}</option>`).join('');
+      const govSel = govCardOpts.concat(m.govCardType && !govCardOpts.includes(m.govCardType) ? [m.govCardType] : []).map(g => `<option value="${escapeHtml(g)}" ${m.govCardType === g ? 'selected' : ''}>${escapeHtml(g)}</option>`).join('');
+      return `
+        <div data-fc-pre-idx="${idx}" style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:6px 8px; margin-top:5px; font-size:11px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+            <span><b>সদস্য ${toBnDigits(idx + 1)}:</b> ${escapeHtml(m.nameBn || m.nameEn || '(নাম লিখুন/স্ক্যান)')} ${m.docNum ? `(${escapeHtml(m.docNum)})` : ''}</span>
+            <div style="display:flex; gap:4px; align-items:center;">
+              <select data-pre-field="relation" data-pre-idx="${idx}" style="font-size:11px; padding:2px 4px; border:1px solid #94a3b8; border-radius:4px;">${relSel}</select>
+              ${m.relation !== 'নিজে' ? `<button type="button" data-pre-del="${idx}" style="background:#ef4444; color:#fff; border:none; border-radius:4px; padding:2px 6px; font-size:10px; cursor:pointer;">✕</button>` : ''}
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:4px; margin-top:5px;">
+            <select data-pre-field="education" data-pre-idx="${idx}" style="font-size:11px; padding:2px 4px; border:1px solid #cbd5e1; border-radius:4px;">${eduSel}</select>
+            <select data-pre-field="safetyNet" data-pre-idx="${idx}" style="font-size:11px; padding:2px 4px; border:1px solid #cbd5e1; border-radius:4px; ${isSafety ? 'background:#fef3c7; font-weight:700;' : ''}">
+              <option value="না" ${!isSafety ? 'selected' : ''}>সামাজিক নিরাপত্তা: না</option>
+              <option value="হ্যাঁ" ${isSafety ? 'selected' : ''}>সামাজিক নিরাপত্তা: হ্যাঁ ✅</option>
+            </select>
+            <select data-pre-field="socialTraining" data-pre-idx="${idx}" style="font-size:11px; padding:2px 4px; border:1px solid #cbd5e1; border-radius:4px;">
+              <option value="না" ${m.socialTraining !== 'হ্যাঁ' ? 'selected' : ''}>সমাজসেবা সুবিধা: না</option>
+              <option value="হ্যাঁ" ${m.socialTraining === 'হ্যাঁ' ? 'selected' : ''}>সমাজসেবা সুবিধা: হ্যাঁ</option>
+            </select>
+          </div>
+          ${isSafety ? `<div style="margin-top:4px;"><select data-pre-field="govCardType" data-pre-idx="${idx}" style="width:100%; font-size:11px; padding:3px 5px; border:1px solid #d97706; background:#fffbeb; border-radius:4px; font-weight:600;">${govSel}</select></div>` : ''}
+        </div>
+      `;
+    }).join('');
 
     const allDone = state.doneCount >= 7 && !mobileWarn;
     bar.innerHTML = `
@@ -8810,6 +9203,17 @@ ${JSON.stringify(sourceOnly)}`;
         <div id="fc-s2-backup-badge" style="font-size:11px; margin-top:3px; font-weight:700; color:#15803d;"></div>
         ${spouseHint ? `<br><span style="color:#b45309;font-weight:700;">⚠️ ${escapeHtml(spouseHint)}</span>` : ''}
         ${mobileWarn ? `<br><span style="color:#b91c1c;font-weight:700;">⚠️ ${escapeHtml(mobileWarn)}</span>` : ''}
+      </div>
+      <div style="margin-top:8px; padding:8px; background:#f0fdf4; border:1px solid #86efac; border-radius:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+          <span style="font-size:12px; font-weight:800; color:#166534;">👨‍👩‍👧‍👦 পরিবারের সদস্য প্রিলোড (${toBnDigits(preMetrics.totalMembers)} জন • পু: ${toBnDigits(preMetrics.maleCount)} / না: ${toBnDigits(preMetrics.femaleCount)})</span>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button type="button" id="fc-s2-scan-member-btn" class="fc-s2-btn" style="background:#0d9488; font-weight:700;">📷 সদস্য স্ক্যান / যোগ (Add Family Member)</button>
+            <button type="button" id="fc-s2-add-member-btn" class="fc-s2-btn" style="background:#334155; font-weight:700;">➕ ম্যানুয়াল সদস্য</button>
+          </div>
+        </div>
+        <div style="font-size:10.5px; color:#15803d; margin-top:2px;">মূল আবেদনকারীর পর সদস্য যোগ করলেই ধাপ ৫, ৭ ও ৮-এর তথ্য অটো পূরণ হবে।</div>
+        ${preRowsHtml}
       </div>
     `;
 
@@ -8904,6 +9308,44 @@ ${JSON.stringify(sourceOnly)}`;
 
     const btnScan = bar.querySelector('#fc-s2-scan-btn');
     if (btnScan) btnScan.onclick = openAssistantModalForTab;
+
+    const btnScanMem = bar.querySelector('#fc-s2-scan-member-btn');
+    if (btnScanMem) {
+      btnScanMem.onclick = () => {
+        if (typeof setScanTarget === 'function') setScanTarget('member', null, 'new');
+        openAssistantModalForTab();
+      };
+    }
+    const btnAddMem = bar.querySelector('#fc-s2-add-member-btn');
+    if (btnAddMem) {
+      btnAddMem.onclick = () => {
+        const list = getPreloadedFamilyMembers();
+        list.push(normalizePreloadedMemberRecord({ relation: 'পুত্র', nameBn: `সদস্য ${toBnDigits(list.length + 1)}`, gender: 'পুরুষ' }));
+        savePreloadedFamilyMembers(list);
+        showToast('✅ নতুন প্রিলোড সদস্য যুক্ত হয়েছে!');
+      };
+    }
+    bar.querySelectorAll('[data-pre-del]').forEach((delBtn) => {
+      delBtn.onclick = () => {
+        const idx = Number(delBtn.getAttribute('data-pre-del'));
+        removePreloadedFamilyMember(idx);
+      };
+    });
+    bar.querySelectorAll('[data-pre-field]').forEach((selEl) => {
+      selEl.onchange = () => {
+        const idx = Number(selEl.getAttribute('data-pre-idx'));
+        const field = selEl.getAttribute('data-pre-field');
+        const list = getPreloadedFamilyMembers();
+        if (!list[idx]) return;
+        list[idx][field] = selEl.value;
+        if (field === 'safetyNet') {
+          list[idx].govCardType = selEl.value === 'হ্যাঁ'
+            ? (list[idx].govCardType || 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)')
+            : '';
+        }
+        savePreloadedFamilyMembers(list);
+      };
+    });
   }
 
   // --- SECTION 3: IMAGE GUARDIAN & COMPLIANCE SYSTEM ---
@@ -10402,6 +10844,7 @@ ${JSON.stringify(sourceOnly)}`;
     };
 
     const clampedAbroadKeys = new Set();
+    let hasPreloadedMembers = false;
     if (opts.syncFromMembers) {
       const mData = scanFamilyMembers();
       if (mData && mData.totalMembers > 0) {
@@ -10415,6 +10858,19 @@ ${JSON.stringify(sourceOnly)}`;
         if (curAF > mData.actualFemale) { candidatesMap.abroadFemale = [toBnDigits(mData.actualFemale), String(mData.actualFemale)]; clampedAbroadKeys.add('abroadFemale'); }
         if (curAT > mData.actualTrans) { candidatesMap.abroadTrans = [toBnDigits(mData.actualTrans), String(mData.actualTrans)]; clampedAbroadKeys.add('abroadTrans'); }
       }
+    } else if (!activeLockedApp && typeof getPreloadedFamilyMembers === 'function') {
+      const preList = getPreloadedFamilyMembers();
+      if (preList.length > 0 && typeof deriveStepMetricsFromPreloadedMembers === 'function') {
+        hasPreloadedMembers = true;
+        const pm = deriveStepMetricsFromPreloadedMembers(preList);
+        if (overrides.male === undefined) candidatesMap.male = [toBnDigits(pm.maleCount), String(pm.maleCount)];
+        if (overrides.female === undefined) candidatesMap.female = [toBnDigits(pm.femaleCount), String(pm.femaleCount)];
+        if (overrides.trans === undefined) candidatesMap.trans = [toBnDigits(pm.transCount), String(pm.transCount)];
+        if (overrides.abroadMale === undefined) candidatesMap.abroadMale = [toBnDigits(pm.abroadMale), String(pm.abroadMale)];
+        if (overrides.abroadFemale === undefined) candidatesMap.abroadFemale = [toBnDigits(pm.abroadFemale), String(pm.abroadFemale)];
+        if (overrides.abroadTrans === undefined) candidatesMap.abroadTrans = [toBnDigits(pm.abroadTrans), String(pm.abroadTrans)];
+        if (overrides.training === undefined && pm.socialTraining === 'হ্যা') candidatesMap.training = ['হ্যা', 'হ্যাঁ'];
+      }
     }
     if (overrides.male !== undefined) candidatesMap.male = [toBnDigits(overrides.male), String(overrides.male)];
     if (overrides.female !== undefined) candidatesMap.female = [toBnDigits(overrides.female), String(overrides.female)];
@@ -10424,7 +10880,8 @@ ${JSON.stringify(sourceOnly)}`;
       const col = cols[key];
       if (!col || !cands || cands.length === 0) continue;
       const curVal = values[key] || '';
-      const hasOverride = Object.prototype.hasOwnProperty.call(overrides, key) || (opts.syncFromMembers && (['male', 'female', 'trans'].includes(key) || clampedAbroadKeys.has(key)));
+      const hasPreloadKey = hasPreloadedMembers && ['male', 'female', 'trans', 'abroadMale', 'abroadFemale', 'abroadTrans', 'training'].includes(key) && col.dataset?.fcS5UserEdited !== 'true';
+      const hasOverride = Object.prototype.hasOwnProperty.call(overrides, key) || hasPreloadKey || (opts.syncFromMembers && (['male', 'female', 'trans'].includes(key) || clampedAbroadKeys.has(key)));
       const alreadyMatches = curVal && cands.some(c => normalizeBn(curVal) === normalizeBn(c) || normOptionText(curVal) === normOptionText(c));
       if (hasOverride || (force && !fillMissingOnly)) {
         if (!alreadyMatches) queue.push({ key, col, candidates: cands });
@@ -12317,8 +12774,11 @@ ${JSON.stringify(sourceOnly)}`;
     const appMembers = (typeof activeLockedApp !== 'undefined' && Array.isArray(activeLockedApp?.payload?.step9_members) && activeLockedApp.payload.step9_members.length)
       ? activeLockedApp.payload.step9_members
       : null;
+    const preMembers = (!appMembers && typeof getPreloadedFamilyMembers === 'function')
+      ? getPreloadedFamilyMembers()
+      : [];
     const domScan = typeof scanFamilyMembers === 'function' ? scanFamilyMembers() : null;
-    const members = appMembers || domScan?.membersDetail || [];
+    const members = appMembers || (preMembers.length > 0 ? preMembers : null) || domScan?.membersDetail || [];
     const headMember = members.find((m) => normalizeBn(m.relation || m.rel || '').includes('খানাপ্রধান') || normalizeBn(m.relation || m.rel || '').includes('নিজ')) || members[0] || null;
     const spouseMember = members.find((m) => ['স্বামী', 'স্ত্রী'].includes(normalizeBn(m.relation || m.rel || ''))) || null;
     const headEducation = mapMemberEduToStep7Bucket(headMember?.education || headMember?.eduVal || '', 'head');
@@ -12341,7 +12801,8 @@ ${JSON.stringify(sourceOnly)}`;
   function getSection7Rules(sec5Data, smartCtx = null) {
     const customDefaults = safeJsonParse(localStorage.getItem('fc_section7_custom_defaults'), {});
     const ctx = smartCtx || getSection7SmartContext();
-    const totalMembers = (sec5Data && sec5Data.totalCount > 0) ? sec5Data.totalCount : 0;
+    const preCount = (typeof getPreloadedFamilyMembers === 'function') ? getPreloadedFamilyMembers().length : 0;
+    const totalMembers = (sec5Data && sec5Data.totalCount > 0) ? sec5Data.totalCount : preCount;
     const abroadTotal = sec5Data
       ? ((sec5Data.abroadMale || 0) + (sec5Data.abroadFemale || 0) + (sec5Data.abroadTrans || 0))
       : 0;
@@ -12680,7 +13141,8 @@ ${JSON.stringify(sourceOnly)}`;
     if (!panel || !isPanelActiveVisible(panel)) return;
     const wrap = panel.querySelector('.v-expansion-panel-content__wrap') || panel;
 
-    const totalMembers = (sec5Data && sec5Data.totalCount > 0) ? sec5Data.totalCount : 0;
+    const preCount = (typeof getPreloadedFamilyMembers === 'function') ? getPreloadedFamilyMembers().length : 0;
+    const totalMembers = (sec5Data && sec5Data.totalCount > 0) ? sec5Data.totalCount : preCount;
     const abroadTotal = sec5Data
       ? ((sec5Data.abroadMale || 0) + (sec5Data.abroadFemale || 0) + (sec5Data.abroadTrans || 0))
       : 0;
@@ -16692,13 +17154,22 @@ ${JSON.stringify(sourceOnly)}`;
     'https://familycard-10n.pages.dev/api/applications',
     'https://familycard.afridi.app/api/applications'
   ];
+  const COLLECTORS_API_BASES = [
+    'https://familycard-10n.pages.dev/api/collectors',
+    'https://familycard.afridi.app/api/collectors'
+  ];
   const FIRESTORE_APPS_DIRECT = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
   const ACTIVE_APP_SESSION_KEY = 'fc_bm_active_locked_app_v1';
 
   let topQueueApps = [];
+  let topQueueSummary = null;
+  let topQueueBlockedList = [];
   let topQueueFilter = 'queued';
+  let topQueueCollectorFilter = 'all';
   let topQueueSearch = '';
   let topQueueCollapsed = localStorage.getItem('fc_top_queue_collapsed') === '1';
+  let topQueueTeamOpen = false;
+  let autoPilotActive = false;
   let activeLockedApp = safeJsonParse(sessionStorage.getItem(ACTIVE_APP_SESSION_KEY), null);
   let activeLockedMedia = null;
   let activeMediaFetchAttempted = {};
@@ -16712,6 +17183,35 @@ ${JSON.stringify(sourceOnly)}`;
       if (appObj) sessionStorage.setItem(ACTIVE_APP_SESSION_KEY, JSON.stringify(appObj));
       else sessionStorage.removeItem(ACTIVE_APP_SESSION_KEY);
     } catch (_) {}
+  }
+
+  async function callCollectorsApi(querySuffix = '', fetchOpts = {}) {
+    for (const base of COLLECTORS_API_BASES) {
+      try {
+        const res = await fetch(`${base}${querySuffix}`, { cache: 'no-store', ...fetchOpts });
+        if (res.status === 404) continue;
+        const json = await res.json().catch(() => null);
+        if (json) return { ok: res.ok, status: res.status, json };
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function showNidRefLightbox(imgSrc, titleText = 'মূল NID / জন্ম সনদ') {
+    if (!imgSrc) return;
+    let ov = document.getElementById('fc-bm-nidref-lightbox');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'fc-bm-nidref-lightbox';
+      ov.style.cssText = 'position:fixed; inset:0; z-index:99999999; background:rgba(15,23,42,0.88); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px;';
+      ov.innerHTML = '<div style="max-width:92vw; max-height:86vh; background:#fff; border-radius:12px; padding:10px; box-shadow:0 20px 50px rgba(0,0,0,0.5); text-align:center;"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:12px;"><strong id="fc-bm-nidref-title" style="color:#0f172a; font-size:13px;"></strong><button type="button" id="fc-bm-nidref-close" style="border:none; background:#ef4444; color:#fff; border-radius:6px; padding:4px 10px; font-weight:700; cursor:pointer;">✕ বন্ধ</button></div><img id="fc-bm-nidref-img" style="max-width:86vw; max-height:74vh; object-fit:contain; border-radius:6px; border:1px solid #cbd5e1;"></div>';
+      document.body.appendChild(ov);
+      ov.addEventListener('click', (e) => { if (e.target === ov) ov.style.display = 'none'; });
+      ov.querySelector('#fc-bm-nidref-close').onclick = () => { ov.style.display = 'none'; };
+    }
+    ov.querySelector('#fc-bm-nidref-title').textContent = titleText;
+    ov.querySelector('#fc-bm-nidref-img').src = imgSrc;
+    ov.style.display = 'flex';
   }
 
   async function callAppsApi(pathSuffix = '', fetchOpts = {}) {
@@ -16820,12 +17320,26 @@ ${JSON.stringify(sourceOnly)}`;
           <button type="button" class="fc-tq-btn" data-tq-filter="queued">⏳ নতুন</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="in_progress">✍️ চলমান</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="all">সব</button>
-          <input type="text" id="fc-tq-search" placeholder="নাম/NID খুঁজুন" style="width:110px; padding:2px 6px; border-radius:6px; border:1px solid rgba(255,255,255,0.3); background:rgba(15,23,42,0.55); color:#fff; font-size:10.5px;">
+          <select id="fc-tq-collector" style="max-width:96px; padding:2px 4px; border-radius:6px; border:1px solid rgba(255,255,255,0.3); background:rgba(15,23,42,0.65); color:#fff; font-size:10.5px;">
+            <option value="all">👥 সব</option>
+          </select>
+          <input type="text" id="fc-tq-search" placeholder="নাম/NID খুঁজুন" style="width:92px; padding:2px 6px; border-radius:6px; border:1px solid rgba(255,255,255,0.3); background:rgba(15,23,42,0.55); color:#fff; font-size:10.5px;">
+          <button type="button" id="fc-tq-team-btn" class="fc-tq-btn" title="টিম রিপোর্ট ও ইনভাইট">👥 টিম</button>
           <button type="button" id="fc-tq-refresh" class="fc-tq-btn">🔄</button>
           <button type="button" id="fc-tq-toggle" class="fc-tq-btn">${topQueueCollapsed ? '◀ খুলুন' : '▶ ছোট'}</button>
         </div>
       </div>
       <div class="fc-tq-body">
+        <div id="fc-tq-team-panel" style="display:none; background:rgba(15,23,42,0.72); border:1px solid rgba(94,234,212,0.4); border-radius:8px; padding:6px 8px; font-size:10.5px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:5px;">
+            <strong>👥 সহকারী পারফরম্যান্স ও এক্সেস</strong>
+            <div style="display:flex; gap:4px;">
+              <input type="text" id="fc-tq-inv-name" placeholder="সহকারীর নাম" style="width:86px; padding:2px 5px; border-radius:5px; border:1px solid #475569; background:#0f172a; color:#fff; font-size:10px;">
+              <button type="button" id="fc-tq-inv-btn" class="fc-tq-btn primary" style="font-size:10px;">🔗 ইনভাইট</button>
+            </div>
+          </div>
+          <div id="fc-tq-team-rows" style="display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto;"></div>
+        </div>
         <div id="fc-tq-active-banner" style="display:none;"></div>
         <div id="fc-tq-mismatch-banner" class="fc-tq-mismatch" style="display:none;"></div>
         <div id="fc-tq-chips" class="fc-tq-chips">⏳ আবেদন তালিকা লোড হচ্ছে...</div>
@@ -16840,6 +17354,35 @@ ${JSON.stringify(sourceOnly)}`;
       bar.querySelector('#fc-tq-toggle').textContent = topQueueCollapsed ? '◀ খুলুন' : '▶ ছোট';
     });
     bar.querySelector('#fc-tq-refresh').addEventListener('click', () => fetchTopQueueApplications(true));
+    bar.querySelector('#fc-tq-collector').addEventListener('change', (e) => {
+      topQueueCollectorFilter = String(e.target.value || 'all');
+      renderTopQueueBar();
+    });
+    bar.querySelector('#fc-tq-team-btn').addEventListener('click', () => {
+      topQueueTeamOpen = !topQueueTeamOpen;
+      renderTopQueueBar();
+    });
+    bar.querySelector('#fc-tq-inv-btn').addEventListener('click', async () => {
+      const colName = String(bar.querySelector('#fc-tq-inv-name')?.value || '').trim();
+      const base = 'https://familycard-10n.pages.dev/online-application-family-card/';
+      const q = new URLSearchParams({ room: roomCode });
+      if (colName) q.set('collector', colName);
+      const link = `${base}?${q.toString()}`;
+      try { if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(link); } catch (_) {}
+      showToast(`🔗 "${colName || 'সহকারী'}"-এর ইনভাইট লিংক কপি হয়েছে (সার্ভার কী মোড)!`);
+    });
+    bar.querySelector('#fc-tq-team-rows').addEventListener('click', async (e) => {
+      const blkBtn = e.target.closest('[data-tq-block-col]');
+      if (!blkBtn) return;
+      const col = blkBtn.getAttribute('data-tq-block-col');
+      const act = blkBtn.getAttribute('data-tq-block-act');
+      await callCollectorsApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room: roomCode, collector: col, action: act })
+      });
+      fetchTopQueueApplications(true);
+    });
     bar.querySelector('#fc-tq-search').addEventListener('input', (e) => {
       topQueueSearch = String(e.target.value || '').trim().toLowerCase();
       renderTopQueueBar();
@@ -16869,24 +17412,69 @@ ${JSON.stringify(sourceOnly)}`;
     const queuedCount = topQueueApps.filter((a) => a.queueStatus === 'queued').length;
     if (countPill) countPill.textContent = toBnDigits(queuedCount);
 
+    const colSel = bar.querySelector('#fc-tq-collector');
+    if (colSel) {
+      const colNames = Array.from(new Set(topQueueApps.map(a => String(a.collectorName || '').trim()).filter(Boolean)));
+      const prevVal = topQueueCollectorFilter;
+      colSel.innerHTML = `<option value="all">👥 সব (${toBnDigits(colNames.length)})</option>` +
+        colNames.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+      colSel.value = colNames.includes(prevVal) ? prevVal : 'all';
+      topQueueCollectorFilter = colSel.value;
+    }
+
+    const teamPanel = bar.querySelector('#fc-tq-team-panel');
+    const teamRows = bar.querySelector('#fc-tq-team-rows');
+    if (teamPanel && teamRows) {
+      teamPanel.style.display = topQueueTeamOpen ? 'block' : 'none';
+      if (topQueueTeamOpen) {
+        const statsMap = (topQueueSummary && topQueueSummary.byCollector) || {};
+        const names = Object.keys(statsMap);
+        if (!names.length) {
+          teamRows.innerHTML = '<span style="opacity:0.75;">এখনো কোনো সহকারীর ডাটা পাওয়া যায়নি।</span>';
+        } else {
+          teamRows.innerHTML = names.map((cName) => {
+            const st = statsMap[cName] || {};
+            const isBlk = topQueueBlockedList.some(b => b.toLowerCase() === cName.toLowerCase());
+            return `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:rgba(255,255,255,0.08); padding:4px 6px; border-radius:6px;">
+              <span><b>${escapeHtml(cName)}</b> • ⏳${toBnDigits(st.queued || 0)} • ✅${toBnDigits(st.submitted || 0)} • ⚠️${toBnDigits(st.needs_fix || 0)}</span>
+              <button type="button" class="fc-tq-btn ${isBlk ? 'primary' : 'danger'}" data-tq-block-col="${escapeHtml(cName)}" data-tq-block-act="${isBlk ? 'unblock' : 'block'}" style="font-size:9.5px;">${isBlk ? '✅ আনব্লক' : '🚫 ব্লক'}</button>
+            </div>`;
+          }).join('');
+        }
+      }
+    }
+
     bar.querySelectorAll('[data-tq-filter]').forEach((b) => {
       b.classList.toggle('primary', b.getAttribute('data-tq-filter') === topQueueFilter);
     });
 
     if (activeLockedApp) {
+      const colLabel = escapeHtml(activeLockedApp.collectorName || 'সহকারী');
       if (miniEl) miniEl.textContent = `🔒 ${activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber}`;
       if (activeBanner) {
         activeBanner.style.display = 'flex';
         activeBanner.className = 'fc-tq-active-strip';
+        const hasNidRef = Boolean(activeLockedMedia && activeLockedMedia.nidFrontData);
         activeBanner.innerHTML = `
-          <span>🔒 <b>লকড আবেদন:</b> ${escapeHtml(activeLockedApp.applicantNameBn || 'নাম নেই')} • ID: <b>${escapeHtml(activeLockedApp.canonicalDocNumber)}</b> • সংগ্রহ: <b>${escapeHtml(activeLockedApp.collectorName || '-')}</b> ${activeLockedApp.govFamilyId ? `• Gov ID: <b>${escapeHtml(activeLockedApp.govFamilyId)}</b>` : ''}</span>
-          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <span>🔒 <b>লকড আবেদন:</b> ${escapeHtml(activeLockedApp.applicantNameBn || 'নাম নেই')} • ID: <b>${escapeHtml(activeLockedApp.canonicalDocNumber)}</b> • সংগ্রহ: <b>${colLabel}</b> ${activeLockedApp.govFamilyId ? `• Gov ID: <b>${escapeHtml(activeLockedApp.govFamilyId)}</b>` : ''}</span>
+          <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+            ${hasNidRef ? '<button type="button" id="fc-tq-btn-nidref" class="fc-tq-btn" style="background:#0284c7; border-color:#7dd3fc;">🪪 NID দেখুন</button>' : ''}
+            <button type="button" id="fc-tq-btn-autopilot" class="fc-tq-btn ${autoPilotActive ? 'warn' : 'primary'}">${autoPilotActive ? '⏸️ অটো-পাইলট চলছে...' : '🤖 অটো-পাইলট'}</button>
             <button type="button" id="fc-tq-btn-refill" class="fc-tq-btn primary">⚡ বর্তমান ধাপ ফিল</button>
             <button type="button" id="fc-tq-btn-done" class="fc-tq-btn primary">✅ সাবমিট সম্পন্ন</button>
-            <button type="button" id="fc-tq-btn-fix" class="fc-tq-btn warn">⚠️ সজীবকে ফেরত</button>
+            <button type="button" id="fc-tq-btn-fix" class="fc-tq-btn warn">⚠️ ${colLabel}-কে ফেরত</button>
             <button type="button" id="fc-tq-btn-unlock" class="fc-tq-btn danger">✕ আনলক</button>
           </div>
         `;
+        const nidRefBtn = activeBanner.querySelector('#fc-tq-btn-nidref');
+        if (nidRefBtn) {
+          nidRefBtn.onclick = () => showNidRefLightbox(activeLockedMedia?.nidFrontData, `${activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber} (${activeLockedApp.collectorName || 'সহকারী'})`);
+        }
+        activeBanner.querySelector('#fc-tq-btn-autopilot').onclick = () => {
+          autoPilotActive = !autoPilotActive;
+          renderTopQueueBar();
+          if (autoPilotActive) runGuidedAutoPilot();
+        };
         activeBanner.querySelector('#fc-tq-btn-refill').onclick = () => {
           activeStepDoneFlags = {};
           window.__fcStep1FilledKey = '';
@@ -16894,9 +17482,11 @@ ${JSON.stringify(sourceOnly)}`;
         };
         activeBanner.querySelector('#fc-tq-btn-done').onclick = () => completeActiveLockedApp('manual_top_bar');
         activeBanner.querySelector('#fc-tq-btn-fix').onclick = async () => {
-          const note = prompt('সংশোধনের কারণ লিখুন (সজীবের ফোনে দেখাবে):', 'তথ্য/NID যাচাই করুন');
+          const rawCol = activeLockedApp.collectorName || 'সহকারী';
+          const note = prompt(`সংশোধনের কারণ লিখুন (${rawCol}-এর ফোনে দেখাবে):`, 'তথ্য/NID যাচাই করুন');
           if (note === null) return;
           const appId = activeLockedApp.appId;
+          const appName = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
           await callAppsApi('', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -16904,7 +17494,7 @@ ${JSON.stringify(sourceOnly)}`;
           });
           clearActiveLockedApp();
           fetchTopQueueApplications(true);
-          showToast('⚠️ আবেদনটি সংশোধনের জন্য সজীবের কাছে ফেরত পাঠানো হয়েছে!');
+          showToast(`⚠️ "${appName}" সংশোধনের জন্য ${rawCol}-এর কাছে ফেরত পাঠানো হয়েছে!`);
         };
         activeBanner.querySelector('#fc-tq-btn-unlock').onclick = async () => {
           const appId = activeLockedApp.appId;
@@ -16935,6 +17525,7 @@ ${JSON.stringify(sourceOnly)}`;
     const qNorm = normalizeDigits(topQueueSearch);
     const list = topQueueApps.filter((a) => {
       if (topQueueFilter !== 'all' && a.queueStatus !== topQueueFilter) return false;
+      if (topQueueCollectorFilter !== 'all' && String(a.collectorName || '').trim() !== topQueueCollectorFilter) return false;
       if (!qNorm) return true;
       return normalizeDigits(`${a.applicantNameBn} ${a.canonicalDocNumber} ${a.collectorName} ${a.mobileNumber}`).toLowerCase().includes(qNorm);
     });
@@ -16959,6 +17550,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function clearActiveLockedApp() {
+    autoPilotActive = false;
     saveActiveLockedApp(null);
     activeLockedMedia = null;
     activeMediaFetchAttempted = {};
@@ -16971,9 +17563,16 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function fetchTopQueueApplications(forceRefresh = false) {
     if (document.hidden && !forceRefresh) return;
-    const res = await callAppsApi(`?room=${encodeURIComponent(roomCode)}&limit=100`);
+    const [res, blkRes] = await Promise.all([
+      callAppsApi(`?room=${encodeURIComponent(roomCode)}&limit=100`),
+      (topQueueTeamOpen || forceRefresh) ? callCollectorsApi(`?room=${encodeURIComponent(roomCode)}`) : Promise.resolve(null)
+    ]);
+    if (blkRes && blkRes.ok && Array.isArray(blkRes.json?.blocked)) {
+      topQueueBlockedList = blkRes.json.blocked;
+    }
     if (res && res.ok && res.json && Array.isArray(res.json.applications)) {
       topQueueApps = res.json.applications;
+      topQueueSummary = res.json.summary || null;
       renderTopQueueBar();
       return;
     }
@@ -17823,6 +18422,74 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
+  let isRunningAutoPilot = false;
+  async function runGuidedAutoPilot() {
+    if (!activeLockedApp || isRunningAutoPilot || !autoPilotActive) return;
+    if (!verifyPortalMatchesActiveApp()) {
+      autoPilotActive = false;
+      renderTopQueueBar();
+      return;
+    }
+    const tab0 = document.querySelector('[data-family-card-tab="0"]');
+    if (tab0 && isPanelActiveVisible(tab0)) {
+      await applyActiveAppForVisibleTabs(false);
+      const hasCaptcha = Boolean(tab0.querySelector('.captcha-component, input[placeholder*="ক্যাপচা"], input[name*="captcha"], input[id*="captcha"]'));
+      if (hasCaptcha && !scrapeFamilyId()) {
+        showToast('🧩 ধাপ ০-তে ক্যাপচা দিয়ে Next চাপুন — পরের ধাপগুলো অটো-পাইলট নিজেই পূর্ণ করবে!');
+        return;
+      }
+    }
+
+    isRunningAutoPilot = true;
+    try {
+      const tabOrder = ['1', '9', '2', '3', '4', '8', '5', '6', '10', '7', '11'];
+      const appId = activeLockedApp.appId;
+      for (const tabAttr of tabOrder) {
+        if (!autoPilotActive || !activeLockedApp || activeLockedApp.appId !== appId) break;
+        if (tabAttr === '11') {
+          const panel11 = document.querySelector('[data-family-card-tab="11"]');
+          if (panel11) {
+            const hdr11 = panel11.querySelector('.v-expansion-panel-header');
+            if (hdr11 && !isPanelActiveVisible(panel11)) {
+              hdr11.click();
+              await new Promise(r => setTimeout(r, 260));
+            }
+            await applyActiveAppForVisibleTabs(false);
+            panel11.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          autoPilotActive = false;
+          renderTopQueueBar();
+          showToast('🛑 অটো-পাইলট ধাপ ১১-এ থেমেছে — চূড়ান্ত যাচাই ও reCAPTCHA করে সাবমিট দিন!');
+          break;
+        }
+        const panel = document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
+        if (!panel) continue;
+        if (!isPanelActiveVisible(panel)) {
+          const hdr = panel.querySelector('.v-expansion-panel-header');
+          if (hdr) {
+            hdr.click();
+            await new Promise(r => setTimeout(r, 280));
+          }
+        }
+        if (isPanelActiveVisible(panel)) {
+          await applyActiveAppForVisibleTabs(false);
+          if (tabAttr === '9' && typeof inspectSection3Media === 'function') {
+            for (let w = 0; w < 12; w++) {
+              const st = inspectSection3Media(panel);
+              const busy = ['photo', 'signature', 'house'].some(k => st?.[k]?.status === 'uploading');
+              if (!busy) break;
+              await new Promise(r => setTimeout(r, 700));
+            }
+          }
+          await new Promise(r => setTimeout(r, 180));
+        }
+      }
+    } finally {
+      isRunningAutoPilot = false;
+      renderTopQueueBar();
+    }
+  }
+
   async function completeActiveLockedApp(reason = 'portal_submit') {
     if (!activeLockedApp) return;
     const appId = activeLockedApp.appId;
@@ -17861,6 +18528,9 @@ ${JSON.stringify(sourceOnly)}`;
         return;
       }
       await applyActiveAppForVisibleTabs(false);
+      if (autoPilotActive && !isRunningAutoPilot && scrapeFamilyId()) {
+        runGuidedAutoPilot();
+      }
     }
 
     const curFid = scrapeFamilyId() || '';

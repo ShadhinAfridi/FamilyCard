@@ -35,7 +35,16 @@
       if (_next === s) break;
       s = _next;
     }
-    return s.replace(/\u09C7\u09BE/g, '\u09CB').replace(/\u09C7\u09D7/g, '\u09CC').replace(/\s+/g, ' ').trim();
+    return s
+      .replace(/\u09C7\u09BE/g, '\u09CB')
+      .replace(/\u09C7\u09D7/g, '\u09CC')
+      .replace(/\u0985\u09BE/g, '\u0986')
+      .replace(/(^|\s)(মোছা|মোসা|মো|আ)\s*[:.](?=\s|[\u0980-\u09FF]|$)/g, '$1$2ঃ')
+      .replace(/(^|\s)(মোছা|মোসা)ং(?=[\s.:\u0980-\u09FF]|$)/g, '$1$2ঃ')
+      .replace(/(^|\s)মোং(?=[\s.:]|$)/g, '$1মোঃ')
+      .replace(/(^|\s)(মোছা|মোসা|মো|আ)ঃ(?=[\u0980-\u09FF])/g, '$1$2ঃ ')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   const GENDER_ALIAS_MAP = {
@@ -429,7 +438,8 @@
       ['CHH', 'ছ'], ['KSH', 'ক্ষ'], ['SHR', 'শ্র'], ['STR', 'স্ত্র'], ['NTR', 'ন্ত্র'], ['NDR', 'ন্দ্র'],
       ['SHT', 'ষ্ট'], ['SHN', 'ষ্ণ'], ['NCH', 'ঞ্চ'],
       ['BH', 'ভ'], ['PH', 'ফ'], ['TH', 'থ'], ['DH', 'ধ'], ['KH', 'খ'], ['GH', 'ঘ'],
-      ['JH', 'ঝ'], ['CH', 'চ'], ['SH', 'শ'], ['NG', 'ং'], ['GY', 'জ্ঞ'], ['NJ', 'ঞ্জ'], ['HM', 'হ্ম'],
+      ['JH', 'ঝ'], ['CH', 'চ'], ['SH', 'শ'], ['ZH', 'জ'], ['NG', 'ং'], ['GY', 'জ্ঞ'], ['NJ', 'ঞ্জ'], ['HM', 'হ্ম'],
+      ['KK', 'ক্ক'], ['GG', 'গ্গ'], ['JJ', 'জ্জ'], ['TT', 'ত্ত'], ['DD', 'দ্দ'], ['NN', 'ন্ন'], ['PP', 'প্প'], ['BB', 'ব্ব'], ['MM', 'ম্ম'], ['LL', 'ল্ল'], ['SS', 'স'], ['ZZ', 'জ্জ'], ['CK', 'ক'],
       ['K', 'ক'], ['G', 'গ'], ['C', 'স'], ['J', 'জ'], ['Z', 'জ'],
       ['T', 'ত'], ['D', 'দ'], ['N', 'ন'], ['P', 'প'], ['F', 'ফ'],
       ['B', 'ব'], ['V', 'ভ'], ['M', 'ম'], ['R', 'র'], ['L', 'ল'],
@@ -2601,8 +2611,58 @@
     const religion = data.religion || 'ইসলাম';
     await selectCardDropdown(['ধর্ম'], [religion]);
 
+    // 11.5 Optional Preloaded Step 8 fields (safetyNet / govCardType / socialTraining / literacy / education / isStudent / occupation / annualIncome / govtJob / disability)
+    if (data.literacy) {
+      const litCtrl = findMemberFieldControl(card, lbl => lbl.includes('পড়তে লিখতে পারেন') || lbl.includes('পড়তে লিখতে পারেন'));
+      if (litCtrl) await applyMemberControlDefault(litCtrl, [data.literacy], { force: true });
+    }
+    if (data.education) {
+      const eduCtrl = findMemberFieldControl(card, lbl => (lbl.includes('শিক্ষাগত') || lbl.includes('শিক্ষা')) && !lbl.includes('শিক্ষার্থী') && !lbl.includes('শিক্ষক'));
+      if (eduCtrl) await applyMemberControlDefault(eduCtrl, [data.education], { force: true });
+    }
+    if (data.is_student) {
+      const stuCtrl = findMemberFieldControl(card, lbl => lbl.includes('বর্তমানে শিক্ষার্থী'));
+      if (stuCtrl) await applyMemberControlDefault(stuCtrl, [data.is_student], { force: true });
+    }
+    if (data.occupation) {
+      const occCtrl = findMemberFieldControl(card, lbl => lbl.includes('জীবিকা') || lbl.includes('পেশা'));
+      if (occCtrl) await applyMemberControlDefault(occCtrl, [data.occupation], { force: true });
+    }
+    if (data.annual_income !== undefined && data.annual_income !== '') {
+      const incCtrl = findMemberFieldControl(card, lbl => lbl.includes('বাৎসরিক আয়') || lbl.includes('বাৎসরিক আয়'));
+      if (incCtrl && incCtrl.input) setReactiveValue(incCtrl.input, String(data.annual_income), { ignoreUserGuard: true });
+    }
+    if (data.govt_job) {
+      const geCtrl = findMemberFieldControl(card, lbl => lbl.includes('সরকারি চাকুরিজীবী') || lbl.includes('mpo') || lbl.includes('এমপিও'));
+      if (geCtrl) await applyMemberControlDefault(geCtrl, [data.govt_job], { force: true });
+    }
+    if (data.disability) {
+      const disCtrl = findMemberFieldControl(card, lbl => lbl.includes('সদস্য প্রতিবন্ধী') || lbl.includes('প্রতিবন্ধী'));
+      if (disCtrl) await applyMemberControlDefault(disCtrl, [data.disability], { force: true });
+    }
+    if (data.safety_net) {
+      const safetyCtrl = findMemberFieldControl(card, lbl => lbl.includes('সামাজিক নিরাপত্তা কর্মসূচি'));
+      if (safetyCtrl) {
+        await applyMemberControlDefault(safetyCtrl, [data.safety_net], { force: true });
+        if (data.safety_net === 'হ্যা' || data.safety_net === 'হ্যাঁ') await new Promise((r) => setTimeout(r, 140));
+      }
+    }
+    if (data.gov_card_type) {
+      let govCtrl = findMemberFieldControl(card, lbl => lbl.includes('সরকারি কার্ডের ধরণ') || lbl.includes('সরকারি কার্ডের ধরন'));
+      if (!govCtrl) {
+        await new Promise((r) => setTimeout(r, 150));
+        govCtrl = findMemberFieldControl(card, lbl => lbl.includes('সরকারি কার্ডের ধরণ') || lbl.includes('সরকারি কার্ডের ধরন'));
+      }
+      const govCands = String(data.gov_card_type || '').split(/[,;|]+/).map(s => s.trim()).filter(Boolean);
+      if (govCtrl && govCands.length > 0) await applyMemberControlDefault(govCtrl, govCands, { force: true, selectAllMatches: true });
+    }
+    if (data.social_training) {
+      const trCtrl = findMemberFieldControl(card, lbl => lbl.includes('সমাজসেবা অধিদপ্তর') || lbl.includes('প্রশিক্ষণ বা আর্থিক সুবিধা'));
+      if (trCtrl) await applyMemberControlDefault(trCtrl, [data.social_training], { force: true });
+    }
+
     // 12. Apply full Section 8 smart defaults & conditional rules
-    await applyMemberSmartDefaults(card, { force: true, extraGender: data.gender || '', extraDob: data.dob || '' });
+    await applyMemberSmartDefaults(card, { force: false, extraGender: data.gender || '', extraDob: data.dob || '' });
 
     card.dataset.fcMemberAutoFilled = 'true';
     trackSection8Data();
@@ -2791,8 +2851,95 @@
     const runSec8 = (async () => {
       let filled = 0;
       try {
-        for (const card of cards) {
-          filled += await applyMemberSmartDefaults(card, { force });
+        const preList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+        if (preList.length > 0) {
+          const isSelfCardFn = (c) => Boolean(c && (c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
+          const selfPre = preList.find((m) => m.relation === 'নিজে' || m.relation === 'নিজ') || null;
+          const depPre = preList.filter((m) => m !== selfPre);
+          let curCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+          const selfCard = curCards.find(isSelfCardFn) || null;
+          if (selfCard && selfPre) {
+            const selfSig = JSON.stringify([selfPre.literacy, selfPre.education, selfPre.isStudent, selfPre.occupation, selfPre.safetyNet, selfPre.govCardType, selfPre.socialTraining]);
+            if (force || selfCard.dataset.fcPreloadSig !== selfSig) {
+              if (selfPre.literacy) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('পড়তে লিখতে পারেন') || l.includes('পড়তে লিখতে পারেন'));
+                if (c && await applyMemberControlDefault(c, [selfPre.literacy], { force: true })) filled++;
+              }
+              if (selfPre.education) {
+                const c = findMemberFieldControl(selfCard, l => (l.includes('শিক্ষাগত') || l.includes('শিক্ষা')) && !l.includes('শিক্ষার্থী') && !l.includes('শিক্ষক'));
+                if (c && await applyMemberControlDefault(c, [selfPre.education], { force: true })) filled++;
+              }
+              if (selfPre.isStudent) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('বর্তমানে শিক্ষার্থী'));
+                if (c && await applyMemberControlDefault(c, [selfPre.isStudent], { force: true })) filled++;
+              }
+              if (selfPre.occupation) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('জীবিকা') || l.includes('পেশা'));
+                if (c && await applyMemberControlDefault(c, [selfPre.occupation], { force: true })) filled++;
+              }
+              if (selfPre.safetyNet) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('সামাজিক নিরাপত্তা কর্মসূচি'));
+                if (c && await applyMemberControlDefault(c, [selfPre.safetyNet], { force: true })) filled++;
+                if ((selfPre.safetyNet === 'হ্যাঁ' || selfPre.safetyNet === 'হ্যা') && selfPre.govCardType) {
+                  await new Promise((r) => setTimeout(r, 140));
+                  const gc = findMemberFieldControl(selfCard, l => l.includes('সরকারি কার্ডের ধরণ') || l.includes('সরকারি কার্ডের ধরন'));
+                  if (gc && await applyMemberControlDefault(gc, [selfPre.govCardType], { force: true, selectAllMatches: true })) filled++;
+                }
+              }
+              if (selfPre.socialTraining) {
+                const c = findMemberFieldControl(selfCard, l => l.includes('সমাজসেবা অধিদপ্তর') || l.includes('প্রশিক্ষণ বা আর্থিক সুবিধা'));
+                if (c && await applyMemberControlDefault(c, [selfPre.socialTraining], { force: true })) filled++;
+              }
+              selfCard.dataset.fcPreloadSig = selfSig;
+            }
+          }
+          const hasSelf = Boolean(selfCard);
+          const toFillDeps = hasSelf ? depPre : preList;
+          let depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+          for (let i = 0; i < toFillDeps.length; i++) {
+            const pm = toFillDeps[i];
+            let card = depCards[i];
+            if (!card && typeof triggerPortalAddMember === 'function') {
+              triggerPortalAddMember();
+              await new Promise((r) => setTimeout(r, 340));
+              curCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+              depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+              card = depCards[i] || depCards[depCards.length - 1];
+            }
+            const pmSig = JSON.stringify(pm);
+            if (card && (force || card.dataset.fcPreloadSig !== pmSig)) {
+              await fillMemberCard(card, {
+                doc_type: pm.docType || 'nid',
+                doc_number: pm.docNum || '',
+                dob: pm.dob || '',
+                name_bn: pm.nameBn || '',
+                name_en: pm.nameEn || '',
+                father_name_bn: pm.fatherBn || '',
+                mother_name_bn: pm.motherBn || '',
+                relationship: pm.relation || '',
+                age: pm.age || '',
+                gender: pm.gender || '',
+                marital_status: pm.maritalStatus || '',
+                religion: pm.religion || 'ইসলাম',
+                literacy: pm.literacy || '',
+                education: pm.education || '',
+                is_student: pm.isStudent || '',
+                occupation: pm.occupation || '',
+                annual_income: pm.annualIncome ?? '0',
+                govt_job: pm.govtJob || 'না',
+                disability: pm.disability || 'না',
+                safety_net: pm.safetyNet || 'না',
+                gov_card_type: pm.govCardType || '',
+                social_training: pm.socialTraining || 'না'
+              });
+              card.dataset.fcPreloadSig = pmSig;
+              filled++;
+            }
+          }
+        }
+        const allNow = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+        for (const card of allNow) {
+          filled += await applyMemberSmartDefaults(card, { force: card.dataset?.fcPreloadSig ? false : force });
         }
       } finally {
         lastSec8FillTs = Date.now();
@@ -3044,6 +3191,24 @@
             data.relationship = data.relation_suggestion;
           }
 
+          if (typeof upsertPreloadedFamilyMember === 'function') {
+            upsertPreloadedFamilyMember({
+              relation: data.relationship || 'অন্যান্য',
+              nameBn: data.name_bn || '',
+              nameEn: data.name_en || '',
+              docType: data.doc_type || 'nid',
+              docNum: data.doc_number || data.nid_number || '',
+              dob: data.dob || '',
+              gender: data.gender || '',
+              fatherBn: data.father_name_bn || '',
+              motherBn: data.mother_name_bn || '',
+              maritalStatus: data.marital_status || data.marital_status_suggestion || '',
+              religion: data.religion || 'ইসলাম',
+              safetyNet: data.safety_net || 'না',
+              govCardType: data.gov_card_type || ''
+            });
+          }
+
           if (targetCard) {
             await fillMemberCard(targetCard, data);
             handleSection5AndCrossMatch();
@@ -3054,14 +3219,30 @@
             if (warnings.length > 0) {
               showToast(`⚠️ সদস্য (${data.name_bn || data.doc_number}) পূরণ — সতর্কতা: ${warnings[0]}${costTag ? ` • ${costTag}` : ''}`);
             } else {
-              showToast(`✅ সদস্য (${data.name_bn || data.doc_number}) পূরণ হয়েছে!${costTag ? ` ${costTag}` : ''}`);
+              showToast(`✅ সদস্য (${data.name_bn || data.doc_number}) প্রিলোড ও পূরণ হয়েছে!${costTag ? ` ${costTag}` : ''}`);
             }
           } else {
-            showToast(`⚠️ সদস্য কার্ড পাওয়া যায়নি। অনুগ্রহ করে প্রথমে '+ নতুন সদস্য' যোগ করুন।`);
+            showToast(`✅ সদস্য (${data.name_bn || data.doc_number}) ধাপ ২ প্রিলোড তালিকায় যুক্ত হয়েছে — ধাপ ৫, ৭ ও ৮-এ অটো বসবে!`);
           }
         } else {
           lastExtractedData = data;
           cacheFamilyScan(data);
+          if (typeof upsertPreloadedFamilyMember === 'function') {
+            upsertPreloadedFamilyMember({
+              relation: 'নিজে',
+              nameBn: data.name_bn || '',
+              nameEn: data.name_en || '',
+              docType: data.doc_type || 'nid',
+              docNum: data.nid_number || data.doc_number || '',
+              dob: data.dob || '',
+              gender: data.gender || 'নারী',
+              fatherBn: data.father_name_bn || '',
+              motherBn: data.mother_name_bn || '',
+              maritalStatus: data.marital_status || 'বিবাহিত',
+              religion: data.religion || 'ইসলাম',
+              occupation: (data.gender === 'পুরুষ' ? 'কৃষি' : 'গৃহিণী')
+            });
+          }
           adoptOrStartPortalTimerForScan(data, { startReason: 'ext_modal_ocr_scan' });
           window.__fcStep1FilledKey = '';
           updateWidgetPreview(data);
@@ -5810,6 +5991,128 @@
     return true;
   }
 
+  // --- STEP 2 PRELOADED FAMILY MEMBERS ENGINE (feeds Steps 5, 7 & 8) ---
+  function getPreloadedMembersStorageKey() {
+    const fid = typeof scrapeFamilyId === 'function' ? scrapeFamilyId() : '';
+    const nid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : (lastExtractedData?.nid_number || '');
+    return `fc_preloaded_members_${fid || nid || 'default'}`;
+  }
+
+  function normalizePreloadedMemberRecord(raw = {}) {
+    const rel = String(raw.relation || raw.relationship || 'অন্যান্য').trim() || 'অন্যান্য';
+    const dob = typeof standardizeDate === 'function' ? standardizeDate(raw.dob || '') : String(raw.dob || '').trim();
+    const ageNum = typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(dob, raw.age || '') : null;
+    const gender = String(raw.gender || '').trim() || (['স্বামী', 'পুত্র', 'পিতা', 'ভাই', 'শ্বশুর', 'নাতি'].includes(rel) ? 'পুরুষ' : 'নারী');
+    const edu = String(raw.education || '').trim() || (ageNum !== null && ageNum >= 5 && ageNum <= 18 ? 'ছাত্র/ছাত্রী' : 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
+    const literacy = String(raw.literacy || '').trim() || (/নিরক্ষর|অক্ষরজ্ঞানহীন/.test(edu) ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন');
+    const isStudent = String(raw.isStudent || raw.is_student || '').trim() || (edu === 'ছাত্র/ছাত্রী' || (ageNum !== null && ageNum >= 5 && ageNum <= 18) ? 'হ্যাঁ' : 'না');
+    const occupation = String(raw.occupation || '').trim() || (isStudent === 'হ্যাঁ' ? 'ছাত্র/ছাত্রী' : (gender === 'নারী' ? 'গৃহিণী' : 'কৃষি'));
+    const safetyRaw = String(raw.safetyNet || raw.safety_net || '').trim();
+    const safetyNet = (safetyRaw === 'হ্যা' || safetyRaw === 'হ্যাঁ') ? 'হ্যাঁ' : 'না';
+    const govCardType = safetyNet === 'হ্যাঁ'
+      ? (String(raw.govCardType || raw.gov_card_type || '').trim() || 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)')
+      : '';
+    const trainRaw = String(raw.socialTraining || raw.social_training || raw.dssTraining || '').trim();
+    const socialTraining = (trainRaw === 'হ্যা' || trainRaw === 'হ্যাঁ') ? 'হ্যাঁ' : 'না';
+    const abroadRaw = String(raw.livingAbroad || raw.living_abroad || '').trim();
+    const livingAbroad = (abroadRaw === 'হ্যা' || abroadRaw === 'হ্যাঁ') ? 'হ্যাঁ' : 'না';
+    return {
+      relation: rel,
+      nameBn: String(raw.nameBn || raw.name_bn || '').trim(),
+      nameEn: String(raw.nameEn || raw.name_en || '').trim().toUpperCase(),
+      docType: raw.docType || raw.doc_type || 'nid',
+      docNum: normalizeDigits(String(raw.docNum || raw.doc_number || raw.nid_number || '')).replace(/[^0-9]/g, ''),
+      dob,
+      age: ageNum !== null ? ageNum : (raw.age || ''),
+      gender,
+      fatherBn: String(raw.fatherBn || raw.father_name_bn || '').trim(),
+      motherBn: String(raw.motherBn || raw.mother_name_bn || '').trim(),
+      maritalStatus: String(raw.maritalStatus || raw.marital_status || (ageNum !== null && ageNum < 18 ? 'অবিবাহিত' : 'বিবাহিত')).trim(),
+      religion: String(raw.religion || 'ইসলাম').trim(),
+      literacy,
+      education: edu,
+      isStudent,
+      occupation,
+      annualIncome: raw.annualIncome ?? raw.annual_income ?? '0',
+      govtJob: (raw.govtJob === 'হ্যা' || raw.govtJob === 'হ্যাঁ' || raw.govt_job === 'হ্যাঁ') ? 'হ্যাঁ' : 'না',
+      disability: (raw.disability === 'হ্যা' || raw.disability === 'হ্যাঁ') ? 'হ্যাঁ' : 'না',
+      safetyNet,
+      govCardType,
+      socialTraining,
+      livingAbroad
+    };
+  }
+
+  function getPreloadedFamilyMembers() {
+    if (typeof localStorage === 'undefined') return [];
+    const primaryKey = getPreloadedMembersStorageKey();
+    let raw = safeJsonParse(localStorage.getItem(primaryKey), null);
+    if (!Array.isArray(raw) && primaryKey !== 'fc_preloaded_members_default') {
+      const nid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '';
+      if (nid) raw = safeJsonParse(localStorage.getItem(`fc_preloaded_members_${nid}`), null);
+      if (!Array.isArray(raw)) raw = safeJsonParse(localStorage.getItem('fc_preloaded_members_default'), null);
+      if (Array.isArray(raw) && raw.length > 0) localStorage.setItem(primaryKey, JSON.stringify(raw));
+    }
+    return Array.isArray(raw) ? raw.map(normalizePreloadedMemberRecord) : [];
+  }
+
+  function savePreloadedFamilyMembers(list) {
+    const clean = (Array.isArray(list) ? list : []).map(normalizePreloadedMemberRecord);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(getPreloadedMembersStorageKey(), JSON.stringify(clean));
+    }
+    const tab1 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="1"]') : null;
+    if (tab1 && typeof isPanelActiveVisible === 'function' && isPanelActiveVisible(tab1) && typeof injectSection2Toolbar === 'function') {
+      injectSection2Toolbar(tab1);
+    }
+    return clean;
+  }
+
+  function upsertPreloadedFamilyMember(rawMember = {}) {
+    const entry = normalizePreloadedMemberRecord(rawMember);
+    const list = getPreloadedFamilyMembers();
+    const isSelf = entry.relation === 'নিজে' || entry.relation === 'নিজ';
+    if (isSelf) entry.relation = 'নিজে';
+    let idx = isSelf ? list.findIndex((m) => m.relation === 'নিজে' || m.relation === 'নিজ') : -1;
+    if (idx === -1 && entry.docNum) idx = list.findIndex((m) => m.docNum && m.docNum === entry.docNum);
+    if (idx !== -1) list[idx] = normalizePreloadedMemberRecord({ ...list[idx], ...entry });
+    else if (isSelf) list.unshift(entry);
+    else list.push(entry);
+    return savePreloadedFamilyMembers(list);
+  }
+
+  function removePreloadedFamilyMember(idx) {
+    const list = getPreloadedFamilyMembers();
+    if (idx >= 0 && idx < list.length) {
+      list.splice(idx, 1);
+      return savePreloadedFamilyMembers(list);
+    }
+    return list;
+  }
+
+  function deriveStepMetricsFromPreloadedMembers(list = null) {
+    const members = Array.isArray(list) ? list : getPreloadedFamilyMembers();
+    let maleCount = 0, femaleCount = 0, transCount = 0;
+    let abroadMale = 0, abroadFemale = 0, abroadTrans = 0;
+    let minorCount = 0;
+    let anyTraining = false;
+    let anySafetyNet = false;
+    for (const m of members) {
+      const g = normalizeBn(m.gender || '');
+      const abroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা';
+      if (g.includes('পুরুষ')) { maleCount++; if (abroad) abroadMale++; }
+      else if (g.includes('হিজ') || g.includes('তৃতীয়')) { transCount++; if (abroad) abroadTrans++; }
+      else { femaleCount++; if (abroad) abroadFemale++; }
+      const ageNum = typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(m.dob || '', m.age || '') : Number(m.age);
+      if (typeof ageNum === 'number' && Number.isFinite(ageNum) && ageNum < 18) minorCount++;
+      if (m.socialTraining === 'হ্যাঁ' || m.socialTraining === 'হ্যা') anyTraining = true;
+      if (m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা') anySafetyNet = true;
+    }
+    const headMember = members.find((m) => m.relation === 'নিজে' || m.relation === 'নিজ') || members[0] || null;
+    const spouseMember = members.find((m) => ['স্বামী', 'স্ত্রী'].includes(normalizeBn(m.relation || ''))) || null;
+    return { totalMembers: members.length, maleCount, femaleCount, transCount, abroadMale, abroadFemale, abroadTrans, minorCount, socialTraining: anyTraining ? 'হ্যা' : 'না', anySafetyNet, headEducation: headMember?.education || '', spouseEducation: spouseMember?.education || '' };
+  }
+
   function injectSection2Toolbar(tab1) {
     if (!tab1 || !isPanelActiveVisible(tab1)) return;
     const wrap = tab1.querySelector('.v-expansion-panel-content__wrap') || tab1;
@@ -5868,6 +6171,40 @@
       ? `✅ স্ক্যান ডাটা প্রস্তুত (${escapeHtml(cached.name_bn || cached.doc_number || 'সংরক্ষিত')})`
       : (fid ? `⚠️ আইডি ${toBnDigits(fid)} এর স্ক্যান নেই` : '⚠️ এখনো NID স্ক্যান হয়নি');
 
+    const preList = getPreloadedFamilyMembers();
+    const preMetrics = deriveStepMetricsFromPreloadedMembers(preList);
+    const relOpts = ['নিজে', 'স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
+    const govCardOpts = [
+      'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)',
+      'টিসিবি কার্ড',
+      'উপবৃত্তি কার্ড (শিক্ষা)',
+      'বয়স্ক ভাতা',
+      'বিধবা ভাতা',
+      'প্রতিবন্ধী ভাতা',
+      'ভিজিএফ / খাদ্য সহায়তা'
+    ];
+    const preRowsHtml = preList.map((m, idx) => {
+      const isSafety = m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা';
+      const relSel = relOpts.concat(m.relation && !relOpts.includes(m.relation) ? [m.relation] : []).map(r => `<option value="${escapeHtml(r)}" ${m.relation === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
+      const govSel = govCardOpts.concat(m.govCardType && !govCardOpts.includes(m.govCardType) ? [m.govCardType] : []).map(g => `<option value="${escapeHtml(g)}" ${m.govCardType === g ? 'selected' : ''}>${escapeHtml(g)}</option>`).join('');
+      return `
+        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:6px 8px; margin-top:5px; font-size:11px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+            <span><b>সদস্য ${toBnDigits(idx + 1)}:</b> ${escapeHtml(m.nameBn || m.nameEn || '(নাম)')}</span>
+            <div style="display:flex; gap:4px; align-items:center;">
+              <select data-pre-field="relation" data-pre-idx="${idx}" style="font-size:11px; padding:2px 4px; border:1px solid #94a3b8; border-radius:4px;">${relSel}</select>
+              <select data-pre-field="safetyNet" data-pre-idx="${idx}" style="font-size:11px; padding:2px 4px; border:1px solid #cbd5e1; border-radius:4px; ${isSafety ? 'background:#fef3c7; font-weight:700;' : ''}">
+                <option value="না" ${!isSafety ? 'selected' : ''}>সামাজিক নিরাপত্তা: না</option>
+                <option value="হ্যাঁ" ${isSafety ? 'selected' : ''}>সামাজিক নিরাপত্তা: হ্যাঁ ✅</option>
+              </select>
+              ${m.relation !== 'নিজে' ? `<button type="button" data-pre-del="${idx}" style="background:#ef4444; color:#fff; border:none; border-radius:4px; padding:2px 6px; font-size:10px; cursor:pointer;">✕</button>` : ''}
+            </div>
+          </div>
+          ${isSafety ? `<div style="margin-top:4px;"><select data-pre-field="govCardType" data-pre-idx="${idx}" style="width:100%; font-size:11px; padding:3px 5px; border:1px solid #d97706; background:#fffbeb; border-radius:4px; font-weight:600;">${govSel}</select></div>` : ''}
+        </div>
+      `;
+    }).join('');
+
     const statusHtml = `
       <div class="fc-s2-head">
         <span>👤 <b>স্টেপ ২: ব্যক্তিগত তথ্য প্রসেসর</b> ${state.age ? `<small style="opacity:0.8;">(বয়স: ${escapeHtml(state.age)})</small>` : ''}</span>
@@ -5887,6 +6224,16 @@
         <button type="button" class="fc-s2-btn" data-s2-act="restore" style="background:#059669; color:#fff; font-weight:700;">♻️ রিস্টোর</button>
         ${fid ? '<button type="button" class="fc-s2-btn accent" data-s2-act="cloud">☁️ ক্লাউড লোড</button>' : ''}
       </div>
+      <div style="margin-top:8px; padding:8px; background:#f0fdf4; border:1px solid #86efac; border-radius:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+          <span style="font-size:11.5px; font-weight:800; color:#166534;">👨‍👩‍👧‍👦 পরিবারের সদস্য প্রিলোড (${toBnDigits(preMetrics.totalMembers)} জন • পু: ${toBnDigits(preMetrics.maleCount)} / না: ${toBnDigits(preMetrics.femaleCount)})</span>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button type="button" id="fc-s2-scan-member-btn" data-s2-act="scan_member" class="fc-s2-btn" style="background:#0d9488; color:#fff; font-weight:700;">📷 সদস্য স্ক্যান / যোগ (Add Family Member)</button>
+            <button type="button" id="fc-s2-add-member-btn" data-s2-act="add_member" class="fc-s2-btn" style="background:#334155; color:#fff; font-weight:700;">➕ ম্যানুয়াল সদস্য</button>
+          </div>
+        </div>
+        ${preRowsHtml}
+      </div>
     `;
 
     let bar = wrap.querySelector('#fc-section2-toolbar');
@@ -5902,10 +6249,42 @@
 
     if (!bar.__fcBound) {
       bar.__fcBound = true;
+      bar.addEventListener('change', (e) => {
+        const selEl = e.target.closest('[data-pre-field]');
+        if (!selEl) return;
+        const idx = Number(selEl.getAttribute('data-pre-idx'));
+        const field = selEl.getAttribute('data-pre-field');
+        const list = getPreloadedFamilyMembers();
+        if (!list[idx]) return;
+        list[idx][field] = selEl.value;
+        if (field === 'safetyNet') {
+          list[idx].govCardType = selEl.value === 'হ্যাঁ'
+            ? (list[idx].govCardType || 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)')
+            : '';
+        }
+        savePreloadedFamilyMembers(list);
+      });
       bar.addEventListener('click', async (e) => {
+        const delBtn = e.target.closest('[data-pre-del]');
+        if (delBtn) {
+          removePreloadedFamilyMember(Number(delBtn.getAttribute('data-pre-del')));
+          return;
+        }
         const btn = e.target.closest('[data-s2-act]');
         if (!btn) return;
         const act = btn.getAttribute('data-s2-act');
+        if (act === 'scan_member') {
+          setScanTarget('member', null, 'new');
+          if (typeof openAssistantModal === 'function') openAssistantModal();
+          else showToast('📷 স্ক্যান বাটনে ক্লিক করে নতুন সদস্যের কার্ড স্ক্যান করুন');
+          return;
+        } else if (act === 'add_member') {
+          const list = getPreloadedFamilyMembers();
+          list.push(normalizePreloadedMemberRecord({ relation: 'পুত্র', nameBn: `সদস্য ${toBnDigits(list.length + 1)}`, gender: 'পুরুষ' }));
+          savePreloadedFamilyMembers(list);
+          showToast('✅ নতুন প্রিলোড সদস্য যুক্ত হয়েছে!');
+          return;
+        }
         if (act === 'refill') {
           const curFid = scrapeFamilyId() || '';
           const src = (lastExtractedData && (!curFid || !lastExtractedData.family_id || lastExtractedData.family_id === curFid))
@@ -7366,6 +7745,7 @@
     };
 
     const clampedAbroadKeys = new Set();
+    let hasPreloadedMembers = false;
     if (opts.syncFromMembers) {
       const mData = scanFamilyMembers();
       if (mData && mData.totalMembers > 0) {
@@ -7379,6 +7759,19 @@
         if (curAF > mData.actualFemale) { candidatesMap.abroadFemale = [toBnDigits(mData.actualFemale), String(mData.actualFemale)]; clampedAbroadKeys.add('abroadFemale'); }
         if (curAT > mData.actualTrans) { candidatesMap.abroadTrans = [toBnDigits(mData.actualTrans), String(mData.actualTrans)]; clampedAbroadKeys.add('abroadTrans'); }
       }
+    } else if (typeof getPreloadedFamilyMembers === 'function') {
+      const preList = getPreloadedFamilyMembers();
+      if (preList.length > 0 && typeof deriveStepMetricsFromPreloadedMembers === 'function') {
+        hasPreloadedMembers = true;
+        const pm = deriveStepMetricsFromPreloadedMembers(preList);
+        if (overrides.male === undefined) candidatesMap.male = [toBnDigits(pm.maleCount), String(pm.maleCount)];
+        if (overrides.female === undefined) candidatesMap.female = [toBnDigits(pm.femaleCount), String(pm.femaleCount)];
+        if (overrides.trans === undefined) candidatesMap.trans = [toBnDigits(pm.transCount), String(pm.transCount)];
+        if (overrides.abroadMale === undefined) candidatesMap.abroadMale = [toBnDigits(pm.abroadMale), String(pm.abroadMale)];
+        if (overrides.abroadFemale === undefined) candidatesMap.abroadFemale = [toBnDigits(pm.abroadFemale), String(pm.abroadFemale)];
+        if (overrides.abroadTrans === undefined) candidatesMap.abroadTrans = [toBnDigits(pm.abroadTrans), String(pm.abroadTrans)];
+        if (overrides.training === undefined && pm.socialTraining === 'হ্যা') candidatesMap.training = ['হ্যা', 'হ্যাঁ'];
+      }
     }
     if (overrides.male !== undefined) candidatesMap.male = [toBnDigits(overrides.male), String(overrides.male)];
     if (overrides.female !== undefined) candidatesMap.female = [toBnDigits(overrides.female), String(overrides.female)];
@@ -7388,7 +7781,8 @@
       const col = cols[key];
       if (!col || !cands || cands.length === 0) continue;
       const curVal = values[key] || '';
-      const hasOverride = Object.prototype.hasOwnProperty.call(overrides, key) || (opts.syncFromMembers && (['male', 'female', 'trans'].includes(key) || clampedAbroadKeys.has(key)));
+      const hasPreloadKey = hasPreloadedMembers && ['male', 'female', 'trans', 'abroadMale', 'abroadFemale', 'abroadTrans', 'training'].includes(key) && col.dataset?.fcS5UserEdited !== 'true';
+      const hasOverride = Object.prototype.hasOwnProperty.call(overrides, key) || hasPreloadKey || (opts.syncFromMembers && (['male', 'female', 'trans'].includes(key) || clampedAbroadKeys.has(key)));
       const alreadyMatches = curVal && cands.some(c => normalizeBn(curVal) === normalizeBn(c) || normOptionText(curVal) === normOptionText(c));
       if (hasOverride || (force && !fillMissingOnly)) {
         if (!alreadyMatches) queue.push({ key, col, candidates: cands });
@@ -8842,7 +9236,11 @@
 
   function getSection7Rules(sec5Data) {
     const customDefaults = safeJsonParse(localStorage.getItem('fc_section7_custom_defaults'), {});
-    const totalMembers = (sec5Data && sec5Data.totalCount > 0) ? sec5Data.totalCount : 0;
+    const preList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+    const preMetrics = (preList.length > 0 && typeof deriveStepMetricsFromPreloadedMembers === 'function')
+      ? deriveStepMetricsFromPreloadedMembers(preList)
+      : null;
+    const totalMembers = (sec5Data && sec5Data.totalCount > 0) ? sec5Data.totalCount : (preMetrics?.totalMembers || 0);
     const abroadTotal = sec5Data
       ? ((sec5Data.abroadMale || 0) + (sec5Data.abroadFemale || 0) + (sec5Data.abroadTrans || 0))
       : 0;

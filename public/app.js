@@ -1873,7 +1873,7 @@ function captureCroppedCameraFrame(videoElem, frameEl, frameMode = 'id', quality
   // Note: videoElem.getBoundingClientRect() already includes active CSS transform scale(),
   // and hardware zoom modifies the video track directly, so no extra sw/sh division is needed.
 
-  const maxDim = frameMode === 'a4' ? 2200 : 1800;
+  const maxDim = frameMode === 'a4' ? 2400 : 1800;
   const downScale = Math.min(1, maxDim / Math.max(sw, sh));
   const outW = Math.max(1, Math.round(sw * downScale));
   const outH = Math.max(1, Math.round(sh * downScale));
@@ -1881,10 +1881,13 @@ function captureCroppedCameraFrame(videoElem, frameEl, frameMode = 'id', quality
   photoCanvas.width = outW;
   photoCanvas.height = outH;
   const ctx = photoCanvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, outW, outH);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   if ('filter' in ctx) ctx.filter = 'contrast(1.08) brightness(1.03)';
   ctx.drawImage(videoElem, sx, sy, sw, sh, 0, 0, outW, outH);
+  if ('filter' in ctx) ctx.filter = 'none';
   enhanceDocumentCanvas(photoCanvas, ctx);
   return photoCanvas.toDataURL('image/jpeg', quality);
 }
@@ -1979,8 +1982,8 @@ function applyUploadAspectCrop(targetAspect, maxDim, docChoice = null) {
 }
 
 if (btnCropUploadId) btnCropUploadId.addEventListener('click', () => applyUploadAspectCrop(85.6 / 53.98, 1800, 'nid'));
-if (btnCropUploadA4) btnCropUploadA4.addEventListener('click', () => applyUploadAspectCrop(210 / 297, 2200, 'birth_certificate'));
-if (btnResetUpload) btnResetUpload.addEventListener('click', () => applyUploadAspectCrop(null, currentFrameMode === 'a4' ? 2200 : 1800));
+if (btnCropUploadA4) btnCropUploadA4.addEventListener('click', () => applyUploadAspectCrop(210 / 297, 2400, 'birth_certificate'));
+if (btnResetUpload) btnResetUpload.addEventListener('click', () => applyUploadAspectCrop(null, currentFrameMode === 'a4' ? 2400 : 1800));
 
 // Shared robust handler for file selection & drag-and-drop (Images & PDF)
 async function processIncomingFile(file) {
@@ -2001,12 +2004,14 @@ async function processIncomingFile(file) {
       const page = await pdf.getPage(1);
       // High-resolution rendering with max-dimension cap for mobile memory safety
       const baseViewport = page.getViewport({ scale: 1 });
-      const targetScale = Math.min(2.5, 2400 / Math.max(baseViewport.width, baseViewport.height, 1));
-      const viewport = page.getViewport({ scale: Math.max(1.2, targetScale) });
+      const targetScale = Math.min(2.8, 2600 / Math.max(baseViewport.width, baseViewport.height, 1));
+      const viewport = page.getViewport({ scale: Math.max(1.25, targetScale) });
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(viewport.width));
       canvas.height = Math.max(1, Math.round(viewport.height));
       const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: ctx, viewport }).promise;
       enhanceDocumentCanvas(canvas, ctx);
       selectedFileBase64 = canvas.toDataURL('image/jpeg', 0.94);
@@ -2031,8 +2036,8 @@ async function processIncomingFile(file) {
     const img = new Image();
     img.onerror = () => alert('ছবিটি পড়া যাচ্ছে না — অনুগ্রহ করে সঠিক JPG বা PNG দিন।');
     img.onload = () => {
-      const maxDim = currentFrameMode === 'a4' ? 2200 : 1800;
-      selectedFileBase64 = downscaleImage(img, maxDim, 0.92);
+      const maxDim = currentFrameMode === 'a4' ? 2400 : 1800;
+      selectedFileBase64 = downscaleImage(img, maxDim, currentFrameMode === 'a4' ? 0.94 : 0.92);
       filePreview.src = selectedFileBase64;
       filePreviewContainer.style.display = 'block';
       dropZone.style.display = 'none';
@@ -2353,18 +2358,24 @@ async function runDirectWebBrowserOcrFallback({
     throw new Error('ছবি বা ডকুমেন্ট ডেটা সঠিক নয়। অনুগ্রহ করে আবার স্পষ্ট ছবি তুলুন।');
   }
 
-  const prompt = `You are a deterministic bilingual (Bangla and English) document OCR and structured extraction engine for Bangladeshi official documents (NID, Smart Card, Birth Certificate).
-1. VISUAL & RAW-OCR REPAIR RULES:
-   - UNREADABLE OR OCCLUDED TEXT: If any character, digit, or field is blurred, stamped over, or cut off, return "" (or null) for that value and set "needs_review": true and confidence=0. NEVER guess, pad, or autocomplete missing NID/BRC digits or names!
+  const prompt = `You are a deterministic Bangladeshi document OCR specialist for ALL 4 official document types: Smart NID (10 digits), Classic Laminated NID (13/17 digits), Old Manual Birth Certificate (ফরম-৩), and New Online Digital BDRIS Birth Certificate (17 digits starting with YYYY).
+1. VISUAL & RAW-OCR REPAIR RULES (100% DOCUMENT VERBATIM):
+   - UNREADABLE OR OCCLUDED TEXT: If any character, digit, or field is blurred, stamped over, or cut off, return "" for that value and set "needs_review": true and confidence=0. NEVER guess, pad, or autocomplete missing NID/BRC digits or names!
+   - IGNORE NOISE & ARTIFACTS: Ignore cursive signatures ("স্বাক্ষর"), red/blue rubber stamps, circular seals, watermarks/holograms, QR codes, barcodes, dotted form underlines ("......"), blood group, address lines, nationality ("বাংলাদেশী"/"BANGLADESHI"), and headers ("গণপ্রজাতন্ত্রী বাংলাদেশ সরকার").
    - If the image is blank, unreadable, or NOT an identity document, set doc_type="unknown", confidence=0, needs_review=true, and return "" for all fields.
-   - UNICODE NFC NORMALIZATION: Merge decomposed nukta pairs (ড+় -> ড়, ঢ+় -> ঢ়, য+় -> য়), merge split vowel signs (ে+া -> ো, ে+ৗ -> ৌ), and keep pre-base signs (ি, ে, ৈ) in logical Unicode order after their consonant or Juktoborno.
-   - STRICT BANGLA GLYPH & JUKTOBORNO (যুক্তবর্ণ) INTEGRITY: Preserve all 11 vowels (অ–ঔ), 10 kar signs (া–ৌ), 39 consonants (ক–ঁ), Fola modifiers (্য, ্র, ্ল, ্ব, ্ম, ্ন), রেফ (র্), and conjuncts (ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, ব্দ, শ্র, স্ত্র, ন্দ্র, ষ্ণ, ষ্ট, ষ্ঠ, ণ্ড, ন্ড, ন্ত, ন্দ, ম্প, ম্ব, স্ত, স্ব, ল্ল). Disambiguate ক্ষ vs হ্ম (ব্রাহ্মণবাড়িয়া), জ্ঞ vs ঞ্জ vs ঙ্গ (গঞ্জ, ময়মনসিংহ), ত্ত vs ত্থ vs ঙ (উত্তর), ব vs র vs ক (রহমান), ঘ vs ধ, ৎ vs ত্.
+   - MANDATORY VISARGA (ঃ) HONORIFICS: Use Bengali Visarga "ঃ" + space ("মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ ") — NEVER colon "মো:", "মোছা:", "মোসা:", "আ:", dot ".", or "মোং"/"মোছাং".
+   - UNICODE NFC NORMALIZATION: Merge decomposed nukta pairs (ড+় -> ড়, ঢ+় -> ঢ়, য+় -> য়), fix broken অ+া -> আ (never অা), merge split vowel signs (ে+া -> ো, ে+ৗ -> ৌ), and keep pre-base signs (ি, ে, ৈ) in logical Unicode order after their consonant or Juktoborno.
+   - STRICT BANGLA GLYPH & JUKTOBORNO (যুক্তবর্ণ) INTEGRITY: Preserve all 11 vowels (অ–ঔ), 10 kar signs (া–ৌ), 39 consonants (ক–ঁ), Fola modifiers (্য, ্র, ্ল, ্ব, ্ম, ্ন), রেফ (র্), and conjuncts (ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, ব্দ, শ্র, স্ত্র, ন্দ্র, ষ্ণ, ষ্ট, ষ্ঠ, ণ্ড, ন্ড, ন্ত, ন্দ, ন্ন, ম্প, ম্ব, ম্ম, স্ত, স্ব, ল্ল). Disambiguate মোঃ vs মোং (never মোং), ক্ষ vs হ্ম (ব্রাহ্মণবাড়িয়া), জ্ঞ vs ঞ্জ vs ঙ্গ (গঞ্জ, ময়মনসিংহ), ত্ত vs ত্থ vs ঙ (উত্তর, সাত্তার), ব vs র vs ক (রহমান, করিম), ঘ vs ধ, ণ vs ন, ৎ vs ত্, ৪ vs 8, ও/০ vs 0/O.
    - STRICT SCRIPT ISOLATION: Bangla digits (০–৯) ONLY in *_bn; ASCII digits (0–9) ONLY in *_en, IDs, and Dates. Never mix ০/0 or ৪/8.
-2. PRESERVE EXISTING VALUES & CONDITIONAL BILINGUAL EXTRACTION:
-   - BOTH LANGUAGES PRINTED: Keep BOTH exact OCR-extracted values verbatim as-is ("মন্ডল" stays "মন্ডল", "মোসাঃ" stays "মোসাঃ", "আঃ" stays "আঃ", "MOHAMMAD" stays "MOHAMMAD"). NEVER overwrite or re-translate either field.
-   - ONLY BANGLA PRINTED (e.g., Father/Mother/Spouse on an NID): Keep exact Bangla in *_bn and return "" for *_en.
+2. PRESERVE EXISTING VALUES, DOCUMENT LAYOUTS & CONDITIONAL BILINGUAL EXTRACTION:
+   - NEW SMART NID: 10 ASCII digits ("NID No" without spaces), DD Mon YYYY -> DD/MM/YYYY, Father/Mother in Bangla only.
+   - OLD CLASSIC NID: 13/17 digits ("ID NO"), "স্বামী:" -> put ONLY into "spouse_name_bn" (NEVER father_name_bn!).
+   - OLD MANUAL BRC (ফরম-৩): Handwritten/typed Bangla on ruled/dotted lines, 17-digit BRN (Bangla ০-৯ -> ASCII), missing parent NIDs -> "".
+   - NEW ONLINE BDRIS BRC (2-column bilingual): 17-digit Birth Registration No starting with birth year YYYY; Date of Birth -> "dob", Date of Registration / Issuance -> "registration_date" (NEVER copy registration_date into dob); Parent NIDs -> father_nid/mother_nid. NEVER copy "বাংলাদেশী"/"BANGLADESHI" as a person's name!
+   - BOTH LANGUAGES PRINTED: Keep BOTH exact OCR-extracted values verbatim as printed ("মন্ডল" stays "মন্ডল", "মোসাঃ" stays "মোসাঃ", "নুর" stays "নুর", "MOHAMMAD" stays "MOHAMMAD", fixing only colon-vs-visarga মোঃ/মোছাঃ/আঃ). NEVER overwrite or re-translate either field.
+   - ONLY BANGLA PRINTED: Keep exact Bangla in *_bn and return "" for *_en.
    - ONLY ENGLISH PRINTED: Keep exact English in *_en and return "" for *_bn.
-   - Non-transliterable fields (10/13/17-digit NID, 17-digit BRC starting with YYYY, DOB in DD/MM/YYYY): extract verbatim in ASCII. Put parent NIDs into father_nid/mother_nid only.
+   - FEW-SHOT PATTERN: Classic NID "নাম: মোছা: নুরজাহান / স্বামী: মো: খালেক" -> {"doc_type":"nid","name_bn":"মোছাঃ নুরজাহান","spouse_name_bn":"মোঃ খালেক","father_name_bn":"","marital_status_suggestion":"বিবাহিত"}.
 Return strictly ONE JSON object with keys: doc_type, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, relation_suggestion, marital_status_suggestion, confidence, needs_review.`;
 
   const webOcrSchema = {
@@ -2409,9 +2420,19 @@ Return strictly ONE JSON object with keys: doc_type, doc_number, nid_number, bir
       if (_next === s) break;
       s = _next;
     }
-    s = s.replace(/\u09C7\u09BE/g, '\u09CB').replace(/\u09C7\u09D7/g, '\u09CC').replace(/\s+/g, ' ').trim();
-    if (!s || placeholderRe.test(s)) return '';
-    s = s.replace(/^(?:নাম|Name|পিতা|Father(?:'s Name)?|মাতা|Mother(?:'s Name)?|স্বামী|স্ত্রী|Spouse(?:'s Name)?|Husband(?:'s Name)?|ID\s*NO|NID\s*NO)\s*[:：\-]?\s*/i, '').trim();
+    s = s
+      .replace(/\u09C7\u09BE/g, '\u09CB')
+      .replace(/\u09C7\u09D7/g, '\u09CC')
+      .replace(/\u0985\u09BE/g, '\u0986')
+      .replace(/(^|\s)(মোছা|মোসা|মো|আ)\s*[:.](?=\s|[\u0980-\u09FF]|$)/g, '$1$2ঃ')
+      .replace(/(^|\s)(মোছা|মোসা)ং(?=[\s.:\u0980-\u09FF]|$)/g, '$1$2ঃ')
+      .replace(/(^|\s)মোং(?=[\s.:]|$)/g, '$1মোঃ')
+      .replace(/(^|\s)(মোছা|মোসা|মো|আ)ঃ(?=[\u0980-\u09FF])/g, '$1$2ঃ ')
+      .replace(/\b(MD|MST|MOSA|MRS|MR|DR|LATE)\.{2,}(?=\s|$)/gi, '$1.')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!s || placeholderRe.test(s) || /^(?:বাংলাদেশ[ীি]|bangladeshi|জাত[ীি]য়তা|nationality)$/i.test(s)) return '';
+    s = s.replace(/^(?:নিবন্ধিত\s*ব্যক্তির\s*নাম|সন্তানের?\s*নাম|নাম|registered\s*person(?:'s)?\s*name|child(?:'s)?\s*name|applicant(?:'s)?\s*name|Name|পিতার?\s*নাম|পিতা|Father(?:'s Name)?|মাতার?\s*নাম|মাতা|Mother(?:'s Name)?|স্বামী(?:র\s*নাম)?|স্ত্রী(?:র\s*নাম)?|Spouse(?:'s Name)?|Husband(?:'s Name)?|ID\s*NO|NID\s*NO)\s*[:ঃ\-]?\s*/i, '').trim();
     if (!s || placeholderRe.test(s)) return '';
     return s;
   };
@@ -2523,7 +2544,7 @@ Return strictly ONE JSON object with keys: doc_type, doc_number, nid_number, bir
         model: targetModel,
         temperature: 0,
         messages: [
-          { role: 'system', content: 'You are an ultra-precise OCR engine for Bangladeshi identity documents. Extract ONLY text visible in the image without spelling changes or invented values. Leave unreadable/missing fields as "". Output strictly one valid JSON object.' },
+          { role: 'system', content: 'You are a deterministic Bangladeshi document OCR specialist for Smart NID cards (10 digits), Classic Laminated NID cards (13/17 digits), Old Manual Birth Certificates (ফরম-৩), and New Online Digital BDRIS Birth Certificates (17-digit BRN starting with YYYY). Output 100% document-verbatim Bangla (NFC, ড়/ঢ়/য়, আ never অা, strictly Visarga "মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ " — NEVER "মো:", "মোছা:", or "মোং", exact যুক্তবর্ণ) and English. Ignore stamps, seals, watermarks, signatures, dotted lines, and nationality labels ("বাংলাদেশী"/"BANGLADESHI"). Put "স্বামী:" strictly into "spouse_name_bn" (never father_name_bn) and keep registration_date separate from dob (DD/MM/YYYY ASCII). Leave unreadable/missing fields as "" with needs_review: true. Output strictly one valid JSON object.' },
           { role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${cleanBase64}` } }] }
         ],
         max_tokens: cfg.maxTokens
@@ -2637,8 +2658,8 @@ Return strictly ONE JSON object with keys: doc_type, doc_number, nid_number, bir
       const missingPrompt = `You are a deterministic bilingual (Bangla and English) phonetic transliteration engine for Bangladeshi official documents.
 STRICT RULES:
 1. GENERATE ONLY THE MISSING TARGET KEYS: ${missingTargets.join(', ')}. Already-complete bilingual fields are intentionally excluded — never return or alter unrequested keys.
-2. BANGLA -> ENGLISH (*_bn to *_en): Keep source Bangla untouched and output standard ALL-CAPS Bangladeshi phonetic English transliteration — NEVER literal meaning translation (e.g. "সাগর" -> "SAGAR" not "SEA", "আকাশ" -> "AKASH" not "SKY"). Standard prefixes: মোঃ/মো: -> MD., মোছাঃ -> MST., মোসাঃ -> MOSA., মৃত/লেট -> LATE. Standard local spellings: আব্দুল -> ABDUL, হোসেন -> HOSSAIN, রহমান -> RAHMAN, ইসলাম -> ISLAM, আক্তার -> AKTER, বেগম -> BEGUM, চৌধুরী -> CHOWDHURY, ভূঁইয়া -> BHUIYAN, উদ্দিন -> UDDIN, গঞ্জ -> GANJ, পুর -> PUR, বাজার -> BAZAR. Use ASCII digits (0-9) only.
-3. ENGLISH -> BANGLA (*_en to *_bn): Keep source English untouched and output accurate Bangladeshi Bengali Unicode (NFC, precomposed ড়/ঢ়/য়, single-codepoint ো/ৌ) phonetic transliteration preserving proper vowels, consonants, diacritics (কার/ফলা/রেফ), Bangla digits (০–৯), and conjuncts (যুক্তবর্ণ: ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, ব্দ, শ্র, স্ত্র, ন্দ্র, ষ্ণ, ষ্ট, ষ্ঠ, ণ্ড, ন্ড, ন্ত, ন্দ, ম্প, ম্ব, স্ত, স্ব, ল্ল).
+2. BANGLA -> ENGLISH (*_bn to *_en): Keep source Bangla untouched and output standard ALL-CAPS Bangladeshi phonetic English transliteration — NEVER literal meaning translation (e.g. "সাগর" -> "SAGAR" not "SEA", "আকাশ" -> "AKASH" not "SKY", "মুক্তা" -> "MUKTA" not "PEARL"). Standard prefixes: মোঃ/মো:/মোং -> MD., মোছাঃ/মোছাং -> MST., মোসাঃ/মোসাং -> MOSA., আঃ -> ABDUL, মৃত/লেট -> LATE. Standard local spellings: আব্দুল -> ABDUL, হোসেন -> HOSSAIN, রহমান -> RAHMAN, ইসলাম -> ISLAM, আক্তার -> AKTER, বেগম -> BEGUM, চৌধুরী -> CHOWDHURY, ভূঁইয়া -> BHUIYAN, উদ্দিন -> UDDIN, গঞ্জ -> GANJ, পুর -> PUR, বাজার -> BAZAR. Use ASCII digits (0-9) and single spaces only.
+3. ENGLISH -> BANGLA (*_en to *_bn): Keep source English untouched and output accurate Bangladeshi Bengali Unicode (NFC, precomposed ড়/ঢ়/য়, আ not অা, single-codepoint ো/ৌ) phonetic transliteration preserving proper vowels, consonants, diacritics (কার/ফলা/রেফ), double-consonant geminates (JANNAT -> জান্নাত, ABBAS -> আব্বাস, MANNAN -> মান্নান, SATTAR -> সাত্তার, SAIFULLAH -> সাইফুল্লাহ), Bangla digits (০–৯), and conjuncts (যুক্তবর্ণ: ক্ষ, ক্ষ্ম, জ্ঞ, ঞ্জ, ঞ্চ, হ্ম, ত্ত, ত্র, দ্দ, দ্ধ, ব্দ, শ্র, স্ত্র, ন্দ্র, ষ্ণ, ষ্ট, ষ্ঠ, ণ্ড, ন্ড, ন্ত, ন্দ, ন্ন, ম্প, ম্ব, ম্ম, স্ত, স্ব, ল্ল). "MD." -> "মোঃ", "MST." -> "মোছাঃ", "MOSA." -> "মোসাঃ", "LATE" -> "মৃত".
 4. Return strictly ONE valid JSON object containing ONLY these keys: ${missingTargets.join(', ')}.
 Source fields (READ-ONLY):
 ${JSON.stringify(sourceOnly)}`;
@@ -2763,6 +2784,14 @@ ${JSON.stringify(sourceOnly)}`;
     parsed.marital_status = maritalStatus || parsed.marital_status_suggestion || ((parsed.spouse_name_bn || parsed.spouse_name_en) ? 'বিবাহিত' : '');
     parsed.religion = religion || '';
     parsed.mobile_number = normalizeDigits(mobileNumber || '').replace(/[^0-9]/g, '');
+    const rawWebConf = parsed.confidence;
+    const numWebConf = typeof rawWebConf === 'number' ? rawWebConf : (/^\d+(?:\.\d+)?$/.test(String(rawWebConf || '').trim()) ? Number(rawWebConf) : NaN);
+    if ((Number.isFinite(numWebConf) && numWebConf > 0 && numWebConf < 0.6) || /^(?:low|very_low|poor)$/i.test(String(rawWebConf || '').trim())) {
+      parsed.confidence = 'low';
+      warnings.push('ছবিটি কিছুটা ঝাপসা/অস্পষ্ট মনে হচ্ছে — সাবমিটের আগে সব তথ্য মিলিয়ে নিন।');
+    } else if (Number.isFinite(numWebConf) && numWebConf >= 0.6) {
+      parsed.confidence = numWebConf >= 0.85 ? 'high' : 'medium';
+    }
     parsed.ocr_warnings = warnings;
     parsed.needs_review = Boolean(
       parsed.needs_review === true ||
@@ -2844,7 +2873,19 @@ function displayResults(data) {
     resDocType.textContent = data.ocr_model_used ? `${label} • ${data.ocr_model_used}` : label;
   }
 
-  document.getElementById('resNameBn').textContent = (data.name_bn || 'পাওয়া যায়নি') + (data.auto_transliterated_bn ? ' (স্বয়ংক্রিয় বাংলা)' : '');
+  const cleanDispBn = (v) => String(v || '')
+    .replace(/\u0985\u09BE/g, '\u0986')
+    .replace(/(^|\s)(মোছা|মোসা|মো|আ)\s*[:.](?=\s|[\u0980-\u09FF]|$)/g, '$1$2ঃ')
+    .replace(/(^|\s)(মোছা|মোসা)ং(?=[\s.:\u0980-\u09FF]|$)/g, '$1$2ঃ')
+    .replace(/(^|\s)মোং(?=[\s.:]|$)/g, '$1মোঃ')
+    .replace(/(^|\s)(মোছা|মোসা|মো|আ)ঃ(?=[\u0980-\u09FF])/g, '$1$2ঃ ')
+    .replace(/\s+/g, ' ').trim();
+  const dispNameBn = cleanDispBn(data.name_bn);
+  const dispFatherBn = cleanDispBn(data.father_name_bn);
+  const dispMotherBn = cleanDispBn(data.mother_name_bn);
+  const dispSpouseBn = cleanDispBn(data.spouse_name_bn);
+
+  document.getElementById('resNameBn').textContent = (dispNameBn || 'পাওয়া যায়নি') + (data.auto_transliterated_bn ? ' (স্বয়ংক্রিয় বাংলা)' : '');
   document.getElementById('resNameEn').textContent = (data.name_en || 'পাওয়া যায়নি') + (data.auto_transliterated_en ? ' (স্বয়ংক্রিয় ইংরেজি)' : '');
   let nidDisplay = data.doc_number || data.nid_number || data.birth_reg_no || 'পাওয়া যায়নি';
   if (data.nid_converted_to_17) {
@@ -2853,16 +2894,16 @@ function displayResults(data) {
   document.getElementById('resNid').textContent = nidDisplay;
   document.getElementById('resDob').textContent = data.dob || 'পাওয়া যায়নি';
   document.getElementById('resGender').textContent = data.gender || 'পাওয়া যায়নি';
-  document.getElementById('resFatherBn').textContent = data.father_name_bn || 'পাওয়া যায়নি';
+  document.getElementById('resFatherBn').textContent = dispFatherBn || 'পাওয়া যায়নি';
   document.getElementById('resFatherEn').textContent = data.father_name_en || 'পাওয়া যায়নি';
-  document.getElementById('resMotherBn').textContent = data.mother_name_bn || 'পাওয়া যায়নি';
+  document.getElementById('resMotherBn').textContent = dispMotherBn || 'পাওয়া যায়নি';
   document.getElementById('resMotherEn').textContent = data.mother_name_en || 'পাওয়া যায়নি';
 
   const spouseRow = document.getElementById('resSpouseRow');
   const spouseBn = document.getElementById('resSpouseBn');
   if (spouseRow && spouseBn) {
-    if (data.spouse_name_bn) {
-      spouseBn.textContent = data.spouse_name_en ? `${data.spouse_name_bn} (${data.spouse_name_en})` : data.spouse_name_bn;
+    if (dispSpouseBn) {
+      spouseBn.textContent = data.spouse_name_en ? `${dispSpouseBn} (${data.spouse_name_en})` : dispSpouseBn;
       spouseRow.style.display = 'flex';
     } else {
       spouseRow.style.display = 'none';

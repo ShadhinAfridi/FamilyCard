@@ -3314,8 +3314,22 @@ function parseFirestoreDoc(doc) {
 function mergeHouseIntoMap(incoming, opts = {}) {
   if (!incoming || !incoming.docId) return null;
   if (isGhostTimerOnlyDoc(incoming)) return null;
-  const docId = String(incoming.docId).trim();
-  const existing = surveyHousesMap.get(docId);
+  const rawDocId = String(incoming.docId).trim();
+  const cleanFamilyId = String(incoming.family_id || '').trim();
+  const cleanNid = String(incoming.nid_number || '').trim();
+  const docId = (cleanFamilyId && (rawDocId.startsWith('nid_') || (cleanNid && rawDocId === cleanNid)))
+    ? cleanFamilyId
+    : rawDocId;
+
+  let existing = surveyHousesMap.get(docId);
+  if (cleanFamilyId && cleanNid) {
+    const legacyKeys = [`nid_${cleanNid}`, cleanNid].filter(k => k !== docId && surveyHousesMap.has(k));
+    legacyKeys.forEach((lk) => {
+      const legacy = surveyHousesMap.get(lk);
+      if (legacy && !existing) existing = legacy;
+      surveyHousesMap.delete(lk);
+    });
+  }
   const preferIncoming = Boolean(opts.preferIncoming);
 
   const pickStr = (a, b) => (preferIncoming ? (a || b || '') : (b || a || ''));
@@ -3343,9 +3357,10 @@ function mergeHouseIntoMap(incoming, opts = {}) {
     ...(existing || {}),
     ...incoming,
     docId,
+    family_id: pickStr(cleanFamilyId, existing?.family_id),
     ladyName: pickStr(incoming.ladyName || incoming.primary_lady_name_bn || incoming.name_bn || incoming.lady_name, existing?.ladyName),
     primary_lady_name_bn: pickStr(incoming.primary_lady_name_bn || incoming.ladyName || incoming.name_bn, existing?.primary_lady_name_bn),
-    nid_number: pickStr(incoming.nid_number, existing?.nid_number),
+    nid_number: pickStr(cleanNid, existing?.nid_number),
     contactPhone: pickStr(incoming.contactPhone || incoming.mobile_number, existing?.contactPhone || existing?.mobile_number),
     mobile_number: pickStr(incoming.mobile_number || incoming.contactPhone, existing?.mobile_number || existing?.contactPhone),
     village: pickStr(incoming.village, existing?.village),
@@ -3599,6 +3614,9 @@ function buildHousePopupHtml(h) {
   const durationLabel = h.survey_duration_label || (hasDuration ? `${toBnDigits(h.survey_duration_sec)} সেঃ` : '');
   const plusCodeVal = h.plusCode || h.plus_code || '';
 
+  const famIdDisp = h.family_id || (h.docId && !String(h.docId).startsWith('nid_') && String(h.docId) !== String(h.nid_number || '') ? h.docId : '');
+  const nidDisp = h.nid_number || '';
+
   return `
     <div class="fc-popup-content">
       <div class="fc-popup-hdr">
@@ -3606,12 +3624,14 @@ function buildHousePopupHtml(h) {
         <span class="status-badge ${badgeCls}">${badgeText}</span>
       </div>
       <div style="font-size:0.75rem; color:#475569; margin-bottom:4px;">
-        ${h.docId ? `আইডি: <code>${escapeHtml(h.docId)}</code> • ` : ''}
+        ${famIdDisp ? `পরিবার আইডি: <code>${escapeHtml(famIdDisp)}</code> • ` : ''}
+        ${nidDisp ? `NID: <code>${escapeHtml(nidDisp)}</code> • ` : ''}
+        ${(!famIdDisp && !nidDisp && h.docId) ? `আইডি: <code>${escapeHtml(h.docId)}</code> • ` : ''}
         ${h.contactPhone ? `মোবাইল: <a href="tel:${escapeHtml(h.contactPhone)}">${escapeHtml(h.contactPhone)}</a>` : 'মোবাইল: নেই'}
         ${hasDuration ? ` • ⏱️ সময়: <b>${escapeHtml(durationLabel)}</b>` : ''}
       </div>
       ${h.village ? `<div style="font-size:0.74rem; color:#64748b; margin-bottom:4px;">🏠 ${escapeHtml(h.village)}</div>` : ''}
-      ${plusCodeVal ? `<div style="font-size:0.72rem; color:#0369a1; margin-bottom:4px;">📍 Plus Code: <code>${escapeHtml(plusCodeVal)}</code></div>` : ''}
+      ${hasCoords ? `<div style="font-size:0.72rem; color:#0f766e; margin-bottom:4px;">🛰️ ${escapeHtml(String(latNum))}, ${escapeHtml(String(lngNum))}${plusCodeVal ? ` (${escapeHtml(plusCodeVal)})` : ''}</div>` : ''}
       ${tagsHtml ? `<div class="fc-popup-tags">${tagsHtml}</div>` : ''}
       ${h.notes ? `<div class="fc-popup-notes">📝 ${escapeHtml(h.notes)}</div>` : ''}
       <div style="display:flex; gap:5px; margin-top:8px;">
@@ -3746,10 +3766,80 @@ function renderMapHouses() {
   }
 }
 
+let activeHouseViewMode = 'cards';
+const houseViewToggleBtn = document.getElementById('houseViewToggleBtn');
+if (houseViewToggleBtn) {
+  houseViewToggleBtn.addEventListener('click', () => {
+    activeHouseViewMode = activeHouseViewMode === 'tree' ? 'cards' : 'tree';
+    houseViewToggleBtn.classList.toggle('active', activeHouseViewMode === 'tree');
+    houseViewToggleBtn.textContent = activeHouseViewMode === 'tree' ? '📋 কার্ড ভিউ' : '🌳 ট্রি ভিউ';
+    renderMapHouses();
+  });
+}
+
+function renderHouseTreeView(houses) {
+  if (!houseListFeed) return;
+  const groups = new Map();
+  houses.forEach((h) => {
+    const branchName = String(h.village || '').trim() || 'অজানা গ্রাম/এলাকা';
+    if (!groups.has(branchName)) groups.set(branchName, []);
+    groups.get(branchName).push(h);
+  });
+
+  const branchesHtml = Array.from(groups.entries()).map(([village, items]) => {
+    const leavesHtml = items.map((h) => {
+      const isDone = h.survey_status === 'COMPLETED';
+      const isBlocked = h.survey_status === 'INCOMPLETE_BLOCKED';
+      const isInProgress = h.survey_status === 'IN_PROGRESS';
+      const dot = isDone ? '🟢' : (isBlocked ? '🔴' : (isInProgress ? '🔵' : '🟠'));
+      const famIdDisp = h.family_id || (h.docId && !String(h.docId).startsWith('nid_') && String(h.docId) !== String(h.nid_number || '') ? h.docId : '');
+      const nidDisp = h.nid_number || '';
+      const hasCoords = Number.isFinite(Number(h.lat)) && Number.isFinite(Number(h.lng)) && !(Number(h.lat) === 0 && Number(h.lng) === 0);
+      const plusCodeVal = h.plusCode || h.plus_code || '';
+      return `
+        <li class="house-tree-leaf" data-doc-id="${escapeHtml(h.docId)}" data-lat="${hasCoords ? Number(h.lat) : ''}" data-lng="${hasCoords ? Number(h.lng) : ''}">
+          <div class="house-tree-leaf-top">
+            <span>${dot} ${escapeHtml(h.ladyName || 'নামবিহীন')}</span>
+            <span style="font-size:0.72rem; color:#64748b;">${hasCoords ? '📍 ম্যাপে দেখুন' : '⚠️ GPS নেই'}</span>
+          </div>
+          <div class="house-tree-leaf-ids">
+            ${famIdDisp ? `<span>পরিবার আইডি: <code>${escapeHtml(famIdDisp)}</code></span>` : ''}
+            ${nidDisp ? `<span>NID: <code>${escapeHtml(nidDisp)}</code></span>` : ''}
+            ${!famIdDisp && !nidDisp && h.docId ? `<span>আইডি: <code>${escapeHtml(h.docId)}</code></span>` : ''}
+          </div>
+          ${hasCoords ? `<div class="house-tree-leaf-geo">${escapeHtml(String(h.lat))}, ${escapeHtml(String(h.lng))}${plusCodeVal ? ` (${escapeHtml(plusCodeVal)})` : ''}</div>` : ''}
+        </li>
+      `;
+    }).join('');
+
+    return `
+      <div class="house-tree-branch">
+        <div class="house-tree-branch-title">
+          <span>📁 ${escapeHtml(village)}</span>
+          <span class="badge-sub">${toBnDigits(items.length)}টি পরিবার</span>
+        </div>
+        <ul class="house-tree-leaves">${leavesHtml}</ul>
+      </div>
+    `;
+  }).join('');
+
+  houseListFeed.innerHTML = `
+    <div class="house-tree-root">
+      <div class="house-tree-header">🌳 লোকেশন ট্রি — মোট ${toBnDigits(houses.length)}টি পরিবার (${toBnDigits(groups.size)}টি গ্রাম/এলাকা)</div>
+      ${branchesHtml}
+    </div>
+  `;
+}
+
 function renderHouseListFeed(houses) {
   if (!houseListFeed) return;
   if (!houses || houses.length === 0) {
     houseListFeed.innerHTML = '<div style="text-align:center; color:#64748b; font-size:0.82rem; padding:20px;">কোনো বাড়ি পাওয়া যায়নি। নতুন বাড়ি যোগ করতে "📍 নতুন বাড়ি ট্যাগ" চাপুন।</div>';
+    return;
+  }
+
+  if (typeof activeHouseViewMode !== 'undefined' && activeHouseViewMode === 'tree' && typeof renderHouseTreeView === 'function') {
+    renderHouseTreeView(houses);
     return;
   }
 
@@ -3831,6 +3921,18 @@ if (typeof houseListFeed !== 'undefined' && houseListFeed) {
     if (editBtn) {
       const docId = editBtn.getAttribute('data-doc-id');
       if (docId) window.__editHouseRecord(docId);
+      return;
+    }
+    const treeLeaf = e.target.closest('.house-tree-leaf');
+    if (treeLeaf) {
+      const lat = Number(treeLeaf.getAttribute('data-lat'));
+      const lng = Number(treeLeaf.getAttribute('data-lng'));
+      const docId = treeLeaf.getAttribute('data-doc-id') || '';
+      if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
+        window.__centerMapOnHouse(lat, lng, docId);
+      } else if (docId) {
+        window.__editHouseRecord(docId);
+      }
     }
   });
 }

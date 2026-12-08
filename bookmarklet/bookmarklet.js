@@ -3931,6 +3931,15 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       setScanTarget('member', null, 'auto');
     } else {
       setScanTarget('applicant', null, 1);
+      if (typeof captureApplicationStartLocation === 'function') {
+        captureApplicationStartLocation(false);
+      }
+      if (typeof ensureApplicantScanTimerStarted === 'function') {
+        const st = typeof getPortalSurveyTimerState === 'function' ? getPortalSurveyTimerState() : null;
+        if (!st || st.status === 'ended') {
+          ensureApplicantScanTimerStarted('bm_open_applicant');
+        }
+      }
     }
     const curFid = scrapeFamilyId() || '';
     const cached = (lastExtractedData && (!curFid || !lastExtractedData.family_id || lastExtractedData.family_id === curFid))
@@ -4012,6 +4021,10 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   // Start Live WebRTC Camera (Prevents Android LMK Chrome process kill)
   btnCam.addEventListener('click', async () => {
     if (!saveAndValidateApiKeys()) return;
+    if (activeScanTarget?.type === 'applicant') {
+      if (typeof captureApplicationStartLocation === 'function') captureApplicationStartLocation(false);
+      if (typeof ensureApplicantScanTimerStarted === 'function') ensureApplicantScanTimerStarted('bm_cam_applicant_scan');
+    }
 
     try {
       if (activeMediaStream) stopLiveCamera();
@@ -4102,6 +4115,10 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   // Gallery file picker
   btnGallery.addEventListener('click', () => {
     if (!saveAndValidateApiKeys()) return;
+    if (activeScanTarget?.type === 'applicant') {
+      if (typeof captureApplicationStartLocation === 'function') captureApplicationStartLocation(false);
+      if (typeof ensureApplicantScanTimerStarted === 'function') ensureApplicantScanTimerStarted('bm_gallery_applicant_scan');
+    }
     stopLiveCamera();
     fileInput.click();
   });
@@ -5234,6 +5251,10 @@ ${JSON.stringify(sourceOnly)}`;
   async function runGeminiOCR(base64Image) {
     if (!saveAndValidateApiKeys()) return;
     showModalOcrWarnings([]);
+    if (activeScanTarget?.type === 'applicant') {
+      if (typeof captureApplicationStartLocation === 'function') captureApplicationStartLocation(false);
+      if (typeof ensureApplicantScanTimerStarted === 'function') ensureApplicantScanTimerStarted('bm_ocr_scan_start');
+    }
 
     const useDsMsg = savedAiProvider === 'deepseek' || (savedDefaultKeySlot === 'deepseek' && Boolean(savedDeepSeekKey) && (savedAiProvider === 'economy' || savedAiProvider === 'auto'));
     const headline = useDsMsg
@@ -5384,6 +5405,17 @@ ${JSON.stringify(sourceOnly)}`;
           showToast(`✅ এনআইডি তথ্য সফলভাবে পূরণ হয়েছে!${costTag ? ` ${costTag}` : ''}`);
         }
         syncToFirestore(data);
+        if (typeof syncApplicantMapLocation === 'function') {
+          syncApplicantMapLocation({
+            familyId: data.family_id || scrapeFamilyId() || '',
+            nid: data.nid_number || data.birth_reg_no || data.doc_number || '',
+            applicantName: data.name_bn || data.name_en || '',
+            mobile: data.mobile_number || ''
+          });
+        }
+        if (typeof triggerSmartCloudBackup === 'function') {
+          setTimeout(() => { triggerSmartCloudBackup('ocr_applicant_scan', true); }, 250);
+        }
       }
       updateSummaryBadge(true);
     } catch (err) {
@@ -5427,6 +5459,14 @@ ${JSON.stringify(sourceOnly)}`;
         synced_at: { timestampValue: new Date().toISOString() }
       };
       if (data.family_id) fields.family_id = { stringValue: normalizeDigits(data.family_id) };
+      if (lastCapturedHouseGps && typeof lastCapturedHouseGps.lat === 'number' && typeof lastCapturedHouseGps.lng === 'number') {
+        fields.lat = { doubleValue: lastCapturedHouseGps.lat };
+        fields.lng = { doubleValue: lastCapturedHouseGps.lng };
+        fields.accuracy = { integerValue: String(lastCapturedHouseGps.accuracy || 10) };
+        fields.plus_code = { stringValue: lastCapturedHouseGps.plusCode || encodePlusCode(lastCapturedHouseGps.lat, lastCapturedHouseGps.lng) };
+        fields.geo_recorded_at = { timestampValue: new Date(lastCapturedHouseGps.timestamp || Date.now()).toISOString() };
+        fields.location_source = { stringValue: 'application_start' };
+      }
 
       const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
       const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}?${updateMask}`;
@@ -5476,10 +5516,25 @@ ${JSON.stringify(sourceOnly)}`;
     return Promise.resolve(false);
   }
 
+  function scrapeStep1Identity(tab0El = null) {
+    const scope0 = tab0El || document.querySelector('[data-family-card-tab="0"]');
+    if (!scope0) return {};
+    const entries0 = collectTabFieldEntries(scope0);
+    const nameBn = findEntryByKeywords(entries0, FC_FIELD_SPECS.nameBn)?.value || '';
+    const nameEn = findEntryByKeywords(entries0, FC_FIELD_SPECS.nameEn)?.value || '';
+    const docNumber = getVisiblePortalDocDigits(scope0, null);
+    const dob = findEntryByKeywords(entries0, FC_FIELD_SPECS.dob)?.value || '';
+    const gender = findLabelVal(scope0, ['লিঙ্গ']) || '';
+    const checkedRadio = scope0.querySelector('input[type="radio"]:checked, .v-item--active input[type="radio"]');
+    const docType = (checkedRadio && checkedRadio.value === '2') || docNumber.length === 17 ? 'birth_certificate' : 'nid';
+    return { nameBn, nameEn, docNumber, dob, gender, docType };
+  }
+
   function extractFullStepsBackupData() {
     const fid = scrapeFamilyId() || lastExtractedData?.family_id || lastExtractedData?.nid_number || '';
     const summary = typeof collectFullFamilyCardSummary === 'function' ? collectFullFamilyCardSummary() : null;
-    const tab0 = document.querySelector('[data-family-card-tab="0"]');
+    const tab0 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="0"]') : null;
+    const s1Dom = typeof scrapeStep1Identity === 'function' ? scrapeStep1Identity(tab0) : {};
     const tab1 = document.querySelector('[data-family-card-tab="1"]');
     const tab2 = document.querySelector('[data-family-card-tab="2"]');
     const tab3 = document.querySelector('[data-family-card-tab="3"]');
@@ -5507,7 +5562,7 @@ ${JSON.stringify(sourceOnly)}`;
     const c11Consent = typeof inspectSection11Consent === 'function' ? inspectSection11Consent() : {};
 
     const applicant = summary?.applicant || {};
-    const nid = applicant.nid || lastExtractedData?.nid_number || lastExtractedData?.doc_number || fid;
+    const nid = applicant.nid || s1Dom.docNumber || lastExtractedData?.nid_number || lastExtractedData?.doc_number || fid;
 
     return {
       familyId: fid || nid || `fc_${Date.now()}`,
@@ -5521,16 +5576,16 @@ ${JSON.stringify(sourceOnly)}`;
 
       // Step 1: Verification
       step1: {
-        docType: lastExtractedData?.doc_type || 'nid',
+        docType: lastExtractedData?.doc_type || s1Dom.docType || 'nid',
         docNumber: nid,
-        dob: applicant.dob || lastExtractedData?.dob || '',
-        gender: lastExtractedData?.gender || ''
+        dob: applicant.dob || s1Dom.dob || lastExtractedData?.dob || '',
+        gender: s1Dom.gender || lastExtractedData?.gender || ''
       },
 
       // Step 2: Personal information
       step2: {
-        nameBn: lastExtractedData?.name_bn || applicant.nameBn || '',
-        nameEn: lastExtractedData?.name_en || applicant.nameEn || '',
+        nameBn: lastExtractedData?.name_bn || applicant.nameBn || s1Dom.nameBn || '',
+        nameEn: lastExtractedData?.name_en || applicant.nameEn || s1Dom.nameEn || '',
         fatherBn: s2State.fatherBn || applicant.fatherBn || lastExtractedData?.father_name_bn || '',
         fatherEn: s2State.fatherEn || lastExtractedData?.father_name_en || '',
         motherBn: s2State.motherBn || applicant.motherBn || lastExtractedData?.mother_name_bn || '',
@@ -5550,10 +5605,23 @@ ${JSON.stringify(sourceOnly)}`;
       },
 
       // Step 4: Address
-      step4: {
-        village: s4Addr.village || (typeof getSavedAddressConfig === 'function' ? getSavedAddressConfig().village : '') || '',
-        postcode: s4Addr.postcode || (typeof getSavedAddressConfig === 'function' ? getSavedAddressConfig().postcode : '') || ''
-      },
+      step4: (() => {
+        const addrDef = typeof getSavedAddressConfig === 'function' ? getSavedAddressConfig() : {};
+        return {
+          division: s4Addr.colSelects?.division || addrDef.division || '',
+          district: s4Addr.colSelects?.district || addrDef.district || '',
+          areaType: s4Addr.colSelects?.areaType || addrDef.areaType || '',
+          upazila: s4Addr.colSelects?.upazila || addrDef.upazila || '',
+          subLocation: s4Addr.colSelects?.subLocation || addrDef.subLocation || '',
+          union: s4Addr.colSelects?.union || addrDef.union || '',
+          ward: s4Addr.colSelects?.ward || addrDef.ward || '',
+          village: s4Addr.village || addrDef.village || '',
+          postcode: s4Addr.postcode || addrDef.postcode || '',
+          permSame: typeof s4Addr.permSameChecked === 'boolean' ? s4Addr.permSameChecked : true,
+          permPostcode: s4Addr.permPost || s4Addr.postcode || '',
+          permVillage: s4Addr.permVillage || s4Addr.village || ''
+        };
+      })(),
 
       // Step 5: Household & Economics
       step5: {
@@ -5643,9 +5711,14 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function getPrimaryApplicantNid(backupData = null) {
+    const tab0 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="0"]') : null;
+    const tab1 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="1"]') : null;
+    const domDoc = typeof getVisiblePortalDocDigits === 'function' ? getVisiblePortalDocDigits(tab0, tab1) : '';
     const candidates = [
       backupData?.nid,
       backupData?.step1?.nid,
+      backupData?.step1?.docNumber,
+      domDoc,
       lastExtractedData?.nid_number,
       lastExtractedData?.birth_reg_no,
       lastExtractedData?.doc_number,
@@ -8175,12 +8248,167 @@ ${JSON.stringify(sourceOnly)}`;
     });
   }
 
+  const START_GPS_STORAGE_KEY = 'fc_portal_start_gps_v1';
+  let startGpsCapturePromise = null;
+  let lastSyncedMapSig = '';
+
+  function restorePersistedStartGps() {
+    if (isFreshPortalGps(lastCapturedHouseGps, 3600000)) return lastCapturedHouseGps;
+    try {
+      const raw = localStorage.getItem(START_GPS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (isFreshPortalGps(parsed, 3600000)) {
+          lastCapturedHouseGps = parsed;
+          return parsed;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function persistStartGps(loc) {
+    if (!loc || !Number.isFinite(Number(loc.lat)) || !Number.isFinite(Number(loc.lng))) return;
+    lastCapturedHouseGps = loc;
+    try {
+      localStorage.setItem(START_GPS_STORAGE_KEY, JSON.stringify(loc));
+    } catch (_) {}
+  }
+
+  function captureApplicationStartLocation(forceFresh = false) {
+    const existing = !forceFresh ? restorePersistedStartGps() : null;
+    if (existing && isFreshPortalGps(existing, 180000)) {
+      return Promise.resolve(existing);
+    }
+    if (startGpsCapturePromise) return startGpsCapturePromise;
+    startGpsCapturePromise = acquirePortalGpsLocation(10000, { forceFresh })
+      .then((loc) => {
+        if (loc) persistStartGps(loc);
+        return loc;
+      })
+      .catch(() => existing)
+      .finally(() => { startGpsCapturePromise = null; });
+    return startGpsCapturePromise;
+  }
+
+  async function syncApplicantMapLocation(opts = {}) {
+    const cleanFid = normalizeDigits(String(opts.familyId || scrapeFamilyId() || '')).replace(/[^0-9A-Za-z_-]/g, '');
+    const cleanNid = normalizeDigits(String(opts.nid || (typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '') || '')).replace(/[^0-9]/g, '');
+    const s1Dom = typeof scrapeStep1Identity === 'function' ? scrapeStep1Identity() : {};
+    const applicantName = String(
+      opts.applicantName
+      || lastExtractedData?.name_bn
+      || lastExtractedData?.name_en
+      || s1Dom.nameBn
+      || s1Dom.nameEn
+      || ''
+    ).trim();
+    const mobile = String(opts.mobile || lastExtractedData?.mobile_number || '').trim();
+    const village = String(opts.village || (typeof getSavedAddressConfig === 'function' ? getSavedAddressConfig().village : '') || '').trim();
+    const portalProfileName = typeof document !== 'undefined'
+      ? String(document.querySelector('.fc-bar__profile-name')?.textContent || '').trim()
+      : '';
+    const surveyorName = String(opts.surveyorName || portalProfileName || (typeof myDeviceName === 'string' ? myDeviceName : '') || '').trim();
+
+    let loc = opts.gps && Number.isFinite(Number(opts.gps.lat)) && Number.isFinite(Number(opts.gps.lng))
+      ? opts.gps
+      : (restorePersistedStartGps() || await captureApplicationStartLocation(false));
+    if (!loc || !Number.isFinite(Number(loc.lat)) || !Number.isFinite(Number(loc.lng))) return false;
+    if (Number(loc.lat) === 0 && Number(loc.lng) === 0) return false;
+
+    const docId = cleanFid || (cleanNid ? `nid_${cleanNid}` : '');
+    if (!docId || !applicantName) return false;
+
+    const plusCode = loc.plusCode || encodePlusCode(loc.lat, loc.lng);
+    const sig = `${docId}|${cleanFid}|${cleanNid}|${applicantName}|${loc.lat}|${loc.lng}`;
+    if (!opts.force && sig === lastSyncedMapSig) return true;
+    lastSyncedMapSig = sig;
+
+    const nowIso = new Date().toISOString();
+    const geoIso = new Date(loc.timestamp || Date.now()).toISOString();
+    const fields = {
+      primary_lady_name_bn: { stringValue: applicantName },
+      lady_name: { stringValue: applicantName },
+      name_bn: { stringValue: applicantName },
+      family_id: { stringValue: cleanFid || '' },
+      nid_number: { stringValue: cleanNid || '' },
+      mobile_number: { stringValue: mobile || '' },
+      village: { stringValue: village || '' },
+      surveyor_name: { stringValue: surveyorName || '' },
+      lat: { doubleValue: Number(loc.lat) },
+      lng: { doubleValue: Number(loc.lng) },
+      accuracy: { integerValue: String(Math.round(Number(loc.accuracy) || 10)) },
+      plus_code: { stringValue: plusCode },
+      geo_recorded_at: { timestampValue: geoIso },
+      location_source: { stringValue: 'application_start' },
+      updated_at: { timestampValue: nowIso }
+    };
+    const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+    const bodyStr = JSON.stringify({ fields });
+
+    try {
+      await Promise.all([
+        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}?${mask}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr
+        }).catch(() => null),
+        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent(docId)}?${mask}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr
+        }).catch(() => null)
+      ]);
+
+      if (cleanFid && cleanNid && docId !== `nid_${cleanNid}`) {
+        const linkMask = 'updateMask.fieldPaths=family_id&updateMask.fieldPaths=updated_at';
+        const linkBody = JSON.stringify({
+          fields: {
+            family_id: { stringValue: cleanFid },
+            updated_at: { timestampValue: nowIso }
+          }
+        });
+        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent('nid_' + cleanNid)}?${linkMask}&currentDocument.exists=true`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: linkBody
+        }).catch(() => {});
+      }
+
+      if (typeof sendRoomMessage === 'function') {
+        Promise.resolve(sendRoomMessage({
+          type: 'survey_house_saved',
+          text: `📍 লোকেশন আপডেট: ${applicantName} (${cleanFid || cleanNid})`,
+          payload: {
+            docId,
+            family_id: cleanFid,
+            nid_number: cleanNid,
+            ladyName: applicantName,
+            primary_lady_name_bn: applicantName,
+            mobile_number: mobile,
+            village,
+            lat: Number(loc.lat),
+            lng: Number(loc.lng),
+            accuracy: Math.round(Number(loc.accuracy) || 10),
+            plusCode,
+            survey_status: cleanFid ? 'IN_PROGRESS' : 'INCOMPLETE_ACTIONABLE',
+            updated_at: nowIso
+          }
+        })).catch(() => {});
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function autoCaptureHouseLocationOnStep2(fid, ladyName = '') {
     if (!fid || hasGeoCapturedForFid === fid || geoCaptureInFlightFid === fid) return;
     geoCaptureInFlightFid = fid;
     let loc = null;
     try {
-      loc = await acquirePortalGpsLocation(10000, { forceFresh: true });
+      loc = (typeof captureApplicationStartLocation === 'function' ? await captureApplicationStartLocation(false) : null)
+        || await acquirePortalGpsLocation(10000, { forceFresh: true });
     } finally {
       if (geoCaptureInFlightFid === fid) geoCaptureInFlightFid = '';
     }
@@ -8192,34 +8420,45 @@ ${JSON.stringify(sourceOnly)}`;
 
     // Lock only AFTER a real GPS fix succeeds (allows automatic retry on transient timeout)
     hasGeoCapturedForFid = fid;
+    if (typeof persistStartGps === 'function') persistStartGps(loc);
     const elGeoText = document.getElementById('fc-s2-geo-text');
     if (elGeoText) {
       elGeoText.textContent = `${loc.lat}, ${loc.lng} (±${loc.accuracy}m • ${loc.plusCode}) ✅`;
     }
 
-    try {
-      const cardMask = 'updateMask.fieldPaths=lat&updateMask.fieldPaths=lng&updateMask.fieldPaths=accuracy&updateMask.fieldPaths=plus_code&updateMask.fieldPaths=geo_recorded_at';
-      const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
-      const bodyStr = JSON.stringify({
-        fields: {
-          lat: { doubleValue: loc.lat },
-          lng: { doubleValue: loc.lng },
-          accuracy: { integerValue: String(loc.accuracy) },
-          plus_code: { stringValue: loc.plusCode },
-          geo_recorded_at: { timestampValue: new Date().toISOString() }
-        }
-      });
-      fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}?${cardMask}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: bodyStr
-      }).catch(() => {});
-      fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent(cleanFid)}?${cardMask}&currentDocument.exists=true`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: bodyStr
-      }).catch(() => {});
-    } catch (_) {}
+    const synced = typeof syncApplicantMapLocation === 'function'
+      ? await syncApplicantMapLocation({
+        familyId: fid,
+        applicantName: ladyName,
+        gps: loc,
+        force: true
+      })
+      : false;
+    if (!synced) {
+      try {
+        const cardMask = 'updateMask.fieldPaths=lat&updateMask.fieldPaths=lng&updateMask.fieldPaths=accuracy&updateMask.fieldPaths=plus_code&updateMask.fieldPaths=geo_recorded_at';
+        const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
+        const bodyStr = JSON.stringify({
+          fields: {
+            lat: { doubleValue: loc.lat },
+            lng: { doubleValue: loc.lng },
+            accuracy: { integerValue: String(loc.accuracy) },
+            plus_code: { stringValue: loc.plusCode },
+            geo_recorded_at: { timestampValue: new Date().toISOString() }
+          }
+        });
+        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}?${cardMask}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr
+        }).catch(() => {});
+        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent(cleanFid)}?${cardMask}&currentDocument.exists=true`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr
+        }).catch(() => {});
+      } catch (_) {}
+    }
   }
 
   function openBmHouseNoteModal(defaultFid = '', defaultName = '') {
@@ -8492,8 +8731,9 @@ ${JSON.stringify(sourceOnly)}`;
       ? lastExtractedData
       : getCachedFamilyScan(fid, false);
 
-    // Auto-capture house GPS location on Step 1 -> Step 2 transition
-    autoCaptureHouseLocationOnStep2(fid, cached?.name_bn || '');
+    // Auto-capture house GPS location on Step 1 -> Step 2 transition (with DOM Step 1 name fallback for drafts)
+    const s1FallbackName = (typeof scrapeStep1Identity === 'function' ? scrapeStep1Identity().nameBn : '') || '';
+    autoCaptureHouseLocationOnStep2(fid, cached?.name_bn || s1FallbackName);
 
     // Attach lightweight delegating sync listener once so manual Step 2 edits (inputs + Vuetify selects) stay cached & cross-synced
     if (!tab1.__fcS2EditSyncAttached) {
@@ -8876,8 +9116,18 @@ ${JSON.stringify(sourceOnly)}`;
       url = '';
     }
 
-    const progBar = col?.querySelector('[role="progressbar"][aria-valuenow]');
-    const pctRaw = progBar ? parseInt(progBar.getAttribute('aria-valuenow') || '0', 10) : (url ? 100 : 0);
+    const progBar = col?.querySelector('[role="progressbar"][aria-valuenow], [role="progressbar"]');
+    const statusBox = col?.querySelector('.fc-media-upload-status');
+    const statusText = statusBox ? String(statusBox.textContent || '') : '';
+    const detWidth = col?.querySelector('.v-progress-linear__determinate')?.style?.width || '';
+    const hasCheckIcon = Boolean(statusBox?.querySelector('.mdi-check-circle, .success--text'));
+    const attrVal = progBar?.getAttribute?.('aria-valuenow');
+    let pctRaw = (attrVal !== null && attrVal !== undefined && attrVal !== '')
+      ? parseInt(String(attrVal), 10)
+      : (url ? 100 : 0);
+    if ((!Number.isFinite(pctRaw) || pctRaw === 0) && (statusText.includes('100%') || statusText.includes('১০০%') || detWidth === '100%')) {
+      pctRaw = 100;
+    }
     const progressPct = Number.isFinite(pctRaw) ? Math.max(0, Math.min(100, pctRaw)) : 0;
 
     const errNode = col?.querySelector('.v-input.error--text .v-messages__message, .v-messages.error--text .v-messages__message, .v-messages__message.error--text, .fc-media-upload-status .error--text');
@@ -8889,10 +9139,11 @@ ${JSON.stringify(sourceOnly)}`;
     const fileSizeKb = file ? Math.round(file.size / 1024) : 0;
     const isRemoteUrl = Boolean(url && (url.includes('familycard-api.bhata.gov.bd') || /^https?:\/\//i.test(url)));
     const isPreviewReady = Boolean(url && (isRemoteUrl || url.startsWith('blob:') || url.startsWith('data:')));
+    const isUpload100 = progressPct === 100 || statusText.includes('100%') || statusText.includes('১০০%') || (detWidth === '100%' && hasCheckIcon);
 
     let status = 'missing';
     if (hasError) status = 'error';
-    else if (isPreviewReady && (isRemoteUrl || progressPct === 100 || !progBar)) status = 'ok';
+    else if (isUpload100 || (isPreviewReady && (isRemoteUrl || !progBar))) status = 'ok';
     else if (hasFile || (progressPct > 0 && progressPct < 100) || isPreviewReady) status = 'uploading';
 
     return {
@@ -9061,6 +9312,9 @@ ${JSON.stringify(sourceOnly)}`;
         house_photo_url: house.url || '',
         completed_count: completedCount
       });
+      if (completedCount === 3 && typeof triggerSmartCloudBackup === 'function') {
+        triggerSmartCloudBackup('step3_media_complete', false);
+      }
     }
   }
 
@@ -9216,7 +9470,17 @@ ${JSON.stringify(sourceOnly)}`;
       ward: pickSec4SelectCol(permSelectCols, ['ওয়ার্ড', 'ওয়ার্ড'])
     };
 
-    const permSameCheckbox = scope.querySelector('input[type="checkbox"]') || null;
+    const permSelects = {
+      division: readSec4SelectVal(permColsByKey.division),
+      district: readSec4SelectVal(permColsByKey.district),
+      areaType: readSec4SelectVal(permColsByKey.areaType),
+      upazila: readSec4SelectVal(permColsByKey.upazila),
+      subLocation: readSec4SelectVal(permColsByKey.subLocation),
+      union: readSec4SelectVal(permColsByKey.union),
+      ward: readSec4SelectVal(permColsByKey.ward)
+    };
+
+    const permSameCheckbox = scope.querySelector('input[type="checkbox"]') || scope.querySelector('[role="checkbox"]') || null;
 
     return {
       tab2: scope,
@@ -9228,8 +9492,28 @@ ${JSON.stringify(sourceOnly)}`;
       permVillageInput,
       colColsByKey,
       colSelects,
-      permColsByKey
+      permColsByKey,
+      permSelects
     };
+  }
+
+  function isSection4PortalLoading(scope = null) {
+    const root = scope || (typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="2"]') : null);
+    if (!root || typeof root.querySelector !== 'function') return false;
+    return Boolean(root.querySelector('.v-progress-linear--visible, .v-progress-linear__indeterminate--active'));
+  }
+
+  async function waitForSection4LoadingDone(scope = null, maxWaitMs = 2200) {
+    if (!scope || !isSection4PortalLoading(scope)) return true;
+    const started = Date.now();
+    while (Date.now() - started < maxWaitMs) {
+      await new Promise((r) => setTimeout(r, 120));
+      if (!isSection4PortalLoading(scope)) {
+        await new Promise((r) => setTimeout(r, 90));
+        return true;
+      }
+    }
+    return false;
   }
 
   function buildAddressSelectCandidates(key, rawVal) {
@@ -9282,7 +9566,8 @@ ${JSON.stringify(sourceOnly)}`;
         const ok = await selectSingleVuetifyOption(dstCol, cands, { tagAttr: `fcS4Col_${k}`, waitForOptionsMs: waitMs });
         if (ok) {
           changed = true;
-          await new Promise((r) => setTimeout(r, 55));
+          await new Promise((r) => setTimeout(r, 65));
+          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(scope || els.tab2, 1600);
         }
       }
     }
@@ -9325,7 +9610,10 @@ ${JSON.stringify(sourceOnly)}`;
         if (!isChecked) {
           els.permSameCheckbox.click();
           els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
-          await new Promise((r) => setTimeout(r, 70));
+          await new Promise((r) => setTimeout(r, 120));
+          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(tab2, 2200);
+        } else if (typeof waitForSection4LoadingDone === 'function' && typeof isSection4PortalLoading === 'function' && isSection4PortalLoading(tab2)) {
+          await waitForSection4LoadingDone(tab2, 1800);
         }
       }
 
@@ -9359,7 +9647,10 @@ ${JSON.stringify(sourceOnly)}`;
         const matchesNow = curDst && cands.some((c) => normalizeBn(c) === curDst);
         if (!curDst || !matchesNow) {
           const picked = await selectSingleVuetifyOption(dstCol, cands, { tagAttr: `fcS4Perm_${k}`, waitForOptionsMs: 1500 });
-          if (picked) await new Promise((r) => setTimeout(r, 55));
+          if (picked) {
+            await new Promise((r) => setTimeout(r, 80));
+            if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(tab2, 1600);
+          }
         }
       }
       return true;
@@ -9375,42 +9666,70 @@ ${JSON.stringify(sourceOnly)}`;
 
   function inspectSection4Address(tab2Root = null) {
     const els = getSection4AddressElements(true);
-    const hasDom = Boolean(els.postCodeInput || els.villageInput);
+    const hasDom = Boolean(els.postCodeInput || els.villageInput || els.permPostInput || els.permVillageInput);
+    const isLoading = typeof isSection4PortalLoading === 'function' ? isSection4PortalLoading(els.tab2 || tab2Root) : false;
     const postcodeRaw = els.postCodeInput ? String(els.postCodeInput.value || '') : '';
     const postcode = normalizeDigits(postcodeRaw).replace(/[^0-9]/g, '');
     const village = els.villageInput ? String(els.villageInput.value || '').trim() : '';
 
     const permCb = els.permSameCheckbox;
     const permSameChecked = Boolean(
-      permCb && (permCb.checked || permCb.getAttribute('aria-checked') === 'true' || permCb.closest('.v-input--is-dirty'))
+      permCb && (permCb.checked || permCb.getAttribute('aria-checked') === 'true' || permCb.closest?.('.v-input--is-dirty'))
     );
     const permPost = els.permPostInput ? normalizeDigits(els.permPostInput.value || '').replace(/[^0-9]/g, '') : '';
     const permVillage = els.permVillageInput ? String(els.permVillageInput.value || '').trim() : '';
 
+    const requiredDropKeys = ['division', 'district', 'upazila', 'union', 'ward'];
+    const missingColKeys = requiredDropKeys.filter((k) => Boolean(els.colColsByKey?.[k]) && !els.colSelects?.[k]);
+    const missingPermKeys = requiredDropKeys.filter((k) => {
+      const col = els.permColsByKey?.[k];
+      if (!col) return false;
+      const val = els.permSelects?.[k] || normalizeBn(col.querySelector?.('.v-select__selection')?.textContent || '');
+      return !val;
+    });
+
     const postcodeOk = /^\d{4}$/.test(postcode);
     const villageOk = village.length >= 2;
-    const collectionOk = postcodeOk && villageOk;
-    const permOk = !els.permSameCheckbox && !els.permPostInput ? true : (permSameChecked || (/^\d{4}$/.test(permPost) && permVillage.length >= 2));
+    const colDropdownsOk = missingColKeys.length === 0;
+    const collectionOk = postcodeOk && villageOk && colDropdownsOk;
+
+    const permPostOk = !els.permPostInput || /^\d{4}$/.test(permPost);
+    const permVillageOk = !els.permVillageInput || permVillage.length >= 2;
+    const permDropdownsOk = missingPermKeys.length === 0;
+    const hasPermDom = Boolean(els.permSameCheckbox || els.permPostInput || els.permVillageInput || missingPermKeys.length > 0);
+    const permOk = !hasPermDom ? true : (permPostOk && permVillageOk && permDropdownsOk);
     const allValid = hasDom ? (collectionOk && permOk) : false;
 
     const issues = [];
     if (hasDom) {
       if (!postcodeOk) issues.push('৪ সংখ্যার পোস্ট কোড দিন (যেমন 7721)');
       if (!villageOk) issues.push('তথ্য সংগ্রহের গ্রাম/ঠিকানা দিন');
-      if (!permOk) issues.push('স্থায়ী ঠিকানা বা "একই হলে ক্লিক করুন" চেক করুন');
+      if (!colDropdownsOk) issues.push('তথ্য সংগ্রহের ঠিকানার বিভাগ/জেলা/উপজেলা/ইউনিয়ন/ওয়ার্ড নির্বাচন করুন');
+      if (!permDropdownsOk) issues.push('স্থায়ী ঠিকানার জেলা/উপজেলা/ইউনিয়ন/ওয়ার্ড ফাঁকা আছে — "সব ফিল্ড একই কপি" চাপুন');
+      if (!permPostOk) issues.push('স্থায়ী ঠিকানার ৪ সংখ্যার পোস্ট কোড দিন');
+      if (!permVillageOk) issues.push('স্থায়ী ঠিকানার গ্রাম/ঠিকানা দিন');
     }
 
     return {
       hasDom,
+      isLoading,
       els,
       postcode,
       village,
+      colSelects: els.colSelects || {},
+      permSelects: els.permSelects || {},
       permSameChecked,
       permPost,
       permVillage,
       postcodeOk,
       villageOk,
+      colDropdownsOk,
       collectionOk,
+      permPostOk,
+      permVillageOk,
+      permDropdownsOk,
+      missingColKeys,
+      missingPermKeys,
       permOk,
       allValid,
       issues
@@ -9537,31 +9856,56 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    if (!force && tab2 && isSection4PortalLoading(tab2)) {
+      await waitForSection4LoadingDone(tab2, 2200);
+    }
+
     // 2) After all Collection Address data is filled, simply check "তথ্য সংগ্রহের ঠিকানা একই হলে ক্লিক করুন"
     if (permSameActive) {
       const latestAfterCol = getSection4AddressElements(false);
       const postOut = normalizeDigits(latestAfterCol.postCodeInput?.value || postCodeInput?.value || postcode).replace(/[^0-9]/g, '') || postcode;
       const vilOut = String(latestAfterCol.villageInput?.value || villageInput?.value || village).trim() || village;
       const permCb = latestAfterCol.permSameCheckbox || els.permSameCheckbox;
-      if (permCb && !isS4CheckboxChecked(permCb)) {
+      const wasUnchecked = Boolean(permCb && !isS4CheckboxChecked(permCb));
+      if (wasUnchecked) {
         permCb.click();
         permCb.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 120));
+        await waitForSection4LoadingDone(tab2, 2200);
       }
-      if (latestAfterCol.permPostInput && postOut) {
-        attachSection4EditGuard(latestAfterCol.permPostInput);
-        const curPermPost = normalizeDigits(latestAfterCol.permPostInput.value || '').replace(/[^0-9]/g, '').trim();
-        const isFocused = document.activeElement === latestAfterCol.permPostInput;
-        if (!isFocused && (force || (curPermPost !== postOut && latestAfterCol.permPostInput.dataset.fcS4UserEdited !== 'true'))) {
-          setReactiveValue(latestAfterCol.permPostInput, postOut, { ignoreUserGuard: force });
-        }
+
+      const afterCheckEls = getSection4AddressElements(false);
+      const missingPermDrop = dropKeys.some((k) => {
+        const col = afterCheckEls.permColsByKey?.[k];
+        if (!col || col.classList?.contains('v-input--is-disabled') || col.querySelector?.('input[disabled]')) return false;
+        if (!force && col.dataset?.fcS4UserEdited === 'true') return false;
+        const wanted = afterCheckEls.colSelects?.[k] || addrDropdownData[k] || '';
+        const cur = afterCheckEls.permSelects?.[k] || '';
+        return Boolean(wanted) && !cur;
+      });
+      const curPermPost = normalizeDigits(afterCheckEls.permPostInput?.value || '').replace(/[^0-9]/g, '').trim();
+      const curPermVil = String(afterCheckEls.permVillageInput?.value || '').trim();
+      const needPermInputs = Boolean(
+        (afterCheckEls.permPostInput && postOut && document.activeElement !== afterCheckEls.permPostInput && (force || (!curPermPost || (curPermPost !== postOut && afterCheckEls.permPostInput.dataset?.fcS4UserEdited !== 'true')))) ||
+        (afterCheckEls.permVillageInput && vilOut && document.activeElement !== afterCheckEls.permVillageInput && (force || (!curPermVil || (curPermVil !== vilOut && afterCheckEls.permVillageInput.dataset?.fcS4UserEdited !== 'true'))))
+      );
+
+      const permTryKey = `${dropTryKey}|${postOut}|${vilOut}`;
+      if (tab2 && (force || tab2.dataset.fcS4PermTryKey !== permTryKey)) {
+        tab2.dataset.fcS4PermTryKey = permTryKey;
+        tab2.dataset.fcS4PermTries = '0';
       }
-      if (latestAfterCol.permVillageInput && vilOut) {
-        attachSection4EditGuard(latestAfterCol.permVillageInput);
-        const curPermVil = String(latestAfterCol.permVillageInput.value || '').trim();
-        const isFocused = document.activeElement === latestAfterCol.permVillageInput;
-        if (!isFocused && (force || (curPermVil !== vilOut && latestAfterCol.permVillageInput.dataset.fcS4UserEdited !== 'true'))) {
-          setReactiveValue(latestAfterCol.permVillageInput, vilOut, { ignoreUserGuard: force });
-        }
+      const curPermTries = tab2 ? Number(tab2.dataset.fcS4PermTries || 0) : 0;
+
+      if ((force || missingPermDrop || needPermInputs) && !isSyncingSection4Dropdowns && (force || curPermTries < 3)) {
+        if (tab2) tab2.dataset.fcS4PermTries = String(force ? 1 : curPermTries + 1);
+        await syncPermanentAddressFromCollection(tab2, {
+          force,
+          explicitUserAction: force,
+          step4: addrDropdownData,
+          postcode: postOut,
+          village: vilOut
+        });
       }
     }
 
@@ -9625,9 +9969,11 @@ ${JSON.stringify(sourceOnly)}`;
     const els = elsOverride || getSection4AddressElements(false);
     const s4 = inspectSection4Address(scope);
 
-    const statusBadge = s4.allValid
-      ? '<span class="fc-s2-pill ok">✅ ঠিকানা ভ্যালিডেটেড</span>'
-      : `<span class="fc-s2-pill">${s4.collectionOk ? '⏳ স্থায়ী ঠিকানা দেখুন' : '⚠️ ২/২ ফিল্ড পূরণ করুন'}</span>`;
+    const statusBadge = s4.isLoading
+      ? '<span class="fc-s2-pill">⏳ পোর্টাল ঠিকানা লোড হচ্ছে...</span>'
+      : (s4.allValid
+        ? '<span class="fc-s2-pill ok">✅ ঠিকানা ভ্যালিডেটেড</span>'
+        : `<span class="fc-s2-pill">${s4.collectionOk ? `⚠️ স্থায়ী ঠিকানা অপূর্ণ (${s4.missingPermKeys?.length || 0})` : '⚠️ ঠিকানার ফিল্ড পূরণ করুন'}</span>`);
     const permPill = s4.permSameChecked
       ? '<span style="font-size:10.5px; color:#15803d; font-weight:700;">✓ স্থায়ী ঠিকানা = সংগ্রহের ঠিকানা (চালু)</span>'
       : '<span style="font-size:10.5px; color:#b45309; font-weight:700;">স্থায়ী ঠিকানা আলাদা (বন্ধ)</span>';
@@ -15736,6 +16082,28 @@ ${JSON.stringify(sourceOnly)}`;
     return state;
   }
 
+  function ensureApplicantScanTimerStarted(startReason = 'bm_applicant_scan_start') {
+    const curFid = typeof scrapeFamilyId === 'function' ? (scrapeFamilyId() || '') : '';
+    const st = getPortalSurveyTimerState();
+    const curUrlKey = (window.location?.pathname || '') + (window.location?.search || '');
+    if (!st || st.status === 'ended') {
+      return startPortalSurveyTimer({
+        familyId: curFid,
+        portalUrlKey: curUrlKey,
+        startReason
+      });
+    }
+    if (curFid && st.familyId && curFid !== st.familyId) {
+      return startPortalSurveyTimer({
+        archivePreviousIfMeaningful: true,
+        familyId: curFid,
+        portalUrlKey: curUrlKey,
+        startReason
+      });
+    }
+    return st;
+  }
+
   function adoptOrStartPortalTimerForScan(data, meta = {}) {
     if (!data) return getPortalSurveyTimerState();
     const curFid = scrapeFamilyId() || data.family_id || '';
@@ -16024,6 +16392,9 @@ ${JSON.stringify(sourceOnly)}`;
     const now = Date.now();
 
     if (formOpen) {
+      if (typeof captureApplicationStartLocation === 'function') {
+        captureApplicationStartLocation(false);
+      }
       if (!st) {
         startPortalSurveyTimer({ familyId: curFid, portalUrlKey: curUrlKey, startReason: 'portal_form_open' });
         return;
@@ -17494,9 +17865,34 @@ ${JSON.stringify(sourceOnly)}`;
 
     const curFid = scrapeFamilyId() || '';
     if (curFid && !activeLockedApp) {
-      if (!lastExtractedData || (lastExtractedData.family_id && lastExtractedData.family_id !== curFid)) {
+      if (lastExtractedData && !lastExtractedData.family_id) {
+        lastExtractedData.family_id = curFid;
+        cacheFamilyScan(lastExtractedData);
+      } else if (!lastExtractedData || (lastExtractedData.family_id && lastExtractedData.family_id !== curFid)) {
         const cachedForFamily = getCachedFamilyScan(curFid, false);
         if (cachedForFamily) lastExtractedData = cachedForFamily;
+      }
+      if (window.__fcLastObservedFid !== curFid) {
+        window.__fcLastObservedFid = curFid;
+        if (typeof syncApplicantMapLocation === 'function') {
+          syncApplicantMapLocation({
+            familyId: curFid,
+            nid: typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : ''
+          });
+        }
+      }
+    }
+
+    const tab0 = document.querySelector('[data-family-card-tab="0"]');
+    const isTab0Visible = Boolean(tab0 && isPanelActiveVisible(tab0));
+    if (isTab0Visible) {
+      if (!activeLockedApp && lastExtractedData && !isFillingPortalFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
+        const { docNumber } = resolveDocNumberAndType(lastExtractedData);
+        const step0Sig = `${curFid}_${docNumber || ''}`;
+        if (window.__fcStep0FilledKey !== step0Sig) {
+          await fillPortalFields(lastExtractedData, { overwriteExisting: false });
+          window.__fcStep0FilledKey = step0Sig;
+        }
       }
     }
 
@@ -17533,12 +17929,19 @@ ${JSON.stringify(sourceOnly)}`;
     handleSection11Consent();
     updateSummaryBadge(false);
 
-    // Auto Smart Cloud Backup (debounced, non-blocking)
-    if (scrapeFamilyId()) {
+    // Auto Smart Cloud Backup (debounced, non-blocking) — works on Fresh Step 1 via NID AND Draft via familyId
+    const backupKeyId = scrapeFamilyId() || (typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '');
+    if (backupKeyId) {
       clearTimeout(smartBackupThrottleTimer);
       smartBackupThrottleTimer = setTimeout(() => {
         triggerSmartCloudBackup('portal_step_change', false);
-      }, 5000);
+        if (typeof syncApplicantMapLocation === 'function') {
+          syncApplicantMapLocation({
+            familyId: scrapeFamilyId() || '',
+            nid: typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : ''
+          });
+        }
+      }, 4500);
     }
     } finally {
       isRunningPortalAutomations = false;

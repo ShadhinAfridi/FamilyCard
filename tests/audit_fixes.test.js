@@ -5195,3 +5195,292 @@ test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, 
   assert.match(bmSrc, /fcS8Step7LitSig/);
   assert.match(bmSrc, /isStep7Illiterate/);
 });
+
+
+test('Step 1 fresh/draft timer start, start-location map sync, NID->familyId backup & map tree view', async () => {
+  const bmSrc = fs.readFileSync(path.join(ROOT, 'bookmarklet/bookmarklet.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
+
+  // 1. Bookmarklet opens/starts applicant scan -> starts timer & captures start location
+  assert.match(bmSrc, /ensureApplicantScanTimerStarted\('bm_open_applicant'\)/);
+  assert.match(bmSrc, /ensureApplicantScanTimerStarted\('bm_cam_applicant_scan'\)/);
+  assert.match(bmSrc, /ensureApplicantScanTimerStarted\('bm_gallery_applicant_scan'\)/);
+  assert.match(bmSrc, /ensureApplicantScanTimerStarted\('bm_ocr_scan_start'\)/);
+  assert.match(bmSrc, /triggerSmartCloudBackup\('ocr_applicant_scan',\s*true\)/);
+
+  // 2. syncApplicantMapLocation writes both family_cards & surveyed_houses with applicant name, family_id, nid_number & application_start
+  const patchedUrls = [];
+  const patchedBodies = [];
+  const mapCode = extractDeclCode(bmSrc, [
+    'normalizeDigits', 'encodePlusCode', 'isFreshPortalGps', 'START_GPS_STORAGE_KEY',
+    'lastCapturedHouseGps', 'startGpsCapturePromise', 'lastSyncedMapSig',
+    'restorePersistedStartGps', 'persistStartGps', 'captureApplicationStartLocation', 'syncApplicantMapLocation'
+  ]);
+  const mapCtx = createSandbox({
+    scrapeFamilyId: () => '',
+    getPrimaryApplicantNid: () => '7762907660',
+    scrapeStep1Identity: () => ({ nameBn: 'মোছাঃ রাহিমা খাতুন' }),
+    getSavedAddressConfig: () => ({ village: 'বশকুষ্টিয়া' }),
+    lastExtractedData: { name_bn: 'মোছাঃ রাহিমা খাতুন', mobile_number: '01711223344' },
+    fetch: async (url, init) => {
+      patchedUrls.push(url);
+      patchedBodies.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({}) };
+    },
+    localStorage: (() => {
+      const s = new Map();
+      return { getItem: (k) => s.get(k) || null, setItem: (k, v) => s.set(k, String(v)) };
+    })()
+  });
+  vm.runInContext(mapCode, mapCtx);
+
+  const okFresh = await mapCtx.syncApplicantMapLocation({
+    familyId: '',
+    nid: '7762907660',
+    applicantName: 'মোছাঃ রাহিমা খাতুন',
+    gps: { lat: 23.7921, lng: 89.4231, accuracy: 8, plusCode: '7MMFQCVC+R6', timestamp: Date.now() }
+  });
+  assert.equal(okFresh, true);
+  assert.ok(patchedUrls.some(u => u.includes('/surveyed_houses/nid_7762907660?')));
+  assert.ok(patchedUrls.some(u => u.includes('/family_cards/nid_7762907660?')));
+  assert.equal(patchedBodies[0].fields.primary_lady_name_bn.stringValue, 'মোছাঃ রাহিমা খাতুন');
+  assert.equal(patchedBodies[0].fields.nid_number.stringValue, '7762907660');
+  assert.equal(patchedBodies[0].fields.location_source.stringValue, 'application_start');
+
+  // 3. Map deduplication & Tree View in public/app.js
+  assert.match(appSrc, /houseViewToggleBtn/);
+  assert.match(appSrc, /function renderHouseTreeView/);
+  assert.match(appSrc, /house-tree-leaf/);
+});
+
+
+test('Step 3 inspectMediaSlot marks image complete when 100% uploaded even without preview url', () => {
+  const bmSrc = fs.readFileSync(path.join(ROOT, 'bookmarklet/bookmarklet.js'), 'utf8');
+  const mediaCode = extractDeclCode(bmSrc, ['inspectMediaSlot']);
+  const colMock = {
+    querySelector: (sel) => {
+      if (sel.includes('[role="progressbar"]')) {
+        return { hasAttribute: (a) => a === 'aria-valuenow', getAttribute: () => '100' };
+      }
+      if (sel === '.fc-media-upload-status') {
+        return { textContent: '100%', querySelector: () => ({}) };
+      }
+      if (sel === '.v-progress-linear__determinate') {
+        return { style: { width: '100%' } };
+      }
+      return null;
+    }
+  };
+  const ctx = createSandbox({
+    document: {
+      getElementById: () => ({ files: [], closest: () => colMock }),
+      querySelector: () => null
+    }
+  });
+  vm.runInContext(mediaCode, ctx);
+  const res = ctx.inspectMediaSlot(null, 'photo', 'image', '.fc-photo-preview', 'আবেদনকারীর ছবি');
+  assert.equal(res.progressPct, 100);
+  assert.equal(res.status, 'ok');
+  assert.equal(res.ok, true);
+});
+
+test('Step 4 (tab="2"): inspectSection4Address flags empty permanent dropdowns even when checkbox is checked, handleSection4Address auto-syncs them, and extension/content.js has full parity', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+
+  for (const sym of ['isSection4PortalLoading', 'waitForSection4LoadingDone', 'syncPermanentAddressFromCollection', 'syncCollectionAddressDropdowns', 'permSelects']) {
+    assert.ok(bmSrc.includes(sym), `bookmarklet.js missing ${sym}`);
+    assert.ok(extSrc.includes(sym), `extension/content.js missing ${sym}`);
+  }
+
+  const code = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'toBnDigits',
+    'safeJsonParse',
+    'isPanelActiveVisible',
+    'getSavedAddressConfig',
+    'saveAddressConfig',
+    'updateVillageSelectDropdown',
+    'isNodeBetweenInOrder',
+    'getSection4AddressElements',
+    'isSection4PortalLoading',
+    'waitForSection4LoadingDone',
+    'buildAddressSelectCandidates',
+    'isS4CheckboxChecked',
+    'syncCollectionAddressDropdowns',
+    'syncPermanentAddressFromCollection',
+    'inspectSection4Address',
+    'attachSection4EditGuard',
+    'handleSection4Address',
+  ]);
+
+  const storage = {};
+  const permSelVals = {
+    division: 'ঢাকা',
+    district: '',
+    areaType: 'উপজেলা',
+    upazila: 'পাংশা',
+    subLocation: 'ইউনিয়ন',
+    union: '',
+    ward: ''
+  };
+  let colPostVal = '';
+  let colVilVal = '';
+  let permPostVal = '';
+  let permVilVal = '';
+  let loadingActive = true;
+
+  const chipCollection = { textContent: 'ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা', children: [] };
+  const chipPerm = { textContent: 'স্থায়ী ঠিকানা', children: [] };
+
+  const mkSelCol = (lbl, key, isPerm = false, initVal = '') => ({
+    children: [],
+    dataset: {},
+    classList: { contains: () => false },
+    addEventListener() {},
+    querySelector: (sel) => {
+      if (sel === 'label') return { textContent: lbl };
+      if (sel === '.v-select') return {};
+      if (sel === '.v-select__selection') {
+        const v = isPerm ? permSelVals[key] : initVal;
+        return v ? { textContent: v } : null;
+      }
+      return null;
+    },
+  });
+
+  const colPostInp = {
+    type: 'text', disabled: false, readOnly: false, dataset: {},
+    get value() { return colPostVal; }, set value(v) { colPostVal = v; },
+    addEventListener() {},
+    closest: (sel) => (sel.includes('.col') ? { querySelector: () => ({ textContent: 'পোস্ট কোড *' }) } : null),
+  };
+  const colVilInp = {
+    type: 'text', disabled: false, readOnly: false, dataset: {},
+    get value() { return colVilVal; }, set value(v) { colVilVal = v; },
+    addEventListener() {},
+    closest: (sel) => (sel.includes('.col') ? { querySelector: () => ({ textContent: 'গ্রাম/বাড়ি নং, রোড নং, ব্লক নং, সেকশন *' }) } : null),
+  };
+  const permCb = {
+    type: 'checkbox', checked: true, dataset: {},
+    getAttribute: (a) => (a === 'aria-checked' ? 'true' : null),
+    addEventListener() {},
+    closest: () => null,
+  };
+  const permPostInp = {
+    type: 'number', disabled: false, readOnly: false, dataset: {},
+    get value() { return permPostVal; }, set value(v) { permPostVal = v; },
+    addEventListener() {},
+    closest: (sel) => (sel.includes('.col') ? { querySelector: () => ({ textContent: 'পোস্ট কোড *' }) } : null),
+  };
+  const permVilInp = {
+    type: 'text', disabled: false, readOnly: false, dataset: {},
+    get value() { return permVilVal; }, set value(v) { permVilVal = v; },
+    addEventListener() {},
+    closest: (sel) => (sel.includes('.col') ? { querySelector: () => ({ textContent: 'গ্রাম/বাড়ি নং, রোড নং, ব্লক নং, সেকশন *' }) } : null),
+  };
+
+  const colDiv = mkSelCol('বিভাগ *', 'division', false, 'ঢাকা');
+  const colDist = mkSelCol('জেলা *', 'district', false, 'রাজবাড়ী');
+  const colArea = mkSelCol('এলাকার ধরন *', 'areaType', false, 'উপজেলা');
+  const colUpa = mkSelCol('উপজেলা *', 'upazila', false, 'পাংশা');
+  const colSub = mkSelCol('সাব লোকেশন *', 'subLocation', false, 'ইউনিয়ন');
+  const colUni = mkSelCol('ইউনিয়ন *', 'union', false, 'কলিমহর');
+  const colWard = mkSelCol('ওয়ার্ড *', 'ward', false, 'ওয়ার্ড নং ০৭');
+
+  const permDiv = mkSelCol('বিভাগ *', 'division', true);
+  const permDist = mkSelCol('জেলা *', 'district', true);
+  const permArea = mkSelCol('এলাকার ধরন *', 'areaType', true);
+  const permUpa = mkSelCol('উপজেলা *', 'upazila', true);
+  const permSub = mkSelCol('সাব লোকেশন *', 'subLocation', true);
+  const permUni = mkSelCol('ইউনিয়ন *', 'union', true);
+  const permWard = mkSelCol('ওয়ার্ড *', 'ward', true);
+
+  const allCols = [colDiv, colDist, colArea, colUpa, colSub, colUni, colWard, permDiv, permDist, permArea, permUpa, permSub, permUni, permWard];
+  const orderedNodes = [
+    chipCollection, colDiv, colDist, colArea, colUpa, colSub, colUni, colWard, colPostInp, colVilInp,
+    chipPerm, permCb, permDiv, permDist, permArea, permUpa, permSub, permUni, permWard, permPostInp, permVilInp
+  ];
+
+  const fakeTab2 = {
+    children: orderedNodes,
+    dataset: {},
+    classList: { contains: () => true },
+    getAttribute: () => 'true',
+    style: {},
+    querySelectorAll: (sel) => {
+      if (sel.includes('.v-chip')) return [chipCollection, chipPerm];
+      if (sel.includes('input:not([type="hidden"])')) return [colPostInp, colVilInp, permCb, permPostInp, permVilInp];
+      if (sel.includes('.col')) return allCols;
+      return [];
+    },
+    querySelector: (sel) => {
+      if (sel.includes('v-progress-linear')) return loadingActive ? {} : null;
+      if (sel.includes('checkbox')) return permCb;
+      return null;
+    },
+  };
+
+  let lastAddressToolbarTab = null;
+  let isSyncingSection4Dropdowns = false;
+  const sandbox = createSandbox({
+    savedVillageList: [],
+    savedDefaultVillage: '',
+    savedPostcode: '7721',
+    inputPostcode: null,
+    selectVillage: null,
+    activeLockedApp: null,
+    lastAddressToolbarTab,
+    isSyncingSection4Dropdowns,
+    updateBmQuickChips: () => {},
+    injectSection4AddressToolbar: () => {},
+    updateSummaryBadge: () => {},
+    isElementVisible: () => true,
+    localStorage: {
+      getItem: (k) => (k in storage ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+    },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    document: {
+      body: { children: [fakeTab2] },
+      activeElement: null,
+      getElementById: () => null,
+      querySelector: (sel) => (sel.includes('"2"') ? fakeTab2 : null),
+      querySelectorAll: () => [],
+    },
+    setReactiveValue: (el, val) => { el.value = val; return true; },
+    selectSingleVuetifyOption: async (col, cands) => {
+      const entry = Object.entries({ district: permDist, union: permUni, ward: permWard }).find(([, c]) => c === col);
+      if (entry) permSelVals[entry[0]] = cands[0];
+      return true;
+    },
+    Event: class Event { constructor(t) { this.type = t; } },
+  });
+  vm.runInContext(code, sandbox);
+
+  // 1. Before handleSection4Address runs, inspectSection4Address must detect loading & missing permanent dropdowns
+  const before = sandbox.inspectSection4Address(fakeTab2);
+  assert.equal(before.isLoading, true);
+  assert.equal(before.permSameChecked, true);
+  assert.equal(before.permDropdownsOk, false);
+  assert.deepEqual(Array.from(before.missingPermKeys), ['district', 'union', 'ward']);
+  assert.equal(before.allValid, false);
+
+  // Simulate portal loader finishing right after
+  loadingActive = false;
+  await sandbox.handleSection4Address();
+
+  assert.equal(colPostVal, '7721');
+  assert.equal(colVilVal, 'বসাকুষ্টিয়া');
+  assert.equal(permPostVal, '7721');
+  assert.equal(permVilVal, 'বসাকুষ্টিয়া');
+  assert.equal(permSelVals.district, 'রাজবাড়ী');
+  assert.equal(permSelVals.union, 'কলিমহর');
+  assert.equal(permSelVals.ward, 'ওয়ার্ড নং ০৭');
+
+  const after = sandbox.inspectSection4Address(fakeTab2);
+  assert.equal(after.isLoading, false);
+  assert.equal(after.permDropdownsOk, true);
+  assert.equal(after.allValid, true);
+});

@@ -194,9 +194,10 @@
   }
 
   function buildSmartStep11Note() {
-    const total = $('s5Total')?.value || String(membersList.length || 4);
-    const studentCnt = membersList.filter((m) => m.isStudent === 'হ্যাঁ' || /শিক্ষার্থী|ছাত্র|student/i.test(`${m.education || ''} ${m.occupation || ''}`)).length;
-    const specialCnt = membersList.filter((m) => m.disability === 'হ্যাঁ' || Number(m.age || 0) >= 60).length;
+    const allMembers = typeof getHouseholdWithSelfMembers === 'function' ? getHouseholdWithSelfMembers() : membersList;
+    const total = $('s5Total')?.value || String(allMembers.length || 1);
+    const studentCnt = allMembers.filter((m) => m.isStudent === 'হ্যাঁ' || /শিক্ষার্থী|ছাত্র|student/i.test(`${m.education || ''} ${m.occupation || ''}`)).length;
+    const specialCnt = allMembers.filter((m) => m.disability === 'হ্যাঁ' || Number(m.age || 0) >= 60).length;
     const village = $('s4Village')?.value.trim() || '';
     const ward = $('s4Ward')?.value.trim() || '';
     const mobile = normalizeMobile($('s2Mobile')?.value || '');
@@ -475,17 +476,18 @@
 
   function syncSmartStep8Children() {
     const chEl = $('s8Children');
-    if (!chEl || chEl.dataset.userEdited === 'true' || membersList.length === 0) return;
+    if (!chEl || chEl.dataset.userEdited === 'true') return;
+    const allMembers = getHouseholdWithSelfMembers();
     let minors = 0;
     let known = 0;
-    for (const m of membersList) {
+    for (const m of allMembers) {
       const ageNum = parseInt(normalizeDigits(String(m?.age ?? '')).replace(/[^0-9]/g, ''), 10);
       if (!isNaN(ageNum)) {
         known++;
         if (ageNum < 18) minors++;
       }
     }
-    if (known > 0) {
+    if (known > 0 && membersList.length > 0) {
       chEl.value = minors >= 5 ? '৫+' : toBnDigits(minors);
       updateStep8Badge();
     }
@@ -763,11 +765,12 @@
   }
 
   function autoDistribute2500() {
-    const totalMembers = Math.max(1, Number($('s5Total')?.value || membersList.length || 4));
+    const allMembers = typeof getHouseholdWithSelfMembers === 'function' ? getHouseholdWithSelfMembers() : membersList;
+    const totalMembers = Math.max(1, Number($('s5Total')?.value || allMembers.length || 1));
     const childrenCount = parseInt(normalizeDigits(String($('s8Children')?.value || '0')).replace(/[^0-9]/g, ''), 10) || 0;
-    const studentCount = membersList.filter((m) => m.isStudent === 'হ্যাঁ' || /শিক্ষার্থী|ছাত্র|student/i.test(`${m.education || ''} ${m.occupation || ''}`)).length;
+    const studentCount = allMembers.filter((m) => m.isStudent === 'হ্যাঁ' || /শিক্ষার্থী|ছাত্র|student/i.test(`${m.education || ''} ${m.occupation || ''}`)).length;
     const hasStudent = studentCount > 0;
-    const hasMedicalNeed = membersList.some((m) => m.disability === 'হ্যাঁ' || m.chronicIllness === 'হ্যাঁ' || Number(m.age || 0) >= 60);
+    const hasMedicalNeed = allMembers.some((m) => m.disability === 'হ্যাঁ' || m.chronicIllness === 'হ্যাঁ' || Number(m.age || 0) >= 60);
     const laborVal = normalizeBn(String($('s8Labor')?.value || ''));
     const isAgriLabor = /^হ্যাঁ?$/.test(laborVal) || (laborVal.includes('কৃষি') && !laborVal.includes('অকৃষি'));
     const hasRemittance = /^হ্যাঁ?$/.test(normalizeBn(String($('s8Remittance')?.value || '')));
@@ -889,50 +892,41 @@
     };
   }
 
-  function ensureMainApplicantAsMember1(opts = {}) {
-    const syncPrimary = opts.syncPrimary !== false;
+  function ensureMainApplicantAsMember1() {
+    // Member 1 (নিজে) is auto-loaded from Main Applicant data; membersList stores dependents (Member 2+) only
     const canonDoc = canonicalizeDocNumber($('s1DocNumber')?.value || '', $('s1Dob')?.value || '', $('s1DocType')?.value || 'nid');
-    let selfIdx = membersList.findIndex((m) => m && (m.relation === 'নিজে' || m.relation === 'নিজ'));
-    if (selfIdx === -1 && canonDoc) {
-      selfIdx = membersList.findIndex((m) => m && m.docNum === canonDoc);
-    }
-    if (selfIdx > 0) {
-      const [selfRec] = membersList.splice(selfIdx, 1);
-      membersList.unshift(selfRec);
-      selfIdx = 0;
-    }
-    if (selfIdx === 0) {
-      if (syncPrimary) {
-        membersList[0] = buildSelfMemberEntry(membersList[0]);
-      } else {
-        membersList[0].relation = 'নিজে';
-      }
-    } else {
-      membersList.unshift(buildSelfMemberEntry({}));
-    }
-    // Never allow dependent rows (idx >= 1) to hold 'নিজে' / 'নিজ'
-    for (let i = 1; i < membersList.length; i++) {
-      if (membersList[i] && (membersList[i].relation === 'নিজে' || membersList[i].relation === 'নিজ')) {
-        membersList[i].relation = 'অন্যান্য';
-      }
-    }
-    return membersList[0];
+    membersList = (Array.isArray(membersList) ? membersList : []).filter((m) => {
+      if (!m) return false;
+      const rel = String(m.relation || '').trim();
+      const mDoc = normalizeDigits(String(m.docNum || '')).replace(/[^0-9]/g, '');
+      return !(rel === 'নিজে' || rel === 'নিজ' || (canonDoc && mDoc && mDoc === canonDoc));
+    });
+    return buildSelfMemberEntry({});
+  }
+
+  function getHouseholdWithSelfMembers() {
+    const selfMem = buildSelfMemberEntry({});
+    const deps = (Array.isArray(membersList) ? membersList : []).filter(
+      (m) => m && m.relation !== 'নিজে' && m.relation !== 'নিজ'
+    );
+    return [selfMem, ...deps];
   }
 
   function renderMembers() {
-    ensureMainApplicantAsMember1({ syncPrimary: false });
+    const selfMem = ensureMainApplicantAsMember1();
     const listEl = $('oaMembersList');
+    const selfBoxEl = $('oaSelfMemberAutoCard');
     const badge = $('badgeStep9');
     const summaryEl = $('oaStep9MemberSummary');
-    const depCount = Math.max(0, membersList.length - 1);
-    if (badge) badge.textContent = `${toBnDigits(membersList.length)} জন (অন্যান্য ${toBnDigits(depCount)})`;
+    const totalHousehold = 1 + membersList.length;
+    if (badge) badge.textContent = `${toBnDigits(totalHousehold)} জন (মূল + ${toBnDigits(membersList.length)} সদস্য)`;
     syncSmartStep8Children();
 
-    // Check duplicates & counts for Step 9 summary bar
+    const allHousehold = [selfMem, ...membersList];
     const docCounts = new Map();
     let minorCnt = 0;
     let missingDocCnt = 0;
-    for (const m of membersList) {
+    for (const m of allHousehold) {
       const d = normalizeDigits(String(m.docNum || '')).replace(/[^0-9]/g, '');
       if (d) docCounts.set(d, (docCounts.get(d) || 0) + 1);
       else missingDocCnt++;
@@ -941,43 +935,72 @@
     }
     const dupDocs = Array.from(docCounts.entries()).filter(([, c]) => c > 1).map(([d]) => d);
     const s5TotalVal = Number($('s5Total')?.value || 0);
-    const selfPopulated = Boolean((membersList[0]?.nameBn || '').trim() || (membersList[0]?.docNum || '').trim());
-    const hasMismatch = (selfPopulated || membersList.length > 1) && s5TotalVal !== membersList.length;
+    const selfPopulated = Boolean((selfMem.nameBn || '').trim() || (selfMem.docNum || '').trim());
+    const hasMismatch = (selfPopulated || membersList.length > 0) && s5TotalVal !== totalHousehold;
 
     if (summaryEl) {
       const warnState = dupDocs.length > 0 || hasMismatch || (selfPopulated && missingDocCnt > 0);
       summaryEl.className = `oa-member-summary-bar${warnState ? ' warn' : ''}`;
       const hints = [];
       if (dupDocs.length > 0) hints.push(`⚠️ ডুপ্লিকেট ID: ${dupDocs.join(', ')}`);
-      if (hasMismatch) hints.push(`⚠️ ধাপ ৫-এ ${toBnDigits(s5TotalVal)} জন কিন্তু তালিকায় ${toBnDigits(membersList.length)} জন`);
+      if (hasMismatch) hints.push(`⚠️ ধাপ ৫-এ ${toBnDigits(s5TotalVal)} জন কিন্তু তালিকায় ${toBnDigits(totalHousehold)} জন`);
       if (selfPopulated && missingDocCnt > 0) hints.push(`ℹ️ ${toBnDigits(missingDocCnt)} জনের NID/BRC বাকি`);
       summaryEl.innerHTML = `
-        <span>👨‍👩‍👧‍👦 মোট: <b>${toBnDigits(membersList.length)}</b> জন (১ম: মূল আবেদনকারী + নতুন সদস্য ২ থেকে) • শিশু (&lt;১৮): <b>${toBnDigits(minorCnt)}</b> জন</span>
-        <span>${hints.length ? hints.join(' • ') : '✅ সদস্য ১ (নিজ) নির্ধারিত — নতুন সদস্য ২য় থেকে যোগ হবে'}</span>
+        <span>👨‍👩‍👧‍👦 মোট খানা সদস্য: <b>${toBnDigits(totalHousehold)}</b> জন (১ম: মূল আবেদনকারী + ${toBnDigits(membersList.length)} জন সদস্য ২+) • শিশু (&lt;১৮): <b>${toBnDigits(minorCnt)}</b> জন</span>
+        <span>${hints.length ? hints.join(' • ') : '✅ সদস্য ১ অটো লোড — নির্ভরশীল সদস্য ২ থেকে যোগ করুন'}</span>
+      `;
+    }
+
+    if (selfBoxEl) {
+      selfBoxEl.innerHTML = `
+        <div class="oa-self-auto-hdr">
+          <div class="oa-self-auto-title">
+            <span class="oa-avatar-badge oa-avatar-badge--self">১</span>
+            <div>
+              <strong>সদস্য ১: ${escapeHtml(selfMem.nameBn || 'মূল আবেদনকারী (ধাপ ১/২ থেকে অটো লোড)')}</strong>
+              <small>${escapeHtml(selfMem.nameEn || 'AUTO-SYNCED FROM STEP 1 & 2')}</small>
+            </div>
+          </div>
+          <span class="oa-step-badge ok">🔒 অটো লোড (নিজ)</span>
+        </div>
+        <div class="oa-self-auto-pills">
+          <span>🪪 ID: <b>${escapeHtml(selfMem.docNum || 'বাকি')}</b></span>
+          <span>🎂 জন্ম: <b>${escapeHtml(selfMem.dob || '-')}</b>${selfMem.age ? ` (${toBnDigits(selfMem.age)} বছর)` : ''}</span>
+          <span>⚧ লিঙ্গ: <b>${escapeHtml(selfMem.gender || 'নারী')}</b></span>
+          <span>💍 বৈবাহিক: <b>${escapeHtml(selfMem.maritalStatus || 'বিবাহিত')}</b></span>
+        </div>
       `;
     }
 
     if (!listEl) return;
+    if (membersList.length === 0) {
+      listEl.innerHTML = `
+        <div class="oa-members-empty">
+          <div style="font-size:1.4rem;">👨‍👩‍👧‍👦</div>
+          <div><b>এখনো কোনো অতিরিক্ত সদস্য (সদস্য ২+) যোগ করা হয়নি</b></div>
+          <div style="font-size:0.78rem; color:#64748b;">সদস্য ১ (মূল আবেদনকারী) ধাপ ১ ও ২ থেকে অটো লোড হবে। স্বামী/স্ত্রী, সন্তান বা পিতা-মাতা যোগ করতে উপরের <b>"➕ নতুন সদস্য যোগ (সদস্য ২+)"</b> বা <b>"📷 সদস্য ২+ ক্যামেরা স্ক্যান"</b> চাপুন।</div>
+        </div>
+      `;
+      return;
+    }
+
     const depRelOptions = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
     listEl.innerHTML = membersList.map((m, idx) => {
-      const isSelf = idx === 0;
-      const relOptionsHtml = isSelf
-        ? '<option value="নিজে" selected>নিজে (প্রধান আবেদনকারী)</option>'
-        : depRelOptions
-            .concat(m.relation && m.relation !== 'নিজে' && m.relation !== 'নিজ' && !depRelOptions.includes(m.relation) ? [m.relation] : [])
-            .map((rel) => `<option value="${rel}" ${m.relation === rel ? 'selected' : ''}>${rel}</option>`).join('');
+      const memNum = idx + 2;
+      const isSafetyYes = m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা';
+      const relOptionsHtml = depRelOptions
+        .concat(m.relation && m.relation !== 'নিজে' && m.relation !== 'নিজ' && !depRelOptions.includes(m.relation) ? [m.relation] : [])
+        .map((rel) => `<option value="${rel}" ${m.relation === rel ? 'selected' : ''}>${rel}</option>`).join('');
       return `
       <div class="oa-member-card" data-midx="${idx}">
         <div class="oa-member-hdr">
-          <span>${isSelf ? '👑' : '👤'} সদস্য ${toBnDigits(idx + 1)}${isSelf ? ' (প্রধান আবেদনকারী / নিজ)' : ''}: ${escapeHtml(m.nameBn || (isSelf ? 'ধাপ ১/২ থেকে অটো সিঙ্ক' : 'নাম ফাঁকা'))}</span>
-          ${isSelf
-            ? '<span class="oa-step-badge ok" style="font-size:0.7rem;">১ম সদস্য (নিজ)</span>'
-            : `<button type="button" class="oa-btn oa-btn-danger oa-btn-sm" data-m-act="remove" data-midx="${idx}">🗑️ মুছুন</button>`}
+          <span class="oa-member-title"><span class="oa-avatar-badge">${toBnDigits(memNum)}</span> সদস্য ${toBnDigits(memNum)}: ${escapeHtml(m.nameBn || 'নাম ফাঁকা')}</span>
+          <button type="button" class="oa-btn oa-btn-danger oa-btn-sm" data-m-act="remove" data-midx="${idx}">🗑️ মুছুন</button>
         </div>
         <div class="oa-row-3">
           <div class="oa-field">
             <label>নাম (বাংলা)*</label>
-            <input type="text" data-m-field="nameBn" data-midx="${idx}" value="${escapeHtml(m.nameBn)}" ${isSelf ? 'placeholder="ধাপ ১/২ থেকে অটো বসবে"' : ''}>
+            <input type="text" data-m-field="nameBn" data-midx="${idx}" value="${escapeHtml(m.nameBn)}">
           </div>
           <div class="oa-field">
             <label>নাম (ইংরেজি)</label>
@@ -985,7 +1008,7 @@
           </div>
           <div class="oa-field">
             <label>সম্পর্ক*</label>
-            <select data-m-field="relation" data-midx="${idx}" ${isSelf ? 'disabled style="background:#f1f5f9; font-weight:700;"' : ''}>
+            <select data-m-field="relation" data-midx="${idx}">
               ${relOptionsHtml}
             </select>
           </div>
@@ -1004,7 +1027,7 @@
           </div>
           <div class="oa-field">
             <label>জন্ম তারিখ</label>
-            <input type="text" data-m-field="dob" data-midx="${idx}" value="${escapeHtml(m.dob)}" placeholder="YYYY-MM-DD">
+            <input type="text" data-m-field="dob" data-midx="${idx}" value="${escapeHtml(m.dob)}" placeholder="DD/MM/YYYY">
           </div>
         </div>
         <div class="oa-row-3">
@@ -1070,15 +1093,15 @@
             </select>
           </div>
         </div>
-        <div class="oa-row-3">
+        <div class="oa-row-3 oa-safety-box ${isSafetyYes ? 'active' : ''}">
           <div class="oa-field">
             <label>সামাজিক নিরাপত্তা কর্মসূচির আওতাভুক্ত?*</label>
             <select data-m-field="safetyNet" data-midx="${idx}">
-              <option value="না" ${m.safetyNet !== 'হ্যাঁ' && m.safetyNet !== 'হ্যা' ? 'selected' : ''}>না</option>
-              <option value="হ্যাঁ" ${m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা' ? 'selected' : ''}>হ্যাঁ</option>
+              <option value="না" ${!isSafetyYes ? 'selected' : ''}>না</option>
+              <option value="হ্যাঁ" ${isSafetyYes ? 'selected' : ''}>হ্যাঁ</option>
             </select>
           </div>
-          <div class="oa-field" style="${m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা' ? '' : 'opacity:0.65;'}">
+          <div class="oa-field" style="${isSafetyYes ? '' : 'opacity:0.65;'}">
             <label>সরকারি কার্ডের ধরণ*</label>
             <select data-m-field="govCardType" data-midx="${idx}">
               ${['', 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)', 'টিসিবি কার্ড', 'উপবৃত্তি কার্ড (শিক্ষা)', 'বয়স্ক ভাতা', 'বিধবা ভাতা', 'প্রতিবন্ধী ভাতা', 'ভিজিএফ / খাদ্য সহায়তা']
@@ -1226,14 +1249,15 @@
   }
 
   function syncMemberCountsToStep5() {
-    if (membersList.length === 0) return;
-    const hasPopulatedMember = membersList.length > 1 || Boolean((membersList[0]?.nameBn || '').trim() || (membersList[0]?.docNum || '').trim());
+    const selfMem = buildSelfMemberEntry({});
+    const hasPopulatedMember = membersList.length > 0 || Boolean((selfMem.nameBn || '').trim() || (selfMem.docNum || '').trim());
     if (!hasPopulatedMember) return;
+    const allMembers = getHouseholdWithSelfMembers();
     let male = 0, female = 0, trans = 0;
     let abroadMale = 0, abroadFemale = 0, abroadTrans = 0;
     let anyTraining = false;
     let anySafety = false;
-    for (const m of membersList) {
+    for (const m of allMembers) {
       const isAbroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা';
       if (m.gender === 'পুরুষ') { male++; if (isAbroad) abroadMale++; }
       else if (m.gender === 'হিজড়া') { trans++; if (isAbroad) abroadTrans++; }
@@ -1250,14 +1274,6 @@
     if ($('s5Training') && $('s5Training').dataset?.userEdited !== 'true') $('s5Training').value = anyTraining ? 'হ্যাঁ' : 'না';
     if (anySafety && $('s8SafetyNet') && $('s8SafetyNet').value === 'না') $('s8SafetyNet').value = 'হ্যাঁ';
 
-    const selfMem = membersList.find((m) => m.relation === 'নিজে') || membersList[0];
-    if (selfMem?.education && $('s8HeadEdu') && $('s8HeadEdu').dataset?.userEdited !== 'true') {
-      const ed = selfMem.education;
-      if (ed === 'অক্ষরজ্ঞানহীন') $('s8HeadEdu').value = 'নিরক্ষর';
-      else if (ed === 'প্রাথমিক') $('s8HeadEdu').value = 'ক্লাস ১-৫ এর মধ্যে';
-      else if (ed === 'মাধ্যমিক' || ed === 'উচ্চ মাধ্যমিক') $('s8HeadEdu').value = 'ক্লাস ৬-১২ এর মধ্যে';
-      else if (ed === 'স্নাতক') $('s8HeadEdu').value = 'ক্লাস ১৩ এর উপরে';
-    }
     const spouseMem = membersList.find((m) => m.relation === 'স্বামী' || m.relation === 'স্ত্রী');
     if (spouseMem?.education && $('s8SpouseEdu') && $('s8SpouseEdu').dataset?.userEdited !== 'true') {
       const ed = spouseMem.education;
@@ -1299,7 +1315,7 @@
     const step4Done = Boolean($('s4Village').value.trim() && $('s4Postcode').value.trim());
     const step5Done = Number($('s5Total')?.value || 0) > 0;
     const step8Done = Number($('s8Rooms')?.value || 0) > 0 && Boolean($('s8TotalLand')?.value);
-    const step9Done = membersList.some((m) => Boolean((m.nameBn || '').trim() || (m.docNum || '').trim())) || membersList.length > 1;
+    const step9Done = Boolean(nameBn && canonDoc.length >= 10) || membersList.length > 0;
     const step10Done = money.total === 2500;
     let score = 0;
     if (step1Done) score += 25;
@@ -1996,17 +2012,18 @@
           $('s2SpouseBn').value = memObj.nameBn;
           if ($('s2SpouseEn')) $('s2SpouseEn').value = (memObj.nameEn || simpleBnToEnUpper(memObj.nameBn)).toUpperCase();
         }
-        ensureMainApplicantAsMember1({ syncPrimary: true });
+        ensureMainApplicantAsMember1();
         if (memObj.relation === 'নিজে' || memObj.relation === 'নিজ') memObj.relation = 'অন্যান্য';
-        const dupIdx = memObj.docNum
-          ? membersList.findIndex((m, idx) => idx > 0 && m.docNum === memObj.docNum)
-          : -1;
-        if (memObj.docNum && membersList[0]?.docNum && memObj.docNum === membersList[0].docNum) {
+        const selfDoc = canonicalizeDocNumber($('s1DocNumber')?.value || '', $('s1Dob')?.value || '', $('s1DocType')?.value || 'nid');
+        if (memObj.docNum && selfDoc && memObj.docNum === selfDoc) {
           throw new Error('এই NID / BRC নম্বরটি মূল আবেদনকারীর (সদস্য ১) — অনুগ্রহ করে পরিবারের অন্য সদস্যের কার্ড স্ক্যান করুন।');
         }
+        const dupIdx = memObj.docNum
+          ? membersList.findIndex((m) => m.docNum === memObj.docNum)
+          : -1;
         if (dupIdx !== -1) membersList[dupIdx] = { ...membersList[dupIdx], ...memObj };
         else membersList.push(memObj);
-        const memPos = membersList.findIndex((m, idx) => idx > 0 && ((memObj.docNum && m.docNum === memObj.docNum) || m === memObj));
+        const memPos = membersList.findIndex((m) => ((memObj.docNum && m.docNum === memObj.docNum) || m === memObj));
         renderMembers();
         syncMemberCountsToStep5();
         autoDistribute2500();
@@ -2017,7 +2034,7 @@
             : (d.needs_review ? ' ⚠️ কিছু তথ্য মিলিয়ে নিন' : '');
           showBanner(
             statusEl,
-            `✅ সদস্য ${toBnDigits(memPos > 0 ? memPos + 1 : membersList.length)} স্ক্যান ও স্মার্ট অটো-ফিল সম্পন্ন: <b>${escapeHtml(memObj.nameBn || memObj.docNum)}</b> (${escapeHtml(memObj.relation)})${memWarnText}`,
+            `✅ সদস্য ${toBnDigits(memPos !== -1 ? memPos + 2 : membersList.length + 1)} স্ক্যান ও স্মার্ট অটো-ফিল সম্পন্ন: <b>${escapeHtml(memObj.nameBn || memObj.docNum)}</b> (${escapeHtml(memObj.relation)})${memWarnText}`,
             (d.needs_review || (Array.isArray(d.ocr_warnings) && d.ocr_warnings.length)) ? 'warn' : 'ok'
           );
         }
@@ -2623,23 +2640,24 @@
         memCard?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       });
     }
-    $('btnAddSelfMember').addEventListener('click', () => {
-      ensureMainApplicantAsMember1({ syncPrimary: true });
-      renderMembers();
-      syncMemberCountsToStep5();
-      autoDistribute2500();
-      collectFormPayload();
-      showBanner($('oaMemberOcrStatus'), '✅ মূল আবেদনকারী সবসময় সদস্য ১ (নিজ) হিসেবে সিঙ্ক করা হয়েছে। নতুন যোগ করা সদস্য সদস্য ২ থেকে শুরু হবে।', 'ok');
-    });
+    if ($('btnAddSelfMember')) {
+      $('btnAddSelfMember').addEventListener('click', () => {
+        ensureMainApplicantAsMember1();
+        renderMembers();
+        syncMemberCountsToStep5();
+        autoDistribute2500();
+        collectFormPayload();
+      });
+    }
 
     $('btnAddMemberManual').addEventListener('click', () => {
-      ensureMainApplicantAsMember1({ syncPrimary: true });
+      ensureMainApplicantAsMember1();
       const appGender = $('s1Gender')?.value || 'নারী';
       const appName = $('s2NameBn')?.value.trim() || '';
       const spouseName = $('s2SpouseBn')?.value.trim() || '';
-      const hasSpouseAlready = membersList.some((m, idx) => idx > 0 && ['স্বামী', 'স্ত্রী'].includes(m.relation));
+      const hasSpouseAlready = membersList.some((m) => ['স্বামী', 'স্ত্রী'].includes(m.relation));
       const appMarital = normalizeBn($('s2Marital')?.value || 'বিবাহিত');
-      const preferSpouse = !hasSpouseAlready && appMarital === 'বিবাহিত' && membersList.length === 1;
+      const preferSpouse = !hasSpouseAlready && appMarital === 'বিবাহিত' && membersList.length === 0;
       const nextRel = preferSpouse ? (appGender === 'পুরুষ' ? 'স্ত্রী' : 'স্বামী') : 'পুত্র';
       const nextGender = nextRel === 'স্বামী' || nextRel === 'পুত্র' ? 'পুরুষ' : 'নারী';
       membersList.push({
@@ -2666,8 +2684,7 @@
       const idx = Number(e.target.getAttribute('data-midx'));
       const field = e.target.getAttribute('data-m-field');
       if (Number.isInteger(idx) && field && membersList[idx]) {
-        if (idx === 0 && field === 'relation') return;
-        if (idx > 0 && field === 'relation' && (e.target.value === 'নিজে' || e.target.value === 'নিজ')) {
+        if (field === 'relation' && (e.target.value === 'নিজে' || e.target.value === 'নিজ')) {
           e.target.value = 'অন্যান্য';
         }
         membersList[idx][field] = e.target.value;
@@ -2691,8 +2708,7 @@
       const idx = Number(e.target.getAttribute('data-midx'));
       const field = e.target.getAttribute('data-m-field');
       if (Number.isInteger(idx) && field && membersList[idx]) {
-        if (idx === 0 && field === 'relation') return;
-        if (idx > 0 && field === 'relation' && (e.target.value === 'নিজে' || e.target.value === 'নিজ')) {
+        if (field === 'relation' && (e.target.value === 'নিজে' || e.target.value === 'নিজ')) {
           e.target.value = 'অন্যান্য';
         }
         membersList[idx][field] = e.target.value;
@@ -2711,7 +2727,7 @@
       const btn = e.target.closest('[data-m-act="remove"]');
       if (!btn) return;
       const idx = Number(btn.getAttribute('data-midx'));
-      if (Number.isInteger(idx) && idx > 0) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < membersList.length) {
         membersList.splice(idx, 1);
         renderMembers();
         syncMemberCountsToStep5();

@@ -3552,7 +3552,7 @@ test('Step 8 (ফ্যামিলি সদস্য / tab="6"): safe educatio
   assert.match(bmSrc, /selectCardDropdown\(\['শিক্ষাগত', 'শিক্ষা'\], eduAliasCandidates\(data\.education\), \{ exclude: \['শিক্ষার্থী', 'শিক্ষক'\] \}\)/);
   assert.match(bmSrc, /isInfant = sig\.age !== null && sig\.age < 5/);
   assert.match(bmSrc, /isSchoolAge = sig\.age !== null && sig\.age >= 5 && sig\.age <= 18/);
-  assert.match(bmSrc, /const selfMember = p\.step9_members\.find\(isSelfMemberEntry\) \|\| null/);
+  assert.match(bmSrc, /const targetMembers = p\.step9_members\.filter\(\(m\) => !isSelfMemberEntry\(m\)\)/);
   assert.match(bmSrc, /religion: m\.religion \|\| p\.step2\?\.religion \|\| 'ইসলাম'/);
   assert.match(appSrc, /function smartSyncMemberEntry\(m, changedField\)/);
 });
@@ -5517,6 +5517,7 @@ test('Step 2 Preloaded Family Members (Bookmarklet & Clone App): no upfront coun
     'standardizeDate',
     'computeExactAgeFromDob',
     'getPreloadedMembersStorageKey',
+    'isSelfPreloadedRecord',
     'buildMainApplicantPreloadedMember',
     'ensureMainApplicantInPreloadedMembers',
     'normalizePreloadedMemberRecord',
@@ -5529,7 +5530,12 @@ test('Step 2 Preloaded Family Members (Bookmarklet & Clone App): no upfront coun
 
   const storage = {};
   const sandbox = createSandbox({
-    lastExtractedData: { nid_number: '7762907660' },
+    lastExtractedData: {
+      nid_number: '7762907660',
+      name_bn: 'মোছাঃ রাহিমা খাতুন',
+      dob: '03/01/1977',
+      gender: 'নারী',
+    },
     scrapeFamilyId: () => '8435787879',
     getPrimaryApplicantNid: () => '7762907660',
     localStorage: {
@@ -5540,6 +5546,7 @@ test('Step 2 Preloaded Family Members (Bookmarklet & Clone App): no upfront coun
   });
   vm.runInContext(code, sandbox);
 
+  // Member 1 ('নিজে' / matching primary NID) must be ignored in preloaded storage (auto-loaded from Main Applicant)
   sandbox.upsertPreloadedFamilyMember({
     relation: 'নিজে',
     nameBn: 'মোছাঃ রাহিমা খাতুন',
@@ -5548,6 +5555,8 @@ test('Step 2 Preloaded Family Members (Bookmarklet & Clone App): no upfront coun
     gender: 'নারী',
     education: 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি'
   });
+  assert.equal(sandbox.getPreloadedFamilyMembers().length, 0);
+
   sandbox.upsertPreloadedFamilyMember({
     relation: 'শ্বাশুড়ি',
     nameBn: 'আমেনা বেগম',
@@ -5568,9 +5577,9 @@ test('Step 2 Preloaded Family Members (Bookmarklet & Clone App): no upfront coun
   });
 
   const list = sandbox.getPreloadedFamilyMembers();
-  assert.equal(list.length, 3);
-  assert.equal(list[1].safetyNet, 'হ্যাঁ');
-  assert.match(list[1].govCardType, /সমাজসেবা ভাতা কার্ড/);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].safetyNet, 'হ্যাঁ');
+  assert.match(list[0].govCardType, /সমাজসেবা ভাতা কার্ড/);
 
   const metrics = sandbox.deriveStepMetricsFromPreloadedMembers(list);
   assert.equal(metrics.totalMembers, 3);
@@ -5790,7 +5799,7 @@ test('Multi-assistant system: collector tokens, block/unblock API, 15m lock expi
   }
 });
 
-test('Member 1 Self-Lock & Member 2+ Start across Bookmarklet, Extension & Clone App', () => {
+test('Member 1 Auto-Load Ignore & Member 2+ Start across Bookmarklet, Extension & Clone App', () => {
   for (const relPath of ['bookmarklet/bookmarklet.js', 'extension/content.js']) {
     const src = readRepoFile(relPath);
     const code = extractDeclCode(src, [
@@ -5801,6 +5810,7 @@ test('Member 1 Self-Lock & Member 2+ Start across Bookmarklet, Extension & Clone
       'standardizeDate',
       'computeExactAgeFromDob',
       'getPreloadedMembersStorageKey',
+      'isSelfPreloadedRecord',
       'buildMainApplicantPreloadedMember',
       'ensureMainApplicantInPreloadedMembers',
       'normalizePreloadedMemberRecord',
@@ -5836,8 +5846,18 @@ test('Member 1 Self-Lock & Member 2+ Start across Bookmarklet, Extension & Clone
     });
     vm.runInContext(code, ctx, { filename: relPath });
 
-    // Adding first dependent automatically places Main Applicant as Member 1 (index 0, 'নিজে')
-    // and starts dependents from Member 2 (index 1), even if dependent tried to claim 'নিজে'
+    // Primary applicant / 'নিজে' must be ignored by preloaded storage (auto-loaded from Main Applicant data)
+    const afterSelf = ctx.upsertPreloadedFamilyMember({
+      nameBn: 'ফাতেমা বেগম',
+      docNum: '19881234567890123',
+      nid: '19881234567890123',
+      gender: 'নারী',
+      dob: '15/03/1988',
+      relation: 'নিজে',
+    });
+    assert.equal(afterSelf.length, 0, `${relPath}: preloaded storage must ignore Member 1 ('নিজে')`);
+
+    // Adding first dependent stores strictly Member 2+ (index 0 = Member 2), stripping 'নিজে' if passed on dependent
     const afterAdd = ctx.upsertPreloadedFamilyMember({
       nameBn: 'করিম উদ্দিন',
       docNum: '9876543210',
@@ -5849,19 +5869,18 @@ test('Member 1 Self-Lock & Member 2+ Start across Bookmarklet, Extension & Clone
       govCardType: 'টিসিবি',
     });
 
-    assert.equal(afterAdd.length, 2, `${relPath}: Member 1 + added Member 2 must total 2 entries`);
-    assert.equal(afterAdd[0].relation, 'নিজে', `${relPath}: index 0 must always be Self ('নিজে')`);
-    assert.equal(afterAdd[0].nameBn, 'ফাতেমা বেগম', `${relPath}: index 0 must mirror Main Applicant`);
-    assert.equal(afterAdd[1].nameBn, 'করিম উদ্দিন', `${relPath}: first added dependent must start at Member 2 (index 1)`);
-    assert.notEqual(afterAdd[1].relation, 'নিজে', `${relPath}: Member 2+ must not keep 'নিজে' relation`);
+    assert.equal(afterAdd.length, 1, `${relPath}: preloaded storage holds dependents only (Member 2+)`);
+    assert.equal(afterAdd[0].nameBn, 'করিম উদ্দিন', `${relPath}: index 0 in preloaded storage represents Member 2`);
+    assert.notEqual(afterAdd[0].relation, 'নিজে', `${relPath}: Member 2+ must not keep 'নিজে' relation`);
 
-    // Attempting to remove Member 1 (index 0) must be blocked; removing Member 2 (index 1) must succeed
+    const metrics = ctx.deriveStepMetricsFromPreloadedMembers(afterAdd);
+    assert.equal(metrics.totalMembers, 2, `${relPath}: derived household metrics must include Main Applicant + dependent`);
+    assert.equal(metrics.femaleCount, 1);
+    assert.equal(metrics.maleCount, 1);
+
+    // Deleting Member 2 (index 0 in dependents) clears dependent preloaded list cleanly
     const afterDel0 = ctx.removePreloadedFamilyMember(0);
-    assert.equal(afterDel0.length, 2, `${relPath}: Member 1 (index 0) cannot be deleted`);
-    assert.equal(afterDel0[0].relation, 'নিজে', `${relPath}: Member 1 remains 'নিজে'`);
-    const afterDel1 = ctx.removePreloadedFamilyMember(1);
-    assert.equal(afterDel1.length, 1, `${relPath}: Member 2 (index 1) can be removed`);
-    assert.equal(afterDel1[0].nameBn, 'ফাতেমা বেগম');
+    assert.equal(afterDel0.length, 0, `${relPath}: removing first dependent clears dependent list`);
 
     assert.match(src, /restorePortalFromSmartBackup/, `${relPath}: includes restorePortalFromSmartBackup`);
   }
@@ -5869,12 +5888,13 @@ test('Member 1 Self-Lock & Member 2+ Start across Bookmarklet, Extension & Clone
   // Clone App HTML & JS checks
   const oaHtml = readRepoFile('public/online-application-family-card/index.html');
   assert.match(oaHtml, /সদস্য ২\+/, 'Clone HTML must label family member add/scan buttons as সদস্য ২+');
-  assert.match(oaHtml, /প্রধান আবেদনকারী = সদস্য ১ \(নিজ\)/, 'Clone HTML must clarify Main Applicant = Member 1');
+  assert.match(oaHtml, /প্রধান আবেদনকারী = সদস্য ১/, 'Clone HTML must clarify Main Applicant = Member 1');
+  assert.ok(oaHtml.includes('oaSelfMemberAutoCard'), 'Clone HTML must include read-only Member 1 auto card');
 
   const oaSrc = readRepoFile('public/online-application-family-card/app.js');
-  for (const sym of ['buildSelfMemberEntry', 'ensureMainApplicantAsMember1']) {
+  for (const sym of ['buildSelfMemberEntry', 'ensureMainApplicantAsMember1', 'getHouseholdWithSelfMembers']) {
     assert.ok(oaSrc.includes(sym), `Clone app.js missing ${sym}`);
   }
-  assert.match(oaSrc, /\(প্রধান আবেদনকারী \/ নিজ\)/, 'Clone renderMembers must render locked Member 1 card');
-  assert.match(oaSrc, /নিজে \(প্রধান আবেদনকারী\)/, 'Clone renderMembers must lock self relation option on Member 1');
+  assert.match(oaSrc, /অটো লোড \(নিজ\)/, 'Clone renderMembers must render read-only auto-loaded Member 1 summary');
+  assert.match(oaSrc, /const memNum = idx \+ 2;/, 'Clone renderMembers must number added family members starting from Member 2');
 });

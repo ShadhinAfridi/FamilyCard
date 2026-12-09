@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>নতুন ফ্যামিলি কার্ড আবেদন (১২ ধাপ) - FamilyCard</title>
-  <link rel="stylesheet" href="/online-application-family-card/style.css?v=2.1.0">
+  <link rel="stylesheet" href="/online-application-family-card/style.css?v=2.2.0">
 </head>
 <body>
   <header class="oa-topbar">
@@ -314,11 +314,10 @@
       </div>
       <div class="oa-step-body">
         <div class="oa-member-summary-bar" id="oaStep9MemberSummary">
-          <span>👨‍👩‍👧‍👦 প্রধান আবেদনকারী = সদস্য ১ (নিজ) • নতুন সদস্য ২ থেকে শুরু হবে</span>
-          <span>💡 মূল আবেদনকারী ধাপ ১ থেকে অটো ১ম সদস্য হবেন — বাকি সদস্যরা "সদস্য ২" থেকে যুক্ত হবেন</span>
+          <span>👨‍👩‍👧‍👦 প্রধান আবেদনকারী = সদস্য ১ (অটো লোড) • নতুন সদস্য ২ থেকে যুক্ত হবে</span>
+          <span>💡 মূল আবেদনকারী ধাপ ১ ও ২ থেকে অটো ১ম সদস্য হবেন — বাকি সদস্যরা "সদস্য ২" থেকে যোগ করুন</span>
         </div>
         <div class="oa-chips">
-          <button type="button" id="btnAddSelfMember" class="oa-btn oa-btn-outline oa-btn-sm">🔄 ১ম সদস্য (নিজ) সিঙ্ক</button>
           <button type="button" id="btnAddMemberManual" class="oa-btn oa-btn-primary oa-btn-sm">➕ নতুন সদস্য যোগ (সদস্য ২+)</button>
           <button type="button" id="btnScanMemberCam" class="oa-btn oa-btn-primary oa-btn-sm">📷 সদস্য ২+ ক্যামেরা স্ক্যান</button>
           <button type="button" id="btnScanMemberFile" class="oa-btn oa-btn-accent oa-btn-sm">📁 একাধিক ফাইল / PDF ব্যাচ স্ক্যান</button>
@@ -327,7 +326,8 @@
         <div class="oa-alert" id="oaMemberOcrStatus"></div>
         <div id="oaStep9CamAnchor"></div>
         <input type="file" id="oaMemberFileInput" accept="image/*,application/pdf" multiple style="display:none;">
-        <div id="oaMembersList" style="display:flex; flex-direction:column; gap:10px;"></div>
+        <div id="oaSelfMemberAutoCard" class="oa-self-auto-card"></div>
+        <div id="oaMembersList" class="oa-members-list"></div>
       </div>
     </section>
 
@@ -930,6 +930,6 @@
     </div>
   </footer>
 
-  <script src="/online-application-family-card/app.js?v=2.1.0"></script>
+  <script src="/online-application-family-card/app.js?v=2.2.0"></script>
 </body>
 </html>

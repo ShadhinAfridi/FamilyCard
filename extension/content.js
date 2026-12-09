@@ -2093,7 +2093,7 @@
     let html = '<option value="auto">পরবর্তী খালি সদস্য কার্ড</option>';
 
     cards.forEach((card, idx) => {
-      const isSelf = card.classList.contains('fm-member-card--self') || (card.textContent.includes('সদস্য - ১') && card.textContent.includes('নিজ'));
+      const isSelf = idx === 0 || card.classList.contains('fm-member-card--self') || (card.textContent.includes('সদস্য - ১') && card.textContent.includes('নিজ'));
       if (isSelf) return;
 
       const nameVal = card.querySelector('input:not([disabled])')?.value || '';
@@ -2672,7 +2672,7 @@
   function injectMemberCardButtons() {
     const cards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
     cards.forEach((card, idx) => {
-      const isSelf = card.classList.contains('fm-member-card--self') || (card.textContent.includes('সদস্য - ১') && card.textContent.includes('নিজ'));
+      const isSelf = idx === 0 || card.classList.contains('fm-member-card--self') || (card.textContent.includes('সদস্য - ১') && card.textContent.includes('নিজ'));
       if (isSelf) return;
 
       const header = card.querySelector('.fm-member-header') || card.firstElementChild;
@@ -2853,7 +2853,7 @@
       try {
         const preList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
         if (preList.length > 0) {
-          const isSelfCardFn = (c) => Boolean(c && (c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
+          const isSelfCardFn = (c, idx = -1) => Boolean(c && (idx === 0 || c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
           const selfPre = preList.find((m) => m.relation === 'নিজে' || m.relation === 'নিজ') || null;
           const depPre = preList.filter((m) => m !== selfPre);
           let curCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
@@ -3168,8 +3168,8 @@
             } else if (typeof activeScanTarget.index === 'number' && cards[activeScanTarget.index - 1]) {
               targetCard = cards[activeScanTarget.index - 1];
             } else {
-              targetCard = cards.find(c => {
-                const isSelf = c.classList.contains('fm-member-card--self') || (c.textContent.includes('সদস্য - ১') && c.textContent.includes('নিজ'));
+              targetCard = cards.find((c, i) => {
+                const isSelf = i === 0 || c.classList.contains('fm-member-card--self') || (c.textContent.includes('সদস্য - ১') && c.textContent.includes('নিজ'));
                 if (isSelf) return false;
                 const hasName = c.querySelector('input:not([disabled])')?.value;
                 return !hasName && c.dataset.fcMemberAutoFilled !== 'true';
@@ -3600,8 +3600,8 @@
         const normMember = normalizeApplicantPayload(msg.payload);
         cm.style.display = 'none';
         const cards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
-        let targetCard = cards.find(c => {
-          const isSelf = c.classList.contains('fm-member-card--self') || (c.textContent.includes('সদস্য - ১') && c.textContent.includes('নিজ'));
+        let targetCard = cards.find((c, i) => {
+          const isSelf = i === 0 || c.classList.contains('fm-member-card--self') || (c.textContent.includes('সদস্য - ১') && c.textContent.includes('নিজ'));
           if (isSelf) return false;
           const hasName = c.querySelector('input:not([disabled])')?.value;
           return !hasName && c.dataset.fcMemberAutoFilled !== 'true';
@@ -5953,14 +5953,18 @@
             card = memberCards[memberCards.length - 1];
           }
           if (card && typeof fillMemberCard === 'function') {
-            await fillMemberCard(card, {
-              doc_type: m.docType || 'nid',
-              doc_number: m.docNum || '',
-              name_bn: m.nameBn || '',
-              relation: m.relation || '',
-              age: m.age || '',
-              gender: m.gender || ''
-            });
+            if (i === 0 || card.classList?.contains('fm-member-card--self')) {
+              await applyMemberSmartDefaults(card, { force: false });
+            } else {
+              await fillMemberCard(card, {
+                doc_type: m.docType || 'nid',
+                doc_number: m.docNum || '',
+                name_bn: m.nameBn || '',
+                relation: m.relation || '',
+                age: m.age || '',
+                gender: m.gender || ''
+              });
+            }
             memRestored++;
           }
         }
@@ -6043,6 +6047,56 @@
     };
   }
 
+  function buildMainApplicantPreloadedMember(existing = {}) {
+    const tab1El = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="1"]') : null;
+    const s2 = (tab1El && typeof readStep2FieldState === 'function') ? readStep2FieldState(tab1El) : {};
+    const nid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '';
+    const cached = (typeof lastExtractedData !== 'undefined' && lastExtractedData) ? lastExtractedData : null;
+    const gender = String(s2.gender || cached?.gender || existing.gender || 'নারী').trim() || 'নারী';
+    const nameBn = String(s2.nameBn || cached?.name_bn || existing.nameBn || '').trim();
+    const nameEn = String(s2.nameEn || cached?.name_en || existing.nameEn || '').trim().toUpperCase();
+    return normalizePreloadedMemberRecord({
+      ...existing,
+      relation: 'নিজে',
+      nameBn,
+      nameEn,
+      docType: existing.docType || cached?.doc_type || 'nid',
+      docNum: nid || cached?.nid_number || cached?.doc_number || cached?.nid || existing.docNum || '',
+      dob: cached?.dob || existing.dob || '',
+      gender,
+      fatherBn: s2.fatherBn || cached?.father_name_bn || existing.fatherBn || '',
+      motherBn: s2.motherBn || cached?.mother_name_bn || existing.motherBn || '',
+      maritalStatus: s2.marital || cached?.marital_status || existing.maritalStatus || 'বিবাহিত',
+      religion: s2.religion || cached?.religion || existing.religion || 'ইসলাম',
+      occupation: existing.occupation || (gender === 'পুরুষ' ? 'কৃষি' : 'গৃহিণী')
+    });
+  }
+
+  function ensureMainApplicantInPreloadedMembers(rawList = null) {
+    const list = Array.isArray(rawList) ? rawList.map(normalizePreloadedMemberRecord) : [];
+    const primaryNid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '';
+    let selfIdx = list.findIndex((m) => m.relation === 'নিজে' || m.relation === 'নিজ');
+    if (selfIdx === -1 && primaryNid) {
+      selfIdx = list.findIndex((m) => m.docNum && m.docNum === primaryNid);
+    }
+    if (selfIdx > 0) {
+      const [selfRec] = list.splice(selfIdx, 1);
+      list.unshift(selfRec);
+      selfIdx = 0;
+    }
+    if (selfIdx === 0) {
+      list[0] = buildMainApplicantPreloadedMember(list[0]);
+    } else {
+      list.unshift(buildMainApplicantPreloadedMember({}));
+    }
+    for (let i = 1; i < list.length; i++) {
+      if (list[i] && (list[i].relation === 'নিজে' || list[i].relation === 'নিজ')) {
+        list[i].relation = 'অন্যান্য';
+      }
+    }
+    return list;
+  }
+
   function getPreloadedFamilyMembers() {
     if (typeof localStorage === 'undefined') return [];
     const primaryKey = getPreloadedMembersStorageKey();
@@ -6053,11 +6107,15 @@
       if (!Array.isArray(raw)) raw = safeJsonParse(localStorage.getItem('fc_preloaded_members_default'), null);
       if (Array.isArray(raw) && raw.length > 0) localStorage.setItem(primaryKey, JSON.stringify(raw));
     }
-    return Array.isArray(raw) ? raw.map(normalizePreloadedMemberRecord) : [];
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const mapped = raw.map(normalizePreloadedMemberRecord);
+    const hasSelfAtZero = mapped[0]?.relation === 'নিজে';
+    return hasSelfAtZero ? mapped : ensureMainApplicantInPreloadedMembers(mapped);
   }
 
   function savePreloadedFamilyMembers(list) {
-    const clean = (Array.isArray(list) ? list : []).map(normalizePreloadedMemberRecord);
+    const rawClean = (Array.isArray(list) ? list : []).map(normalizePreloadedMemberRecord);
+    const clean = rawClean.length > 0 ? ensureMainApplicantInPreloadedMembers(rawClean) : [];
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(getPreloadedMembersStorageKey(), JSON.stringify(clean));
     }
@@ -6070,12 +6128,27 @@
 
   function upsertPreloadedFamilyMember(rawMember = {}) {
     const entry = normalizePreloadedMemberRecord(rawMember);
-    const list = getPreloadedFamilyMembers();
-    const isSelf = entry.relation === 'নিজে' || entry.relation === 'নিজ';
+    let list = getPreloadedFamilyMembers();
+    const knownPrimaryNid = typeof getPrimaryApplicantNid === 'function'
+      ? getPrimaryApplicantNid()
+      : (typeof lastExtractedData !== 'undefined' && lastExtractedData ? (lastExtractedData.nid_number || lastExtractedData.doc_number || lastExtractedData.nid || '') : '');
+    const selfDocNum = (list[0] && list[0].docNum) || knownPrimaryNid;
+    let isSelf = entry.relation === 'নিজে' || entry.relation === 'নিজ';
+    if (isSelf && selfDocNum && entry.docNum && selfDocNum !== entry.docNum) {
+      isSelf = false;
+      entry.relation = 'অন্যান্য';
+    }
     if (isSelf) entry.relation = 'নিজে';
+    else list = ensureMainApplicantInPreloadedMembers(list);
     let idx = isSelf ? list.findIndex((m) => m.relation === 'নিজে' || m.relation === 'নিজ') : -1;
     if (idx === -1 && entry.docNum) idx = list.findIndex((m) => m.docNum && m.docNum === entry.docNum);
-    if (idx !== -1) list[idx] = normalizePreloadedMemberRecord({ ...list[idx], ...entry });
+    if (idx !== -1) {
+      if (!isSelf && idx === 0) {
+        list[0] = buildMainApplicantPreloadedMember(list[0]);
+      } else {
+        list[idx] = normalizePreloadedMemberRecord({ ...list[idx], ...entry });
+      }
+    }
     else if (isSelf) list.unshift(entry);
     else list.push(entry);
     return savePreloadedFamilyMembers(list);
@@ -6083,7 +6156,8 @@
 
   function removePreloadedFamilyMember(idx) {
     const list = getPreloadedFamilyMembers();
-    if (idx >= 0 && idx < list.length) {
+    if (idx === 0 && (list[0]?.relation === 'নিজে' || list[0]?.relation === 'নিজ')) return list;
+    if (idx > 0 && idx < list.length) {
       list.splice(idx, 1);
       return savePreloadedFamilyMembers(list);
     }
@@ -6173,7 +6247,7 @@
 
     const preList = getPreloadedFamilyMembers();
     const preMetrics = deriveStepMetricsFromPreloadedMembers(preList);
-    const relOpts = ['নিজে', 'স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
+    const depRelOpts = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
     const govCardOpts = [
       'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)',
       'টিসিবি কার্ড',
@@ -6183,21 +6257,27 @@
       'প্রতিবন্ধী ভাতা',
       'ভিজিএফ / খাদ্য সহায়তা'
     ];
-    const preRowsHtml = preList.map((m, idx) => {
+    const displayPreList = preList.length > 0
+      ? preList
+      : (cached ? [buildMainApplicantPreloadedMember({})] : []);
+    const preRowsHtml = displayPreList.map((m, idx) => {
+      const isSelf = idx === 0;
       const isSafety = m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা';
-      const relSel = relOpts.concat(m.relation && !relOpts.includes(m.relation) ? [m.relation] : []).map(r => `<option value="${escapeHtml(r)}" ${m.relation === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
+      const relSel = isSelf
+        ? '<option value="নিজে" selected>নিজে (মূল আবেদনকারী)</option>'
+        : depRelOpts.concat(m.relation && m.relation !== 'নিজে' && !depRelOpts.includes(m.relation) ? [m.relation] : []).map(r => `<option value="${escapeHtml(r)}" ${m.relation === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
       const govSel = govCardOpts.concat(m.govCardType && !govCardOpts.includes(m.govCardType) ? [m.govCardType] : []).map(g => `<option value="${escapeHtml(g)}" ${m.govCardType === g ? 'selected' : ''}>${escapeHtml(g)}</option>`).join('');
       return `
-        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:6px 8px; margin-top:5px; font-size:11px;">
+        <div style="background:${isSelf ? '#eff6ff' : '#f8fafc'}; border:1px solid ${isSelf ? '#93c5fd' : '#cbd5e1'}; border-radius:8px; padding:6px 8px; margin-top:5px; font-size:11px;">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
-            <span><b>সদস্য ${toBnDigits(idx + 1)}:</b> ${escapeHtml(m.nameBn || m.nameEn || '(নাম)')}</span>
+            <span><b>${isSelf ? '👑 সদস্য ১ (নিজ)' : `সদস্য ${toBnDigits(idx + 1)}`}:</b> ${escapeHtml(m.nameBn || m.nameEn || '(নাম)')}</span>
             <div style="display:flex; gap:4px; align-items:center;">
-              <select data-pre-field="relation" data-pre-idx="${idx}" style="font-size:11px; padding:2px 4px; border:1px solid #94a3b8; border-radius:4px;">${relSel}</select>
+              <select data-pre-field="relation" data-pre-idx="${idx}" ${isSelf ? 'disabled' : ''} style="font-size:11px; padding:2px 4px; border:1px solid #94a3b8; border-radius:4px;">${relSel}</select>
               <select data-pre-field="safetyNet" data-pre-idx="${idx}" style="font-size:11px; padding:2px 4px; border:1px solid #cbd5e1; border-radius:4px; ${isSafety ? 'background:#fef3c7; font-weight:700;' : ''}">
                 <option value="না" ${!isSafety ? 'selected' : ''}>সামাজিক নিরাপত্তা: না</option>
                 <option value="হ্যাঁ" ${isSafety ? 'selected' : ''}>সামাজিক নিরাপত্তা: হ্যাঁ ✅</option>
               </select>
-              ${m.relation !== 'নিজে' ? `<button type="button" data-pre-del="${idx}" style="background:#ef4444; color:#fff; border:none; border-radius:4px; padding:2px 6px; font-size:10px; cursor:pointer;">✕</button>` : ''}
+              ${!isSelf ? `<button type="button" data-pre-del="${idx}" style="background:#ef4444; color:#fff; border:none; border-radius:4px; padding:2px 6px; font-size:10px; cursor:pointer;">✕</button>` : ''}
             </div>
           </div>
           ${isSafety ? `<div style="margin-top:4px;"><select data-pre-field="govCardType" data-pre-idx="${idx}" style="width:100%; font-size:11px; padding:3px 5px; border:1px solid #d97706; background:#fffbeb; border-radius:4px; font-weight:600;">${govSel}</select></div>` : ''}
@@ -6279,10 +6359,11 @@
           else showToast('📷 স্ক্যান বাটনে ক্লিক করে নতুন সদস্যের কার্ড স্ক্যান করুন');
           return;
         } else if (act === 'add_member') {
-          const list = getPreloadedFamilyMembers();
-          list.push(normalizePreloadedMemberRecord({ relation: 'পুত্র', nameBn: `সদস্য ${toBnDigits(list.length + 1)}`, gender: 'পুরুষ' }));
+          const list = ensureMainApplicantInPreloadedMembers(getPreloadedFamilyMembers());
+          const nextNum = list.length + 1;
+          list.push(normalizePreloadedMemberRecord({ relation: list.length === 1 ? 'স্বামী' : 'পুত্র', nameBn: `সদস্য ${toBnDigits(nextNum)}`, gender: 'পুরুষ' }));
           savePreloadedFamilyMembers(list);
-          showToast('✅ নতুন প্রিলোড সদস্য যুক্ত হয়েছে!');
+          showToast(`✅ নতুন সদস্য (সদস্য ${toBnDigits(nextNum)}) যুক্ত হয়েছে — সদস্য ১ মূল আবেদনকারী নির্ধারিত!`);
           return;
         }
         if (act === 'refill') {

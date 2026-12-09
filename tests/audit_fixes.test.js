@@ -5517,6 +5517,8 @@ test('Step 2 Preloaded Family Members (Bookmarklet & Clone App): no upfront coun
     'standardizeDate',
     'computeExactAgeFromDob',
     'getPreloadedMembersStorageKey',
+    'buildMainApplicantPreloadedMember',
+    'ensureMainApplicantInPreloadedMembers',
     'normalizePreloadedMemberRecord',
     'getPreloadedFamilyMembers',
     'savePreloadedFamilyMembers',
@@ -5786,4 +5788,93 @@ test('Multi-assistant system: collector tokens, block/unblock API, 15m lock expi
   for (const sym of ['fc-tq-collector', 'fc-tq-team-btn', 'fc-tq-team-panel', 'fc-tq-btn-nidref', 'fc-tq-btn-autopilot', 'runGuidedAutoPilot', 'showNidRefLightbox', 'callCollectorsApi']) {
     assert.ok(bmSrc.includes(sym), `bookmarklet.js missing ${sym}`);
   }
+});
+
+test('Member 1 Self-Lock & Member 2+ Start across Bookmarklet, Extension & Clone App', () => {
+  for (const relPath of ['bookmarklet/bookmarklet.js', 'extension/content.js']) {
+    const src = readRepoFile(relPath);
+    const code = extractDeclCode(src, [
+      'normalizeDigits',
+      'normalizeBn',
+      'safeJsonParse',
+      'isValidCalendarDate',
+      'standardizeDate',
+      'computeExactAgeFromDob',
+      'getPreloadedMembersStorageKey',
+      'buildMainApplicantPreloadedMember',
+      'ensureMainApplicantInPreloadedMembers',
+      'normalizePreloadedMemberRecord',
+      'getPreloadedFamilyMembers',
+      'savePreloadedFamilyMembers',
+      'upsertPreloadedFamilyMember',
+      'removePreloadedFamilyMember',
+      'deriveStepMetricsFromPreloadedMembers',
+    ]);
+    const store = {};
+    const ctx = createSandbox({
+      localStorage: {
+        getItem: (k) => (k in store ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+      },
+      window: { __fcActiveSurveyAppId: 'app_member1_lock' },
+      lastExtractedData: {
+        name_bn: 'ফাতেমা বেগম',
+        name_en: 'FATEMA BEGUM',
+        nid: '19881234567890123',
+        dob: '15/03/1988',
+        gender: 'নারী',
+        marital_status: 'বিবাহিত',
+      },
+      readStep2FieldState: () => ({
+        nameBn: 'ফাতেমা বেগম',
+        nameEn: 'FATEMA BEGUM',
+        nid: '19881234567890123',
+        dob: '15/03/1988',
+        gender: 'নারী',
+        maritalStatus: 'বিবাহিত',
+      }),
+    });
+    vm.runInContext(code, ctx, { filename: relPath });
+
+    // Adding first dependent automatically places Main Applicant as Member 1 (index 0, 'নিজে')
+    // and starts dependents from Member 2 (index 1), even if dependent tried to claim 'নিজে'
+    const afterAdd = ctx.upsertPreloadedFamilyMember({
+      nameBn: 'করিম উদ্দিন',
+      docNum: '9876543210',
+      nid: '9876543210',
+      gender: 'পুরুষ',
+      dob: '01/01/1982',
+      relation: 'নিজে',
+      safetyNet: 'হ্যাঁ',
+      govCardType: 'টিসিবি',
+    });
+
+    assert.equal(afterAdd.length, 2, `${relPath}: Member 1 + added Member 2 must total 2 entries`);
+    assert.equal(afterAdd[0].relation, 'নিজে', `${relPath}: index 0 must always be Self ('নিজে')`);
+    assert.equal(afterAdd[0].nameBn, 'ফাতেমা বেগম', `${relPath}: index 0 must mirror Main Applicant`);
+    assert.equal(afterAdd[1].nameBn, 'করিম উদ্দিন', `${relPath}: first added dependent must start at Member 2 (index 1)`);
+    assert.notEqual(afterAdd[1].relation, 'নিজে', `${relPath}: Member 2+ must not keep 'নিজে' relation`);
+
+    // Attempting to remove Member 1 (index 0) must be blocked; removing Member 2 (index 1) must succeed
+    const afterDel0 = ctx.removePreloadedFamilyMember(0);
+    assert.equal(afterDel0.length, 2, `${relPath}: Member 1 (index 0) cannot be deleted`);
+    assert.equal(afterDel0[0].relation, 'নিজে', `${relPath}: Member 1 remains 'নিজে'`);
+    const afterDel1 = ctx.removePreloadedFamilyMember(1);
+    assert.equal(afterDel1.length, 1, `${relPath}: Member 2 (index 1) can be removed`);
+    assert.equal(afterDel1[0].nameBn, 'ফাতেমা বেগম');
+
+    assert.match(src, /restorePortalFromSmartBackup/, `${relPath}: includes restorePortalFromSmartBackup`);
+  }
+
+  // Clone App HTML & JS checks
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  assert.match(oaHtml, /সদস্য ২\+/, 'Clone HTML must label family member add/scan buttons as সদস্য ২+');
+  assert.match(oaHtml, /প্রধান আবেদনকারী = সদস্য ১ \(নিজ\)/, 'Clone HTML must clarify Main Applicant = Member 1');
+
+  const oaSrc = readRepoFile('public/online-application-family-card/app.js');
+  for (const sym of ['buildSelfMemberEntry', 'ensureMainApplicantAsMember1']) {
+    assert.ok(oaSrc.includes(sym), `Clone app.js missing ${sym}`);
+  }
+  assert.match(oaSrc, /\(প্রধান আবেদনকারী \/ নিজ\)/, 'Clone renderMembers must render locked Member 1 card');
+  assert.match(oaSrc, /নিজে \(প্রধান আবেদনকারী\)/, 'Clone renderMembers must lock self relation option on Member 1');
 });

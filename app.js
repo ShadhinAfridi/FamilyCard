@@ -604,7 +604,7 @@ function recordScanCostUsage(usage) {
 function renderCostPreview() {
   if (!elCostPreview) return;
   const strategy = elProvider ? elProvider.value : 'economy';
-  const keySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'auto';
+  const keySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'deepseek';
   const gemModel = elGeminiModel ? elGeminiModel.value : DEFAULT_GEMINI_MODEL;
   const gemSpec = MODEL_PRICING[gemModel] || MODEL_PRICING[DEFAULT_GEMINI_MODEL];
   const peak = isDeepSeekPeakNow();
@@ -684,6 +684,8 @@ if (localStorage.getItem('fc_ai_provider') && elProvider) {
 }
 if (localStorage.getItem('fc_default_key_slot') && elDefaultKeySlot) {
   elDefaultKeySlot.value = localStorage.getItem('fc_default_key_slot');
+} else if (elDefaultKeySlot) {
+  elDefaultKeySlot.value = 'deepseek';
 }
 if (!localStorage.getItem('fc_model_default_v2')) {
   const prevGem = localStorage.getItem('fc_gemini_model');
@@ -1873,7 +1875,7 @@ function captureCroppedCameraFrame(videoElem, frameEl, frameMode = 'id', quality
   // Note: videoElem.getBoundingClientRect() already includes active CSS transform scale(),
   // and hardware zoom modifies the video track directly, so no extra sw/sh division is needed.
 
-  const maxDim = frameMode === 'a4' ? 2400 : 1800;
+  const maxDim = frameMode === 'a4' ? 2000 : 1440;
   const downScale = Math.min(1, maxDim / Math.max(sw, sh));
   const outW = Math.max(1, Math.round(sw * downScale));
   const outH = Math.max(1, Math.round(sh * downScale));
@@ -1931,7 +1933,7 @@ async function captureBestOfThree(videoElem, frameEl, frameMode = 'id', quality 
 }
 
 // Resize, enhance contrast & downscale image via Canvas for accurate Bengali OCR
-function downscaleImage(imgOrVideo, maxDim = 1800, quality = 0.92, targetAspect = null) {
+function downscaleImage(imgOrVideo, maxDim = 1440, quality = 0.86, targetAspect = null) {
   const processedSource = smartUpscaleIfNeeded(imgOrVideo, 1600);
   const natW = processedSource.videoWidth || processedSource.naturalWidth || processedSource.width;
   const natH = processedSource.videoHeight || processedSource.naturalHeight || processedSource.height;
@@ -2036,8 +2038,8 @@ async function processIncomingFile(file) {
     const img = new Image();
     img.onerror = () => alert('ছবিটি পড়া যাচ্ছে না — অনুগ্রহ করে সঠিক JPG বা PNG দিন।');
     img.onload = () => {
-      const maxDim = currentFrameMode === 'a4' ? 2400 : 1800;
-      selectedFileBase64 = downscaleImage(img, maxDim, currentFrameMode === 'a4' ? 0.94 : 0.92);
+      const maxDim = currentFrameMode === 'a4' ? 2000 : 1440;
+      selectedFileBase64 = downscaleImage(img, maxDim, currentFrameMode === 'a4' ? 0.88 : 0.85);
       filePreview.src = selectedFileBase64;
       filePreviewContainer.style.display = 'block';
       dropZone.style.display = 'none';
@@ -2130,7 +2132,7 @@ btnCapture.addEventListener('click', async () => {
   const apiKey = elApiKey.value.trim();
   const deepseekApiKey = elDeepSeekKey ? elDeepSeekKey.value.trim() : '';
   const aiProvider = elProvider ? elProvider.value : 'economy';
-  const defaultKeySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'auto';
+  const defaultKeySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'deepseek';
   const geminiModel = elGeminiModel ? elGeminiModel.value : DEFAULT_GEMINI_MODEL;
   const deepseekModel = elDeepSeekModel ? elDeepSeekModel.value : 'deepseek-flash';
   const docType = elDocType?.value || 'auto';
@@ -2338,7 +2340,7 @@ async function runDirectWebBrowserOcrFallback({
   apiKey = '',
   deepseekApiKey = '',
   aiProvider = 'economy',
-  defaultKeySlot = 'auto',
+  defaultKeySlot = 'deepseek',
   geminiModel = DEFAULT_GEMINI_MODEL,
   deepseekModel = 'deepseek-flash',
   docType = 'auto',
@@ -2478,6 +2480,9 @@ Return strictly ONE JSON object with keys: doc_type, doc_number, nid_number, bir
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
         body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: 'You are a deterministic bilingual (Bangla NFC & English) OCR engine for Bangladeshi NID cards and Birth Registration Certificates. Output 100% verbatim text, strict Visarga (মোঃ/মোছাঃ/মোসাঃ/আঃ), never fabricate unreadable fields, and return valid JSON matching schema.' }]
+          },
           contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: cleanBase64 } }] }],
           generationConfig: { response_mime_type: 'application/json', response_schema: webOcrSchema }
         })
@@ -2664,7 +2669,31 @@ STRICT RULES:
 Source fields (READ-ONLY):
 ${JSON.stringify(sourceOnly)}`;
       let completedObj = null;
-      if (gKey && (!preferDs || !dKey)) {
+      if (dKey && (preferDs || !gKey)) {
+        try {
+          const cRes = await fetch('https://api.deepseek.com/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${dKey}` },
+            body: JSON.stringify({
+              model: deepseekModel === 'deepseek-chat' ? 'deepseek-chat' : 'deepseek-flash',
+              temperature: 0,
+              thinking: { type: 'disabled' },
+              response_format: { type: 'json_object' },
+              messages: [
+                { role: 'system', content: 'You are a high-precision bilingual (Bangla & English) phonetic transliteration assistant. Fill ONLY the requested missing target-language keys using accurate phonetic transliteration and Bangla juktoborno. Never alter existing values. Output strictly one valid JSON object.' },
+                { role: 'user', content: missingPrompt }
+              ],
+              max_tokens: 1024
+            })
+          });
+          if (cRes.ok) {
+            const cj = await cRes.json().catch(() => ({}));
+            const cTxt = extractDsText(cj);
+            if (cTxt) completedObj = extractJsonObj(cTxt);
+          }
+        } catch (_) {}
+      }
+      if (!completedObj && gKey) {
         try {
           const mdl = geminiModel || DEFAULT_GEMINI_MODEL;
           const cRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${mdl}:generateContent`, {

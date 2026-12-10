@@ -2319,7 +2319,7 @@ async function handleDirectOCR(req, sender = null) {
     const aiProvider = req.aiProvider || stored.aiProvider || 'economy';
     const geminiModel = req.geminiModel || stored.geminiModel || DEFAULT_GEMINI_MODEL;
     const deepseekModel = req.deepseekModel || stored.deepseekModel || 'deepseek-flash';
-    const defaultKeySlot = req.defaultKeySlot || stored.defaultKeySlot || 'auto';
+    const defaultKeySlot = req.defaultKeySlot || stored.defaultKeySlot || 'deepseek';
     const apiKey = req.apiKey || stored.geminiApiKey || '';
     const deepseekApiKey = req.deepseekApiKey || stored.deepseekApiKey || '';
 

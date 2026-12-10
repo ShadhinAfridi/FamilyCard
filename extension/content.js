@@ -919,7 +919,7 @@
   let geminiApiKey = '';
   let deepseekApiKey = '';
   let aiProvider = localStorage.getItem('fc_ai_provider') || 'economy';
-  let defaultKeySlot = localStorage.getItem('fc_default_key_slot') || 'auto';
+  let defaultKeySlot = localStorage.getItem('fc_default_key_slot') || 'deepseek';
   let geminiModel = localStorage.getItem('fc_gemini_model') || DEFAULT_GEMINI_MODEL;
   let deepseekModel = localStorage.getItem('fc_deepseek_model') || 'deepseek-flash';
   let lastExtractedData = null;
@@ -1307,10 +1307,14 @@
             <button id="fc-modal-btn-snap" class="fc-camera-trigger-btn" style="display: none; background: linear-gradient(135deg, #16a34a, #15803d);">
               <span>⚡ ছবি তুলুন</span>
             </button>
+            <button id="fc-modal-btn-burst" class="fc-modal-sec-btn" type="button" title="একাধিক সদস্য কার্ড দ্রুত পরপর স্ক্যান">
+              <span>🚀 ব্যাচ স্ক্যান</span>
+            </button>
             <button id="fc-modal-btn-gallery" class="fc-modal-sec-btn" type="button">
               <span>📁 ফাইল / গ্যালারি</span>
             </button>
           </div>
+          <div id="fc-modal-burst-status" style="display:none; background:#ecfeff; border:1px solid #67e8f9; color:#0e7490; border-radius:8px; padding:6px 9px; font-size:11px; font-weight:700; margin-bottom:6px;"></div>
 
           <!-- Applicant Specific Settings -->
           <div id="fc-modal-applicant-settings" style="display: flex; flex-direction: column; gap: 8px;">
@@ -1430,7 +1434,7 @@
               <div class="fc-modal-field">
                 <label for="fc-modal-ai-provider">🧠 AI কৌশল:</label>
                 <select id="fc-modal-ai-provider">
-                  <option value="economy" ${aiProvider === 'economy' ? 'selected' : ''}>💸 সাশ্রয়ী অটো (3.5 Lite → 3.8)</option>
+                  <option value="economy" ${aiProvider === 'economy' ? 'selected' : ''}>💸 সাশ্রয়ী অটো (DeepSeek Flash মূল → Gemini 3.8)</option>
                   <option value="deepseek" ${aiProvider === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek Flash (~$0.38/1K)</option>
                   <option value="gemini_lite" ${aiProvider === 'gemini_lite' ? 'selected' : ''}>⚡ Gemini Lite (~$0.78–$1.11/1K)</option>
                   <option value="auto" ${aiProvider === 'auto' ? 'selected' : ''}>⚖️ ডুয়াল-AI (ডিফল্ট কী → ব্যাকআপ)</option>
@@ -1440,9 +1444,9 @@
               <div class="fc-modal-field">
                 <label for="fc-modal-default-key">🔑 ডিফল্ট প্রাথমিক কী:</label>
                 <select id="fc-modal-default-key">
+                  <option value="deepseek" ${defaultKeySlot === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek Flash আগে (মূল)</option>
                   <option value="auto" ${defaultKeySlot === 'auto' ? 'selected' : ''}>🤖 স্বয়ংক্রিয়</option>
                   <option value="gemini" ${defaultKeySlot === 'gemini' ? 'selected' : ''}>✨ Gemini আগে</option>
-                  <option value="deepseek" ${defaultKeySlot === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek আগে</option>
                 </select>
               </div>
             </div>
@@ -1836,7 +1840,146 @@
       }
     });
 
-    function captureCroppedModalCameraFrame(videoEl, frameEl, frameMode = 'id', quality = 0.92) {
+    function playExtFeedbackTone(kind = 'ok') {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(kind === 'warn' || kind === 'dup' ? [95, 50, 95] : [35]);
+        }
+        const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+        if (!AC) return;
+        const ctx = new AC();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = kind === 'warn' || kind === 'dup' ? 320 : 880;
+        gain.gain.setValueAtTime(0.06, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.15);
+        setTimeout(() => { try { ctx.close(); } catch (_) {} }, 220);
+      } catch (_) {}
+    }
+
+    let extBurstModeActive = false;
+    const extBurstQueue = [];
+    let extBurstWorkersRunning = 0;
+    let extBurstTotal = 0;
+    let extBurstDone = 0;
+    let extBurstOk = 0;
+    const btnExtBurst = document.getElementById('fc-modal-btn-burst');
+    const extBurstStatusEl = document.getElementById('fc-modal-burst-status');
+
+    function updateExtBurstUi() {
+      if (btnExtBurst) {
+        btnExtBurst.style.background = extBurstModeActive ? '#0f766e' : '';
+        btnExtBurst.style.color = extBurstModeActive ? '#fff' : '';
+      }
+      if (extBurstStatusEl) {
+        if (extBurstModeActive || extBurstWorkersRunning > 0 || extBurstQueue.length > 0) {
+          extBurstStatusEl.style.display = 'block';
+          extBurstStatusEl.textContent = `🚀 ব্যাচ স্ক্যান ${extBurstModeActive ? 'চালু' : 'সম্পন্ন হচ্ছে'}: ${toBnDigits(extBurstDone)}/${toBnDigits(extBurstTotal)} (সফল: ${toBnDigits(extBurstOk)} • বাকি: ${toBnDigits(extBurstQueue.length)})`;
+        } else if (extBurstTotal > 0) {
+          extBurstStatusEl.style.display = 'block';
+          extBurstStatusEl.textContent = `✅ ব্যাচ স্ক্যান সম্পন্ন: ${toBnDigits(extBurstOk)}/${toBnDigits(extBurstTotal)} জন সদস্য যুক্ত হয়েছে!`;
+        } else {
+          extBurstStatusEl.style.display = 'none';
+        }
+      }
+    }
+
+    function runExtBurstWorker() {
+      if (extBurstWorkersRunning >= 2 || extBurstQueue.length === 0) return;
+      extBurstWorkersRunning++;
+      updateExtBurstUi();
+      const stepNext = () => {
+        const job = extBurstQueue.shift();
+        if (!job) {
+          extBurstWorkersRunning--;
+          updateExtBurstUi();
+          if (extBurstWorkersRunning === 0 && extBurstQueue.length === 0 && typeof handleSection8Members === 'function') {
+            handleSection8Members({ force: true });
+          }
+          return;
+        }
+        chrome.runtime.sendMessage({
+          action: 'ocr_nid_direct',
+          imageBase64: job.dataUrl,
+          mimeType: 'image/jpeg',
+          docType: job.docChoice || 'auto',
+          aiProvider,
+          defaultKeySlot,
+          geminiModel,
+          deepseekModel,
+          apiKey: geminiApiKey,
+          deepseekApiKey
+        }, (response) => {
+          extBurstDone++;
+          try {
+            if (!chrome.runtime.lastError && response?.success && response?.data) {
+              const d = normalizeApplicantPayload({ ...response.data, family_id: scrapeFamilyId() || '' });
+              if (d && d.doc_type !== 'unknown' && (d.name_bn || d.name_en || d.doc_number)) {
+                if (typeof applyLearnedOcrCorrections === 'function') applyLearnedOcrCorrections(d);
+                const dup = typeof findDuplicateMemberMatch === 'function' ? findDuplicateMemberMatch(d, {}) : { matched: false };
+                if (dup && dup.matched) {
+                  playExtFeedbackTone('dup');
+                  showToast(`🚫 ব্যাচ ডুপ্লিকেট এড়ানো হয়েছে: ${d.name_bn || d.doc_number}`);
+                } else {
+                  const appSigs = typeof getApplicantProfileSignals === 'function' ? getApplicantProfileSignals() : {};
+                  const exPre = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+                  d.relationship = typeof inferSmartMemberRelation === 'function' ? inferSmartMemberRelation(d, appSigs, exPre) : (d.relation_suggestion || 'অন্যান্য');
+                  if (typeof upsertPreloadedFamilyMember === 'function') {
+                    upsertPreloadedFamilyMember({
+                      relation: d.relationship || 'অন্যান্য',
+                      nameBn: d.name_bn || '',
+                      nameEn: d.name_en || '',
+                      docType: d.doc_type || 'nid',
+                      docNum: d.doc_number || d.nid_number || d.birth_reg_no || '',
+                      dob: d.dob || '',
+                      gender: d.gender || '',
+                      fatherBn: d.father_name_bn || '',
+                      motherBn: d.mother_name_bn || '',
+                      maritalStatus: d.marital_status || d.marital_status_suggestion || '',
+                      religion: d.religion || 'ইসলাম',
+                      safetyNet: d.safety_net || 'না',
+                      govCardType: d.gov_card_type || ''
+                    }, { rejectDuplicate: true });
+                  }
+                  if (typeof saveOfflineScanImage === 'function') {
+                    saveOfflineScanImage({ fid: scrapeFamilyId() || d.doc_number || 'burst', docNum: d.doc_number || '', targetType: 'member', memberName: d.name_bn || d.name_en || '', ocrProvider: d.ocr_model_used || '', dataUrl: job.dataUrl }).catch(() => {});
+                  }
+                  extBurstOk++;
+                  playExtFeedbackTone('ok');
+                  if (typeof updateMemberSelectDropdown === 'function') updateMemberSelectDropdown('auto');
+                  showToast(`✅ ব্যাচ সদস্য যুক্ত: ${d.name_bn || d.doc_number} (${d.relationship || 'অন্যান্য'})`);
+                }
+              }
+            } else {
+              playExtFeedbackTone('warn');
+            }
+          } catch (_) {}
+          updateExtBurstUi();
+          stepNext();
+        });
+      };
+      stepNext();
+    }
+
+    if (btnExtBurst) {
+      btnExtBurst.addEventListener('click', () => {
+        extBurstModeActive = !extBurstModeActive;
+        if (extBurstModeActive) {
+          if (typeof setModalTarget === 'function') setModalTarget('member', null, 'auto');
+          const vf = document.getElementById('fc-modal-viewfinder');
+          if (vf && vf.style.display === 'none' && btnCamera) btnCamera.click();
+          showToast('🚀 ব্যাচ স্ক্যান চালু! পরপর সদস্যদের কার্ড তুলুন।');
+        }
+        updateExtBurstUi();
+      });
+    }
+
+    function captureCroppedModalCameraFrame(videoEl, frameEl, frameMode = 'id', quality = 0.86) {
       const natW = videoEl.videoWidth;
       const natH = videoEl.videoHeight;
       if (!natW || !natH) return null;
@@ -1859,7 +2002,7 @@
         sh = Math.max(1, Math.min(natH - sy, sh));
       }
 
-      const maxDim = frameMode === 'a4' ? 2200 : 1800;
+      const maxDim = frameMode === 'a4' ? 1920 : 1440;
       const downScale = Math.min(1, maxDim / Math.max(sw, sh));
       const outW = Math.max(1, Math.round(sw * downScale));
       const outH = Math.max(1, Math.round(sh * downScale));
@@ -1868,7 +2011,7 @@
       canvas.width = outW;
       canvas.height = outH;
       const ctx = canvas.getContext('2d');
-      if ('filter' in ctx) ctx.filter = 'contrast(1.08) brightness(1.03)';
+      if ('filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
       ctx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, outW, outH);
       if (typeof window !== 'undefined' && typeof assessCanvasImageQuality === 'function') {
         window.__fcLastCapturedImageMeta = assessCanvasImageQuality(ctx, outW, outH);
@@ -1884,8 +2027,25 @@
           alert('ক্যামেরা প্রস্তুত নয়, অনুগ্রহ করে কিছুক্ষণ অপেক্ষা করুন।');
           return;
         }
-        currentCompressedBase64 = captureCroppedModalCameraFrame(videoElem, cropFrameElem, window.__fcModalFrameMode, 0.92);
+        currentCompressedBase64 = captureCroppedModalCameraFrame(videoElem, cropFrameElem, window.__fcModalFrameMode, 0.86);
         if (!currentCompressedBase64) return;
+        if (extBurstModeActive) {
+          extBurstTotal++;
+          extBurstQueue.push({
+            dataUrl: currentCompressedBase64,
+            docChoice: document.getElementById('fc-modal-doc-type')?.value || 'auto'
+          });
+          const previewWrapB = document.getElementById('fc-modal-preview-wrap');
+          const imgPreviewB = document.getElementById('fc-modal-img-preview');
+          if (imgPreviewB) imgPreviewB.src = currentCompressedBase64;
+          if (previewWrapB) previewWrapB.style.display = 'flex';
+          playExtFeedbackTone('ok');
+          updateExtBurstUi();
+          showToast(`📸 কার্ড #${toBnDigits(extBurstTotal)} কিউতে যুক্ত হয়েছে!`);
+          runExtBurstWorker();
+          runExtBurstWorker();
+          return;
+        }
         stopLiveCamera();
 
         const previewWrap = document.getElementById('fc-modal-preview-wrap');
@@ -1914,8 +2074,8 @@
       const imgPreview = document.getElementById('fc-modal-img-preview');
 
       try {
-        const maxDim = window.__fcModalFrameMode === 'a4' ? 2200 : 1800;
-        currentCompressedBase64 = await compressImageFile(file, maxDim, 0.92);
+        const maxDim = window.__fcModalFrameMode === 'a4' ? 1920 : 1440;
+        currentCompressedBase64 = await compressImageFile(file, maxDim, 0.86);
         if (String(currentCompressedBase64).startsWith('data:application/pdf')) {
           if (imgPreview) {
             imgPreview.removeAttribute('src');
@@ -3397,6 +3557,21 @@
           const hasSelf = Boolean(selfCard);
           const toFillDeps = depPre;
           let depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+          if (depCards.length < toFillDeps.length && typeof triggerPortalAddMember === 'function') {
+            const deficit = toFillDeps.length - depCards.length;
+            const targetTotal = curCards.length + deficit;
+            for (let k = 0; k < deficit; k++) {
+              triggerPortalAddMember();
+              await new Promise((r) => setTimeout(r, 25));
+            }
+            const waitStart = Date.now();
+            while (Date.now() - waitStart < 950) {
+              curCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+              if (curCards.length >= targetTotal) break;
+              await new Promise((r) => setTimeout(r, 45));
+            }
+            depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+          }
           for (let i = 0; i < toFillDeps.length; i++) {
             const pm = toFillDeps[i];
             const matchedExisting = depCards.find((dc) => {
@@ -3510,7 +3685,7 @@
   }
 
   // Compress & enhance document image on an off-screen canvas
-  function compressImageFile(file, maxDimension = 2048, quality = 0.92) {
+  function compressImageFile(file, maxDimension = 1440, quality = 0.86) {
     return new Promise((resolve, reject) => {
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
       const reader = new FileReader();
@@ -3540,7 +3715,7 @@
           const ctx = canvas.getContext('2d');
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, width, height);
-          if ('filter' in ctx) ctx.filter = 'contrast(1.06) brightness(1.02)';
+          if ('filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
           ctx.drawImage(img, 0, 0, width, height);
           if (typeof window !== 'undefined' && typeof assessCanvasImageQuality === 'function') {
             window.__fcLastCapturedImageMeta = assessCanvasImageQuality(ctx, width, height);
@@ -3600,7 +3775,7 @@
     const detectedMime = imgCheck.mime || 'image/jpeg';
 
     const modalProvider = document.getElementById('fc-modal-ai-provider')?.value || aiProvider || 'economy';
-    const modalKeySlot = document.getElementById('fc-modal-default-key')?.value || defaultKeySlot || 'auto';
+    const modalKeySlot = document.getElementById('fc-modal-default-key')?.value || defaultKeySlot || 'deepseek';
     const modalGemModel = document.getElementById('fc-modal-gemini-model')?.value || geminiModel || DEFAULT_GEMINI_MODEL;
     const modalDsModel = document.getElementById('fc-modal-deepseek-model')?.value || deepseekModel || 'deepseek-flash';
     aiProvider = modalProvider;
@@ -4831,6 +5006,13 @@
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
     input.dispatchEvent(new Event('blur', { bubbles: true }));
+    try {
+      const vi = input.closest?.('.v-input');
+      const vm = vi && vi.__vue__;
+      if (vm && typeof vm.$emit === 'function' && vm.internalValue !== strVal) {
+        vm.$emit('input', strVal);
+      }
+    } catch (_) {}
 
     if (isDateInput) {
       setTimeout(() => {
@@ -6748,14 +6930,60 @@
     };
   }
 
+  const FC_LEARNED_CORR_KEY = 'fc_learned_corrections_v1';
+  function loadLearnedCorrectionsMap() {
+    try {
+      const m = safeJsonParse(localStorage.getItem(FC_LEARNED_CORR_KEY), {});
+      return (m && typeof m === 'object' && !Array.isArray(m)) ? m : {};
+    } catch (_) { return {}; }
+  }
+  function applyLearnedOcrCorrections(data) {
+    if (!data || typeof data !== 'object') return data;
+    const store = loadLearnedCorrectionsMap();
+    const activeRules = Object.entries(store).filter(([, rec]) => rec && rec.right && Number(rec.count || 0) >= 2);
+    if (!activeRules.length) return data;
+    for (const k of ['name_bn', 'father_name_bn', 'mother_name_bn', 'spouse_name_bn', 'name_en']) {
+      const before = String(data[k] || '').trim();
+      if (!before) continue;
+      let s = before;
+      for (const [wrong, rec] of activeRules) {
+        if (s === wrong) { s = rec.right; break; }
+        if (s.includes(wrong)) {
+          s = s.split(/\s+/).map(w => (w === wrong ? rec.right : w)).join(' ');
+        }
+      }
+      if (s && s !== before) data[k] = s;
+    }
+    return data;
+  }
+  function validateFamilyConsistency(membersList = [], applicantSignals = {}) {
+    const issues = [];
+    if (!Array.isArray(membersList) || !membersList.length) return issues;
+    const appAge = Number(applicantSignals.age || (applicantSignals.dob && typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(applicantSignals.dob, '') : NaN));
+    membersList.forEach((m, idx) => {
+      const num = toBnDigits(idx + 2);
+      const mAge = Number(m.age || (m.dob && typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(m.dob, '') : NaN));
+      const rel = normalizeBn(m.relation || '');
+      if (Number.isFinite(appAge) && Number.isFinite(mAge)) {
+        if ((rel === 'পুত্র' || rel === 'কন্যা') && (appAge - mAge < 12)) issues.push(`সদস্য ${num} (${m.nameBn || rel}): বয়সের পার্থক্য ১২ বছরের কম।`);
+        if ((rel === 'পিতা' || rel === 'মাতা') && (mAge - appAge < 12)) issues.push(`সদস্য ${num} (${m.nameBn || rel}): পিতা/মাতার বয়স ১২+ বছর বেশি হওয়া উচিত।`);
+      }
+      if (Number.isFinite(mAge) && mAge < 14 && (m.maritalStatus === 'বিবাহিত' || Number(m.annualIncome || 0) > 10000)) {
+        issues.push(`সদস্য ${num}: বয়স ${toBnDigits(mAge)} — বৈবাহিক অবস্থা/আয় যাচাই করুন।`);
+      }
+    });
+    return issues;
+  }
+
   function renderExtAnalyticsCard() {
     const el = document.getElementById('fc-modal-analytics-card');
     if (!el) return;
     const rep = getOcrAnalyticsReport();
+    const learnedCnt = Object.values(loadLearnedCorrectionsMap()).filter(r => Number(r?.count || 0) >= 2).length;
     const topStr = rep.topFields.length
       ? rep.topFields.map(([f, n]) => `${f}(${toBnDigits(n)})`).join(', ')
       : 'সব সঠিক ✅';
-    el.innerHTML = `📊 <b>দৈনিক OCR অ্যানালিটিক্স:</b> আজ <b>${toBnDigits(rep.today.totalScans || 0)}</b> স্ক্যান • মোট <b>${toBnDigits(rep.totalScans)}</b> • নির্ভুল: <b>${toBnDigits(rep.accuracyPct)}%</b> • সংশোধিত ফিল্ড: ${escapeHtml(topStr)}`;
+    el.innerHTML = `📊 <b>দৈনিক OCR অ্যানালিটিক্স:</b> আজ <b>${toBnDigits(rep.today.totalScans || 0)}</b> স্ক্যান • মোট <b>${toBnDigits(rep.totalScans)}</b> • নির্ভুল: <b>${toBnDigits(rep.accuracyPct)}%</b> • 🧠 শেখা: <b>${toBnDigits(learnedCnt)}</b> • সংশোধিত: ${escapeHtml(topStr)}`;
   }
 
   async function openPreloadedMembersModal() {
@@ -6798,6 +7026,11 @@
           if (sameDoc || sameId) { dupIndices.add(i); dupIndices.add(j); }
         }
       }
+      const appSigs = typeof getApplicantProfileSignals === 'function' ? getApplicantProfileSignals() : {};
+      const cIssues = validateFamilyConsistency(draftList, appSigs);
+      const cWarnHtml = cIssues.length
+        ? `<div style="padding:7px 10px;border-radius:8px;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;font-size:11px;font-weight:700;">⚠️ পারিবারিক সতর্কতা: ${cIssues.map(w => escapeHtml(w)).join(' • ')}</div>`
+        : '';
       const mkOpts = (opts, cur) => opts.concat(cur && !opts.includes(cur) ? [cur] : []).map(v => `<option value="${escapeHtml(v)}" ${v === cur ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('');
       const inpStyle = 'width:100%;padding:5px 7px;border-radius:7px;border:1.5px solid #cbd5e1;font-size:11.5px;font-weight:600;color:#0f172a;background:#fff;box-sizing:border-box;';
       const lblStyle = 'display:block;font-size:10px;font-weight:700;color:#475569;margin-bottom:2px;';
@@ -6845,6 +7078,7 @@
         </div>
         <div style="padding:12px 14px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:10px;background:#f8fafc;">
           <div style="padding:8px 10px;border-radius:9px;background:#eff6ff;border:1.5px solid #93c5fd;border-left:4px solid #1d4ed8;font-size:11.5px;"><b>👑 সদস্য ১: ${escapeHtml(mainInfo.nameBn || 'মূল আবেদনকারী')}</b> 🔒 (মূল ডাটা থেকে অটো লোড)</div>
+          ${cWarnHtml}
           ${cardsHtml}
         </div>
         <div style="padding:10px 14px;background:#fff;border-top:1.5px solid #e2e8f0;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -8286,18 +8520,21 @@
     return true;
   }
 
+  const FC_S4_ADDR_CACHE_KEY = 'fc_s4_addr_cache_v1';
+
   async function syncAddressDropdownMap(scope = null, sectionKind = 'col', addrData = {}, opts = {}) {
     const includeHidden = Boolean(opts.includeHidden);
-    const waitMs = opts.waitForOptionsMs || 2200;
+    const waitMs = opts.waitForOptionsMs || 1800;
     const explicitUserAction = Boolean(opts.explicitUserAction);
     const mirrorCollection = Boolean(opts.mirrorCollection);
     const keysOrder = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'];
     let changed = false;
     let parentChanged = false;
+    const resolvedCache = {};
 
     for (const k of keysOrder) {
       if (parentChanged && typeof waitForSection4LoadingDone === 'function') {
-        await waitForSection4LoadingDone(scope, 2200);
+        await waitForSection4LoadingDone(scope, 1600);
       }
       let curEls = getSection4AddressElements(includeHidden);
       let dstCol = sectionKind === 'perm' ? curEls.permColsByKey?.[k] : curEls.colColsByKey?.[k];
@@ -8305,8 +8542,8 @@
 
       if (parentChanged && (dstCol.classList?.contains('v-input--is-disabled') || dstCol.querySelector?.('input[disabled]'))) {
         const waitStart = Date.now();
-        while (Date.now() - waitStart < 900) {
-          await new Promise((r) => setTimeout(r, 75));
+        while (Date.now() - waitStart < 700) {
+          await new Promise((r) => setTimeout(r, 50));
           curEls = getSection4AddressElements(includeHidden);
           dstCol = sectionKind === 'perm' ? curEls.permColsByKey?.[k] : curEls.colColsByKey?.[k];
           if (!dstCol || (!dstCol.classList?.contains('v-input--is-disabled') && !dstCol.querySelector?.('input[disabled]'))) break;
@@ -8330,12 +8567,18 @@
         if (picked) {
           changed = true;
           parentChanged = true;
-          await new Promise((r) => setTimeout(r, 85));
-          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(scope || curEls.tab2, 2200);
+          resolvedCache[k] = rawVal;
+          await new Promise((r) => setTimeout(r, 55));
+          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(scope || curEls.tab2, 1600);
         } else {
           parentChanged = false;
         }
+      } else {
+        resolvedCache[k] = curText;
       }
+    }
+    if (sectionKind === 'col' && Object.keys(resolvedCache).length >= 3) {
+      try { localStorage.setItem(FC_S4_ADDR_CACHE_KEY, JSON.stringify({ ...resolvedCache, savedAt: Date.now() })); } catch (_) {}
     }
     return changed;
   }

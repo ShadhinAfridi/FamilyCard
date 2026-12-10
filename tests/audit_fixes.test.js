@@ -6583,3 +6583,154 @@ test('Next-Phase Upgrades: Batch Member Preview Modal, IndexedDB Offline Image &
   assert.match(cloneSrc, /buildCloneOcrCorrectionStats/);
   assert.match(cloneSrc, /saveCloneOfflineScanImage/);
 });
+
+test('Full Audit Upgrades: deepseek-flash main model, lite=1 docHashes, learned corrections, burst scan, address cache & logic guard', async () => {
+  // 1. Default main model deepseek-flash routing in Worker (both keys present -> DeepSeek first on image, Gemini->DeepSeek on PDF)
+  const calls = [];
+  const workerSrc = readRepoFile('cloudflare/worker.js').replace(/\bexport\s+default\s*\{/, 'globalThis.__worker = {');
+  const wCtx = createSandbox({
+    Request,
+    Response,
+    Headers,
+    fetch: async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('firestore.googleapis.com')) {
+        return new Response(JSON.stringify({
+          documents: [{
+            name: 'projects/x/databases/(default)/documents/survey_applications/APP_7770001112',
+            fields: {
+              app_id: { stringValue: 'APP_7770001112' },
+              canonical_doc_number: { stringValue: '7770001112' },
+              applicant_name_bn: { stringValue: 'মোছাঃ আমেনা' },
+              queue_status: { stringValue: 'queued' },
+              payload_json: { stringValue: JSON.stringify({ media: { nidFrontData: 'data:image/jpeg;base64,HUGEBASE64' } }) }
+            }
+          }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      const body = init.body ? JSON.parse(init.body) : {};
+      calls.push({ url: u, body });
+      if (u.includes('api.deepseek.com')) {
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                doc_type: 'nid',
+                detected_language: 'bilingual',
+                nid_number: '7770001112',
+                name_bn: 'মোছাঃ আমেনা বেগম',
+                name_en: 'MST. AMENA BEGUM',
+                father_name_bn: 'মোঃ জসিম',
+                father_name_en: 'MD. JASIM',
+                mother_name_bn: 'মোছাঃ কুলসুম',
+                mother_name_en: 'MST. KULSUM',
+                dob: '10/03/1989',
+                gender: 'নারী',
+                confidence: 'high'
+              })
+            }
+          }],
+          usage: { prompt_tokens: 100, completion_tokens: 80 }
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                doc_type: 'birth_certificate',
+                birth_reg_no: '20142694501098765',
+                name_bn: 'মোঃ রাকিব হাসান',
+                name_en: 'MD. RAKIB HASAN',
+                father_name_bn: 'মোঃ করিম',
+                mother_name_bn: 'মোছাঃ মিনা',
+                dob: '12/05/2014',
+                gender: 'পুরুষ',
+                confidence: 'high'
+              })
+            }]
+          }
+        }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 80 }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  vm.runInContext(workerSrc, wCtx, { filename: 'cloudflare/worker.js' });
+  const wMod = wCtx.__worker;
+
+  // Image + economy + both keys (defaultKeySlot omitted -> defaults to deepseek-flash main)
+  calls.length = 0;
+  const imgRes = await wMod.fetch(new Request('https://example.com/api/ocr-nid', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageBase64: 'data:image/jpeg;base64,/9j/4AAQ',
+      aiProvider: 'economy',
+      apiKey: 'AIza-test',
+      deepseekApiKey: 'sk-test'
+    })
+  }), { ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
+  const imgJson = await imgRes.json();
+  assert.equal(imgJson.success, true);
+  assert.ok(calls[0].url.includes('api.deepseek.com') && calls[0].body.model === 'deepseek-flash', 'Default economy mode with DeepSeek key must call deepseek-flash FIRST');
+
+  // PDF + economy + both keys -> routes straight to Gemini then DeepSeek JSON without DeepSeek vision throw
+  calls.length = 0;
+  const pdfRes = await wMod.fetch(new Request('https://example.com/api/ocr-nid', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageBase64: 'data:application/pdf;base64,JVBERi0xLjQ=',
+      aiProvider: 'economy',
+      docType: 'birth_certificate',
+      apiKey: 'AIza-test',
+      deepseekApiKey: 'sk-test'
+    })
+  }), { ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
+  const pdfJson = await pdfRes.json();
+  assert.equal(pdfJson.success, true);
+  assert.ok(calls[0].url.includes('generativelanguage.googleapis.com') && calls[0].body.systemInstruction && calls[0].body.generationConfig?.response_mime_type === 'application/json' && !('temperature' in (calls[0].body.generationConfig || {})), 'PDF Gemini route must pass systemInstruction and omit deprecated temperature=0');
+
+  // lite=1 returns docHashes & strips base64 media payloads
+  const appsRes = await wMod.fetch(new Request('https://example.com/api/applications?lite=1'), { ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
+  const appsJson = await appsRes.json();
+  assert.ok(Array.isArray(appsJson.summary?.docHashes) && appsJson.summary.docHashes.includes('7770001112'));
+  assert.equal(appsJson.applications[0].payload.media.nidFrontData, '[cached]');
+
+  // 2. Bookmarklet: Learned OCR corrections (applies after >=2 corrections), Cross-member consistency guard, & automation markers
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  for (const sym of ['fc-bm-btn-burst', 'fc-tq-btn-cont-ap', 'continuousAutoPilot', 'FC_S4_ADDR_CACHE_KEY', 'recordLearnedCorrection', 'applyLearnedOcrCorrections', 'validateFamilyConsistency', 'playFcFeedbackTone']) {
+    assert.ok(bmSrc.includes(sym), `bookmarklet.js missing ${sym}`);
+  }
+  const bmStore = new Map();
+  const bmFnCode = extractDeclCode(bmSrc, [
+    'safeJsonParse', 'normalizeDigits', 'toBnDigits', 'normalizeBn',
+    'FC_LEARNED_CORR_KEY', 'loadLearnedCorrectionsMap', 'recordLearnedCorrection', 'applyLearnedOcrCorrections', 'validateFamilyConsistency'
+  ], 'script');
+  const bmCtx = createSandbox({
+    localStorage: {
+      getItem: (k) => (bmStore.has(k) ? bmStore.get(k) : null),
+      setItem: (k, v) => { bmStore.set(k, String(v)); },
+    }
+  });
+  vm.runInContext(bmFnCode, bmCtx);
+  bmCtx.recordLearnedCorrection('আকলিম', 'আকলিমা');
+  bmCtx.recordLearnedCorrection('আকলিম', 'আকলিমা');
+  const learnedSample = { name_bn: 'মোছাঃ আকলিম বেগম' };
+  bmCtx.applyLearnedOcrCorrections(learnedSample);
+  assert.equal(learnedSample.name_bn, 'মোছাঃ আকলিমা বেগম', 'Learned correction (>=2 fixes) must auto-repair recurring typo');
+
+  const ageIssues = bmCtx.validateFamilyConsistency([{ relation: 'পুত্র', nameBn: 'শফিক', age: '25', maritalStatus: 'অবিবাহিত' }], { age: 30 });
+  assert.ok(ageIssues.some(w => w.includes('১২ বছরের কম')), 'validateFamilyConsistency must flag <12yr parent-child gap');
+
+  // 3. Parity checks on extension, popup, server, web app, and clone app
+  const extSrc = readRepoFile('extension/content.js');
+  for (const sym of ['fc-modal-btn-burst', 'applyLearnedOcrCorrections', 'validateFamilyConsistency', 'FC_S4_ADDR_CACHE_KEY']) {
+    assert.ok(extSrc.includes(sym), `extension/content.js missing ${sym}`);
+  }
+  assert.match(readRepoFile('extension/popup.js'), /elDefaultKeySlot\.value\s*:\s*['"]deepseek['"]/);
+  assert.match(readRepoFile('server/server.js'), /DEFAULT_MAIN_MODEL\s*=\s*['"]deepseek-flash['"]/);
+  assert.match(readRepoFile('app.js'), /temperature:\s*0/);
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.ok(cloneSrc.includes('fc_clone_doc_hashes_v1') && cloneSrc.includes('playCloneFeedbackTone') && cloneSrc.includes('&lite=1'));
+});

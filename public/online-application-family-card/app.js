@@ -937,13 +937,31 @@
     const s5TotalVal = Number($('s5Total')?.value || 0);
     const selfPopulated = Boolean((selfMem.nameBn || '').trim() || (selfMem.docNum || '').trim());
     const hasMismatch = (selfPopulated || membersList.length > 0) && s5TotalVal !== totalHousehold;
+    const logicWarns = [];
+    const appAgeNum = parseInt(normalizeDigits(String(selfMem.age || computeAgeFromDob(selfMem.dob) || '')).replace(/[^0-9]/g, ''), 10);
+    membersList.forEach((m, i) => {
+      const mAgeNum = parseInt(normalizeDigits(String(m.age || computeAgeFromDob(m.dob) || '')).replace(/[^0-9]/g, ''), 10);
+      const rel = String(m.relation || '').trim();
+      if (!isNaN(appAgeNum) && !isNaN(mAgeNum)) {
+        if ((rel === 'পুত্র' || rel === 'কন্যা') && appAgeNum - mAgeNum < 12) {
+          logicWarns.push(`সদস্য ${toBnDigits(i + 2)} (${rel}): বয়সের পার্থক্য ১২ বছরের কম`);
+        }
+        if ((rel === 'পিতা' || rel === 'মাতা') && mAgeNum - appAgeNum < 12) {
+          logicWarns.push(`সদস্য ${toBnDigits(i + 2)} (${rel}): পিতা/মাতার বয়স ১২+ বেশি হওয়া উচিত`);
+        }
+      }
+      if (!isNaN(mAgeNum) && mAgeNum < 14 && m.maritalStatus === 'বিবাহিত') {
+        logicWarns.push(`সদস্য ${toBnDigits(i + 2)}: বয়স ${toBnDigits(mAgeNum)} অথচ বিবাহিত`);
+      }
+    });
 
     if (summaryEl) {
-      const warnState = dupDocs.length > 0 || hasMismatch || (selfPopulated && missingDocCnt > 0);
+      const warnState = dupDocs.length > 0 || hasMismatch || logicWarns.length > 0 || (selfPopulated && missingDocCnt > 0);
       summaryEl.className = `oa-member-summary-bar${warnState ? ' warn' : ''}`;
       const hints = [];
       if (dupDocs.length > 0) hints.push(`⚠️ ডুপ্লিকেট ID: ${dupDocs.join(', ')}`);
       if (hasMismatch) hints.push(`⚠️ ধাপ ৫-এ ${toBnDigits(s5TotalVal)} জন কিন্তু তালিকায় ${toBnDigits(totalHousehold)} জন`);
+      if (logicWarns.length > 0) hints.push(`⚠️ ${logicWarns[0]}`);
       if (selfPopulated && missingDocCnt > 0) hints.push(`ℹ️ ${toBnDigits(missingDocCnt)} জনের NID/BRC বাকি`);
       summaryEl.innerHTML = `
         <span>👨‍👩‍👧‍👦 মোট খানা সদস্য: <b>${toBnDigits(totalHousehold)}</b> জন (১ম: মূল আবেদনকারী + ${toBnDigits(membersList.length)} জন সদস্য ২+) • শিশু (&lt;১৮): <b>${toBnDigits(minorCnt)}</b> জন</span>
@@ -1792,7 +1810,7 @@
           ctx.fillRect(0, 0, w, h);
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
-          if (maxW >= 1200 && 'filter' in ctx) ctx.filter = 'contrast(1.06) brightness(1.02)';
+          if (maxW >= 1200 && 'filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
           ctx.drawImage(img, 0, 0, w, h);
           if ('filter' in ctx) ctx.filter = 'none';
           const qualities = Array.from(new Set([quality, 0.56, 0.44, 0.34]));
@@ -2088,10 +2106,32 @@
     };
   }
 
+  function playCloneFeedbackTone(kind = 'ok') {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(kind === 'warn' || kind === 'dup' ? [95, 50, 95] : [35]);
+      }
+      const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+      if (!AC) return;
+      const ctx = new AC();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = kind === 'warn' || kind === 'dup' ? 320 : 880;
+      gain.gain.setValueAtTime(0.05, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.13);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.14);
+      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 200);
+    } catch (_) {}
+  }
+
   // OCR Scanning (Applicant or Member)
   async function runOcrForDataUrl(dataUrl, target = 'applicant', opts = {}) {
     const statusEl = (target === 'member' && $('oaMemberOcrStatus')) ? $('oaMemberOcrStatus') : $('oaOcrStatus');
-    if (!opts.silentStatus) showBanner(statusEl, '⏳ AI দিয়ে ডকুমেন্ট স্ক্যান হচ্ছে...', 'warn');
+    if (!opts.silentStatus) showBanner(statusEl, '⏳ AI (DeepSeek Flash মূল) দিয়ে ডকুমেন্ট স্ক্যান হচ্ছে...', 'warn');
     try {
       const { json } = await apiFetchJson('/api/ocr-nid', {
         method: 'POST',
@@ -2100,7 +2140,7 @@
           image: dataUrl,
           room: ($('oaRoomCode').value || 'FC-101').trim(),
           aiProvider: localStorage.getItem(STORAGE_KEYS.aiProvider) || 'economy',
-          defaultKeySlot: localStorage.getItem('fc_default_key_slot') || 'auto',
+          defaultKeySlot: localStorage.getItem('fc_default_key_slot') || 'deepseek',
           geminiModel: localStorage.getItem(STORAGE_KEYS.geminiModel) || 'gemini-3.5-flash-lite',
           deepseekModel: localStorage.getItem('fc_deepseek_model') || 'deepseek-flash',
           apiKey: localStorage.getItem(STORAGE_KEYS.geminiKey) || '',
@@ -2176,6 +2216,7 @@
         collectFormPayload();
         await checkDuplicateNid(true);
         if (!opts.silentStatus) {
+          playCloneFeedbackTone((d.needs_review || (Array.isArray(d.ocr_warnings) && d.ocr_warnings.length)) ? 'warn' : 'ok');
           const ocrWarnText = Array.isArray(d.ocr_warnings) && d.ocr_warnings.length
             ? ` ⚠️ ${escapeHtml(d.ocr_warnings[0])}`
             : (d.needs_review ? ' ⚠️ কিছু অংশ ঝাপসা — অনুগ্রহ করে মিলিয়ে নিন' : '');
@@ -2258,6 +2299,7 @@
         autoDistribute2500();
         collectFormPayload();
         if (!opts.silentStatus) {
+          playCloneFeedbackTone((wasRescanUpdate || d.needs_review || (Array.isArray(d.ocr_warnings) && d.ocr_warnings.length)) ? 'warn' : 'ok');
           const memWarnText = Array.isArray(d.ocr_warnings) && d.ocr_warnings.length
             ? ` ⚠️ ${escapeHtml(d.ocr_warnings[0])}`
             : (d.needs_review ? ' ⚠️ কিছু তথ্য মিলিয়ে নিন' : '');
@@ -2278,6 +2320,8 @@
     }
   }
 
+  const CLONE_DOC_HASHES_KEY = 'fc_clone_doc_hashes_v1';
+
   async function checkDuplicateNid(quietIfClean = false) {
     const docType = $('s1DocType').value;
     const dob = $('s1Dob').value;
@@ -2287,9 +2331,22 @@
       return null;
     }
     try {
+      const localHashes = JSON.parse(localStorage.getItem(CLONE_DOC_HASHES_KEY) || '[]');
+      const hitLocal = Array.isArray(localHashes) && localHashes.includes(canon);
+      if (hitLocal && !activeAppId) {
+        playCloneFeedbackTone('dup');
+        showBanner(
+          $('oaDupWarning'),
+          `⚠️ <b>অফলাইন ডুপ্লিকেট সতর্কতা!</b> NID/BRC <b>${escapeHtml(canon)}</b> এই রুমে আগেই নিবন্ধিত আছে বলে লোকাল ক্যাশে পাওয়া গেছে — যাচাই চলছে...`,
+          'warn'
+        );
+      }
+    } catch (_) {}
+    try {
       const { json } = await apiFetchJson(`/api/applications?nid=${encodeURIComponent(canon)}`);
       if (json?.exists && json?.application && json.application.appId !== activeAppId) {
         const ex = json.application;
+        playCloneFeedbackTone('dup');
         const stLabel = ex.queueStatus === 'submitted'
           ? `✅ ইতিমধ্যেই সরকারি পোর্টালে সাবমিট সম্পন্ন (Family ID: ${escapeHtml(ex.govFamilyId || '-')})`
           : `⏳ ইতিমধ্যেই কিউতে আছে (সংগ্রহকারী: ${escapeHtml(ex.collectorName || 'অজানা')} • স্ট্যাটাস: ${escapeHtml(ex.queueStatus)})`;
@@ -2479,9 +2536,15 @@
   async function loadQueueList() {
     try {
       const room = ($('oaRoomCode').value || 'FC-101').trim().toUpperCase();
-      const { ok, json } = await apiFetchJson(`/api/applications?room=${encodeURIComponent(room)}&limit=80`);
+      const { ok, json } = await apiFetchJson(`/api/applications?room=${encodeURIComponent(room)}&limit=80&lite=1`);
       if (!ok || !json?.success) return;
       queueItemsCache = Array.isArray(json.applications) ? json.applications : [];
+      try {
+        const hashes = Array.isArray(json?.summary?.docHashes)
+          ? json.summary.docHashes
+          : queueItemsCache.map(a => a.canonicalDocNumber).filter(Boolean);
+        localStorage.setItem(CLONE_DOC_HASHES_KEY, JSON.stringify(hashes));
+      } catch (_) {}
       const activeCount = queueItemsCache.filter((a) => a.queueStatus === 'queued' || a.queueStatus === 'needs_fix' || a.queueStatus === 'in_progress').length;
       if ($('oaQueueCountBadge')) $('oaQueueCountBadge').textContent = toBnDigits(activeCount);
 
@@ -2994,7 +3057,7 @@
         reader.onload = () => runOcrForDataUrl(reader.result, 'applicant');
         reader.readAsDataURL(f);
       } else {
-        const dataUrl = await compressImageFile(f, 2048, 2048, 0.92, 1600 * 1024);
+        const dataUrl = await compressImageFile(f, 1440, 1440, 0.86, 650 * 1024);
         runOcrForDataUrl(dataUrl, 'applicant');
       }
     });
@@ -3012,7 +3075,7 @@
             reader.onerror = () => rej(new Error('PDF পড়া যায়নি'));
             reader.readAsDataURL(file);
           })
-          : compressImageFile(file, 2048, 2048, 0.92, 1600 * 1024)
+          : compressImageFile(file, 1440, 1440, 0.86, 650 * 1024)
       );
       if (files.length === 1) {
         const dataUrl = await readOcrInput(files[0]);
@@ -3107,10 +3170,10 @@
       ctx.fillRect(0, 0, cv.width, cv.height);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      if ('filter' in ctx) ctx.filter = 'contrast(1.06) brightness(1.02)';
+      if ('filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
       ctx.drawImage(vid, 0, 0, cv.width, cv.height);
       if ('filter' in ctx) ctx.filter = 'none';
-      const dataUrl = cv.toDataURL('image/jpeg', 0.92);
+      const dataUrl = cv.toDataURL('image/jpeg', 0.86);
       const curTarget = camTarget;
       $('btnCloseCam').click();
       runOcrForDataUrl(dataUrl, curTarget);

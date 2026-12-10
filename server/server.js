@@ -25,6 +25,7 @@ const io = new Server(server, {
 const PORT = process.env.PORT || 3000;
 const BDT_PER_USD = 122;
 
+const DEFAULT_MAIN_MODEL = 'deepseek-flash';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const INTERACTIONS_API_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon']);
 
@@ -1642,7 +1643,7 @@ Source fields (READ-ONLY):
 ${JSON.stringify(sourceOnly)}`;
 }
 
-async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, preferredModel = 'deepseek-chat') {
+async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, preferredModel = 'deepseek-flash') {
   if (!deepseekKey || !partialData || partialData._dsCompletionDone || !needsIntelligentCompletion(partialData)) return partialData;
   Object.defineProperty(partialData, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
   const extractDsMsg = (resObj) => {
@@ -1665,9 +1666,9 @@ async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, prefe
     }
     return '';
   };
-  const models = preferredModel === 'deepseek-flash'
-    ? ['deepseek-flash', 'deepseek-chat']
-    : ['deepseek-chat', 'deepseek-flash'];
+  const models = preferredModel === 'deepseek-chat'
+    ? ['deepseek-chat', 'deepseek-flash']
+    : ['deepseek-flash', 'deepseek-chat'];
   const compPrompt = buildBilingualCompletionPrompt(partialData);
   if (!compPrompt) return partialData;
   const dsBase = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
@@ -1679,7 +1680,7 @@ async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, prefe
   for (const model of models) {
     for (const cfg of attemptModes) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 22000);
+      const timer = setTimeout(() => controller.abort(), 14000);
       try {
         const payload = {
           model,
@@ -2054,6 +2055,9 @@ function buildGeminiAttemptsForModels(models, apiKey, cleanBase64, mimeType, pro
       url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: {
+        systemInstruction: {
+          parts: [{ text: 'You are a deterministic bilingual (Bangla NFC & English) OCR engine for Bangladeshi NID cards and Birth Registration Certificates. Output 100% verbatim text, strict Visarga (মোঃ/মোছাঃ/মোসাঃ/আঃ), never fabricate unreadable fields, and return valid JSON matching schema.' }]
+        },
         contents: [{ parts: [{ text: promptText }, { inline_data: { mime_type: mimeType, data: cleanBase64 } }] }],
         generationConfig: { response_mime_type: 'application/json', responseSchema: OCR_RESPONSE_SCHEMA }
       }
@@ -2117,10 +2121,10 @@ async function extractNidWithAI(base64Image, customApiKey, options = {}) {
   }
 
   const mode = ['economy', 'auto', 'gemini', 'gemini_lite', 'deepseek'].includes(options.aiProvider) ? options.aiProvider : 'economy';
-  const keySlot = ['auto', 'gemini', 'deepseek'].includes(options.defaultKeySlot) ? options.defaultKeySlot : 'auto';
+  const keySlot = ['auto', 'gemini', 'deepseek'].includes(options.defaultKeySlot) ? options.defaultKeySlot : 'deepseek';
   const prefGemModel = normalizeModelId(options.geminiModel || DEFAULT_GEMINI_MODEL);
   const validPrefGemModel = prefGemModel.startsWith('gemini-') ? prefGemModel : DEFAULT_GEMINI_MODEL;
-  const prefDsModel = options.deepseekModel || 'deepseek-flash';
+  const prefDsModel = /chat/i.test(String(options.deepseekModel || '')) ? 'deepseek-chat' : 'deepseek-flash';
   const docType = options.docType || 'auto';
 
   function badReqError(msg) {
@@ -2173,26 +2177,39 @@ async function extractNidWithAI(base64Image, customApiKey, options = {}) {
     rawParsed = await runGeminiCascade(gKey, cleanBase64, mimeType, promptText, 'preferred', validPrefGemModel, { docType });
   } else if (keySlot === 'deepseek' && dKey) {
     const errors = [];
-    try {
-      const dsRes = await callDeepSeekVisionOCR(dKey, cleanBase64, mimeType, promptText, prefDsModel);
-      if (mode === 'auto' || !needsAccurateEscalation(dsRes, docType) || !gKey) {
-        rawParsed = dsRes;
-      } else {
-        try {
-          const escRes = await runGeminiCascade(gKey, cleanBase64, mimeType, promptText, 'preferred', validPrefGemModel, { docType, isEscalation: true });
-          rawParsed = mergeOcrResults(dsRes, escRes, docType);
-        } catch (_) {
-          rawParsed = dsRes;
-        }
-      }
-    } catch (err) {
-      errors.push(err.message);
-    }
-    if (!rawParsed && gKey) {
+    const isPdfInput = /pdf/i.test(String(mimeType || ''));
+    if (isPdfInput && gKey) {
       try {
-        rawParsed = await runGeminiCascade(gKey, cleanBase64, mimeType, promptText, 'preferred', validPrefGemModel, { docType });
+        const gPdfRes = await runGeminiCascade(gKey, cleanBase64, mimeType, promptText, docType === 'birth_certificate' ? 'flash38_only' : 'preferred', validPrefGemModel, { docType, isEscalation: docType === 'birth_certificate' });
+        rawParsed = await completeBanglaOnlyOcrWithDeepSeek(dKey, gPdfRes, prefDsModel);
+        rawParsed.ocr_model_used = `${gPdfRes.ocr_model_used || 'gemini'} -> ${prefDsModel || 'deepseek-flash'}`;
       } catch (err) {
         errors.push(err.message);
+      }
+    } else {
+      try {
+        const dsRes = await callDeepSeekVisionOCR(dKey, cleanBase64, mimeType, promptText, prefDsModel);
+        if (mode === 'auto' || !needsAccurateEscalation(dsRes, docType) || !gKey) {
+          rawParsed = dsRes;
+        } else {
+          try {
+            const escProfile = docType === 'birth_certificate' ? 'flash38_only' : 'preferred';
+            const escRes = await runGeminiCascade(gKey, cleanBase64, mimeType, promptText, escProfile, validPrefGemModel, { docType, isEscalation: true });
+            rawParsed = mergeOcrResults(dsRes, escRes, docType);
+          } catch (_) {
+            rawParsed = dsRes;
+          }
+        }
+      } catch (err) {
+        errors.push(err.message);
+      }
+      if (!rawParsed && gKey) {
+        try {
+          const gFallback = await runGeminiCascade(gKey, cleanBase64, mimeType, promptText, docType === 'birth_certificate' ? 'flash38_only' : 'preferred', validPrefGemModel, { docType, isEscalation: docType === 'birth_certificate' });
+          rawParsed = await completeBanglaOnlyOcrWithDeepSeek(dKey, gFallback, prefDsModel);
+        } catch (err) {
+          errors.push(err.message);
+        }
       }
     }
     if (!rawParsed) throw new Error(errors.join(' | '));
@@ -3009,6 +3026,7 @@ app.get('/api/applications', async (req, res) => {
     const statusFilter = String(req.query.status || 'all').trim().toLowerCase();
     const roomFilter = req.query.room ? normalizeRoomCode(req.query.room) : '';
     const collectorFilter = String(req.query.collector || '').trim();
+    const liteMode = req.query.lite === '1';
 
     let allApps = [];
     let pageToken = '';
@@ -3036,6 +3054,7 @@ app.get('/api/applications', async (req, res) => {
       submitted: 0,
       todayTotal: 0,
       todaySubmitted: 0,
+      docHashes: [],
       byCollector: {},
       ocrAnalytics: {
         totalTracked: 0,
@@ -3048,6 +3067,7 @@ app.get('/api/applications', async (req, res) => {
       }
     };
     for (const a of allApps) {
+      if (a.canonicalDocNumber) summary.docHashes.push(a.canonicalDocNumber);
       const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
       summary[st] = (summary[st] || 0) + 1;
       const cName = a.collectorName || 'অজানা';
@@ -3110,7 +3130,20 @@ app.get('/api/applications', async (req, res) => {
     if (statusFilter && statusFilter !== 'all') filtered = filtered.filter((a) => a.queueStatus === statusFilter);
     if (collectorFilter) filtered = filtered.filter((a) => a.collectorName === collectorFilter);
     filtered.sort((a, b) => (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0));
-    res.json({ success: true, applications: filtered.slice(0, limit), summary });
+    summary.docHashes = Array.from(new Set(summary.docHashes));
+    const stripMediaForLite = (app) => {
+      if (!liteMode || !app || typeof app !== 'object') return app;
+      const copy = { ...app };
+      if (copy.payload && typeof copy.payload === 'object') {
+        const pCopy = { ...copy.payload };
+        if (pCopy.media && typeof pCopy.media === 'object') {
+          pCopy.media = Object.fromEntries(Object.keys(pCopy.media).map((k) => [k, pCopy.media[k] ? '[cached]' : '']));
+        }
+        copy.payload = pCopy;
+      }
+      return copy;
+    };
+    res.json({ success: true, applications: filtered.slice(0, limit).map(stripMediaForLite), summary });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message, applications: [] });
   }

@@ -926,6 +926,7 @@
     });
   }
 
+  const DEFAULT_MAIN_MODEL = 'deepseek-flash';
   const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
   const INTERACTIONS_API_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon']);
   if (!localStorage.getItem('fc_model_default_v2')) {
@@ -940,7 +941,7 @@
   let savedApiKey = localStorage.getItem('fc_gemini_api_key') || '';
   let savedDeepSeekKey = localStorage.getItem('fc_deepseek_api_key') || '';
   let savedAiProvider = localStorage.getItem('fc_ai_provider') || 'economy';
-  let savedDefaultKeySlot = localStorage.getItem('fc_default_key_slot') || 'auto';
+  let savedDefaultKeySlot = localStorage.getItem('fc_default_key_slot') || 'deepseek';
   let savedGeminiModel = localStorage.getItem('fc_gemini_model') || DEFAULT_GEMINI_MODEL;
   let savedDeepSeekModel = localStorage.getItem('fc_deepseek_model') || 'deepseek-flash';
   let activeMediaStream = null;
@@ -2504,10 +2505,14 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
             <button id="fc-bm-btn-snap" type="button" class="fc-bm-cam-btn" style="display: none; background: linear-gradient(135deg, #16a34a, #15803d);">
               <span>⚡ ছবি তুলুন</span>
             </button>
+            <button id="fc-bm-btn-burst" type="button" class="fc-bm-secondary-btn" title="একাধিক সদস্য কার্ড দ্রুত পরপর স্ক্যান" style="flex:0 0 auto; padding:8px 10px; font-size:11px;">
+              <span>🚀 ব্যাচ স্ক্যান</span>
+            </button>
             <button id="fc-bm-btn-gallery" type="button" class="fc-bm-secondary-btn">
               <span>📁 ফাইল/গ্যালারি</span>
             </button>
           </div>
+          <div id="fc-bm-burst-status" style="display:none; background:#ecfeff; border:1px solid #67e8f9; color:#0e7490; border-radius:8px; padding:6px 9px; font-size:11px; font-weight:700;"></div>
 
           <div id="fc-bm-ocr-warn" style="display: none; background: #fffbeb; border: 1.5px solid #f59e0b; color: #92400e; padding: 8px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.45;"></div>
 
@@ -2802,7 +2807,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
               <div class="fc-bm-col">
                 <label for="fc-bm-ai-provider">🧠 AI কৌশল:</label>
                 <select id="fc-bm-ai-provider">
-                  <option value="economy" ${savedAiProvider === 'economy' ? 'selected' : ''}>💸 সাশ্রয়ী অটো (3.5 Lite → প্রয়োজনে 3.8)</option>
+                  <option value="economy" ${savedAiProvider === 'economy' ? 'selected' : ''}>💸 সাশ্রয়ী অটো (DeepSeek Flash মূল → প্রয়োজনে Gemini 3.8)</option>
                   <option value="deepseek" ${savedAiProvider === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek Flash (~$0.38/1K Off-Peak)</option>
                   <option value="gemini_lite" ${savedAiProvider === 'gemini_lite' ? 'selected' : ''}>⚡ Gemini Flash-Lite (~$0.78–$1.11/1K)</option>
                   <option value="auto" ${savedAiProvider === 'auto' ? 'selected' : ''}>⚖️ ডুয়াল-AI (ডিফল্ট কী → ব্যাকআপ)</option>
@@ -2812,9 +2817,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
               <div class="fc-bm-col">
                 <label for="fc-bm-default-key">🔑 ডিফল্ট প্রাথমিক কী:</label>
                 <select id="fc-bm-default-key">
+                  <option value="deepseek" ${savedDefaultKeySlot === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek Flash আগে (মূল)</option>
                   <option value="auto" ${savedDefaultKeySlot === 'auto' ? 'selected' : ''}>🤖 স্বয়ংক্রিয়</option>
                   <option value="gemini" ${savedDefaultKeySlot === 'gemini' ? 'selected' : ''}>✨ Gemini আগে</option>
-                  <option value="deepseek" ${savedDefaultKeySlot === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek আগে</option>
                 </select>
               </div>
             </div>
@@ -4499,7 +4504,162 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     }
   });
 
-  function captureCroppedBmCameraFrame(videoEl, frameEl, frameMode = 'id', quality = 0.92) {
+  function playFcFeedbackTone(kind = 'ok') {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(kind === 'warn' || kind === 'dup' ? [95, 50, 95] : [35]);
+      }
+      const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+      if (!AC) return;
+      const ctx = new AC();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = kind === 'warn' || kind === 'dup' ? 320 : 880;
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.15);
+      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 220);
+    } catch (_) {}
+  }
+
+  let bmBurstModeActive = false;
+  const bmBurstQueue = [];
+  let bmBurstWorkersRunning = 0;
+  let bmBurstTotalCount = 0;
+  let bmBurstDoneCount = 0;
+  let bmBurstOkCount = 0;
+  const btnBurst = document.getElementById('fc-bm-btn-burst');
+  const burstStatusEl = document.getElementById('fc-bm-burst-status');
+
+  function updateBmBurstUi() {
+    if (btnBurst) {
+      btnBurst.style.background = bmBurstModeActive ? '#0f766e' : '';
+      btnBurst.style.color = bmBurstModeActive ? '#ffffff' : '';
+      btnBurst.style.borderColor = bmBurstModeActive ? '#0d9488' : '';
+    }
+    if (burstStatusEl) {
+      if (bmBurstModeActive || bmBurstWorkersRunning > 0 || bmBurstQueue.length > 0) {
+        burstStatusEl.style.display = 'block';
+        burstStatusEl.textContent = `🚀 ব্যাচ স্ক্যান ${bmBurstModeActive ? 'চালু' : 'সম্পন্ন হচ্ছে'}: ${toBnDigits(bmBurstDoneCount)}/${toBnDigits(bmBurstTotalCount)} সম্পন্ন (সফল: ${toBnDigits(bmBurstOkCount)} • চলমান: ${toBnDigits(bmBurstWorkersRunning)} • বাকি: ${toBnDigits(bmBurstQueue.length)})`;
+      } else if (bmBurstTotalCount > 0) {
+        burstStatusEl.style.display = 'block';
+        burstStatusEl.textContent = `✅ ব্যাচ স্ক্যান সম্পন্ন: ${toBnDigits(bmBurstOkCount)}/${toBnDigits(bmBurstTotalCount)} জন সদস্য প্রিলোড ও যুক্ত হয়েছে!`;
+      } else {
+        burstStatusEl.style.display = 'none';
+      }
+    }
+  }
+
+  async function processBurstQueueWorker() {
+    if (bmBurstWorkersRunning >= 2) return;
+    bmBurstWorkersRunning++;
+    updateBmBurstUi();
+    try {
+      while (bmBurstQueue.length > 0) {
+        const job = bmBurstQueue.shift();
+        if (!job) continue;
+        try {
+          const detectedMime = job.mime || 'image/jpeg';
+          const rawBase64 = job.rawBase64;
+          const resData = await runMultiProviderOCR({
+            aiProvider: savedAiProvider,
+            defaultKeySlot: savedDefaultKeySlot,
+            geminiModel: savedGeminiModel,
+            deepseekModel: savedDeepSeekModel,
+            geminiKey: savedApiKey,
+            deepseekKey: savedDeepSeekKey,
+            rawBase64,
+            detectedMime,
+            promptText: buildGeminiPrompt(job.docChoice || 'auto'),
+            docType: job.docChoice || 'auto'
+          });
+          validateAndNormalizeOcrData(resData, job.docChoice || 'auto');
+          const d = normalizeApplicantPayload(resData);
+          if (!d || d.doc_type === 'unknown' || (!d.name_bn && !d.name_en && !d.doc_number)) {
+            playFcFeedbackTone('warn');
+            showToast('⚠️ ব্যাচ স্ক্যানে ১টি ছবি অস্পষ্ট — আবার তুলুন');
+            continue;
+          }
+          if (typeof rememberOcrSnapshot === 'function') rememberOcrSnapshot(d);
+          const dup = typeof findDuplicateMemberMatch === 'function' ? findDuplicateMemberMatch(d, {}) : { matched: false };
+          if (dup && dup.matched) {
+            playFcFeedbackTone('dup');
+            showToast(`🚫 ব্যাচ ডুপ্লিকেট এড়ানো হয়েছে: ${d.name_bn || d.doc_number}`);
+            continue;
+          }
+          const appSignals = typeof getApplicantProfileSignals === 'function' ? getApplicantProfileSignals() : {};
+          const existingPre = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+          d.relationship = typeof inferSmartMemberRelation === 'function'
+            ? inferSmartMemberRelation(d, appSignals, existingPre)
+            : (d.relation_suggestion || 'অন্যান্য');
+          if (typeof upsertPreloadedFamilyMember === 'function') {
+            upsertPreloadedFamilyMember({
+              relation: d.relationship || 'অন্যান্য',
+              nameBn: d.name_bn || '',
+              nameEn: d.name_en || '',
+              docType: d.doc_type || 'nid',
+              docNum: d.doc_number || d.nid_number || d.birth_reg_no || '',
+              dob: d.dob || '',
+              gender: d.gender || '',
+              fatherBn: d.father_name_bn || '',
+              motherBn: d.mother_name_bn || '',
+              maritalStatus: d.marital_status || d.marital_status_suggestion || '',
+              religion: d.religion || 'ইসলাম',
+              safetyNet: d.safety_net || 'না',
+              govCardType: d.gov_card_type || ''
+            }, { rejectDuplicate: true });
+          }
+          if (typeof saveOfflineScanImage === 'function' && job.dataUrl) {
+            saveOfflineScanImage({
+              fid: scrapeFamilyId() || d.doc_number || 'burst',
+              docNum: d.doc_number || '',
+              targetType: 'member',
+              memberName: d.name_bn || d.name_en || '',
+              ocrProvider: d.ocr_model_used || '',
+              dataUrl: job.dataUrl
+            }).catch(() => {});
+          }
+          bmBurstOkCount++;
+          playFcFeedbackTone('ok');
+          if (typeof updateMemberSelectDropdown === 'function') updateMemberSelectDropdown('auto');
+          showToast(`✅ ব্যাচ সদস্য যুক্ত: ${d.name_bn || d.doc_number} (${d.relationship || 'অন্যান্য'})`);
+        } catch (err) {
+          playFcFeedbackTone('warn');
+          showToast(`⚠️ ব্যাচ স্ক্যান ত্রুটি: ${err.message || 'OCR ব্যর্থ'}`);
+        } finally {
+          bmBurstDoneCount++;
+          updateBmBurstUi();
+        }
+      }
+    } finally {
+      bmBurstWorkersRunning--;
+      updateBmBurstUi();
+      if (bmBurstWorkersRunning === 0 && bmBurstQueue.length === 0 && typeof handleSection8Members === 'function') {
+        handleSection8Members({ force: true });
+      }
+    }
+  }
+
+  if (btnBurst) {
+    btnBurst.addEventListener('click', () => {
+      if (!saveAndValidateApiKeys()) return;
+      bmBurstModeActive = !bmBurstModeActive;
+      if (bmBurstModeActive) {
+        if (typeof setScanTarget === 'function') setScanTarget('member', null, 'auto');
+        if (viewFinder.style.display === 'none') btnCam.click();
+        showToast('🚀 ব্যাচ স্ক্যান চালু! পরপর সদস্যদের কার্ডের ছবি তুলুন — ব্যাকগ্রাউন্ডে ২টি করে অটো OCR হবে।');
+      } else {
+        showToast('🛑 ব্যাচ ক্যাপচার বন্ধ করা হয়েছে (চলমান স্ক্যান ব্যাকগ্রাউন্ডে শেষ হবে)।');
+      }
+      updateBmBurstUi();
+    });
+  }
+
+  function captureCroppedBmCameraFrame(videoEl, frameEl, frameMode = 'id', quality = 0.86) {
     const natW = videoEl.videoWidth;
     const natH = videoEl.videoHeight;
     if (!natW || !natH) return null;
@@ -4522,7 +4682,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       sh = Math.max(1, Math.min(natH - sy, sh));
     }
 
-    const maxDim = frameMode === 'a4' ? 2200 : 1800;
+    const maxDim = frameMode === 'a4' ? 1920 : 1440;
     const downScale = Math.min(1, maxDim / Math.max(sw, sh));
     const outW = Math.max(1, Math.round(sw * downScale));
     const outH = Math.max(1, Math.round(sh * downScale));
@@ -4531,7 +4691,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     canvas.width = outW;
     canvas.height = outH;
     const ctx = canvas.getContext('2d');
-    if ('filter' in ctx) ctx.filter = 'contrast(1.08) brightness(1.03)';
+    if ('filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
     ctx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, outW, outH);
     if (typeof window !== 'undefined' && typeof assessCanvasImageQuality === 'function') {
       window.__fcLastCapturedImageMeta = assessCanvasImageQuality(ctx, outW, outH);
@@ -4545,8 +4705,27 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       alert('ক্যামেরা প্রস্তুত নয়, অনুগ্রহ করে কিছুক্ষণ অপেক্ষা করুন।');
       return;
     }
-    const base64Data = captureCroppedBmCameraFrame(videoElem, cropFrameElem, currentBmFrameMode, 0.92);
+    const base64Data = captureCroppedBmCameraFrame(videoElem, cropFrameElem, currentBmFrameMode, 0.86);
     if (!base64Data) return;
+
+    if (bmBurstModeActive) {
+      const m = base64Data.match(/^data:([^;]+);base64,(.+)$/s);
+      bmBurstTotalCount++;
+      bmBurstQueue.push({
+        mime: m ? m[1] : 'image/jpeg',
+        rawBase64: (m ? m[2] : base64Data).replace(/\s+/g, ''),
+        dataUrl: base64Data,
+        docChoice: selectedDocChoice || (selectMemberDocType ? selectMemberDocType.value : 'auto') || 'auto'
+      });
+      imgPreview.src = base64Data;
+      imgWrap.style.display = 'flex';
+      playFcFeedbackTone('ok');
+      updateBmBurstUi();
+      showToast(`📸 কার্ড #${toBnDigits(bmBurstTotalCount)} কিউতে যুক্ত হয়েছে — পরের সদস্যের কার্ড ধরুন!`);
+      processBurstQueueWorker();
+      processBurstQueueWorker();
+      return;
+    }
 
     stopLiveCamera();
     imgPreview.src = base64Data;
@@ -4577,8 +4756,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     if (typeof window !== 'undefined') window.__fcLastCapturedImageMeta = null;
 
     try {
-      const maxDim = currentBmFrameMode === 'a4' ? 2400 : 1800;
-      const base64Data = await compressImage(file, maxDim, currentBmFrameMode === 'a4' ? 0.94 : 0.92);
+      const maxDim = currentBmFrameMode === 'a4' ? 1920 : 1440;
+      const base64Data = await compressImage(file, maxDim, currentBmFrameMode === 'a4' ? 0.88 : 0.85);
       if (String(base64Data).startsWith('data:application/pdf')) {
         imgPreview.removeAttribute('src');
         imgPreview.alt = `📄 PDF: ${file.name || 'document.pdf'}`;
@@ -4608,7 +4787,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     if (btnGallery) btnGallery.style.display = 'flex';
   }
 
-  function compressImage(file, maxDim = 2048, quality = 0.92) {
+  function compressImage(file, maxDim = 1440, quality = 0.86) {
     return new Promise((resolve, reject) => {
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
       const reader = new FileReader();
@@ -4644,7 +4823,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
           ctx.fillRect(0, 0, width, height);
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
-          if ('filter' in ctx) ctx.filter = 'contrast(1.06) brightness(1.02)';
+          if ('filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
           ctx.drawImage(img, 0, 0, width, height);
           if (typeof window !== 'undefined' && typeof assessCanvasImageQuality === 'function') {
             window.__fcLastCapturedImageMeta = assessCanvasImageQuality(ctx, width, height);
@@ -4884,6 +5063,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: {
+          systemInstruction: {
+            parts: [{ text: 'You are a deterministic bilingual (Bangla NFC & English) OCR engine for Bangladeshi NID cards and Birth Registration Certificates. Output 100% verbatim text, strict Visarga (মোঃ/মোছাঃ/মোসাঃ/আঃ), never fabricate unreadable fields, and return valid JSON matching schema.' }]
+          },
           contents: [{ parts: [{ text: promptText }, { inline_data: { mime_type: detectedMime, data: rawBase64 } }] }],
           generationConfig: { response_mime_type: 'application/json', responseSchema: OCR_RESPONSE_SCHEMA }
         }
@@ -5026,7 +5208,7 @@ Source fields (READ-ONLY):
 ${JSON.stringify(sourceOnly)}`;
   }
 
-  async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, preferredModel = 'deepseek-chat') {
+  async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, preferredModel = 'deepseek-flash') {
     if (!deepseekKey || !partialData || partialData._dsCompletionDone || !needsIntelligentCompletion(partialData)) return partialData;
     Object.defineProperty(partialData, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
     const extractDsMsg = (jsonRes) => {
@@ -5049,9 +5231,9 @@ ${JSON.stringify(sourceOnly)}`;
       }
       return '';
     };
-    const models = preferredModel === 'deepseek-flash'
-      ? ['deepseek-flash', 'deepseek-chat']
-      : ['deepseek-chat', 'deepseek-flash'];
+    const models = preferredModel === 'deepseek-chat'
+      ? ['deepseek-chat', 'deepseek-flash']
+      : ['deepseek-flash', 'deepseek-chat'];
     const compPrompt = buildBilingualCompletionPrompt(partialData);
     if (!compPrompt) return partialData;
     const attemptModes = [
@@ -5061,7 +5243,7 @@ ${JSON.stringify(sourceOnly)}`;
     for (const model of models) {
       for (const cfg of attemptModes) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 22000);
+        const timer = setTimeout(() => controller.abort(), 14000);
         try {
           const payload = {
             model,
@@ -5289,7 +5471,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function runMultiProviderOCR({
     aiProvider = 'economy',
-    defaultKeySlot = 'auto',
+    defaultKeySlot = 'deepseek',
     geminiModel = DEFAULT_GEMINI_MODEL,
     deepseekModel = 'deepseek-flash',
     geminiKey = '',
@@ -5310,14 +5492,14 @@ ${JSON.stringify(sourceOnly)}`;
       gKey = '';
     }
     const mode = ['economy', 'auto', 'gemini', 'gemini_lite', 'deepseek'].includes(aiProvider) ? aiProvider : 'economy';
-    const keySlot = ['auto', 'gemini', 'deepseek'].includes(defaultKeySlot) ? defaultKeySlot : 'auto';
+    const keySlot = ['auto', 'gemini', 'deepseek'].includes(defaultKeySlot) ? defaultKeySlot : 'deepseek';
     const prefGemRaw = normalizeModelId(geminiModel);
     const prefGemModel = prefGemRaw.startsWith('gemini-') ? prefGemRaw : DEFAULT_GEMINI_MODEL;
 
     const finalizeWithDeepSeekIfNeeded = async (resObj) => {
       let cur = resObj;
-      if (dKey && needsEnglishCompletion(cur)) {
-        emit(82, 'বাংলা/ইংরেজি নাম সম্পূর্ণ রূপান্তর হচ্ছে (DeepSeek)...');
+      if (dKey && needsIntelligentCompletion(cur)) {
+        emit(82, 'বাংলা/ইংরেজি নাম সম্পূর্ণ রূপান্তর হচ্ছে (DeepSeek Flash)...');
         cur = await completeBanglaOnlyOcrWithDeepSeek(dKey, cur, deepseekModel);
       }
       if (gKey && needsIntelligentCompletion(cur)) {
@@ -5363,26 +5545,39 @@ ${JSON.stringify(sourceOnly)}`;
 
     const errors = [];
     if (keySlot === 'deepseek' && dKey) {
-      emit(35, 'DeepSeek দিয়ে ডকুমেন্ট বিশ্লেষণ চলছে...');
-      try {
-        const dsRes = await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel);
-        if (mode === 'auto' || !needsAccurateEscalation(dsRes, docType) || !gKey) return await finalizeWithDeepSeekIfNeeded(dsRes);
+      const isPdfInput = /pdf/i.test(String(detectedMime || ''));
+      if (isPdfInput && gKey) {
+        emit(45, 'PDF ফাইল — Gemini Vision + DeepSeek Flash JSON-এ রূপান্তর চলছে...');
         try {
-          emit(72, 'নিখুঁত ফলাফলের জন্য Gemini দিয়ে ক্রস-চেক হচ্ছে...');
-          const escRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'preferred', prefGemModel, { docType, isEscalation: true });
-          return await finalizeWithDeepSeekIfNeeded(mergeOcrResults(dsRes, escRes, docType));
-        } catch (_) {
-          return await finalizeWithDeepSeekIfNeeded(dsRes);
-        }
-      } catch (err) {
-        errors.push(`DeepSeek: ${err.message}`);
-      }
-      if (gKey) {
-        try {
-          emit(65, 'Gemini ব্যাকআপ মডেলে ডকুমেন্ট বিশ্লেষণ চলছে...');
-          return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'preferred', prefGemModel, { docType }));
+          const gPdfRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, docType === 'birth_certificate' ? 'flash38_only' : 'preferred', prefGemModel, { docType, isEscalation: docType === 'birth_certificate' });
+          return await finalizeWithDeepSeekIfNeeded(gPdfRes);
         } catch (err) {
           errors.push(`Gemini: ${err.message}`);
+        }
+      } else {
+        emit(35, 'DeepSeek Flash দিয়ে ডকুমেন্ট বিশ্লেষণ চলছে...');
+        try {
+          const dsRes = await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel);
+          if (mode === 'auto' || !needsAccurateEscalation(dsRes, docType) || !gKey) return await finalizeWithDeepSeekIfNeeded(dsRes);
+          try {
+            emit(72, 'নিখুঁত ফলাফলের জন্য Gemini দিয়ে ক্রস-চেক হচ্ছে...');
+            const escProfile = docType === 'birth_certificate' ? 'flash38_only' : 'preferred';
+            const escRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, escProfile, prefGemModel, { docType, isEscalation: true });
+            return await finalizeWithDeepSeekIfNeeded(mergeOcrResults(dsRes, escRes, docType));
+          } catch (_) {
+            return await finalizeWithDeepSeekIfNeeded(dsRes);
+          }
+        } catch (err) {
+          errors.push(`DeepSeek: ${err.message}`);
+        }
+        if (gKey) {
+          try {
+            emit(65, 'Gemini ব্যাকআপ মডেলে ডকুমেন্ট বিশ্লেষণ চলছে...');
+            const gProfile = docType === 'birth_certificate' ? 'flash38_only' : 'preferred';
+            return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, gProfile, prefGemModel, { docType, isEscalation: docType === 'birth_certificate' }));
+          } catch (err) {
+            errors.push(`Gemini: ${err.message}`);
+          }
         }
       }
       throw new Error(errors.length ? errors.join(' | ') : 'Gemini বা DeepSeek API Key দেওয়া হয়নি!');
@@ -5733,6 +5928,9 @@ ${JSON.stringify(sourceOnly)}`;
       repaired: Boolean(data.auto_transliterated_en || data.auto_transliterated_bn || data.deepseek_en_completed || data.gemini_bilingual_completed || data._json_repaired || data.gender_inferred)
     };
 
+    if (typeof applyLearnedOcrCorrections === 'function') {
+      applyLearnedOcrCorrections(data);
+    }
     data.ocr_warnings = warnings;
     data.needs_review = Boolean(
       data.needs_review === true ||
@@ -6015,6 +6213,9 @@ ${JSON.stringify(sourceOnly)}`;
         }
         // Automatically route all subsequent scans to Family Member tab (সদস্য ২+)
         if (typeof setScanTarget === 'function') setScanTarget('member', null, 'auto');
+        if (typeof playFcFeedbackTone === 'function') {
+          playFcFeedbackTone(bmWarnings.length > 0 ? 'warn' : 'ok');
+        }
         if (data.ocr_warnings.length > 0) {
           showToast(`⚠️ NID তথ্য পূরণ — সতর্কতা: ${data.ocr_warnings[0]}${costTag ? ` • ${costTag}` : ''} • পরবর্তী স্ক্যান: সদস্য ২+`);
         } else {
@@ -6858,6 +7059,112 @@ ${JSON.stringify(sourceOnly)}`;
     return `${y}-${m}-${day}`;
   }
 
+  const FC_LEARNED_CORR_KEY = 'fc_learned_corrections_v1';
+  const FC_ROOM_DOC_HASHES_KEY = 'fc_room_doc_hashes_v1';
+
+  function loadLearnedCorrectionsMap() {
+    try {
+      const m = safeJsonParse(localStorage.getItem(FC_LEARNED_CORR_KEY), {});
+      return (m && typeof m === 'object' && !Array.isArray(m)) ? m : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function recordLearnedCorrection(rawText, fixedText) {
+    try {
+      const r = String(rawText || '').trim();
+      const f = String(fixedText || '').trim();
+      if (!r || !f || r === f || r.length < 2 || f.length < 2) return;
+      const store = loadLearnedCorrectionsMap();
+      const rw = r.split(/\s+/);
+      const fw = f.split(/\s+/);
+      const pairs = [];
+      if (rw.length === fw.length) {
+        for (let i = 0; i < rw.length; i++) {
+          if (rw[i] !== fw[i] && rw[i].length >= 2 && fw[i].length >= 2) {
+            pairs.push([rw[i], fw[i]]);
+          }
+        }
+      }
+      if (pairs.length === 0) pairs.push([r, f]);
+      for (const [wrong, right] of pairs) {
+        if (!store[wrong] || typeof store[wrong] !== 'object') {
+          store[wrong] = { right, count: 1, updatedAt: Date.now() };
+        } else if (store[wrong].right === right) {
+          store[wrong].count = (store[wrong].count || 1) + 1;
+          store[wrong].updatedAt = Date.now();
+        } else {
+          store[wrong] = { right, count: 1, updatedAt: Date.now() };
+        }
+      }
+      const keys = Object.keys(store);
+      if (keys.length > 200) {
+        keys.sort((a, b) => (store[a].updatedAt || 0) - (store[b].updatedAt || 0));
+        for (const k of keys.slice(0, keys.length - 200)) delete store[k];
+      }
+      localStorage.setItem(FC_LEARNED_CORR_KEY, JSON.stringify(store));
+    } catch (_) {}
+  }
+
+  function applyLearnedOcrCorrections(data) {
+    if (!data || typeof data !== 'object') return data;
+    const store = loadLearnedCorrectionsMap();
+    const activeRules = Object.entries(store).filter(([, rec]) => rec && rec.right && Number(rec.count || 0) >= 2);
+    if (activeRules.length === 0) return data;
+    const fixText = (val) => {
+      let s = String(val || '').trim();
+      if (!s) return s;
+      for (const [wrong, rec] of activeRules) {
+        if (s === wrong) return rec.right;
+        if (s.includes(wrong)) {
+          const words = s.split(/\s+/);
+          let changed = false;
+          for (let i = 0; i < words.length; i++) {
+            if (words[i] === wrong) { words[i] = rec.right; changed = true; }
+          }
+          if (changed) s = words.join(' ');
+        }
+      }
+      return s;
+    };
+    const learnedApplied = [];
+    for (const k of ['name_bn', 'father_name_bn', 'mother_name_bn', 'spouse_name_bn', 'name_en']) {
+      const before = String(data[k] || '').trim();
+      if (!before) continue;
+      const after = fixText(before);
+      if (after && after !== before) {
+        data[k] = after;
+        learnedApplied.push(`${before}→${after}`);
+      }
+    }
+    if (learnedApplied.length > 0) data._learned_fixes = learnedApplied;
+    return data;
+  }
+
+  function validateFamilyConsistency(membersList = [], applicantSignals = {}) {
+    const issues = [];
+    if (!Array.isArray(membersList) || membersList.length === 0) return issues;
+    const appAge = Number(applicantSignals.age || (applicantSignals.dob && typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(applicantSignals.dob, '') : NaN));
+    membersList.forEach((m, idx) => {
+      const num = toBnDigits(idx + 2);
+      const mAge = Number(m.age || (m.dob && typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(m.dob, '') : NaN));
+      const rel = normalizeBn(m.relation || '');
+      if (Number.isFinite(appAge) && Number.isFinite(mAge)) {
+        if ((rel === 'পুত্র' || rel === 'কন্যা') && (appAge - mAge < 12)) {
+          issues.push(`সদস্য ${num} (${m.nameBn || rel}): আবেদনকারীর বয়স ও সন্তানের বয়সের পার্থক্য ১২ বছরের কম — সম্পর্ক/তারিখ যাচাই করুন।`);
+        }
+        if ((rel === 'পিতা' || rel === 'মাতা') && (mAge - appAge < 12)) {
+          issues.push(`সদস্য ${num} (${m.nameBn || rel}): পিতা/মাতার বয়স আবেদনকারীর চেয়ে কমপক্ষে ১২ বছর বেশি হওয়া উচিত।`);
+        }
+      }
+      if (Number.isFinite(mAge) && mAge < 14 && (m.maritalStatus === 'বিবাহিত' || Number(m.annualIncome || 0) > 10000)) {
+        issues.push(`সদস্য ${num} (${m.nameBn || ''}): বয়স ${toBnDigits(mAge)} বছর — বৈবাহিক অবস্থা/আয় যাচাই করুন।`);
+      }
+    });
+    return issues;
+  }
+
   function rememberOcrSnapshot(ocrData, keyOverride = '') {
     if (!ocrData || typeof ocrData !== 'object') return null;
     if (typeof window === 'undefined') return null;
@@ -6894,16 +7201,21 @@ ${JSON.stringify(sourceOnly)}`;
       return normalizeBn(raw);
     };
     const correctedFields = [];
+    const pairs = {};
     for (const f of FC_OCR_COMPARE_FIELDS) {
       const a = normVal(f, snapshot[f]);
       const b = normVal(f, currentObj[f]);
-      if (a && b && a !== b) correctedFields.push(f);
+      if (a && b && a !== b) {
+        correctedFields.push(f);
+        pairs[f] = { raw: snapshot[f], fixed: currentObj[f] };
+      }
     }
     return {
       ocrModel: String(snapshot.ocr_model_used || ''),
       totalFields: FC_OCR_COMPARE_FIELDS.length,
       correctedCount: correctedFields.length,
       correctedFields,
+      pairs,
       wasCleanOcr: correctedFields.length === 0 && !snapshot.had_warnings,
       hadWarnings: Boolean(snapshot.had_warnings)
     };
@@ -7044,11 +7356,13 @@ ${JSON.stringify(sourceOnly)}`;
         }).join('')
       : '<div style="color:#64748b;">এখনো কোনো সহকারী বা স্ক্যান ডাটা জমা হয়নি।</div>';
 
+    const learnedCnt = Object.values(loadLearnedCorrectionsMap()).filter(r => Number(r?.count || 0) >= 2).length;
     el.innerHTML = `
       <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
         <span style="background:#fef3c7; border:1px solid #fcd34d; padding:2px 7px; border-radius:6px; font-weight:800;">আজকের স্ক্যান: ${toBnDigits(localRep.today.totalScans || 0)}</span>
         <span style="background:#dcfce7; border:1px solid #86efac; padding:2px 7px; border-radius:6px; font-weight:800; color:#166534;">নির্ভুল OCR: ${toBnDigits(localRep.accuracyPct)}%</span>
         <span style="background:#e0f2fe; border:1px solid #7dd3fc; padding:2px 7px; border-radius:6px; font-weight:800; color:#0369a1;">কিউ মোট: ${toBnDigits(qSum.total || 0)}${qOcr ? ` • ক্লাউড OCR: ${toBnDigits(qOcr.accuracyPct ?? 100)}%` : ''}</span>
+        <span style="background:#ede9fe; border:1px solid #c4b5fd; padding:2px 7px; border-radius:6px; font-weight:800; color:#5b21b6;">🧠 অটো-শেখা শব্দ: ${toBnDigits(learnedCnt)}</span>
       </div>
       <div style="font-size:10.5px; color:#78350f; margin-bottom:5px;"><b>সংশোধিত OCR ফিল্ড:</b> ${escapeHtml(topStr)}</div>
       <div style="display:flex; flex-direction:column; gap:4px;">${rowsHtml}</div>
@@ -7100,6 +7414,12 @@ ${JSON.stringify(sourceOnly)}`;
           if (sameDoc || sameId) { dupIndices.add(i); dupIndices.add(j); }
         }
       }
+
+      const appSigs = typeof getApplicantProfileSignals === 'function' ? getApplicantProfileSignals() : {};
+      const consistencyIssues = typeof validateFamilyConsistency === 'function' ? validateFamilyConsistency(draftList, appSigs) : [];
+      const consistencyHtml = consistencyIssues.length
+        ? `<div style="background:#fffbeb; border:1.5px solid #f59e0b; color:#92400e; border-radius:8px; padding:7px 10px; font-size:11px; font-weight:700; margin:6px 14px 0;">⚠️ পারিবারিক তথ্য সতর্কতা:<br>${consistencyIssues.map(w => `• ${escapeHtml(w)}`).join('<br>')}</div>`
+        : '';
 
       const cardsHtml = draftList.length === 0
         ? `<div style="text-align:center; padding:18px; background:#fff; border:1.5px dashed #94a3b8; border-radius:10px; color:#475569; font-size:12px;">এখনো কোনো সদস্য ২+ যোগ করা হয়নি। নিচের <b>➕ নতুন সদস্য</b> বা <b>📷 স্ক্যান</b> ব্যবহার করুন।</div>`
@@ -7159,6 +7479,7 @@ ${JSON.stringify(sourceOnly)}`;
             <span>• শিশু (&lt;১৮): <b>${toBnDigits(metrics.minorCount)}</b></span>
             <span>• ভাতা/নিরাপত্তা: <b>${metrics.anySafetyNet ? 'হ্যাঁ' : 'না'}</b></span>
           </div>
+          ${consistencyHtml}
           <div class="fc-bm-mem-body">
             <div class="fc-s2-self-auto" style="margin-top:0;">
               <div class="fc-s2-self-top">
@@ -9414,6 +9735,21 @@ ${JSON.stringify(sourceOnly)}`;
           const hasSelf = Boolean(selfCard);
           const toFillDeps = depPre;
           let depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+          if (depCards.length < toFillDeps.length && typeof triggerPortalAddMember === 'function') {
+            const deficit = toFillDeps.length - depCards.length;
+            const targetTotal = curCards.length + deficit;
+            for (let k = 0; k < deficit; k++) {
+              triggerPortalAddMember();
+              await new Promise((r) => setTimeout(r, 25));
+            }
+            const waitStart = Date.now();
+            while (Date.now() - waitStart < 950) {
+              curCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+              if (curCards.length >= targetTotal) break;
+              await new Promise((r) => setTimeout(r, 45));
+            }
+            depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+          }
           for (let i = 0; i < toFillDeps.length; i++) {
             const pm = toFillDeps[i];
             const matchedExisting = depCards.find((dc) => {
@@ -9561,6 +9897,13 @@ ${JSON.stringify(sourceOnly)}`;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
     input.dispatchEvent(new Event('blur', { bubbles: true }));
+    try {
+      const vi = input.closest?.('.v-input');
+      const vm = vi && vi.__vue__;
+      if (vm && typeof vm.$emit === 'function' && vm.internalValue !== nextVal) {
+        vm.$emit('input', nextVal);
+      }
+    } catch (_) {}
 
     // Dismiss Vuetify date-picker menu if focusing a DOB field opened it
     if (isDateInput) {
@@ -11628,18 +11971,21 @@ ${JSON.stringify(sourceOnly)}`;
     return true;
   }
 
+  const FC_S4_ADDR_CACHE_KEY = 'fc_s4_addr_cache_v1';
+
   async function syncAddressDropdownMap(scope = null, sectionKind = 'col', addrData = {}, opts = {}) {
     const includeHidden = Boolean(opts.includeHidden);
-    const waitMs = opts.waitForOptionsMs || 2200;
+    const waitMs = opts.waitForOptionsMs || 1800;
     const explicitUserAction = Boolean(opts.explicitUserAction);
     const mirrorCollection = Boolean(opts.mirrorCollection);
     const keysOrder = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'];
     let changed = false;
     let parentChanged = false;
+    const resolvedCache = {};
 
     for (const k of keysOrder) {
       if (parentChanged && typeof waitForSection4LoadingDone === 'function') {
-        await waitForSection4LoadingDone(scope, 2200);
+        await waitForSection4LoadingDone(scope, 1600);
       }
       let curEls = getSection4AddressElements(includeHidden);
       let dstCol = sectionKind === 'perm' ? curEls.permColsByKey?.[k] : curEls.colColsByKey?.[k];
@@ -11647,8 +11993,8 @@ ${JSON.stringify(sourceOnly)}`;
 
       if (parentChanged && (dstCol.classList?.contains('v-input--is-disabled') || dstCol.querySelector?.('input[disabled]'))) {
         const waitStart = Date.now();
-        while (Date.now() - waitStart < 900) {
-          await new Promise((r) => setTimeout(r, 75));
+        while (Date.now() - waitStart < 700) {
+          await new Promise((r) => setTimeout(r, 50));
           curEls = getSection4AddressElements(includeHidden);
           dstCol = sectionKind === 'perm' ? curEls.permColsByKey?.[k] : curEls.colColsByKey?.[k];
           if (!dstCol || (!dstCol.classList?.contains('v-input--is-disabled') && !dstCol.querySelector?.('input[disabled]'))) break;
@@ -11673,12 +12019,20 @@ ${JSON.stringify(sourceOnly)}`;
         if (picked) {
           changed = true;
           parentChanged = true;
-          await new Promise((r) => setTimeout(r, 85));
-          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(scope || curEls.tab2, 2200);
+          resolvedCache[k] = rawVal;
+          await new Promise((r) => setTimeout(r, 55));
+          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(scope || curEls.tab2, 1600);
         } else {
           parentChanged = false;
         }
+      } else {
+        resolvedCache[k] = curText;
       }
+    }
+    if (sectionKind === 'col' && Object.keys(resolvedCache).length >= 3) {
+      try {
+        localStorage.setItem(FC_S4_ADDR_CACHE_KEY, JSON.stringify({ ...resolvedCache, savedAt: Date.now() }));
+      } catch (_) {}
     }
     return changed;
   }
@@ -18906,6 +19260,7 @@ ${JSON.stringify(sourceOnly)}`;
   let topQueueCollapsed = localStorage.getItem('fc_top_queue_collapsed') === '1';
   let topQueueTeamOpen = false;
   let autoPilotActive = false;
+  let continuousAutoPilot = localStorage.getItem('fc_continuous_autopilot') === '1';
   let activeLockedApp = safeJsonParse(sessionStorage.getItem(ACTIVE_APP_SESSION_KEY), null);
   let activeLockedMedia = null;
   let activeMediaFetchAttempted = {};
@@ -19060,6 +19415,7 @@ ${JSON.stringify(sourceOnly)}`;
             <option value="all">👥 সব</option>
           </select>
           <input type="text" id="fc-tq-search" placeholder="নাম/NID খুঁজুন" style="width:92px; padding:2px 6px; border-radius:6px; border:1px solid rgba(255,255,255,0.3); background:rgba(15,23,42,0.55); color:#fff; font-size:10.5px;">
+          <button type="button" id="fc-tq-btn-cont-ap" class="fc-tq-btn ${continuousAutoPilot ? 'primary' : ''}" title="একটি সাবমিট শেষেই স্বয়ংক্রিয়ভাবে পরের আবেদন লোড ও অটো-পাইলট চালু করবে">♻️ অটো-পরবর্তী</button>
           <button type="button" id="fc-tq-team-btn" class="fc-tq-btn" title="টিম রিপোর্ট ও ইনভাইট">👥 টিম</button>
           <button type="button" id="fc-tq-refresh" class="fc-tq-btn">🔄</button>
           <button type="button" id="fc-tq-toggle" class="fc-tq-btn">${topQueueCollapsed ? '◀ খুলুন' : '▶ ছোট'}</button>
@@ -19093,6 +19449,14 @@ ${JSON.stringify(sourceOnly)}`;
     bar.querySelector('#fc-tq-collector').addEventListener('change', (e) => {
       topQueueCollectorFilter = String(e.target.value || 'all');
       renderTopQueueBar();
+    });
+    bar.querySelector('#fc-tq-btn-cont-ap')?.addEventListener('click', () => {
+      continuousAutoPilot = !continuousAutoPilot;
+      localStorage.setItem('fc_continuous_autopilot', continuousAutoPilot ? '1' : '0');
+      renderTopQueueBar();
+      showToast(continuousAutoPilot
+        ? '♻️ কন্টিনিউয়াস অটো-পাইলট চালু — একটি শেষেই পরের নতুন আবেদন অটো লোড হবে!'
+        : '⏸️ কন্টিনিউয়াস অটো-পাইলট বন্ধ করা হয়েছে।');
     });
     bar.querySelector('#fc-tq-team-btn').addEventListener('click', () => {
       topQueueTeamOpen = !topQueueTeamOpen;
@@ -19158,6 +19522,11 @@ ${JSON.stringify(sourceOnly)}`;
       topQueueCollectorFilter = colSel.value;
     }
 
+    const contBtn = bar.querySelector('#fc-tq-btn-cont-ap');
+    if (contBtn) {
+      contBtn.classList.toggle('primary', continuousAutoPilot);
+      contBtn.textContent = continuousAutoPilot ? '♻️ অটো-পরবর্তী: চালু' : '♻️ অটো-পরবর্তী';
+    }
     const teamPanel = bar.querySelector('#fc-tq-team-panel');
     const teamRows = bar.querySelector('#fc-tq-team-rows');
     if (teamPanel && teamRows) {
@@ -19304,8 +19673,9 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function fetchTopQueueApplications(forceRefresh = false) {
     if (document.hidden && !forceRefresh) return;
+    const liteParam = forceRefresh ? '' : '&lite=1';
     const [res, blkRes] = await Promise.all([
-      callAppsApi(`?room=${encodeURIComponent(roomCode)}&limit=100`),
+      callAppsApi(`?room=${encodeURIComponent(roomCode)}&limit=100${liteParam}`),
       (topQueueTeamOpen || forceRefresh) ? callCollectorsApi(`?room=${encodeURIComponent(roomCode)}`) : Promise.resolve(null)
     ]);
     if (blkRes && blkRes.ok && Array.isArray(blkRes.json?.blocked)) {
@@ -19314,7 +19684,17 @@ ${JSON.stringify(sourceOnly)}`;
     if (res && res.ok && res.json && Array.isArray(res.json.applications)) {
       topQueueApps = res.json.applications;
       topQueueSummary = res.json.summary || null;
+      if (Array.isArray(topQueueSummary?.docHashes)) {
+        try { localStorage.setItem(FC_ROOM_DOC_HASHES_KEY, JSON.stringify(topQueueSummary.docHashes)); } catch (_) {}
+      }
       renderTopQueueBar();
+      if (continuousAutoPilot && !activeLockedApp && !scrapeFamilyId() && !getVisiblePortalDocDigits(document.querySelector('[data-family-card-tab="0"]'))) {
+        const nextQueued = topQueueApps.find((a) => a.queueStatus === 'queued');
+        if (nextQueued) {
+          autoPilotActive = true;
+          selectAndClaimApplication(nextQueued.appId);
+        }
+      }
       return;
     }
     // Direct Firestore fallback
@@ -20039,6 +20419,21 @@ ${JSON.stringify(sourceOnly)}`;
         const hasSelfCard = Boolean(selfCard);
         const membersToFill = targetMembers;
         let depCards = hasSelfCard ? allCards.filter((c) => !isSelfPortalCard(c)) : allCards;
+        if (depCards.length < membersToFill.length && typeof triggerPortalAddMember === 'function') {
+          const deficit = membersToFill.length - depCards.length;
+          const targetTotal = allCards.length + deficit;
+          for (let k = 0; k < deficit; k++) {
+            triggerPortalAddMember();
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          const waitStart = Date.now();
+          while (Date.now() - waitStart < 950) {
+            allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+            if (allCards.length >= targetTotal) break;
+            await new Promise((r) => setTimeout(r, 45));
+          }
+          depCards = hasSelfCard ? allCards.filter((c) => !isSelfPortalCard(c)) : allCards;
+        }
 
         for (let i = 0; i < membersToFill.length; i++) {
           const m = membersToFill[i];
@@ -20165,17 +20560,35 @@ ${JSON.stringify(sourceOnly)}`;
 
     isRunningAutoPilot = true;
     try {
+      const waitPanelVisible = async (pnl, maxWait = 260) => {
+        if (!pnl || isPanelActiveVisible(pnl)) return;
+        const start = Date.now();
+        while (Date.now() - start < maxWait) {
+          await new Promise(r => setTimeout(r, 35));
+          if (isPanelActiveVisible(pnl)) return;
+        }
+      };
       const tabOrder = ['1', '9', '2', '3', '4', '8', '5', '6', '10', '7', '11'];
       const appId = activeLockedApp.appId;
+      let pendingMediaWait = false;
       for (const tabAttr of tabOrder) {
         if (!autoPilotActive || !activeLockedApp || activeLockedApp.appId !== appId) break;
         if (tabAttr === '11') {
+          if (pendingMediaWait && typeof inspectSection3Media === 'function') {
+            const panel9 = document.querySelector('[data-family-card-tab="9"]');
+            for (let w = 0; panel9 && w < 8; w++) {
+              const st = inspectSection3Media(panel9);
+              const busy = ['photo', 'signature', 'house'].some(k => st?.[k]?.status === 'uploading');
+              if (!busy) break;
+              await new Promise(r => setTimeout(r, 450));
+            }
+          }
           const panel11 = document.querySelector('[data-family-card-tab="11"]');
           if (panel11) {
             const hdr11 = panel11.querySelector('.v-expansion-panel-header');
             if (hdr11 && !isPanelActiveVisible(panel11)) {
               hdr11.click();
-              await new Promise(r => setTimeout(r, 260));
+              await waitPanelVisible(panel11, 240);
             }
             await applyActiveAppForVisibleTabs(false);
             panel11.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -20191,20 +20604,15 @@ ${JSON.stringify(sourceOnly)}`;
           const hdr = panel.querySelector('.v-expansion-panel-header');
           if (hdr) {
             hdr.click();
-            await new Promise(r => setTimeout(r, 280));
+            await waitPanelVisible(panel, 240);
           }
         }
         if (isPanelActiveVisible(panel)) {
           await applyActiveAppForVisibleTabs(false);
-          if (tabAttr === '9' && typeof inspectSection3Media === 'function') {
-            for (let w = 0; w < 12; w++) {
-              const st = inspectSection3Media(panel);
-              const busy = ['photo', 'signature', 'house'].some(k => st?.[k]?.status === 'uploading');
-              if (!busy) break;
-              await new Promise(r => setTimeout(r, 700));
-            }
+          if (tabAttr === '9') {
+            pendingMediaWait = true;
           }
-          await new Promise(r => setTimeout(r, 180));
+          await new Promise(r => setTimeout(r, 60));
         }
       }
     } finally {
@@ -20238,6 +20646,11 @@ ${JSON.stringify(sourceOnly)}`;
           dob: curStep1?.dob || ''
         });
         if (stats.correctedCount > 0) {
+          if (stats.pairs && typeof recordLearnedCorrection === 'function') {
+            for (const pItem of Object.values(stats.pairs)) {
+              if (pItem && pItem.raw && pItem.fixed) recordLearnedCorrection(pItem.raw, pItem.fixed);
+            }
+          }
           recordOcrAnalyticsEvent({
             mode: 'correction',
             collectorName: activeLockedApp.collectorName || 'অপারেটর (লোকাল)',

@@ -104,6 +104,7 @@ async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = D
 
 const BDT_PER_USD = 122;
 
+const DEFAULT_MAIN_MODEL = 'deepseek-flash';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const INTERACTIONS_API_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon']);
 
@@ -1845,11 +1846,11 @@ export default {
           gKey = '';
         }
         const aiProvider = ['economy', 'gemini', 'gemini_lite', 'deepseek', 'auto'].includes(body.aiProvider) ? body.aiProvider : 'economy';
-        const keySlot = ['auto', 'gemini', 'deepseek'].includes(body.defaultKeySlot) ? body.defaultKeySlot : 'auto';
+        const keySlot = ['auto', 'gemini', 'deepseek'].includes(body.defaultKeySlot) ? body.defaultKeySlot : 'deepseek';
         const docType = body.docType || 'auto';
         const prefGemRaw = normalizeModelId(body.geminiModel || DEFAULT_GEMINI_MODEL);
         const prefGemModel = prefGemRaw.startsWith('gemini-') ? prefGemRaw : DEFAULT_GEMINI_MODEL;
-        const prefDsModel = /chat/i.test(String(body.deepseekModel || '')) ? 'deepseek-chat' : 'deepseek-flash';
+        const prefDsModel = /chat/i.test(String(body.deepseekModel || '')) ? 'deepseek-chat' : DEFAULT_MAIN_MODEL;
 
         if (aiProvider === 'deepseek' && !dKey) {
           return Response.json({ success: false, error: 'DeepSeek API Key প্রয়োজন।' }, { status: 400, headers: CORS_HEADERS });
@@ -2027,6 +2028,9 @@ export default {
               url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
               headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
               body: {
+                systemInstruction: {
+                  parts: [{ text: 'You are a deterministic bilingual (Bangla NFC & English) OCR engine for Bangladeshi NID cards and Birth Registration Certificates. Output 100% verbatim text, strict Visarga (মোঃ/মোছাঃ/মোসাঃ/আঃ), never fabricate unreadable fields, and return valid JSON matching schema.' }]
+                },
                 contents: [{ parts: [{ text: promptText }, { inline_data: { mime_type: mimeType, data: rawBase64 } }] }],
                 generationConfig: { response_mime_type: 'application/json', responseSchema: OCR_RESPONSE_SCHEMA }
               }
@@ -2234,12 +2238,12 @@ ${JSON.stringify(sourceOnly)}`;
           return '';
         }
 
-        async function completeWorkerBanglaWithDeepSeek(partialData, preferredModel = 'deepseek-chat') {
+        async function completeWorkerBanglaWithDeepSeek(partialData, preferredModel = 'deepseek-flash') {
           if (!dKey || !partialData || partialData._dsCompletionDone || !needsIntelligentCompletion(partialData)) return partialData;
           Object.defineProperty(partialData, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
-          const models = preferredModel === 'deepseek-flash'
-            ? ['deepseek-flash', 'deepseek-chat']
-            : ['deepseek-chat', 'deepseek-flash'];
+          const models = preferredModel === 'deepseek-chat'
+            ? ['deepseek-chat', 'deepseek-flash']
+            : ['deepseek-flash', 'deepseek-chat'];
           const compPrompt = buildWorkerBilingualPrompt(partialData);
           if (!compPrompt) return partialData;
           const dsBase = (env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
@@ -2250,7 +2254,7 @@ ${JSON.stringify(sourceOnly)}`;
           for (const model of models) {
             for (const cfg of attemptModes) {
               const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), 22000);
+              const timer = setTimeout(() => controller.abort(), 14000);
               try {
                 const payload = {
                   model,
@@ -2414,23 +2418,37 @@ ${JSON.stringify(sourceOnly)}`;
           parsed = await runWorkerGemini('preferred', docType === 'birth_certificate');
         } else if (keySlot === 'deepseek' && dKey) {
           const errs = [];
-          try {
-            const dsRes = await runWorkerDeepSeek();
-            if (aiProvider === 'auto' || !needsWorkerEscalation(dsRes) || !gKey) {
-              parsed = dsRes;
-            } else {
-              try {
-                const escRes = await runWorkerGemini('preferred', true);
-                parsed = mergeWorkerOcrResults(dsRes, escRes);
-              } catch (_) { parsed = dsRes; }
+          const isPdfInput = /pdf/i.test(String(mimeType || ''));
+          if (isPdfInput && gKey) {
+            try {
+              const gPdfRes = await runWorkerGemini(docType === 'birth_certificate' ? 'flash38_only' : 'preferred', docType === 'birth_certificate');
+              parsed = await completeWorkerBanglaWithDeepSeek(gPdfRes, prefDsModel);
+              parsed.ocr_model_used = `${gPdfRes.ocr_model_used || 'gemini'} -> ${prefDsModel || 'deepseek-flash'}`;
+            } catch (e) {
+              errs.push(e.message);
             }
-          } catch (e) {
-            if (e.statusCode === 400 && !gKey) throw e;
-            errs.push(e.message);
-          }
-          if (!parsed && gKey) {
-            try { parsed = await runWorkerGemini('preferred', false); }
-            catch (e) { errs.push(e.message); }
+          } else {
+            try {
+              const dsRes = await runWorkerDeepSeek();
+              if (aiProvider === 'auto' || !needsWorkerEscalation(dsRes) || !gKey) {
+                parsed = dsRes;
+              } else {
+                try {
+                  const escProfile = docType === 'birth_certificate' ? 'flash38_only' : 'preferred';
+                  const escRes = await runWorkerGemini(escProfile, true);
+                  parsed = mergeWorkerOcrResults(dsRes, escRes);
+                } catch (_) { parsed = dsRes; }
+              }
+            } catch (e) {
+              if (e.statusCode === 400 && !gKey) throw e;
+              errs.push(e.message);
+            }
+            if (!parsed && gKey) {
+              try {
+                const gFallback = await runWorkerGemini(docType === 'birth_certificate' ? 'flash38_only' : 'preferred', docType === 'birth_certificate');
+                parsed = await completeWorkerBanglaWithDeepSeek(gFallback, prefDsModel);
+              } catch (e) { errs.push(e.message); }
+            }
           }
           if (!parsed) throw new Error(errs.join(' | '));
         } else if (aiProvider === 'economy') {
@@ -2481,6 +2499,9 @@ ${JSON.stringify(sourceOnly)}`;
           if (!parsed) throw new Error(errs.join(' | '));
         }
 
+        if (dKey && (keySlot === 'deepseek' || aiProvider === 'deepseek' || !gKey) && needsIntelligentCompletion(parsed)) {
+          parsed = await completeWorkerBanglaWithDeepSeek(parsed, prefDsModel);
+        }
         if (gKey && needsIntelligentCompletion(parsed)) {
           parsed = await completeWorkerBilingualWithGemini(parsed);
         }
@@ -3013,6 +3034,7 @@ ${JSON.stringify(sourceOnly)}`;
           const statusFilter = String(url.searchParams.get('status') || 'all').trim().toLowerCase();
           const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
           const collectorFilter = String(url.searchParams.get('collector') || '').trim();
+          const liteMode = url.searchParams.get('lite') === '1';
 
           let allApps = [];
           let pageToken = '';
@@ -3044,6 +3066,7 @@ ${JSON.stringify(sourceOnly)}`;
             submitted: 0,
             todayTotal: 0,
             todaySubmitted: 0,
+            docHashes: [],
             byCollector: {},
             ocrAnalytics: {
               totalTracked: 0,
@@ -3056,6 +3079,7 @@ ${JSON.stringify(sourceOnly)}`;
             }
           };
           for (const a of allApps) {
+            if (a.canonicalDocNumber) summary.docHashes.push(a.canonicalDocNumber);
             const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
             summary[st] = (summary[st] || 0) + 1;
             const cName = a.collectorName || 'অজানা';
@@ -3122,10 +3146,23 @@ ${JSON.stringify(sourceOnly)}`;
             filtered = filtered.filter((a) => a.collectorName === collectorFilter);
           }
           filtered.sort((a, b) => (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0));
+          summary.docHashes = Array.from(new Set(summary.docHashes));
+          const stripMediaForLite = (app) => {
+            if (!liteMode || !app || typeof app !== 'object') return app;
+            const copy = { ...app };
+            if (copy.payload && typeof copy.payload === 'object') {
+              const pCopy = { ...copy.payload };
+              if (pCopy.media && typeof pCopy.media === 'object') {
+                pCopy.media = Object.fromEntries(Object.keys(pCopy.media).map((k) => [k, pCopy.media[k] ? '[cached]' : '']));
+              }
+              copy.payload = pCopy;
+            }
+            return copy;
+          };
 
           return Response.json({
             success: true,
-            applications: filtered.slice(0, limit),
+            applications: filtered.slice(0, limit).map(stripMediaForLite),
             summary
           }, { headers: APP_HEADERS });
         } catch (err) {

@@ -37,7 +37,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function updateCostPreview(stats = null) {
     if (!elCostCard) return;
     const strategy = elProvider ? elProvider.value : 'economy';
-    const keySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'auto';
+    const keySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'deepseek';
     const gemId = elGeminiModel ? elGeminiModel.value : DEFAULT_GEMINI_MODEL;
     const gem = MODEL_RATES[gemId] || MODEL_RATES[DEFAULT_GEMINI_MODEL];
     const peak = isDeepSeekPeakNow();
@@ -62,8 +62,8 @@ document.addEventListener('DOMContentLoaded', () => {
     'deepseekApiKey', 'serverUrl', 'roomCode', 'deviceName', 'fc_model_default_v2',
     's5MfsAccount', 's5Training', 's5TransCount', 's5AbroadDefault', 's5AutoFill'
   ], (res) => {
-    if (res.aiProvider && elProvider) elProvider.value = res.aiProvider;
-    if (res.defaultKeySlot && elDefaultKeySlot) elDefaultKeySlot.value = res.defaultKeySlot;
+    if (elProvider) elProvider.value = res.aiProvider || 'economy';
+    if (elDefaultKeySlot) elDefaultKeySlot.value = res.defaultKeySlot || 'deepseek';
     let resolvedGemModel = res.geminiModel || DEFAULT_GEMINI_MODEL;
     if (!res.fc_model_default_v2) {
       if (!res.geminiModel || res.geminiModel === 'gemini-3.1-flash-lite') {
@@ -108,7 +108,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   btnSave.addEventListener('click', () => {
     const aiProvider = elProvider ? elProvider.value : 'economy';
-    const defaultKeySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'auto';
+    const defaultKeySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'deepseek';
     const geminiModel = elGeminiModel ? elGeminiModel.value : DEFAULT_GEMINI_MODEL;
     const deepseekModel = elDeepSeekModel ? elDeepSeekModel.value : 'deepseek-flash';
     const geminiApiKey = elApiKey.value.trim();

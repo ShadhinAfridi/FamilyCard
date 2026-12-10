@@ -1801,6 +1801,105 @@
     });
   }
 
+  function normalizePersonNameForMatch(raw, isEn = false) {
+    let s = isEn ? String(raw || '').toUpperCase().trim() : normalizeBn(String(raw || ''));
+    if (!s) return '';
+    s = s.replace(/[.,:ঃ\-_()[\]{}'"`/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const bnPrefixes = ['মোছাঃ', 'মোছা', 'মোসাঃ', 'মোসা', 'মোসাম্মাৎ', 'মোসাম্মৎ', 'মোসাম্মত', 'মোঃ', 'মোহাম্মদ', 'মোহাম্মাদ', 'মুহাম্মদ', 'আঃ', 'মৃত', 'হাজী', 'আলহাজ্ব', 'আলহাজ', 'শ্রীমতী', 'শ্রী'];
+    const enPrefixes = ['MST', 'MRS', 'MR', 'MS', 'MISS', 'MD', 'MOHAMMAD', 'MOHAMMED', 'MUHAMMAD', 'LATE', 'HAJI'];
+    const prefixes = isEn ? enPrefixes : bnPrefixes;
+    let changed = true;
+    while (changed && s) {
+      changed = false;
+      for (const p of prefixes) {
+        if (s === p) break;
+        if (s.startsWith(p + ' ')) {
+          s = s.slice(p.length + 1).trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!isEn) s = s.replace(/ী/g, 'ি').replace(/ূ/g, 'ু');
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  function isSamePersonName(nameBnA, nameBnB, nameEnA = '', nameEnB = '') {
+    const bnA = normalizePersonNameForMatch(nameBnA, false);
+    const bnB = normalizePersonNameForMatch(nameBnB, false);
+    if (bnA.length >= 3 && bnB.length >= 3) {
+      if (bnA === bnB) return true;
+      const tokA = bnA.split(' ').filter(Boolean);
+      const tokB = bnB.split(' ').filter(Boolean);
+      const [shorter, longer] = tokA.length <= tokB.length ? [tokA, tokB] : [tokB, tokA];
+      if (shorter.length >= 2 && shorter.every((t) => longer.includes(t))) return true;
+    }
+    const enA = normalizePersonNameForMatch(nameEnA, true);
+    const enB = normalizePersonNameForMatch(nameEnB, true);
+    if (enA.length >= 3 && enB.length >= 3) {
+      if (enA === enB) return true;
+      const tokA = enA.split(' ').filter(Boolean);
+      const tokB = enB.split(' ').filter(Boolean);
+      const [shorter, longer] = tokA.length <= tokB.length ? [tokA, tokB] : [tokB, tokA];
+      if (shorter.length >= 2 && shorter.every((t) => longer.includes(t))) return true;
+    }
+    return false;
+  }
+
+  function inferSmartMemberRelation(d = {}, applicant = {}, existingMembers = []) {
+    const genderRaw = normalizeBn(String(d.gender || ''));
+    const memNameBn = d.name_bn || d.nameBn || '';
+    const memNameEn = d.name_en || d.nameEn || '';
+    const isFemale = genderRaw.includes('নারী') || genderRaw.includes('মহিলা') || genderRaw === 'female' || genderRaw === 'f'
+      || (!genderRaw && /^(?:মোছা|মোসা|mst\.?|mrs\.?|ms\.?)\b/i.test(`${memNameBn} ${memNameEn}`.trim()));
+    const childRel = isFemale ? 'কন্যা' : 'পুত্র';
+
+    const appNameBn = applicant.nameBn || applicant.name_bn || '';
+    const appNameEn = applicant.nameEn || applicant.name_en || '';
+    const appGender = normalizeBn(applicant.gender || 'নারী');
+    const mMotherBn = d.mother_name_bn || d.motherBn || '';
+    const mMotherEn = d.mother_name_en || d.motherEn || '';
+    const mFatherBn = d.father_name_bn || d.fatherBn || '';
+    const mFatherEn = d.father_name_en || d.fatherEn || '';
+
+    // Auto-detect Daughter / Son if member's Mother's Name matches Main Applicant's Name
+    if ((mMotherBn || mMotherEn) && (appNameBn || appNameEn) && isSamePersonName(mMotherBn, appNameBn, mMotherEn, appNameEn)) {
+      return childRel;
+    }
+    if (appGender.includes('পুরুষ') && (mFatherBn || mFatherEn) && (appNameBn || appNameEn) && isSamePersonName(mFatherBn, appNameBn, mFatherEn, appNameEn)) {
+      return childRel;
+    }
+
+    const appSpouseBn = applicant.spouseBn || applicant.spouse_name_bn || '';
+    const appSpouseEn = applicant.spouseEn || applicant.spouse_name_en || '';
+    if ((appSpouseBn || appSpouseEn) && (memNameBn || memNameEn) && isSamePersonName(memNameBn, appSpouseBn, memNameEn, appSpouseEn)) {
+      return isFemale ? 'স্ত্রী' : 'স্বামী';
+    }
+
+    const appFatherBn = applicant.fatherBn || applicant.father_name_bn || '';
+    const appFatherEn = applicant.fatherEn || applicant.father_name_en || '';
+    const appMotherBn = applicant.motherBn || applicant.mother_name_bn || '';
+    const appMotherEn = applicant.motherEn || applicant.mother_name_en || '';
+    if ((appFatherBn || appFatherEn) && (memNameBn || memNameEn) && isSamePersonName(memNameBn, appFatherBn, memNameEn, appFatherEn)) return 'পিতা';
+    if ((appMotherBn || appMotherEn) && (memNameBn || memNameEn) && isSamePersonName(memNameBn, appMotherBn, memNameEn, appMotherEn)) return 'মাতা';
+
+    const dob = d.dob ? standardizeDate(d.dob) : '';
+    const ageStr = computeAgeFromDob(dob);
+    const ageNum = ageStr ? parseInt(ageStr, 10) : (Number.isFinite(Number(d.age)) ? Number(d.age) : null);
+    const appMarital = normalizeBn(applicant.maritalStatus || '');
+    const appAge = applicant.age ? parseInt(applicant.age, 10) : null;
+    const hasSpouseInList = Array.isArray(existingMembers) && existingMembers.some((m) => ['স্বামী', 'স্ত্রী'].includes(m?.relation));
+
+    if (isFemale) {
+      if (appMarital === 'বিবাহিত' && appGender === 'পুরুষ' && !hasSpouseInList && (ageNum === null || ageNum >= 18)) return 'স্ত্রী';
+      if (appAge !== null && ageNum !== null && ageNum - appAge >= 18) return 'মাতা';
+      return 'কন্যা';
+    }
+    if (appMarital === 'বিবাহিত' && appGender === 'নারী' && !hasSpouseInList && (ageNum === null || ageNum >= 18)) return 'স্বামী';
+    if (appAge !== null && ageNum !== null && ageNum - appAge >= 18) return 'পিতা';
+    return 'পুত্র';
+  }
+
   function inferScannedMemberDefaults(d = {}, applicant = {}) {
     const dob = d.dob ? standardizeDate(d.dob) : '';
     const ageStr = computeAgeFromDob(dob);
@@ -1812,7 +1911,9 @@
     const hasSpouseInList = membersList.some((m) => ['স্বামী', 'স্ত্রী'].includes(m.relation));
 
     let relation = 'পুত্র';
-    if (gender === 'নারী') {
+    if (typeof inferSmartMemberRelation === 'function') {
+      relation = inferSmartMemberRelation(d, applicant, membersList);
+    } else if (gender === 'নারী') {
       if (appMarital === 'বিবাহিত' && appGender === 'পুরুষ' && !hasSpouseInList && (ageNum === null || ageNum >= 18)) relation = 'স্ত্রী';
       else if (appAge !== null && ageNum !== null && ageNum - appAge >= 18) relation = 'মাতা';
       else relation = 'কন্যা';
@@ -1992,8 +2093,17 @@
         return { ok: true, data: d };
       } else {
         const memObj = inferScannedMemberDefaults(d, {
+          nameBn: $('s2NameBn')?.value.trim() || '',
+          nameEn: $('s2NameEn')?.value.trim() || '',
+          fatherBn: $('s2FatherBn')?.value.trim() || '',
+          fatherEn: $('s2FatherEn')?.value.trim() || '',
+          motherBn: $('s2MotherBn')?.value.trim() || '',
+          motherEn: $('s2MotherEn')?.value.trim() || '',
+          spouseBn: $('s2SpouseBn')?.value.trim() || '',
+          spouseEn: $('s2SpouseEn')?.value.trim() || '',
           gender: $('s1Gender')?.value || 'নারী',
           maritalStatus: $('s2Marital')?.value || 'বিবাহিত',
+          dob: $('s1Dob')?.value || '',
           age: computeAgeFromDob($('s1Dob')?.value || '')
         });
         if (memObj.relation === 'পুত্র' || memObj.relation === 'কন্যা') {
@@ -2712,7 +2822,21 @@
           e.target.value = 'অন্যান্য';
         }
         membersList[idx][field] = e.target.value;
-        const needRender = smartSyncMemberEntry(membersList[idx], field);
+        let needRender = smartSyncMemberEntry(membersList[idx], field);
+        if ((field === 'motherBn' || field === 'fatherBn' || field === 'gender') && typeof isSamePersonName === 'function') {
+          const appNameBn = $('s2NameBn')?.value.trim() || '';
+          const appNameEn = $('s2NameEn')?.value.trim() || '';
+          const appGender = normalizeBn($('s1Gender')?.value || 'নারী');
+          const m = membersList[idx];
+          const childRel = m.gender === 'নারী' ? 'কন্যা' : 'পুত্র';
+          const matchedMother = Boolean(m.motherBn && appNameBn && isSamePersonName(m.motherBn, appNameBn, m.motherEn || '', appNameEn));
+          const matchedFather = Boolean(appGender.includes('পুরুষ') && m.fatherBn && appNameBn && isSamePersonName(m.fatherBn, appNameBn, m.fatherEn || '', appNameEn));
+          if ((matchedMother || matchedFather) && m.relation !== childRel) {
+            m.relation = childRel;
+            smartSyncMemberEntry(m, 'relation');
+            needRender = true;
+          }
+        }
         if (needRender) renderMembers();
         if (field === 'gender' || field === 'relation') syncMemberCountsToStep5();
         if (field === 'dob' || field === 'age') syncSmartStep8Children();

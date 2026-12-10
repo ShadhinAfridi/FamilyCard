@@ -3985,6 +3985,9 @@ test('Clone App (/online-application-family-card): cross-device pairing (?room &
     'simpleBnToEnUpper',
     'hydrateDevicePairingFromUrl',
     'buildDevicePairingUrl',
+    'normalizePersonNameForMatch',
+    'isSamePersonName',
+    'inferSmartMemberRelation',
     'inferScannedMemberDefaults',
   ]);
 
@@ -6067,5 +6070,88 @@ test('Step 4 Permanent Address autofill handles flexible headers, positional fal
     assert.equal(lockedPermChecked, true);
     assert.equal(permPostVal, '7721');
     permCb.click = origClick;
+  }
+});
+
+test('Member Relation Auto-Detection: Mother name matching Main Applicant detects Son/Daughter across Bookmarklet, Extension & Clone App', () => {
+  for (const relPath of ['bookmarklet/bookmarklet.js', 'extension/content.js', 'public/online-application-family-card/app.js']) {
+    const src = readRepoFile(relPath);
+    const decls = [
+      'normalizeDigits',
+      'normalizeBn',
+      'normalizePersonNameForMatch',
+      'isSamePersonName',
+      'inferSmartMemberRelation',
+    ];
+    if (relPath.includes('online-application-family-card')) {
+      decls.push('standardizeDate', 'computeAgeFromDob');
+    } else {
+      decls.push('isValidCalendarDate', 'standardizeDate', 'computeExactAgeFromDob');
+    }
+    const code = extractDeclCode(src, decls);
+    const ctx = createSandbox({});
+    vm.runInContext(code, ctx, { filename: relPath });
+
+    const applicant = {
+      nameBn: 'মোছাঃ ফাতেমা বেগম',
+      nameEn: 'MST. FATEMA BEGUM',
+      gender: 'নারী',
+      maritalStatus: 'বিবাহিত',
+      dob: '1980-05-10',
+      age: 46,
+    };
+
+    // 1. Adult male (24y, no spouse added yet) whose mother is Main Applicant -> পুত্র (NOT স্বামী)
+    assert.equal(
+      ctx.inferSmartMemberRelation(
+        { name_bn: 'মোঃ তানভীর আহমেদ', gender: 'পুরুষ', dob: '2002-01-01', mother_name_bn: 'মোছা: ফাতেমা বেগম' },
+        applicant,
+        []
+      ),
+      'পুত্র',
+      `${relPath}: adult son with mother matching applicant must be পুত্র`
+    );
+
+    // 2. Daughter via Bangla prefix variation (মোসাঃ) or English name match -> কন্যা
+    assert.equal(
+      ctx.inferSmartMemberRelation(
+        { name_bn: 'সাদিয়া আক্তার', gender: 'নারী', dob: '2005-03-15', mother_name_bn: 'মোসাঃ ফাতেমা বেগম' },
+        applicant,
+        []
+      ),
+      'কন্যা',
+      `${relPath}: daughter with মোসাঃ prefix variation must be কন্যা`
+    );
+    assert.equal(
+      ctx.inferSmartMemberRelation(
+        { name_en: 'NUSRAT JAHAN', gender: 'নারী', mother_name_en: 'FATEMA BEGUM' },
+        applicant,
+        []
+      ),
+      'কন্যা',
+      `${relPath}: daughter matched via English mother name must be কন্যা`
+    );
+
+    // 3. Different mother sharing only surname 'বেগম' must NOT trigger child relation
+    assert.equal(
+      ctx.inferSmartMemberRelation(
+        { name_bn: 'মোঃ আব্দুল করিম', gender: 'পুরুষ', dob: '1975-02-02', mother_name_bn: 'মোছাঃ আমেনা বেগম' },
+        applicant,
+        []
+      ),
+      'স্বামী',
+      `${relPath}: husband with different mother must detect স্বামী`
+    );
+
+    // 4. Male Main Applicant matched via father_name_bn -> পুত্র / কন্যা
+    assert.equal(
+      ctx.inferSmartMemberRelation(
+        { name_bn: 'তাসনিম', gender: 'নারী', father_name_bn: 'আব্দুল করিম' },
+        { nameBn: 'মোঃ আব্দুল করিম', gender: 'পুরুষ', maritalStatus: 'বিবাহিত', dob: '1975-01-01' },
+        []
+      ),
+      'কন্যা',
+      `${relPath}: male applicant matching father name detects কন্যা`
+    );
   }
 });

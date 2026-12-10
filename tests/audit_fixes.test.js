@@ -3115,6 +3115,9 @@ test('Step 4 (যোগাযোগের তথ্য / tab="2") 19-field detec
     'updateVillageSelectDropdown',
     'isNodeBetweenInOrder',
     'getSection4AddressElements',
+    'isS4CheckboxChecked',
+    'setS4CheckboxState',
+    'syncAddressDropdownMap',
     'syncPermanentAddressFromCollection',
   ]);
 
@@ -4210,7 +4213,7 @@ test('Speed, Accuracy, Unified Theme & Batch OCR upgrades: prefix-safe dropdowns
   assert.deepEqual(clickedLabels, ['টিসিবি কার্ড', 'ভিজিডি']);
 
   // 2. Structural checks for speed, accuracy & UI theme
-  assert.match(bmSrc, /waitForOptionsMs:\s*1500/);
+  assert.match(bmSrc, /waitForOptionsMs:\s*(1500|1800|2000|2200)/);
   assert.match(bmSrc, /if \(!force && tab2 && !isPanelActiveVisible\(tab2\)\) return;/);
   assert.match(bmSrc, /const isPanelVis = \(tabAttr\) =>/);
   assert.match(bmSrc, /data-s11-jump-tab=/);
@@ -5308,6 +5311,8 @@ test('Step 4 (tab="2"): inspectSection4Address flags empty permanent dropdowns e
     'waitForSection4LoadingDone',
     'buildAddressSelectCandidates',
     'isS4CheckboxChecked',
+    'setS4CheckboxState',
+    'syncAddressDropdownMap',
     'syncCollectionAddressDropdowns',
     'syncPermanentAddressFromCollection',
     'inspectSection4Address',
@@ -5897,4 +5902,170 @@ test('Member 1 Auto-Load Ignore & Member 2+ Start across Bookmarklet, Extension 
   }
   assert.match(oaSrc, /অটো লোড \(নিজ\)/, 'Clone renderMembers must render read-only auto-loaded Member 1 summary');
   assert.match(oaSrc, /const memNum = idx \+ 2;/, 'Clone renderMembers must number added family members starting from Member 2');
+});
+
+test('Step 4 Permanent Address autofill handles flexible headers, positional fallback, already-checked empty disabled fields & mismatched cascades', async () => {
+  for (const relPath of ['bookmarklet/bookmarklet.js', 'extension/content.js']) {
+    const src = readRepoFile(relPath);
+    const code = extractDeclCode(src, [
+      'normalizeDigits',
+      'normalizeBn',
+      'toBnDigits',
+      'safeJsonParse',
+      'getSavedAddressConfig',
+      'isPanelActiveVisible',
+      'isSection4PortalLoading',
+      'waitForSection4LoadingDone',
+      'buildAddressSelectCandidates',
+      'isNodeBetweenInOrder',
+      'getSection4AddressElements',
+      'isS4CheckboxChecked',
+      'setS4CheckboxState',
+      'syncAddressDropdownMap',
+      'syncCollectionAddressDropdowns',
+      'syncPermanentAddressFromCollection',
+      'inspectSection4Address',
+      'attachSection4EditGuard',
+      'handleSection4Address',
+    ]);
+
+    const storage = {};
+    let colPostVal = '7721';
+    let colVilVal = 'বসাকুষ্টিয়া';
+    let permPostVal = '';
+    let permVilVal = '';
+    let permChecked = true; // Pre-checked before Collection finished loading
+    const colVals = { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭' };
+    // Simulate stale wrong district + missing union/ward, AND child unlocks after division/district select
+    const permVals = { division: 'চট্টগ্রাম', district: '', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: '', ward: '' };
+    let districtUnlocked = false;
+    let cbClicks = 0;
+
+    // Intentionally test slightly varied header text ('আবেদনকারীর স্থায়ী ঠিকানা *') & no Perm chip for one input
+    const chipCol = { textContent: 'ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা :', classList: { contains: (c) => c === 'v-chip' }, children: [] };
+    const chipPerm = { textContent: 'আবেদনকারীর স্থায়ী ঠিকানা *', classList: { contains: (c) => c === 'v-chip' }, children: [] };
+
+    const mkSel = (lbl, key, isPerm = false) => ({
+      children: [],
+      dataset: {},
+      classList: { contains: (c) => (isPerm && key === 'district' && !districtUnlocked && c === 'v-input--is-disabled') },
+      addEventListener() {},
+      querySelector: (sel) => {
+        if (sel === 'label') return { textContent: lbl };
+        if (sel === '.v-select') return {};
+        if (sel === 'input[disabled]') return (isPerm && key === 'district' && !districtUnlocked) ? {} : null;
+        if (sel === '.v-select__selection') {
+          const v = isPerm ? permVals[key] : colVals[key];
+          return v ? { textContent: v } : null;
+        }
+        return null;
+      },
+    });
+
+    const colPostInp = { type: 'text', disabled: false, readOnly: false, dataset: {}, get value() { return colPostVal; }, set value(v) { colPostVal = v; }, addEventListener() {}, closest: (s) => (s.includes('.col') ? { querySelector: () => ({ textContent: 'পোস্ট কোড *' }) } : null) };
+    const colVilInp = { type: 'text', disabled: false, readOnly: false, dataset: {}, get value() { return colVilVal; }, set value(v) { colVilVal = v; }, addEventListener() {}, closest: (s) => (s.includes('.col') ? { querySelector: () => ({ textContent: 'গ্রাম/বাড়ি নং *' }) } : null) };
+    const permPostInp = { type: 'number', disabled: false, readOnly: false, dataset: {}, get value() { return permPostVal; }, set value(v) { permPostVal = v; }, addEventListener() {}, closest: (s) => (s.includes('.col') ? { querySelector: () => ({ textContent: 'পোস্ট কোড *' }) } : null) };
+    const permVilInp = { type: 'text', disabled: false, readOnly: false, dataset: {}, get value() { return permVilVal; }, set value(v) { permVilVal = v; }, addEventListener() {}, closest: (s) => (s.includes('.col') ? { querySelector: () => ({ textContent: 'গ্রাম/বাড়ি নং *' }) } : null) };
+    const permCb = {
+      type: 'checkbox',
+      get checked() { return permChecked; },
+      set checked(v) { permChecked = Boolean(v); },
+      getAttribute: (a) => (a === 'aria-checked' ? (permChecked ? 'true' : 'false') : null),
+      click() { cbClicks++; permChecked = !permChecked; },
+      dispatchEvent() {},
+      addEventListener() {},
+      closest: () => null,
+    };
+
+    const colCols = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'].map((k) => mkSel(k === 'division' ? 'বিভাগ' : k === 'district' ? 'জেলা' : k === 'areaType' ? 'এলাকার ধরন' : k === 'upazila' ? 'উপজেলা' : k === 'subLocation' ? 'সাব লোকেশন' : k === 'union' ? 'ইউনিয়ন' : 'ওয়ার্ড', k, false));
+    const permCols = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'].map((k) => mkSel(k === 'division' ? 'বিভাগ' : k === 'district' ? 'জেলা' : k === 'areaType' ? 'এলাকার ধরন' : k === 'upazila' ? 'উপজেলা' : k === 'subLocation' ? 'সাব লোকেশন' : k === 'union' ? 'ইউনিয়ন' : 'ওয়ার্ড', k, true));
+    const allCols = [...colCols, ...permCols];
+    const ordered = [chipCol, ...colCols, colPostInp, colVilInp, chipPerm, permCb, ...permCols, permPostInp, permVilInp];
+
+    const fakeTab2 = {
+      children: ordered,
+      dataset: {},
+      classList: { contains: () => true },
+      getAttribute: () => 'true',
+      style: {},
+      querySelectorAll: (sel) => {
+        if (sel.includes('.v-chip')) return [chipCol, chipPerm];
+        if (sel.includes('checkbox')) return [permCb];
+        if (sel.includes('input:not([type="hidden"])')) return [colPostInp, colVilInp, permCb, permPostInp, permVilInp];
+        if (sel.includes('.col')) return allCols;
+        return [];
+      },
+      querySelector: (sel) => (sel.includes('checkbox') ? permCb : null),
+    };
+
+    const ctx = createSandbox({
+      activeLockedApp: null,
+      lastAddressToolbarTab: null,
+      isSyncingSection4Dropdowns: false,
+      lastClickedS4DropdownSection: '',
+      injectSection4AddressToolbar: () => {},
+      updateSummaryBadge: () => {},
+      updateBmQuickChips: () => {},
+      savedVillageList: [],
+      savedDefaultVillage: '',
+      savedPostcode: '7721',
+      inputPostcode: null,
+      selectVillage: null,
+      isElementVisible: () => true,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+      localStorage: {
+        getItem: (k) => (k in storage ? storage[k] : null),
+        setItem: (k, v) => { storage[k] = String(v); },
+      },
+      document: {
+        body: { children: [fakeTab2] },
+        activeElement: null,
+        getElementById: () => null,
+        querySelector: (sel) => (sel.includes('"2"') ? fakeTab2 : null),
+        querySelectorAll: () => [],
+      },
+      setReactiveValue: (el, v) => { el.value = v; return true; },
+      selectSingleVuetifyOption: async (col, cands) => {
+        const permKey = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'][permCols.indexOf(col)];
+        if (permKey) {
+          permVals[permKey] = cands[0];
+          if (permKey === 'division') districtUnlocked = true;
+        }
+        return true;
+      },
+      Event: class Event { constructor(t) { this.type = t; } },
+    });
+    vm.runInContext(code, ctx, { filename: relPath });
+
+    await ctx.handleSection4Address();
+    assert.equal(permChecked, true, `${relPath}: permSameCheckbox must stay checked once`);
+    assert.equal(cbClicks, 0, `${relPath}: already-checked enabled box should not double-toggle`);
+    assert.equal(permPostVal, '7721', `${relPath}: Permanent postcode synced`);
+    assert.equal(permVilVal, 'বসাকুষ্টিয়া', `${relPath}: Permanent village synced`);
+    assert.equal(permVals.division, 'ঢাকা', `${relPath}: stale division overwritten`);
+    assert.equal(permVals.district, 'রাজবাড়ী', `${relPath}: unlocked child district synced`);
+    assert.equal(permVals.union, 'কলিমহর', `${relPath}: Permanent union synced`);
+    assert.equal(permVals.ward, 'ওয়ার্ড নং ০৭', `${relPath}: Permanent ward synced`);
+
+    // Scenario 2: Checkbox already checked AND root permPostInp is disabled & empty -> re-toggles ONCE to trigger portal copy
+    let lockedPermChecked = true;
+    let lockedRetoggleClicks = 0;
+    permPostInp.disabled = true;
+    permPostVal = '';
+    const origClick = permCb.click;
+    permCb.click = () => {
+      lockedRetoggleClicks++;
+      lockedPermChecked = !lockedPermChecked;
+      if (lockedPermChecked) permPostVal = '7721';
+    };
+    permCb.getAttribute = (a) => (a === 'aria-checked' ? (lockedPermChecked ? 'true' : 'false') : null);
+    Object.defineProperty(permCb, 'checked', { get: () => lockedPermChecked, set: (v) => { lockedPermChecked = Boolean(v); }, configurable: true });
+    delete fakeTab2.dataset.fcS4PermTries;
+    delete fakeTab2.dataset.fcS4Retoggled;
+    await ctx.handleSection4Address({ force: true });
+    assert.equal(lockedRetoggleClicks, 2, `${relPath}: disabled empty Permanent root field triggers clean OFF->ON re-toggle`);
+    assert.equal(lockedPermChecked, true);
+    assert.equal(permPostVal, '7721');
+    permCb.click = origClick;
+  }
 });

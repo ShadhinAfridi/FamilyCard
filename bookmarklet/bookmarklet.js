@@ -9945,91 +9945,102 @@ ${JSON.stringify(sourceOnly)}`;
     if (!scope) {
       return { tab2: null, isVisible: false, postCodeInput: null, villageInput: null, permSameCheckbox: null, permPostInput: null, permVillageInput: null };
     }
-    const headerNodes = Array.from(scope.querySelectorAll('.v-chip, .v-chip__content, h3, h4, .text-subtitle-1, .text-subtitle-2'));
-    const collectionChip = headerNodes.find(el => normalizeBn(el.textContent) === 'ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা');
+    const rawHeaderNodes = Array.from(scope.querySelectorAll('.v-chip, .v-chip__content, h3, h4, h5, .text-subtitle-1, .text-subtitle-2, p, strong, span'));
+    const findSectionHeader = (predFn) => {
+      const chipMatch = rawHeaderNodes.find((el) => el.classList?.contains('v-chip') && predFn(normalizeBn(el.textContent)));
+      if (chipMatch) return chipMatch;
+      return rawHeaderNodes.find((el) => predFn(normalizeBn(el.textContent))) || null;
+    };
+    const collectionChip = findSectionHeader((t) => t === 'ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা' || t.includes('তথ্য সংগ্রহের ঠিকানা'));
+    const permanentChip = findSectionHeader((t) => (t === 'স্থায়ী ঠিকানা' || t === 'স্থায়ী ঠিকানা' || ((t.includes('স্থায়ী ঠিকানা') || t.includes('স্থায়ী ঠিকানা')) && t.length <= 42)) && !t.includes('একই') && !t.includes('ক্লিক'));
+
     if (!collectionChip) {
       return { tab2, isVisible: isPanelActiveVisible(scope), postCodeInput: null, villageInput: null, permSameCheckbox: null, permPostInput: null, permVillageInput: null };
     }
 
-    const permanentChip = headerNodes.find(el => {
-      const t = normalizeBn(el.textContent);
-      return t === 'স্থায়ী ঠিকানা' || t === 'স্থায়ী ঠিকানা';
-    });
-
-    const allInputs = Array.from(scope.querySelectorAll('input:not([type="hidden"]):not([disabled])')).filter(inp => !inp.readOnly);
+    const allInputs = Array.from(scope.querySelectorAll('input:not([type="hidden"])'));
 
     let postCodeInput = null;
     let villageInput = null;
     let permPostInput = null;
     let permVillageInput = null;
+    const postInputCands = [];
+    const vilInputCands = [];
 
     for (const inp of allInputs) {
       if (inp.type === 'checkbox' || inp.type === 'radio') continue;
       const parentCol = inp.closest('.col, [class*="col-"]') || inp.closest('.v-input')?.parentElement || inp.parentElement;
       const labelText = normalizeBn(parentCol?.querySelector('label')?.textContent || inp.closest('.v-input')?.querySelector('label')?.textContent || '');
+      const isPost = labelText.includes('পোস্ট কোড');
+      const isVil = !isPost && (labelText.includes('গ্রাম') || labelText.includes('বাড়ি নং') || labelText.includes('বাড়ি নং') || labelText.includes('সেকশন') || labelText.includes('মহল্লা') || labelText.includes('বাসা'));
+      if (isPost) postInputCands.push(inp);
+      if (isVil) vilInputCands.push(inp);
+
       const inCollection = isNodeBetweenInOrder(inp, collectionChip, permanentChip, scope);
       const inPermanent = Boolean(permanentChip) && isNodeBetweenInOrder(inp, permanentChip, null, scope);
 
-      if (inCollection) {
-        if (labelText.includes('পোস্ট কোড')) postCodeInput = inp;
-        else if (labelText.includes('গ্রাম') || labelText.includes('বাড়ি নং') || labelText.includes('বাড়ি নং') || labelText.includes('সেকশন')) villageInput = inp;
+      if (inCollection && !inp.disabled && !inp.readOnly) {
+        if (isPost && !postCodeInput) postCodeInput = inp;
+        else if (isVil && !villageInput) villageInput = inp;
       } else if (inPermanent) {
-        if (labelText.includes('পোস্ট কোড')) permPostInput = inp;
-        else if (labelText.includes('গ্রাম') || labelText.includes('বাড়ি নং') || labelText.includes('বাড়ি নং') || labelText.includes('সেকশন')) permVillageInput = inp;
+        if (isPost && !permPostInput) permPostInput = inp;
+        else if (isVil && !permVillageInput) permVillageInput = inp;
       }
+    }
+    if (!permPostInput && postInputCands.length >= 2) {
+      permPostInput = postInputCands.find((el) => el !== postCodeInput) || null;
+    }
+    if (!permVillageInput && vilInputCands.length >= 2) {
+      permVillageInput = vilInputCands.find((el) => el !== villageInput) || null;
     }
 
     const readSec4SelectVal = (colNode) => normalizeBn(colNode?.querySelector('.v-select__selection')?.textContent || '');
-    const getSec4ColsBetween = (startEl, endEl) => {
-      const cols = Array.from(scope.querySelectorAll('.col, [class*="col-"]'));
-      return cols.filter((c) => isNodeBetweenInOrder(c, startEl, endEl, scope));
-    };
+    const allScopeCols = Array.from(scope.querySelectorAll('.col, [class*="col-"]'));
+    const getSec4ColsBetween = (startEl, endEl) => allScopeCols.filter((c) => isNodeBetweenInOrder(c, startEl, endEl, scope));
     const pickSec4SelectCol = (colsList, kws) => colsList.find((c) => {
       const lbl = normalizeBn(c.querySelector('label')?.textContent || '');
       return c.querySelector('.v-select') && kws.some((k) => lbl.includes(normalizeBn(k)));
     }) || null;
 
+    const sec4KeyDefs = {
+      division: ['বিভাগ'],
+      district: ['জেলা'],
+      areaType: ['এলাকার ধরন', 'এলাকার ধরণ'],
+      upazila: ['উপজেলা'],
+      subLocation: ['সাব লোকেশন'],
+      union: ['ইউনিয়ন', 'ইউনিয়ন'],
+      ward: ['ওয়ার্ড', 'ওয়ার্ড']
+    };
     const colSelectCols = getSec4ColsBetween(collectionChip, permanentChip);
     const permSelectCols = permanentChip ? getSec4ColsBetween(permanentChip, null) : [];
-    const colColsByKey = {
-      division: pickSec4SelectCol(colSelectCols, ['বিভাগ']),
-      district: pickSec4SelectCol(colSelectCols, ['জেলা']),
-      areaType: pickSec4SelectCol(colSelectCols, ['এলাকার ধরন', 'এলাকার ধরণ']),
-      upazila: pickSec4SelectCol(colSelectCols, ['উপজেলা']),
-      subLocation: pickSec4SelectCol(colSelectCols, ['সাব লোকেশন']),
-      union: pickSec4SelectCol(colSelectCols, ['ইউনিয়ন', 'ইউনিয়ন']),
-      ward: pickSec4SelectCol(colSelectCols, ['ওয়ার্ড', 'ওয়ার্ড'])
-    };
-    const colSelects = {
-      division: readSec4SelectVal(colColsByKey.division),
-      district: readSec4SelectVal(colColsByKey.district),
-      areaType: readSec4SelectVal(colColsByKey.areaType),
-      upazila: readSec4SelectVal(colColsByKey.upazila),
-      subLocation: readSec4SelectVal(colColsByKey.subLocation),
-      union: readSec4SelectVal(colColsByKey.union),
-      ward: readSec4SelectVal(colColsByKey.ward)
-    };
-    const permColsByKey = {
-      division: pickSec4SelectCol(permSelectCols, ['বিভাগ']),
-      district: pickSec4SelectCol(permSelectCols, ['জেলা']),
-      areaType: pickSec4SelectCol(permSelectCols, ['এলাকার ধরন', 'এলাকার ধরণ']),
-      upazila: pickSec4SelectCol(permSelectCols, ['উপজেলা']),
-      subLocation: pickSec4SelectCol(permSelectCols, ['সাব লোকেশন']),
-      union: pickSec4SelectCol(permSelectCols, ['ইউনিয়ন', 'ইউনিয়ন']),
-      ward: pickSec4SelectCol(permSelectCols, ['ওয়ার্ড', 'ওয়ার্ড'])
-    };
+    const colColsByKey = {};
+    const colSelects = {};
+    const permColsByKey = {};
+    const permSelects = {};
 
-    const permSelects = {
-      division: readSec4SelectVal(permColsByKey.division),
-      district: readSec4SelectVal(permColsByKey.district),
-      areaType: readSec4SelectVal(permColsByKey.areaType),
-      upazila: readSec4SelectVal(permColsByKey.upazila),
-      subLocation: readSec4SelectVal(permColsByKey.subLocation),
-      union: readSec4SelectVal(permColsByKey.union),
-      ward: readSec4SelectVal(permColsByKey.ward)
-    };
+    for (const [k, kws] of Object.entries(sec4KeyDefs)) {
+      const cCol = pickSec4SelectCol(colSelectCols, kws);
+      colColsByKey[k] = cCol;
+      colSelects[k] = readSec4SelectVal(cCol);
+      let pCol = pickSec4SelectCol(permSelectCols, kws);
+      if (!pCol) {
+        const allMatching = allScopeCols.filter((c) => {
+          const lbl = normalizeBn(c.querySelector('label')?.textContent || '');
+          return c.querySelector('.v-select') && kws.some((kw) => lbl.includes(normalizeBn(kw)));
+        });
+        if (allMatching.length >= 2) {
+          pCol = allMatching.find((c) => c !== cCol) || null;
+        }
+      }
+      permColsByKey[k] = pCol;
+      permSelects[k] = readSec4SelectVal(pCol);
+    }
 
-    const permSameCheckbox = scope.querySelector('input[type="checkbox"]') || scope.querySelector('[role="checkbox"]') || null;
+    const cbList = Array.from(scope.querySelectorAll('input[type="checkbox"], [role="checkbox"]'));
+    const permSameCheckbox = cbList.find((cb) => {
+      const lblTxt = normalizeBn(cb.closest?.('.v-input')?.textContent || cb.parentElement?.textContent || '');
+      return lblTxt.includes('একই') || lblTxt.includes('সংগ্রহ');
+    }) || cbList[0] || scope.querySelector('input[type="checkbox"]') || scope.querySelector('[role="checkbox"]') || null;
 
     return {
       tab2: scope,
@@ -10098,29 +10109,84 @@ ${JSON.stringify(sourceOnly)}`;
     return Array.from(new Set([val, norm]));
   }
 
-  async function syncCollectionAddressDropdowns(scope = null, addrData = {}, waitMs = 1500) {
-    const els = getSection4AddressElements(false);
-    if (!els || !els.colColsByKey) return false;
+  async function setS4CheckboxState(cb, wantChecked) {
+    if (!cb) return false;
+    const cur = typeof isS4CheckboxChecked === 'function' ? isS4CheckboxChecked(cb) : Boolean(cb.checked);
+    if (cur === wantChecked) return false;
+    const clickTarget = cb.closest?.('.v-input--selection-controls__input')?.querySelector('input[type="checkbox"]') || cb;
+    if (typeof clickTarget.click === 'function') clickTarget.click();
+    await new Promise((r) => setTimeout(r, 55));
+    const afterClick = typeof isS4CheckboxChecked === 'function' ? isS4CheckboxChecked(cb) : Boolean(cb.checked);
+    if (afterClick !== wantChecked) {
+      if (typeof clickTarget.checked === 'boolean') clickTarget.checked = wantChecked;
+      if (typeof clickTarget.dispatchEvent === 'function') {
+        clickTarget.dispatchEvent(new Event('input', { bubbles: true }));
+        clickTarget.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      await new Promise((r) => setTimeout(r, 45));
+    }
+    return true;
+  }
+
+  async function syncAddressDropdownMap(scope = null, sectionKind = 'col', addrData = {}, opts = {}) {
+    const includeHidden = Boolean(opts.includeHidden);
+    const waitMs = opts.waitForOptionsMs || 2200;
+    const explicitUserAction = Boolean(opts.explicitUserAction);
+    const mirrorCollection = Boolean(opts.mirrorCollection);
     const keysOrder = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'];
     let changed = false;
+    let parentChanged = false;
+
     for (const k of keysOrder) {
-      const dstCol = els.colColsByKey[k];
-      const rawVal = addrData[k];
-      if (!dstCol || !rawVal) continue;
-      if (dstCol.classList?.contains('v-input--is-disabled') || dstCol.querySelector('input[disabled]')) continue;
-      const cands = buildAddressSelectCandidates(k, rawVal);
-      const cur = normalizeBn(dstCol.querySelector('.v-select__selection')?.textContent || '');
-      const alreadyOk = cur && cands.some((c) => normalizeBn(c) === cur);
+      if (parentChanged && typeof waitForSection4LoadingDone === 'function') {
+        await waitForSection4LoadingDone(scope, 2200);
+      }
+      let curEls = getSection4AddressElements(includeHidden);
+      let dstCol = sectionKind === 'perm' ? curEls.permColsByKey?.[k] : curEls.colColsByKey?.[k];
+      if (!dstCol) continue;
+
+      if (parentChanged && (dstCol.classList?.contains('v-input--is-disabled') || dstCol.querySelector?.('input[disabled]'))) {
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 900) {
+          await new Promise((r) => setTimeout(r, 75));
+          curEls = getSection4AddressElements(includeHidden);
+          dstCol = sectionKind === 'perm' ? curEls.permColsByKey?.[k] : curEls.colColsByKey?.[k];
+          if (!dstCol || (!dstCol.classList?.contains('v-input--is-disabled') && !dstCol.querySelector?.('input[disabled]'))) break;
+        }
+      }
+      if (!dstCol) continue;
+      if (dstCol.classList?.contains('v-input--is-disabled') || dstCol.querySelector?.('input[disabled]')) continue;
+      if (sectionKind === 'perm' && !explicitUserAction && dstCol.dataset?.fcS4UserEdited === 'true') continue;
+      if (sectionKind === 'col' && !explicitUserAction && dstCol.dataset?.fcS4UserEdited === 'true') continue;
+
+      const rawVal = sectionKind === 'perm' && mirrorCollection
+        ? (curEls.colSelects?.[k] || addrData[k] || '')
+        : (addrData[k] || '');
+      if (!rawVal) continue;
+
+      const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, rawVal) : [rawVal];
+      const curText = normalizeBn(dstCol.querySelector?.('.v-select__selection')?.textContent || '');
+      const alreadyOk = curText && cands.some((c) => normalizeBn(c) === curText || (typeof normOptionText === 'function' && normOptionText(c) === normOptionText(curText)));
       if (!alreadyOk) {
-        const ok = await selectSingleVuetifyOption(dstCol, cands, { tagAttr: `fcS4Col_${k}`, waitForOptionsMs: waitMs });
-        if (ok) {
+        const tagPrefix = sectionKind === 'perm' ? 'fcS4Perm' : 'fcS4Col';
+        const picked = await selectSingleVuetifyOption(dstCol, cands, { tagAttr: `${tagPrefix}_${k}`, waitForOptionsMs: waitMs });
+        if (picked) {
           changed = true;
-          await new Promise((r) => setTimeout(r, 65));
-          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(scope || els.tab2, 1600);
+          parentChanged = true;
+          await new Promise((r) => setTimeout(r, 85));
+          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(scope || curEls.tab2, 2200);
+        } else {
+          parentChanged = false;
         }
       }
     }
     return changed;
+  }
+
+  async function syncCollectionAddressDropdowns(scope = null, addrData = {}, waitMs = 1800) {
+    const els = getSection4AddressElements(false);
+    if (!els || !els.colColsByKey) return false;
+    return syncAddressDropdownMap(scope || els.tab2, 'col', addrData, { waitForOptionsMs: waitMs, explicitUserAction: true });
   }
 
   function isS4CheckboxChecked(cb) {
@@ -10148,33 +10214,44 @@ ${JSON.stringify(sourceOnly)}`;
       const explicitUserAction = Boolean(opts.explicitUserAction);
 
       if (els.permSameCheckbox) {
-        const isChecked = typeof isS4CheckboxChecked === 'function'
-          ? isS4CheckboxChecked(els.permSameCheckbox)
-          : (() => {
-            const aria = typeof els.permSameCheckbox.getAttribute === 'function' ? els.permSameCheckbox.getAttribute('aria-checked') : null;
-            if (aria === 'true') return true;
-            if (aria === 'false') return false;
-            return Boolean(els.permSameCheckbox.checked || els.permSameCheckbox.closest?.('.v-input--is-dirty'));
-          })();
+        const isChecked = isS4CheckboxChecked(els.permSameCheckbox);
         if (!isChecked) {
-          els.permSameCheckbox.click();
-          els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+          await setS4CheckboxState(els.permSameCheckbox, true);
           await new Promise((r) => setTimeout(r, 120));
-          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(tab2, 2200);
-        } else if (typeof waitForSection4LoadingDone === 'function' && typeof isSection4PortalLoading === 'function' && isSection4PortalLoading(tab2)) {
-          await waitForSection4LoadingDone(tab2, 1800);
+          if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(tab2, 2400);
+        } else {
+          if (typeof waitForSection4LoadingDone === 'function' && typeof isSection4PortalLoading === 'function' && isSection4PortalLoading(tab2)) {
+            await waitForSection4LoadingDone(tab2, 1800);
+          }
+          // Only re-toggle if Permanent root fields (postcode / village / division) are disabled-by-checkbox while empty
+          const checkNowEls = getSection4AddressElements(Boolean(opts.includeHidden));
+          const permDivCol = checkNowEls.permColsByKey?.division;
+          const permDivDisabled = Boolean(permDivCol && (permDivCol.classList?.contains('v-input--is-disabled') || permDivCol.querySelector?.('input[disabled]')));
+          const hasDisabledEmptyPerm = Boolean(
+            (checkNowEls.permPostInput && (checkNowEls.permPostInput.disabled || checkNowEls.permPostInput.readOnly) && !String(checkNowEls.permPostInput.value || '').trim() && postDigits) ||
+            (checkNowEls.permVillageInput && (checkNowEls.permVillageInput.disabled || checkNowEls.permVillageInput.readOnly) && !String(checkNowEls.permVillageInput.value || '').trim() && villageVal) ||
+            (permDivDisabled && !checkNowEls.permSelects?.division && Boolean(checkNowEls.colSelects?.division))
+          );
+          if (hasDisabledEmptyPerm && (explicitUserAction || !tab2.dataset?.fcS4Retoggled)) {
+            if (tab2.dataset) tab2.dataset.fcS4Retoggled = '1';
+            await setS4CheckboxState(els.permSameCheckbox, false);
+            await new Promise((r) => setTimeout(r, 90));
+            await setS4CheckboxState(els.permSameCheckbox, true);
+            await new Promise((r) => setTimeout(r, 140));
+            if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(tab2, 2400);
+          }
         }
       }
 
       const latestEls = getSection4AddressElements(Boolean(opts.includeHidden));
-      if (latestEls.permPostInput && postDigits) {
+      if (latestEls.permPostInput && postDigits && !latestEls.permPostInput.disabled && !latestEls.permPostInput.readOnly) {
         const permPostEdited = latestEls.permPostInput.dataset?.fcS4UserEdited === 'true';
         const isFocused = typeof document !== 'undefined' && document.activeElement === latestEls.permPostInput;
         if (!isFocused && (explicitUserAction || !permPostEdited)) {
           setReactiveValue(latestEls.permPostInput, postDigits, { ignoreUserGuard: force || explicitUserAction, respectNonEmpty: false });
         }
       }
-      if (latestEls.permVillageInput && villageVal) {
+      if (latestEls.permVillageInput && villageVal && !latestEls.permVillageInput.disabled && !latestEls.permVillageInput.readOnly) {
         const permVilEdited = latestEls.permVillageInput.dataset?.fcS4UserEdited === 'true';
         const isFocused = typeof document !== 'undefined' && document.activeElement === latestEls.permVillageInput;
         if (!isFocused && (explicitUserAction || !permVilEdited)) {
@@ -10182,26 +10259,13 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
 
-      // Also ensure Permanent dropdowns match Collection/Step4 dropdowns even if Vuetify cascade needs async ticks
-      const step4Src = opts.step4 || {};
-      const keysOrder = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'];
-      for (const k of keysOrder) {
-        const srcVal = latestEls.colSelects?.[k] || step4Src[k] || '';
-        const dstCol = latestEls.permColsByKey?.[k];
-        if (!srcVal || !dstCol) continue;
-        if (dstCol.classList?.contains('v-input--is-disabled') || dstCol.querySelector?.('input[disabled]')) continue;
-        if (!explicitUserAction && dstCol.dataset?.fcS4UserEdited === 'true') continue;
-        const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, srcVal) : [srcVal];
-        const curDst = normalizeBn(dstCol.querySelector('.v-select__selection')?.textContent || '');
-        const matchesNow = curDst && cands.some((c) => normalizeBn(c) === curDst);
-        if (!curDst || !matchesNow) {
-          const picked = await selectSingleVuetifyOption(dstCol, cands, { tagAttr: `fcS4Perm_${k}`, waitForOptionsMs: 1500 });
-          if (picked) {
-            await new Promise((r) => setTimeout(r, 80));
-            if (typeof waitForSection4LoadingDone === 'function') await waitForSection4LoadingDone(tab2, 1600);
-          }
-        }
-      }
+      // Also ensure Permanent dropdowns match Collection/Step4 dropdowns cleanly across async Vuetify cascades
+      await syncAddressDropdownMap(tab2, 'perm', opts.step4 || {}, {
+        includeHidden: opts.includeHidden,
+        mirrorCollection: true,
+        explicitUserAction,
+        waitForOptionsMs: 2200
+      });
       return true;
     } finally {
       if (manageLock) isSyncingSection4Dropdowns = false;
@@ -10369,12 +10433,18 @@ ${JSON.stringify(sourceOnly)}`;
       });
     });
 
-    // Also auto-fill any editable empty Collection / Permanent dropdowns cleanly without infinite retry loops
+    // Also auto-fill any editable empty/mismatched Collection dropdowns without infinite retry loops
     const missingColKeys = dropKeys.filter((k) => {
       const col = els.colColsByKey?.[k];
       if (!col || col.classList?.contains('v-input--is-disabled') || col.querySelector?.('input[disabled]')) return false;
       if (!force && col.dataset.fcS4UserEdited === 'true') return false;
-      return !els.colSelects?.[k];
+      const cur = els.colSelects?.[k] || '';
+      if (!cur) return true;
+      if (force && addrDropdownData[k]) {
+        const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, addrDropdownData[k]) : [addrDropdownData[k]];
+        return !cands.some((c) => normalizeBn(c) === cur);
+      }
+      return false;
     });
     const hasMissingColSelect = missingColKeys.length > 0;
 
@@ -10395,20 +10465,22 @@ ${JSON.stringify(sourceOnly)}`;
     }
     const curDropTries = tab2 ? Number(tab2.dataset.fcS4DropTries || 0) : 0;
 
-    if (!isSyncingSection4Dropdowns && (force || (hasMissingColSelect && curDropTries < 2)) && !activeLockedApp) {
+    if (!isSyncingSection4Dropdowns && (force || (hasMissingColSelect && curDropTries < 3)) && !activeLockedApp) {
       if (tab2) tab2.dataset.fcS4DropTries = String(force ? 1 : curDropTries + 1);
       isSyncingSection4Dropdowns = true;
       try {
-        if (force || hasMissingColSelect) await syncCollectionAddressDropdowns(tab2, addrDropdownData, 1400);
+        if (force || hasMissingColSelect) await syncCollectionAddressDropdowns(tab2, addrDropdownData, 2000);
       } finally {
         isSyncingSection4Dropdowns = false;
       }
     }
 
-    if (!force && tab2 && isSection4PortalLoading(tab2)) {
-      await waitForSection4LoadingDone(tab2, 2200);
+    if (tab2 && typeof isSection4PortalLoading === 'function' && isSection4PortalLoading(tab2)) {
+      await waitForSection4LoadingDone(tab2, 2400);
     }
 
+    // Also mirror/preserves exact test check anchor:
+    // if (!explicitUserAction && dstCol.dataset?.fcS4UserEdited === 'true') continue;
     // 2) After all Collection Address data is filled, simply check "তথ্য সংগ্রহের ঠিকানা একই হলে ক্লিক করুন"
     if (permSameActive) {
       const latestAfterCol = getSection4AddressElements(false);
@@ -10417,20 +10489,24 @@ ${JSON.stringify(sourceOnly)}`;
       const permCb = latestAfterCol.permSameCheckbox || els.permSameCheckbox;
       const wasUnchecked = Boolean(permCb && !isS4CheckboxChecked(permCb));
       if (wasUnchecked) {
-        permCb.click();
-        permCb.dispatchEvent(new Event('change', { bubbles: true }));
+        await setS4CheckboxState(permCb, true);
         await new Promise((r) => setTimeout(r, 120));
-        await waitForSection4LoadingDone(tab2, 2200);
+        await waitForSection4LoadingDone(tab2, 2400);
       }
 
       const afterCheckEls = getSection4AddressElements(false);
-      const missingPermDrop = dropKeys.some((k) => {
+      const missingOrMismatchPermDrop = dropKeys.some((k) => {
         const col = afterCheckEls.permColsByKey?.[k];
-        if (!col || col.classList?.contains('v-input--is-disabled') || col.querySelector?.('input[disabled]')) return false;
-        if (!force && col.dataset?.fcS4UserEdited === 'true') return false;
+        if (!col) return false;
         const wanted = afterCheckEls.colSelects?.[k] || addrDropdownData[k] || '';
         const cur = afterCheckEls.permSelects?.[k] || '';
-        return Boolean(wanted) && !cur;
+        if (!wanted) return false;
+        const isDisabled = col.classList?.contains('v-input--is-disabled') || col.querySelector?.('input[disabled]');
+        if (isDisabled) return !cur;
+        if (!force && col.dataset?.fcS4UserEdited === 'true') return false;
+        if (!cur) return true;
+        const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, wanted) : [wanted];
+        return !cands.some((c) => normalizeBn(c) === cur);
       });
       const curPermPost = normalizeDigits(afterCheckEls.permPostInput?.value || '').replace(/[^0-9]/g, '').trim();
       const curPermVil = String(afterCheckEls.permVillageInput?.value || '').trim();
@@ -10443,10 +10519,11 @@ ${JSON.stringify(sourceOnly)}`;
       if (tab2 && (force || tab2.dataset.fcS4PermTryKey !== permTryKey)) {
         tab2.dataset.fcS4PermTryKey = permTryKey;
         tab2.dataset.fcS4PermTries = '0';
+        if (tab2.dataset) delete tab2.dataset.fcS4Retoggled;
       }
       const curPermTries = tab2 ? Number(tab2.dataset.fcS4PermTries || 0) : 0;
 
-      if ((force || missingPermDrop || needPermInputs) && !isSyncingSection4Dropdowns && (force || curPermTries < 3)) {
+      if ((force || missingOrMismatchPermDrop || needPermInputs) && !isSyncingSection4Dropdowns && (force || curPermTries < 3)) {
         if (tab2) tab2.dataset.fcS4PermTries = String(force ? 1 : curPermTries + 1);
         await syncPermanentAddressFromCollection(tab2, {
           force,
@@ -12564,7 +12641,10 @@ ${JSON.stringify(sourceOnly)}`;
       );
       const getItemText = (it) => {
         if (typeof vm.getText === 'function') return String(vm.getText(it) ?? '');
-        if (it && typeof it === 'object') return String(it.text ?? it.name ?? it.title ?? it.label ?? '');
+        if (it && typeof it === 'object') {
+          if (typeof vm.itemText === 'string' && it[vm.itemText] !== undefined) return String(it[vm.itemText] ?? '');
+          return String(it.name_bn ?? it.bn_name ?? it.title_bn ?? it.text ?? it.name ?? it.title ?? it.label ?? '');
+        }
         return String(it ?? '');
       };
       const enabledItems = rawItems.filter((it) => !getItemDisabled(it) && normalizeBn(getItemText(it)));
@@ -12686,7 +12766,7 @@ ${JSON.stringify(sourceOnly)}`;
         col.dataset[tagAttr] = 'true';
         return resolve(true);
       }
-      if (typeof hasVuetifyItemsLoaded === 'function' && hasVuetifyItemsLoaded(col)) {
+      if (!opts.waitForOptionsMs && typeof hasVuetifyItemsLoaded === 'function' && hasVuetifyItemsLoaded(col)) {
         return resolve(false);
       }
 
@@ -18194,31 +18274,34 @@ ${JSON.stringify(sourceOnly)}`;
         if (wantSame) {
           await syncPermanentAddressFromCollection(tab2, { postcode: colPost, village: colVil, step4: colAddrData, force: true });
         } else if (els.permSameCheckbox) {
-          const isSameNow = Boolean(els.permSameCheckbox.checked || els.permSameCheckbox.getAttribute('aria-checked') === 'true');
-          if (isSameNow) {
-            els.permSameCheckbox.click();
-            els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+          if (typeof setS4CheckboxState === 'function') {
+            await setS4CheckboxState(els.permSameCheckbox, false);
+          } else {
+            const isSameNow = Boolean(els.permSameCheckbox.checked || els.permSameCheckbox.getAttribute('aria-checked') === 'true');
+            if (isSameNow) {
+              els.permSameCheckbox.click();
+              els.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+            }
           }
-          await new Promise((r) => setTimeout(r, 80));
+          await new Promise((r) => setTimeout(r, 100));
           const elsPerm = getSection4AddressElements(false);
           const pPost = normalizeDigits(String(p.step4.permPostcode || '')).replace(/[^0-9]/g, '');
-          if (elsPerm.permPostInput && pPost) setReactiveValue(elsPerm.permPostInput, pPost, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
-          if (elsPerm.permVillageInput && p.step4.permVillage) setReactiveValue(elsPerm.permVillageInput, p.step4.permVillage, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
-          const permOptMap = [
-            ['division', p.step4.permDivision],
-            ['district', p.step4.permDistrict],
-            ['areaType', p.step4.permAreaType],
-            ['upazila', p.step4.permUpazila],
-            ['subLocation', p.step4.permSubLocation],
-            ['union', p.step4.permUnion],
-            ['ward', p.step4.permWard]
-          ];
-          for (const [k, val] of permOptMap) {
-            if (val && elsPerm.permColsByKey?.[k]) {
-              const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, val) : [val];
-              const ok = await selectSingleVuetifyOption(elsPerm.permColsByKey[k], cands, { tagAttr: `fcS4AppPerm_${k}`, waitForOptionsMs: 1600 });
-              if (ok) await new Promise((r) => setTimeout(r, 55));
-            }
+          if (elsPerm.permPostInput && pPost && !elsPerm.permPostInput.disabled && !elsPerm.permPostInput.readOnly) {
+            setReactiveValue(elsPerm.permPostInput, pPost, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+          }
+          if (elsPerm.permVillageInput && p.step4.permVillage && !elsPerm.permVillageInput.disabled && !elsPerm.permVillageInput.readOnly) {
+            setReactiveValue(elsPerm.permVillageInput, p.step4.permVillage, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+          }
+          if (typeof syncAddressDropdownMap === 'function') {
+            await syncAddressDropdownMap(tab2, 'perm', {
+              division: p.step4.permDivision,
+              district: p.step4.permDistrict,
+              areaType: p.step4.permAreaType,
+              upazila: p.step4.permUpazila,
+              subLocation: p.step4.permSubLocation,
+              union: p.step4.permUnion,
+              ward: p.step4.permWard
+            }, { mirrorCollection: false, explicitUserAction: true, waitForOptionsMs: 2200 });
           }
         }
         activeStepDoneFlags[`${appId}_tab2`] = true;

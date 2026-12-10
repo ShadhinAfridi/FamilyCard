@@ -6418,3 +6418,168 @@ test('Bookmarklet & Extension: findLabelVal handles FC_FIELD_SPECS objects, open
   assert.match(extSrc, /openScannerModal\(\{\s*targetType:\s*'member',\s*targetIndex:\s*'new'\s*\}\)/, 'Extension Step 2 scan_member uses openScannerModal');
   assert.match(extSrc, /isExtModalVisible\(\)/, 'runExtensionAutomations yields while extension modal is open');
 });
+
+test('Next-Phase Upgrades: Batch Member Preview Modal, IndexedDB Offline Image & Backup Cache, and Assistant-wise OCR Correction Analytics', async () => {
+  for (const relPath of ['bookmarklet/bookmarklet.js', 'extension/content.js']) {
+    const src = readRepoFile(relPath);
+    assert.match(src, /fc_offline_idb_v1/, `${relPath}: IndexedDB DB name present`);
+    assert.match(src, /function openPreloadedMembersModal\(/, `${relPath}: openPreloadedMembersModal present`);
+    assert.match(src, /function computeOcrCorrectionStats\(/, `${relPath}: OCR correction stats helper present`);
+    assert.match(src, /function recordOcrAnalyticsEvent\(/, `${relPath}: OCR analytics recorder present`);
+    assert.match(src, /fc-s2-batch-edit-btn/, `${relPath}: Step 2 batch edit button present`);
+
+    // Execute OCR Analytics & IndexedDB helper logic inside isolated sandbox
+    const utilSrc = extractDeclCode(src, [
+      'buildOfflineScanImageKey',
+      'openFcOfflineDb',
+      'getLocalDayKey',
+      'rememberOcrSnapshot',
+      'computeOcrCorrectionStats',
+      'recordOcrAnalyticsEvent',
+      'getOcrAnalyticsReport'
+    ]);
+    const storageMap = new Map();
+    const runner = new Function(`
+      const FC_OFFLINE_IDB_NAME = 'fc_offline_idb_v1';
+      const FC_OFFLINE_IDB_VERSION = 1;
+      const FC_OCR_ANALYTICS_KEY = 'fc_ocr_analytics_v1';
+      const FC_OCR_COMPARE_FIELDS = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn', 'spouse_name_bn', 'doc_number', 'dob'];
+      let fcOfflineDbPromise = null;
+      const storageMap = arguments[0];
+      const window = {};
+      const localStorage = {
+        getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: (k) => storageMap.delete(k)
+      };
+      const safeJsonParse = (s, fb) => { try { return JSON.parse(s); } catch (_) { return fb; } };
+      const normalizeDigits = (s) => String(s || '').replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d));
+      const normalizeBn = (s) => String(s || '').trim().replace(/\s+/g, ' ');
+      const cleanOcrFieldText = (s) => normalizeBn(s);
+      const standardizeDate = (s) => String(s || '').trim();
+      const indexedDB = undefined;
+      ${utilSrc}
+      return {
+        buildOfflineScanImageKey,
+        openFcOfflineDb,
+        getLocalDayKey,
+        rememberOcrSnapshot,
+        computeOcrCorrectionStats,
+        recordOcrAnalyticsEvent,
+        getOcrAnalyticsReport
+      };
+    `);
+    const storageArg = storageMap;
+    const fns = runner.call(null, storageArg);
+    assert.equal(fns.buildOfflineScanImageKey('FID123', '১৯৯০১২৩৪৫৬৭৮৯০১২৩', 'রহিম'), 'img_FID123_19901234567890123');
+    assert.equal(await fns.openFcOfflineDb(), null, `${relPath}: openFcOfflineDb gracefully returns null when indexedDB undefined`);
+
+    const snap = fns.rememberOcrSnapshot({
+      name_bn: 'মোছাঃ ফাতেমা বেগম',
+      name_en: 'MST. FATEMA BEGUM',
+      father_name_bn: 'আব্দুল করিম',
+      mother_name_bn: 'জাহানারা বেগম',
+      doc_number: '5551234567',
+      dob: '12/05/1988',
+      ocr_model_used: 'gemini-3.5-flash-lite',
+      needs_review: false,
+      ocr_warnings: []
+    });
+    const diff = fns.computeOcrCorrectionStats(snap, {
+      name_bn: 'মোছাঃ ফাতেমা খাতুন',
+      name_en: 'MST. FATEMA BEGUM',
+      father_name_bn: 'আব্দুল করিম',
+      mother_name_bn: 'জাহানারা বেগম',
+      doc_number: '5551234567',
+      dob: '12/05/1988'
+    });
+    assert.equal(diff.correctedCount, 1);
+    assert.deepEqual(diff.correctedFields, ['name_bn']);
+    assert.equal(diff.wasCleanOcr, false);
+
+    fns.recordOcrAnalyticsEvent({
+      collectorName: 'রফিক',
+      docNum: '5551234567',
+      ocrModel: 'gemini-3.5-flash-lite',
+      correctedFields: [],
+      hadWarnings: false,
+      ts: Date.now()
+    });
+    fns.recordOcrAnalyticsEvent({
+      mode: 'correction',
+      collectorName: 'রফিক',
+      docNum: '5551234567',
+      ocrModel: 'gemini-3.5-flash-lite',
+      correctedFields: ['name_bn'],
+      hadWarnings: false,
+      ts: Date.now()
+    });
+    const rep = fns.getOcrAnalyticsReport();
+    assert.equal(rep.totalScans, 1);
+    assert.equal(rep.correctedScans, 1);
+    assert.equal(rep.topFields[0][0], 'name_bn');
+    assert.equal(rep.topFields[0][1], 1);
+  }
+
+  // Verify Bookmarklet & Extension modal guards include the new batch edit modal
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /'fc-bm-members-modal'/);
+  assert.match(bmSrc, /renderBmAnalyticsCard/);
+  const extSrc = readRepoFile('extension/content.js');
+  assert.match(extSrc, /'fc-ext-members-modal'/);
+  assert.match(extSrc, /renderExtAnalyticsCard/);
+
+  // Verify Worker & Server aggregate _ocrStats + todayTotal in GET /api/applications
+  const fakeDocs = [
+    {
+      name: 'projects/x/databases/(default)/documents/survey_applications/APP_1000000001',
+      fields: {
+        app_id: { stringValue: 'APP_1000000001' },
+        canonical_doc_number: { stringValue: '1000000001' },
+        applicant_name_bn: { stringValue: 'রহিম' },
+        queue_status: { stringValue: 'submitted' },
+        collector_name: { stringValue: 'সুমন' },
+        updated_at_ms: { integerValue: String(Date.now()) },
+        payload_json: { stringValue: JSON.stringify({ _ocrStats: { correctedFields: [], hadWarnings: false, wasCleanOcr: true } }) }
+      }
+    },
+    {
+      name: 'projects/x/databases/(default)/documents/survey_applications/APP_1000000002',
+      fields: {
+        app_id: { stringValue: 'APP_1000000002' },
+        canonical_doc_number: { stringValue: '1000000002' },
+        applicant_name_bn: { stringValue: 'করিম' },
+        queue_status: { stringValue: 'queued' },
+        collector_name: { stringValue: 'সুমন' },
+        updated_at_ms: { integerValue: String(Date.now()) },
+        payload_json: { stringValue: JSON.stringify({ _ocrStats: { correctedFields: ['dob'], hadWarnings: false, wasCleanOcr: false } }) }
+      }
+    }
+  ];
+  const workerSrc = readRepoFile('cloudflare/worker.js').replace(/\bexport\s+default\s*\{/, 'globalThis.__worker = {');
+  const wSandbox = createSandbox({
+    Request,
+    Response,
+    Headers,
+    fetch: async () => new Response(JSON.stringify({ documents: fakeDocs }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  });
+  vm.runInContext(workerSrc, wSandbox, { filename: 'cloudflare/worker.js' });
+  const workerMod = wSandbox.__worker;
+  const res = await workerMod.fetch(new Request('https://example.com/api/applications'), { ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
+  const data = await res.json();
+  assert.equal(data.success, true);
+  assert.equal(data.summary.todayTotal, 2);
+  assert.equal(data.summary.byCollector['সুমন'].todayTotal, 2);
+  assert.equal(data.summary.byCollector['সুমন'].accuracyPct, 50);
+  assert.equal(data.summary.ocrAnalytics.totalTracked, 2);
+  assert.equal(data.summary.ocrAnalytics.accuracyPct, 50);
+  assert.equal(data.summary.ocrAnalytics.topFields[0].field, 'dob');
+
+  // Verify Server & Clone App parity
+  const srvSrc = readRepoFile('server/server.js');
+  assert.match(srvSrc, /ocrAnalytics:/);
+  assert.match(srvSrc, /todayTotal:/);
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.match(cloneSrc, /buildCloneOcrCorrectionStats/);
+  assert.match(cloneSrc, /saveCloneOfflineScanImage/);
+});

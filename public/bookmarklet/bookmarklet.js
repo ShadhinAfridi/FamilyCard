@@ -1976,6 +1976,55 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       .fc-bm-tab-btn { font-size: 10px !important; padding: 6px 2px !important; }
     }
 
+    /* --- Batch Preloaded Members Preview & Edit Modal + Analytics --- */
+    #fc-bm-members-modal {
+      position: fixed; inset: 0; z-index: 2147483647;
+      background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(4px);
+      display: none; align-items: center; justify-content: center; padding: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+    }
+    .fc-bm-mem-shell {
+      width: 100%; max-width: 720px; max-height: 92vh; background: #fff; border-radius: 16px;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35); border: 1.5px solid #cbd5e1;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .fc-bm-mem-hdr {
+      background: linear-gradient(135deg, #0b1e3b 0%, #1c3b68 65%, #0f766e 100%);
+      color: #fff; padding: 12px 15px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .fc-bm-mem-stats {
+      background: #f0fdf4; border-bottom: 1.5px solid #bbf7d0; padding: 8px 14px;
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 11.5px; color: #166534; font-weight: 700;
+    }
+    .fc-bm-mem-body {
+      padding: 12px 14px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px; background: #f8fafc;
+    }
+    .fc-bm-pre-edit-card {
+      background: #fff; border: 1.5px solid #cbd5e1; border-left: 4px solid #0d9488;
+      border-radius: 11px; padding: 10px 11px; display: flex; flex-direction: column; gap: 8px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    .fc-bm-pre-edit-card.has-dup { border-color: #ef4444; border-left-color: #dc2626; background: #fef2f2; }
+    .fc-bm-pre-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+    .fc-bm-thumb {
+      width: 68px; height: 46px; border-radius: 6px; object-fit: cover; border: 1.5px solid #cbd5e1;
+      background: #e2e8f0; cursor: pointer; flex-shrink: 0;
+    }
+    .fc-bm-pre-fgrid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 7px;
+    }
+    .fc-bm-pre-field label {
+      display: block; font-size: 10px; font-weight: 700; color: #475569; margin-bottom: 2px;
+    }
+    .fc-bm-pre-field input, .fc-bm-pre-field select {
+      width: 100%; padding: 5px 7px; border-radius: 7px; border: 1.5px solid #cbd5e1;
+      font-size: 11.5px; font-weight: 600; color: #0f172a; background: #fff; box-sizing: border-box;
+    }
+    .fc-bm-mem-ftr {
+      padding: 10px 14px; background: #fff; border-top: 1.5px solid #e2e8f0;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+
     /* --- Step 2 Personal Info Helper Toolbar & Preloaded Member Cards --- */
     #fc-section2-toolbar {
       margin-bottom: 14px; padding: 13px 14px; border-radius: 13px;
@@ -2468,6 +2517,11 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
             <button type="button" id="fc-bm-chip-model" class="fc-bm-info-chip">✨ 3.5 Lite</button>
             <button type="button" id="fc-bm-chip-addr" class="fc-bm-info-chip">📍 গ্রাম ও পোস্টকোড</button>
             <button type="button" id="fc-bm-chip-s5" class="fc-bm-info-chip">📊 স্টেপ ৫ ডিফল্ট</button>
+            <button type="button" id="fc-bm-btn-batch-edit" class="fc-bm-info-chip" style="background:#ccfbf1; border-color:#5eead4; color:#0f766e;">📋 প্রিভিউ ও এডিট (<span id="fc-bm-batch-count">০</span>)</button>
+          </div>
+          <div id="fc-bm-idb-cache-strip" style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:5px 9px; font-size:10.5px; color:#475569; font-weight:700;">
+            <span id="fc-bm-idb-cache-text">📦 অফলাইন ইমেজ ক্যাশ: যাচাই হচ্ছে...</span>
+            <button type="button" id="fc-bm-btn-flush-offline" style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; border-radius:6px; padding:2px 7px; font-size:10px; font-weight:800; cursor:pointer;">☁️ সিঙ্ক</button>
           </div>
         </div>
 
@@ -2810,6 +2864,23 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
             <div id="fc-bm-restore-status" style="font-size:10.5px; color:#1e40af; display:none;"></div>
           </div>
           <div id="fc-bm-history-list" class="fc-bm-section-card" style="display:none;"></div>
+          <div id="fc-bm-analytics-card" class="fc-bm-section-card" style="background:linear-gradient(135deg,#fffbeb,#f8fafc); border-color:#fcd34d; gap:6px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+              <b style="font-size:11.5px; color:#92400e;">📊 দৈনিক অ্যাসিস্ট্যান্ট ও OCR অ্যানালিটিক্স</b>
+              <div style="display:flex; gap:4px;">
+                <button id="fc-bm-analytics-refresh" type="button" style="background:#f59e0b; color:#fff; border:none; border-radius:5px; padding:3px 7px; font-size:10px; font-weight:700; cursor:pointer;">🔄 রিফ্রেশ</button>
+                <button id="fc-bm-analytics-clear" type="button" style="background:#fee2e2; color:#991b1b; border:none; border-radius:5px; padding:3px 7px; font-size:10px; font-weight:700; cursor:pointer;">🗑️ রিসেট</button>
+              </div>
+            </div>
+            <div id="fc-bm-analytics-body" style="font-size:11px; color:#334155; line-height:1.45;">তথ্য লোড হচ্ছে...</div>
+          </div>
+          <div id="fc-bm-idb-card" class="fc-bm-section-card" style="background:#f0fdfa; border-color:#5eead4; gap:6px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+              <b style="font-size:11.5px; color:#0f766e;">📦 হাই-ভলিউম অফলাইন ইমেজ ও ব্যাকআপ (IndexedDB)</b>
+              <button id="fc-bm-idb-clear" type="button" style="background:#ccfbf1; color:#0f766e; border:1px solid #5eead4; border-radius:5px; padding:3px 7px; font-size:10px; font-weight:700; cursor:pointer;">🧹 ক্যাশ খালি</button>
+            </div>
+            <div id="fc-bm-idb-body" style="font-size:11px; color:#115e59;">হিসাব লোড হচ্ছে...</div>
+          </div>
           <div id="fc-bm-log-card" class="fc-bm-section-card" style="gap:6px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
               <b style="font-size:11.5px; color:#0f172a;">🐞 Firebase এরর ও ট্রেস লগ</b>
@@ -2834,6 +2905,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     if (tabName === 'ai') {
       if (typeof renderBmHistoryList === 'function') renderBmHistoryList();
       if (typeof renderBmLogList === 'function') renderBmLogList();
+      if (typeof renderBmAnalyticsCard === 'function') renderBmAnalyticsCard();
+      if (typeof refreshBmOfflineCacheUi === 'function') refreshBmOfflineCacheUi();
     }
     if (tabName === 'trace' && typeof renderBmTracePane === 'function') {
       renderBmTracePane();
@@ -4264,6 +4337,11 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       renderLastScanPreview(cached);
       updateMainStoredBanner();
       if (typeof updateMemberRescanWarningBanner === 'function') updateMemberRescanWarningBanner();
+      const elBatchCnt = document.getElementById('fc-bm-batch-count');
+      if (elBatchCnt && typeof getPreloadedFamilyMembers === 'function') {
+        elBatchCnt.textContent = toBnDigits(getPreloadedFamilyMembers().length);
+      }
+      if (typeof refreshBmOfflineCacheUi === 'function') refreshBmOfflineCacheUi();
     } catch (err) {
       console.warn('[FC-BM] Modal preparation fallback:', err);
     }
@@ -4275,6 +4353,50 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     hdrSumBtn.addEventListener('click', () => {
       modal.style.display = 'none';
       openSummaryModal();
+    });
+  }
+  const btnBatchEditScan = document.getElementById('fc-bm-btn-batch-edit');
+  if (btnBatchEditScan) {
+    btnBatchEditScan.addEventListener('click', () => {
+      if (modal) modal.style.display = 'none';
+      if (typeof openPreloadedMembersModal === 'function') openPreloadedMembersModal();
+    });
+  }
+  const btnFlushOfflineScan = document.getElementById('fc-bm-btn-flush-offline');
+  if (btnFlushOfflineScan) {
+    btnFlushOfflineScan.addEventListener('click', async () => {
+      btnFlushOfflineScan.disabled = true;
+      btnFlushOfflineScan.textContent = '⏳...';
+      if (typeof flushOfflineBackupQueue === 'function') await flushOfflineBackupQueue(true);
+      if (typeof refreshBmOfflineCacheUi === 'function') await refreshBmOfflineCacheUi();
+      btnFlushOfflineScan.disabled = false;
+      btnFlushOfflineScan.textContent = '☁️ সিঙ্ক';
+    });
+  }
+  const btnAnaRefresh = document.getElementById('fc-bm-analytics-refresh');
+  if (btnAnaRefresh) {
+    btnAnaRefresh.addEventListener('click', () => {
+      if (typeof renderBmAnalyticsCard === 'function') renderBmAnalyticsCard();
+    });
+  }
+  const btnAnaClear = document.getElementById('fc-bm-analytics-clear');
+  if (btnAnaClear) {
+    btnAnaClear.addEventListener('click', () => {
+      if (confirm('লোকাল OCR ও সহকারী অ্যানালিটিক্স ডাটা রিসেট করতে চান?')) {
+        try { localStorage.removeItem('fc_ocr_analytics_v1'); } catch (_) {}
+        if (typeof renderBmAnalyticsCard === 'function') renderBmAnalyticsCard();
+        showToast('🗑️ OCR অ্যানালিটিক্স রিসেট করা হয়েছে।');
+      }
+    });
+  }
+  const btnIdbClear = document.getElementById('fc-bm-idb-clear');
+  if (btnIdbClear) {
+    btnIdbClear.addEventListener('click', async () => {
+      if (confirm('অফলাইন IndexedDB ইমেজ ক্যাশ মুছে ফেলতে চান? (পেন্ডিং ব্যাকআপ থাকবে)')) {
+        if (typeof clearOfflineScanImages === 'function') await clearOfflineScanImages();
+        if (typeof refreshBmOfflineCacheUi === 'function') await refreshBmOfflineCacheUi();
+        showToast('🧹 অফলাইন ইমেজ ক্যাশ পরিষ্কার করা হয়েছে!');
+      }
     });
   }
   window.__fcOpenModal = openAssistantModalForTab;
@@ -5731,6 +5853,31 @@ ${JSON.stringify(sourceOnly)}`;
         at: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' })
       });
       if (window.__fcScanHistory.length > 20) window.__fcScanHistory.length = 20;
+      if (typeof rememberOcrSnapshot === 'function') rememberOcrSnapshot(data);
+      if (typeof recordOcrAnalyticsEvent === 'function') {
+        recordOcrAnalyticsEvent({
+          collectorName: (typeof activeLockedApp !== 'undefined' && activeLockedApp?.collectorName) || localStorage.getItem('fc_oa_collector_name') || localStorage.getItem('fc_device_name') || 'অপারেটর (লোকাল)',
+          docNum: data.doc_number || data.nid_number || data.birth_reg_no || '',
+          targetType: activeScanTarget?.type || 'applicant',
+          ocrModel: data.ocr_model_used || '',
+          correctedFields: [],
+          totalFields: 7,
+          hadWarnings: Boolean(data.needs_review || (Array.isArray(data.ocr_warnings) && data.ocr_warnings.length > 0))
+        });
+      }
+      if (typeof saveOfflineScanImage === 'function') {
+        const curDocKey = data.doc_number || data.nid_number || data.birth_reg_no || '';
+        saveOfflineScanImage({
+          fid: data.family_id || scrapeFamilyId() || curDocKey || 'default',
+          docNum: curDocKey,
+          targetType: activeScanTarget?.type || 'applicant',
+          memberName: data.name_bn || data.name_en || '',
+          ocrProvider: data.ocr_model_used || '',
+          dataUrl: base64Image
+        }).then(() => {
+          if (typeof refreshBmOfflineCacheUi === 'function') refreshBmOfflineCacheUi();
+        }).catch(() => {});
+      }
 
       const bmWarnings = Array.isArray(data.ocr_warnings) ? [...data.ocr_warnings] : [];
       if (data.needs_review === true && !bmWarnings.some(w => /যাচাই|Needs Review|পড়া যায়নি|ঝাপসা/i.test(w))) {
@@ -6323,6 +6470,8 @@ ${JSON.stringify(sourceOnly)}`;
     lastSavedStepBackupHash = sig;
 
     isBackingUpSteps = true;
+    let pendingCleanFid = '';
+    let pendingFields = null;
     try {
       // 1. Always save locally first under both familyId AND primary NID (Zero data loss even on crash/refresh)
       const serialized = JSON.stringify(backupData);
@@ -6338,6 +6487,7 @@ ${JSON.stringify(sourceOnly)}`;
 
       // 2. Prepare structured Firestore root fields
       const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
+      pendingCleanFid = cleanFid;
       const s2 = backupData.step2;
       const s5 = backupData.step5;
       const s9 = backupData.step9_money;
@@ -6393,6 +6543,7 @@ ${JSON.stringify(sourceOnly)}`;
         fields.survey_status = { stringValue: 'COMPLETED' };
       }
 
+      pendingFields = fields;
       const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
       const rootUrl = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}?${updateMask}`;
 
@@ -6448,31 +6599,678 @@ ${JSON.stringify(sourceOnly)}`;
         updateBackupUIBadge('☁️ ব্যাকআপ: অফলাইনে সংরক্ষিত (সংযোগ পেলে ক্লাউডে যাবে)', false);
       }
     } catch (err) {
+      if (pendingCleanFid && pendingFields) queueOfflineBackup(pendingCleanFid, pendingFields);
       console.warn('[SmartCloudBackup] Network fallback notice:', err.message);
-      updateBackupUIBadge('☁️ ব্যাকআপ: অফলাইনে সংরক্ষিত', false);
+      updateBackupUIBadge('☁️ ব্যাকআপ: অফলাইনে সংরক্ষিত (IndexedDB)', false);
     } finally {
       isBackingUpSteps = false;
     }
   }
 
+  // --- HIGH-VOLUME OFFLINE IMAGE & BACKUP CACHE (IndexedDB) + OCR ANALYTICS + BATCH MEMBER MODAL ---
+  const FC_OFFLINE_IDB_NAME = 'fc_offline_idb_v1';
+  const FC_OFFLINE_IDB_VERSION = 1;
+  const FC_MAX_OFFLINE_IMAGES = 60;
+  const FC_OCR_ANALYTICS_KEY = 'fc_ocr_analytics_v1';
+  const FC_OCR_COMPARE_FIELDS = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn', 'spouse_name_bn', 'doc_number', 'dob'];
+  let fcOfflineDbPromise = null;
+
+  function openFcOfflineDb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (fcOfflineDbPromise) return fcOfflineDbPromise;
+    fcOfflineDbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(FC_OFFLINE_IDB_NAME, FC_OFFLINE_IDB_VERSION);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains('scan_images')) {
+            const st = db.createObjectStore('scan_images', { keyPath: 'key' });
+            st.createIndex('by_ts', 'createdAtMs', { unique: false });
+          }
+          if (!db.objectStoreNames.contains('offline_backups')) {
+            db.createObjectStore('offline_backups', { keyPath: 'fid' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    return fcOfflineDbPromise;
+  }
+
+  function makeCompactOfflineThumb(dataUrl, maxWidth = 420) {
+    const raw = String(dataUrl || '');
+    if (!raw || raw.startsWith('data:application/pdf') || typeof document === 'undefined') {
+      return Promise.resolve(raw.startsWith('data:image/') ? raw.slice(0, 120000) : '');
+    }
+    return new Promise((resolve) => {
+      try {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            let w = img.width || maxWidth;
+            let h = img.height || Math.round(maxWidth * 0.65);
+            if (w > maxWidth) {
+              h = Math.max(1, Math.round((h * maxWidth) / w));
+              w = maxWidth;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', 0.78));
+          } catch (_) {
+            resolve(raw.slice(0, 120000));
+          }
+        };
+        img.onerror = () => resolve('');
+        img.src = raw;
+      } catch (_) {
+        resolve('');
+      }
+    });
+  }
+
+  function buildOfflineScanImageKey(fid, docNum, fallbackName = '') {
+    const cleanFid = String(fid || 'default').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || 'default';
+    const cleanDoc = normalizeDigits(String(docNum || '')).replace(/[^0-9]/g, '');
+    const slug = String(fallbackName || '').trim().toLowerCase().replace(/[^a-z0-9\u0980-\u09FF]+/g, '_').slice(0, 28);
+    return `img_${cleanFid}_${cleanDoc || slug || 'scan'}`;
+  }
+
+  async function saveOfflineScanImage(entry = {}) {
+    const db = await openFcOfflineDb();
+    if (!db || !entry.dataUrl) return null;
+    try {
+      const thumbUrl = entry.thumbUrl || await makeCompactOfflineThumb(entry.dataUrl, 420);
+      const docClean = normalizeDigits(String(entry.docNum || '')).replace(/[^0-9]/g, '');
+      const key = entry.key || buildOfflineScanImageKey(entry.fid, docClean, entry.memberName);
+      const record = {
+        key,
+        fid: String(entry.fid || 'default'),
+        docNum: docClean,
+        targetType: String(entry.targetType || 'applicant'),
+        memberName: String(entry.memberName || ''),
+        relation: String(entry.relation || ''),
+        ocrProvider: String(entry.ocrProvider || ''),
+        thumbUrl: thumbUrl || '',
+        dataUrl: String(entry.dataUrl || '').slice(0, 420000),
+        createdAtMs: Number(entry.ts || Date.now())
+      };
+      await new Promise((resolve) => {
+        const tx = db.transaction('scan_images', 'readwrite');
+        tx.objectStore('scan_images').put(record);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      });
+      // Prune oldest records above FC_MAX_OFFLINE_IMAGES
+      await new Promise((resolve) => {
+        const tx = db.transaction('scan_images', 'readwrite');
+        const store = tx.objectStore('scan_images');
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const all = Array.isArray(req.result) ? req.result : [];
+          if (all.length > FC_MAX_OFFLINE_IMAGES) {
+            all.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+            for (const old of all.slice(0, all.length - FC_MAX_OFFLINE_IMAGES)) {
+              store.delete(old.key);
+            }
+          }
+          resolve(true);
+        };
+        req.onerror = () => resolve(false);
+      });
+      return record;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function listOfflineScanImages(fid = '') {
+    const db = await openFcOfflineDb();
+    if (!db) return [];
+    try {
+      return await new Promise((resolve) => {
+        const tx = db.transaction('scan_images', 'readonly');
+        const req = tx.objectStore('scan_images').getAll();
+        req.onsuccess = () => {
+          const all = Array.isArray(req.result) ? req.result : [];
+          const cleanFid = String(fid || '').trim();
+          const filtered = cleanFid ? all.filter(x => x.fid === cleanFid || x.fid === 'default') : all;
+          resolve(filtered.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)));
+        };
+        req.onerror = () => resolve([]);
+      });
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function findOfflineScanImageForMember(member, fid = '') {
+    const all = await listOfflineScanImages('');
+    if (!all.length || !member) return null;
+    const mDoc = normalizeDigits(String(member.docNum || '')).replace(/[^0-9]/g, '');
+    const mName = normalizeBn(String(member.nameBn || member.nameEn || '')).toLowerCase();
+    if (mDoc) {
+      const byDoc = all.find(x => x.docNum && x.docNum === mDoc);
+      if (byDoc) return byDoc;
+    }
+    if (mName) {
+      const byName = all.find(x => (!fid || x.fid === fid || x.fid === 'default') && normalizeBn(x.memberName || '').toLowerCase() === mName);
+      if (byName) return byName;
+    }
+    return null;
+  }
+
+  async function clearOfflineScanImages() {
+    const db = await openFcOfflineDb();
+    if (!db) return false;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('scan_images', 'readwrite');
+        tx.objectStore('scan_images').clear();
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  async function saveOfflineBackupToIdb(fid, fields) {
+    const db = await openFcOfflineDb();
+    if (!db || !fid) return false;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('offline_backups', 'readwrite');
+        tx.objectStore('offline_backups').put({ fid, fields, queuedAt: Date.now() });
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  async function listOfflineBackupsFromIdb() {
+    const db = await openFcOfflineDb();
+    if (!db) return [];
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('offline_backups', 'readonly');
+        const req = tx.objectStore('offline_backups').getAll();
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+        req.onerror = () => resolve([]);
+      } catch (_) {
+        resolve([]);
+      }
+    });
+  }
+
+  async function removeOfflineBackupFromIdb(fid) {
+    const db = await openFcOfflineDb();
+    if (!db || !fid) return false;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('offline_backups', 'readwrite');
+        tx.objectStore('offline_backups').delete(fid);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  async function getOfflineCacheStats() {
+    const imgs = await listOfflineScanImages('');
+    const idbBackups = await listOfflineBackupsFromIdb();
+    const lsBackups = safeJsonParse(localStorage.getItem('fc_offline_backup_queue'), []) || [];
+    const totalBackupIds = new Set([
+      ...idbBackups.map(b => b.fid).filter(Boolean),
+      ...(Array.isArray(lsBackups) ? lsBackups.map(b => b.fid).filter(Boolean) : [])
+    ]);
+    return { imageCount: imgs.length, backupCount: totalBackupIds.size, maxImages: FC_MAX_OFFLINE_IMAGES };
+  }
+
+  async function refreshBmOfflineCacheUi() {
+    const st = await getOfflineCacheStats();
+    const stripTxt = document.getElementById('fc-bm-idb-cache-text');
+    if (stripTxt) {
+      stripTxt.textContent = `📦 IndexedDB ক্যাশ: ${toBnDigits(st.imageCount)}/${toBnDigits(st.maxImages)} ছবি • ${toBnDigits(st.backupCount)} পেন্ডিং ব্যাকআপ`;
+    }
+    const idbBody = document.getElementById('fc-bm-idb-body');
+    if (idbBody) {
+      idbBody.innerHTML = `সংরক্ষিত ক্রপড ছবি: <b>${toBnDigits(st.imageCount)}</b>টি (সর্বোচ্চ ${toBnDigits(st.maxImages)}) • অফলাইন পেন্ডিং ব্যাকআপ: <b>${toBnDigits(st.backupCount)}</b>টি।<br><span style="color:#64748b;">নেটওয়ার্ক ফিরে এলে বা ☁️ সিঙ্ক চাপলে স্বয়ংক্রিয়ভাবে ক্লাউডে যাবে।</span>`;
+    }
+  }
+
+  function getLocalDayKey(ts = Date.now()) {
+    const d = new Date(ts);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function rememberOcrSnapshot(ocrData, keyOverride = '') {
+    if (!ocrData || typeof ocrData !== 'object') return null;
+    if (typeof window === 'undefined') return null;
+    if (!window.__fcOcrSnapshots) window.__fcOcrSnapshots = {};
+    const docNum = normalizeDigits(String(keyOverride || ocrData.doc_number || ocrData.nid_number || ocrData.birth_reg_no || '')).replace(/[^0-9]/g, '');
+    const snap = {
+      name_bn: cleanOcrFieldText(ocrData.name_bn || ''),
+      name_en: String(ocrData.name_en || '').trim().toUpperCase(),
+      father_name_bn: cleanOcrFieldText(ocrData.father_name_bn || ''),
+      mother_name_bn: cleanOcrFieldText(ocrData.mother_name_bn || ''),
+      spouse_name_bn: cleanOcrFieldText(ocrData.spouse_name_bn || ''),
+      doc_number: docNum,
+      dob: standardizeDate(ocrData.dob || ''),
+      ocr_model_used: String(ocrData.ocr_model_used || ''),
+      needs_review: Boolean(ocrData.needs_review),
+      had_warnings: Boolean(ocrData.needs_review || (Array.isArray(ocrData.ocr_warnings) && ocrData.ocr_warnings.length > 0)),
+      capturedAtMs: Date.now()
+    };
+    if (docNum) window.__fcOcrSnapshots[docNum] = snap;
+    window.__fcOcrSnapshots.__latest = snap;
+    return snap;
+  }
+
+  function computeOcrCorrectionStats(snapshot, currentObj = {}) {
+    if (!snapshot || typeof snapshot !== 'object') {
+      return { ocrModel: '', totalFields: FC_OCR_COMPARE_FIELDS.length, correctedCount: 0, correctedFields: [], wasCleanOcr: true, hadWarnings: false };
+    }
+    const normVal = (field, val) => {
+      const raw = String(val || '').trim();
+      if (!raw) return '';
+      if (field === 'doc_number') return normalizeDigits(raw).replace(/[^0-9]/g, '');
+      if (field === 'dob') return standardizeDate(raw);
+      if (field === 'name_en') return raw.toUpperCase().replace(/\s+/g, ' ');
+      return normalizeBn(raw);
+    };
+    const correctedFields = [];
+    for (const f of FC_OCR_COMPARE_FIELDS) {
+      const a = normVal(f, snapshot[f]);
+      const b = normVal(f, currentObj[f]);
+      if (a && b && a !== b) correctedFields.push(f);
+    }
+    return {
+      ocrModel: String(snapshot.ocr_model_used || ''),
+      totalFields: FC_OCR_COMPARE_FIELDS.length,
+      correctedCount: correctedFields.length,
+      correctedFields,
+      wasCleanOcr: correctedFields.length === 0 && !snapshot.had_warnings,
+      hadWarnings: Boolean(snapshot.had_warnings)
+    };
+  }
+
+  function recordOcrAnalyticsEvent(evt = {}) {
+    try {
+      const store = safeJsonParse(localStorage.getItem(FC_OCR_ANALYTICS_KEY), null) || { byDay: {}, events: [] };
+      const ts = Number(evt.ts || Date.now());
+      const dayKey = String(evt.dayKey || getLocalDayKey(ts));
+      const cName = String(evt.collectorName || 'অপারেটর (লোকাল)').trim() || 'অপারেটর (লোকাল)';
+      const corrFields = Array.isArray(evt.correctedFields) ? evt.correctedFields.filter(Boolean) : [];
+      const isCorrectionUpdate = evt.mode === 'correction';
+
+      if (!store.byDay[dayKey]) store.byDay[dayKey] = { totalScans: 0, cleanScans: 0, correctedScans: 0, byCollector: {}, fieldCorrections: {} };
+      const dRec = store.byDay[dayKey];
+      if (!dRec.byCollector[cName]) dRec.byCollector[cName] = { scans: 0, clean: 0, corrected: 0, totalCorrFields: 0, fields: {} };
+      const cRec = dRec.byCollector[cName];
+
+      if (!isCorrectionUpdate) {
+        dRec.totalScans += 1;
+        cRec.scans += 1;
+        if (!evt.hadWarnings && corrFields.length === 0) {
+          dRec.cleanScans += 1;
+          cRec.clean += 1;
+        }
+      }
+      if (corrFields.length > 0) {
+        dRec.correctedScans += 1;
+        cRec.corrected += 1;
+        cRec.totalCorrFields += corrFields.length;
+        if (!isCorrectionUpdate && !evt.hadWarnings) {
+          dRec.cleanScans = Math.max(0, dRec.cleanScans - 1);
+          cRec.clean = Math.max(0, cRec.clean - 1);
+        }
+        for (const f of corrFields) {
+          dRec.fieldCorrections[f] = (dRec.fieldCorrections[f] || 0) + 1;
+          cRec.fields[f] = (cRec.fields[f] || 0) + 1;
+        }
+      }
+      store.events.unshift({
+        dayKey,
+        collectorName: cName,
+        docNum: String(evt.docNum || ''),
+        targetType: String(evt.targetType || 'applicant'),
+        ocrModel: String(evt.ocrModel || ''),
+        correctedFields: corrFields,
+        hadWarnings: Boolean(evt.hadWarnings),
+        ts
+      });
+      store.events = store.events.slice(0, 60);
+      // Retain at most 14 days
+      const dayKeys = Object.keys(store.byDay).sort().reverse();
+      if (dayKeys.length > 14) {
+        for (const k of dayKeys.slice(14)) delete store.byDay[k];
+      }
+      localStorage.setItem(FC_OCR_ANALYTICS_KEY, JSON.stringify(store));
+      return store;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getOcrAnalyticsReport(dayKeyOverride = '') {
+    const store = safeJsonParse(localStorage.getItem(FC_OCR_ANALYTICS_KEY), null) || { byDay: {}, events: [] };
+    const todayKey = dayKeyOverride || getLocalDayKey();
+    const today = store.byDay[todayKey] || { totalScans: 0, cleanScans: 0, correctedScans: 0, byCollector: {}, fieldCorrections: {} };
+    const overallFields = {};
+    const overallCollectors = {};
+    let totalScans = 0, cleanScans = 0, correctedScans = 0;
+
+    for (const d of Object.values(store.byDay)) {
+      totalScans += (d.totalScans || 0);
+      cleanScans += (d.cleanScans || 0);
+      correctedScans += (d.correctedScans || 0);
+      for (const [f, n] of Object.entries(d.fieldCorrections || {})) {
+        overallFields[f] = (overallFields[f] || 0) + n;
+      }
+      for (const [cName, st] of Object.entries(d.byCollector || {})) {
+        if (!overallCollectors[cName]) overallCollectors[cName] = { scans: 0, clean: 0, corrected: 0, totalCorrFields: 0, fields: {} };
+        const oc = overallCollectors[cName];
+        oc.scans += (st.scans || 0);
+        oc.clean += (st.clean || 0);
+        oc.corrected += (st.corrected || 0);
+        oc.totalCorrFields += (st.totalCorrFields || 0);
+        for (const [f, n] of Object.entries(st.fields || {})) {
+          oc.fields[f] = (oc.fields[f] || 0) + n;
+        }
+      }
+    }
+    const topFields = Object.entries(overallFields).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    return {
+      todayKey,
+      today,
+      totalScans,
+      cleanScans,
+      correctedScans,
+      accuracyPct: totalScans > 0 ? Math.round((cleanScans / totalScans) * 100) : 100,
+      topFields,
+      byCollector: overallCollectors,
+      recentEvents: Array.isArray(store.events) ? store.events.slice(0, 10) : []
+    };
+  }
+
+  function renderBmAnalyticsCard() {
+    const el = document.getElementById('fc-bm-analytics-body');
+    if (!el) return;
+    const localRep = getOcrAnalyticsReport();
+    const qSum = (typeof topQueueSummary === 'object' && topQueueSummary) ? topQueueSummary : {};
+    const qCols = qSum.byCollector || {};
+    const qOcr = qSum.ocrAnalytics || null;
+    const allNames = Array.from(new Set([
+      ...Object.keys(qCols),
+      ...Object.keys(localRep.byCollector || {})
+    ]));
+    const fieldLabelMap = {
+      name_bn: 'নাম (বাংলা)', name_en: 'নাম (ইংরেজি)', father_name_bn: 'পিতার নাম',
+      mother_name_bn: 'মাতার নাম', spouse_name_bn: 'স্বামী/স্ত্রী', doc_number: 'NID/BRC নম্বর', dob: 'জন্ম তারিখ'
+    };
+    const topStr = localRep.topFields.length
+      ? localRep.topFields.map(([f, n]) => `${fieldLabelMap[f] || f} (${toBnDigits(n)})`).join(', ')
+      : 'এখনো ম্যানুয়াল কারেকশন নেই ✅';
+
+    const rowsHtml = allNames.length
+      ? allNames.map((name) => {
+          const qs = qCols[name] || {};
+          const ls = localRep.byCollector[name] || {};
+          const td = localRep.today?.byCollector?.[name] || {};
+          const scans = (ls.scans || 0) || (qs.total || 0);
+          const clean = ls.clean || qs.cleanOcrCount || 0;
+          const acc = qs.accuracyPct !== undefined && qs.accuracyPct !== null
+            ? qs.accuracyPct
+            : (scans > 0 ? Math.round((clean / scans) * 100) : 100);
+          return `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:#fff; border:1px solid #fde68a; border-radius:7px; padding:5px 7px; font-size:10.5px;">
+            <div><b>${escapeHtml(name)}</b> • আজ: <b>${toBnDigits((td.scans || 0) || (qs.todayTotal || 0))}</b> • মোট: ${toBnDigits(scans)} (✅${toBnDigits(qs.submitted || 0)} / ⚠️${toBnDigits(qs.needs_fix || 0)})</div>
+            <span style="background:${acc >= 85 ? '#dcfce7' : '#fef3c7'}; color:${acc >= 85 ? '#166534' : '#92400e'}; border-radius:999px; padding:1px 7px; font-weight:800; white-space:nowrap;">🎯 ${toBnDigits(acc)}% OCR</span>
+          </div>`;
+        }).join('')
+      : '<div style="color:#64748b;">এখনো কোনো সহকারী বা স্ক্যান ডাটা জমা হয়নি।</div>';
+
+    el.innerHTML = `
+      <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+        <span style="background:#fef3c7; border:1px solid #fcd34d; padding:2px 7px; border-radius:6px; font-weight:800;">আজকের স্ক্যান: ${toBnDigits(localRep.today.totalScans || 0)}</span>
+        <span style="background:#dcfce7; border:1px solid #86efac; padding:2px 7px; border-radius:6px; font-weight:800; color:#166534;">নির্ভুল OCR: ${toBnDigits(localRep.accuracyPct)}%</span>
+        <span style="background:#e0f2fe; border:1px solid #7dd3fc; padding:2px 7px; border-radius:6px; font-weight:800; color:#0369a1;">কিউ মোট: ${toBnDigits(qSum.total || 0)}${qOcr ? ` • ক্লাউড OCR: ${toBnDigits(qOcr.accuracyPct ?? 100)}%` : ''}</span>
+      </div>
+      <div style="font-size:10.5px; color:#78350f; margin-bottom:5px;"><b>সংশোধিত OCR ফিল্ড:</b> ${escapeHtml(topStr)}</div>
+      <div style="display:flex; flex-direction:column; gap:4px;">${rowsHtml}</div>
+    `;
+  }
+
+  async function openPreloadedMembersModal() {
+    let mModal = document.getElementById('fc-bm-members-modal');
+    if (mModal) mModal.remove();
+    mModal = document.createElement('div');
+    mModal.id = 'fc-bm-members-modal';
+    document.body.appendChild(mModal);
+
+    let draftList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers().map(m => ({ ...m })) : [];
+    const curFid = (typeof scrapeFamilyId === 'function' ? scrapeFamilyId() : '') || '';
+    const mainInfo = typeof buildMainApplicantPreloadedMember === 'function' ? buildMainApplicantPreloadedMember({}) : {};
+    const relOpts = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
+    const eduOpts = ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'প্রাথমিক', 'মাধ্যমিক', 'উচ্চ মাধ্যমিক', 'স্নাতক', 'ছাত্র/ছাত্রী'];
+    const govCardOpts = [
+      'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)',
+      'টিসিবি কার্ড', 'উপবৃত্তি কার্ড (শিক্ষা)', 'বয়স্ক ভাতা', 'বিধবা ভাতা', 'প্রতিবন্ধী ভাতা', 'ভিজিএফ / খাদ্য সহায়তা'
+    ];
+    const thumbMap = {};
+
+    async function loadThumbs() {
+      for (let i = 0; i < draftList.length; i++) {
+        const imgRec = await findOfflineScanImageForMember(draftList[i], curFid);
+        if (imgRec && (imgRec.thumbUrl || imgRec.dataUrl)) {
+          thumbMap[i] = imgRec.thumbUrl || imgRec.dataUrl;
+          const imgEl = mModal.querySelector(`[data-pre-thumb="${i}"]`);
+          if (imgEl) {
+            imgEl.src = thumbMap[i];
+            imgEl.style.display = 'block';
+          }
+        }
+      }
+    }
+
+    function renderModal() {
+      const metrics = typeof deriveStepMetricsFromPreloadedMembers === 'function'
+        ? deriveStepMetricsFromPreloadedMembers(draftList)
+        : { totalMembers: draftList.length + 1, maleCount: 0, femaleCount: 0, transCount: 0, minorCount: 0, anyTraining: false, anySafetyNet: false };
+      const dupIndices = new Set();
+      for (let i = 0; i < draftList.length; i++) {
+        for (let j = i + 1; j < draftList.length; j++) {
+          const a = draftList[i], b = draftList[j];
+          const sameDoc = a.docNum && b.docNum && (typeof docVariantsOverlap === 'function' ? docVariantsOverlap(a.docNum, a.dob, b.docNum, b.dob) : a.docNum === b.docNum);
+          const sameId = (a.nameBn || a.nameEn) && (b.nameBn || b.nameEn) && a.dob && b.dob && a.dob === b.dob && typeof isSamePersonName === 'function' && isSamePersonName(a.nameBn, b.nameBn, a.nameEn, b.nameEn);
+          if (sameDoc || sameId) { dupIndices.add(i); dupIndices.add(j); }
+        }
+      }
+
+      const cardsHtml = draftList.length === 0
+        ? `<div style="text-align:center; padding:18px; background:#fff; border:1.5px dashed #94a3b8; border-radius:10px; color:#475569; font-size:12px;">এখনো কোনো সদস্য ২+ যোগ করা হয়নি। নিচের <b>➕ নতুন সদস্য</b> বা <b>📷 স্ক্যান</b> ব্যবহার করুন।</div>`
+        : draftList.map((m, idx) => {
+            const memNum = idx + 2;
+            const isSafety = m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা';
+            const isDup = dupIndices.has(idx);
+            const mkOpts = (opts, cur) => opts.concat(cur && !opts.includes(cur) ? [cur] : []).map(v => `<option value="${escapeHtml(v)}" ${v === cur ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('');
+            return `
+              <div class="fc-bm-pre-edit-card ${isDup ? 'has-dup' : ''}" data-pre-card="${idx}">
+                <div class="fc-bm-pre-top">
+                  <div style="display:flex; gap:9px; align-items:center;">
+                    <img class="fc-bm-thumb" data-pre-thumb="${idx}" src="${escapeHtml(thumbMap[idx] || '')}" style="display:${thumbMap[idx] ? 'block' : 'none'};" title="স্ক্যান ছবি দেখতে ক্লিক করুন" />
+                    <div>
+                      <div style="font-weight:800; color:#0f172a; font-size:12.5px;">সদস্য ${toBnDigits(memNum)}: ${escapeHtml(m.nameBn || m.nameEn || '(নতুন সদস্য)')} ${isDup ? '<span style="color:#dc2626; font-size:10.5px;">🚫 ডুপ্লিকেট</span>' : ''}</div>
+                      <div style="font-size:10.5px; color:#475569;">${escapeHtml(m.relation || 'অন্যান্য')} • ${m.docNum ? `ID: ${escapeHtml(m.docNum)}` : 'নম্বর নেই'} ${m.dob ? `• জন্ম: ${escapeHtml(m.dob)}` : ''}</div>
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:5px;">
+                    <button type="button" class="fc-s2-btn" data-pm-rescan="${idx}" style="min-height:26px; padding:3px 8px; font-size:10.5px; background:#d97706;">🔄 রিস্ক্যান</button>
+                    <button type="button" class="fc-s2-btn" data-pm-del="${idx}" style="min-height:26px; padding:3px 8px; font-size:10.5px; background:#dc2626;">✕ মুছুন</button>
+                  </div>
+                </div>
+                <div class="fc-bm-pre-fgrid">
+                  <div class="fc-bm-pre-field"><label>সম্পর্ক*</label><select data-pm-idx="${idx}" data-pm-key="relation">${mkOpts(relOpts, m.relation || 'অন্যান্য')}</select></div>
+                  <div class="fc-bm-pre-field"><label>নাম (বাংলা)*</label><input type="text" data-pm-idx="${idx}" data-pm-key="nameBn" value="${escapeHtml(m.nameBn || '')}"></div>
+                  <div class="fc-bm-pre-field"><label>Name (EN)</label><input type="text" data-pm-idx="${idx}" data-pm-key="nameEn" value="${escapeHtml(m.nameEn || '')}"></div>
+                  <div class="fc-bm-pre-field"><label>সনদের ধরন</label><select data-pm-idx="${idx}" data-pm-key="docType"><option value="nid" ${m.docType !== 'birth_certificate' ? 'selected' : ''}>NID</option><option value="birth_certificate" ${m.docType === 'birth_certificate' ? 'selected' : ''}>জন্ম নিবন্ধন</option></select></div>
+                  <div class="fc-bm-pre-field"><label>NID / BRC নম্বর</label><input type="text" data-pm-idx="${idx}" data-pm-key="docNum" value="${escapeHtml(m.docNum || '')}"></div>
+                  <div class="fc-bm-pre-field"><label>জন্ম তারিখ (DD/MM/YYYY)</label><input type="text" data-pm-idx="${idx}" data-pm-key="dob" value="${escapeHtml(m.dob || '')}" placeholder="DD/MM/YYYY"></div>
+                  <div class="fc-bm-pre-field"><label>লিঙ্গ*</label><select data-pm-idx="${idx}" data-pm-key="gender">${mkOpts(['নারী', 'পুরুষ', 'হিজড়া'], m.gender || 'নারী')}</select></div>
+                  <div class="fc-bm-pre-field"><label>শিক্ষা</label><select data-pm-idx="${idx}" data-pm-key="education">${mkOpts(eduOpts, m.education || 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি')}</select></div>
+                  <div class="fc-bm-pre-field"><label>পেশা</label><input type="text" data-pm-idx="${idx}" data-pm-key="occupation" value="${escapeHtml(m.occupation || '')}" placeholder="গৃহিণী / ছাত্র / দিনমজুর"></div>
+                  <div class="fc-bm-pre-field"><label>বিদেশে বসবাসরত?</label><select data-pm-idx="${idx}" data-pm-key="livingAbroad"><option value="না" ${m.livingAbroad !== 'হ্যাঁ' ? 'selected' : ''}>না</option><option value="হ্যাঁ" ${m.livingAbroad === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option></select></div>
+                  <div class="fc-bm-pre-field"><label>সমাজসেবা সুবিধা?</label><select data-pm-idx="${idx}" data-pm-key="socialTraining"><option value="না" ${m.socialTraining !== 'হ্যাঁ' ? 'selected' : ''}>না</option><option value="হ্যাঁ" ${m.socialTraining === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option></select></div>
+                  <div class="fc-bm-pre-field"><label>সামাজিক নিরাপত্তা কর্মসূচি?*</label><select data-pm-idx="${idx}" data-pm-key="safetyNet"><option value="না" ${!isSafety ? 'selected' : ''}>না</option><option value="হ্যাঁ" ${isSafety ? 'selected' : ''}>হ্যাঁ ✅</option></select></div>
+                  ${isSafety ? `<div class="fc-bm-pre-field" style="grid-column:1 / -1;"><label style="color:#b45309;">সরকারি কার্ডের ধরণ*</label><select data-pm-idx="${idx}" data-pm-key="govCardType">${mkOpts(govCardOpts, m.govCardType || govCardOpts[0])}</select></div>` : ''}
+                </div>
+              </div>
+            `;
+          }).join('');
+
+      mModal.innerHTML = `
+        <div class="fc-bm-mem-shell">
+          <div class="fc-bm-mem-hdr">
+            <div>
+              <div style="font-size:14.5px; font-weight:800;">👨‍👩‍👧‍👦 ব্যাচ মেম্বার প্রিভিউ ও কুইক এডিট (ধাপ ২ -> ৫, ৭, ৮)</div>
+              <div style="font-size:11px; opacity:0.88;">সদস্য ১ মূল আবেদনকারী থেকে অটো লোড • সদস্য ২+ এখানে যাচাই ও সংশোধন করুন</div>
+            </div>
+            <button type="button" id="fc-bm-mem-close" style="background:rgba(255,255,255,0.2); border:none; color:#fff; width:28px; height:28px; border-radius:50%; font-size:17px; cursor:pointer;">&times;</button>
+          </div>
+          <div class="fc-bm-mem-stats">
+            <span>মোট সদস্য: <b>${toBnDigits(metrics.totalMembers)}</b></span>
+            <span>• পুরুষ: <b>${toBnDigits(metrics.maleCount)}</b></span>
+            <span>• নারী: <b>${toBnDigits(metrics.femaleCount)}</b></span>
+            <span>• হিজড়া: <b>${toBnDigits(metrics.transCount)}</b></span>
+            <span>• শিশু (&lt;১৮): <b>${toBnDigits(metrics.minorCount)}</b></span>
+            <span>• ভাতা/নিরাপত্তা: <b>${metrics.anySafetyNet ? 'হ্যাঁ' : 'না'}</b></span>
+          </div>
+          <div class="fc-bm-mem-body">
+            <div class="fc-s2-self-auto" style="margin-top:0;">
+              <div class="fc-s2-self-top">
+                <span class="fc-s2-self-title">👑 সদস্য ১: ${escapeHtml(mainInfo.nameBn || 'মূল আবেদনকারী')}</span>
+                <span class="fc-s2-self-lock">🔒 অটো লোড (নিজ)</span>
+              </div>
+              <div class="fc-s2-self-meta">${mainInfo.docNum ? `NID: <b>${escapeHtml(mainInfo.docNum)}</b> • ` : ''}লিঙ্গ: <b>${escapeHtml(mainInfo.gender || 'নারী')}</b>${mainInfo.dob ? ` • জন্ম: <b>${escapeHtml(mainInfo.dob)}</b>` : ''}</div>
+            </div>
+            ${cardsHtml}
+          </div>
+          <div class="fc-bm-mem-ftr">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" id="fc-bm-mem-add" class="fc-s2-btn" style="background:#334155;">➕ নতুন সদস্য (২+)</button>
+              <button type="button" id="fc-bm-mem-scan-new" class="fc-s2-btn" style="background:#0d9488;">📷 নতুন সদস্য স্ক্যান</button>
+            </div>
+            <button type="button" id="fc-bm-mem-save" class="fc-s2-btn" style="background:#16a34a;">💾 সব সংরক্ষণ ও ধাপ সিঙ্ক করুন</button>
+          </div>
+        </div>
+      `;
+
+      mModal.querySelector('#fc-bm-mem-close').onclick = () => { mModal.style.display = 'none'; };
+      mModal.onclick = (e) => { if (e.target === mModal) mModal.style.display = 'none'; };
+      mModal.querySelector('#fc-bm-mem-add').onclick = () => {
+        draftList.push(normalizePreloadedMemberRecord({ relation: draftList.length === 0 ? 'স্বামী' : 'পুত্র', nameBn: `সদস্য ${toBnDigits(draftList.length + 2)}`, gender: 'পুরুষ' }));
+        renderModal();
+        loadThumbs();
+      };
+      mModal.querySelector('#fc-bm-mem-scan-new').onclick = () => {
+        mModal.style.display = 'none';
+        if (typeof openAssistantModalForTab === 'function') openAssistantModalForTab({ targetType: 'member', targetIndex: 'new' });
+      };
+      mModal.querySelectorAll('[data-pm-del]').forEach((b) => {
+        b.onclick = () => {
+          draftList.splice(Number(b.getAttribute('data-pm-del')), 1);
+          renderModal();
+          loadThumbs();
+        };
+      });
+      mModal.querySelectorAll('[data-pm-rescan]').forEach((b) => {
+        b.onclick = () => {
+          const idx = Number(b.getAttribute('data-pm-rescan'));
+          mModal.style.display = 'none';
+          if (typeof openMemberScanner === 'function') openMemberScanner(null, `pre_${idx}`);
+        };
+      });
+      mModal.querySelectorAll('[data-pre-thumb]').forEach((imgEl) => {
+        imgEl.onclick = () => {
+          if (imgEl.src && typeof showNidRefLightbox === 'function') showNidRefLightbox(imgEl.src, 'ক্যাশড স্ক্যান ছবি');
+        };
+      });
+      mModal.querySelectorAll('[data-pm-idx]').forEach((inp) => {
+        const handler = () => {
+          const i = Number(inp.getAttribute('data-pm-idx'));
+          const k = inp.getAttribute('data-pm-key');
+          if (!draftList[i]) return;
+          draftList[i][k] = inp.value;
+          if (k === 'nameEn') draftList[i][k] = inp.value.toUpperCase();
+          if (k === 'dob') draftList[i][k] = standardizeDate(inp.value) || inp.value;
+          if (k === 'docNum') draftList[i][k] = normalizeDigits(inp.value).replace(/[^0-9]/g, '');
+          if (k === 'safetyNet') {
+            draftList[i].govCardType = inp.value === 'হ্যাঁ' ? (draftList[i].govCardType || govCardOpts[0]) : '';
+            renderModal();
+            loadThumbs();
+          }
+        };
+        inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', handler);
+      });
+      mModal.querySelector('#fc-bm-mem-save').onclick = () => {
+        const saved = typeof savePreloadedFamilyMembers === 'function' ? savePreloadedFamilyMembers(draftList) : draftList;
+        mModal.style.display = 'none';
+        if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
+        showToast(`✅ ${toBnDigits(saved.length)} জন সদস্য (২+) সংরক্ষিত ও ধাপ ২/৫/৭/৮-এ সিঙ্ক হয়েছে!`);
+      };
+    }
+
+    renderModal();
+    mModal.style.display = 'flex';
+    loadThumbs();
+  }
+
   function queueOfflineBackup(fid, fields) {
+    saveOfflineBackupToIdb(fid, fields).catch(() => {});
     try {
       const q = JSON.parse(localStorage.getItem('fc_offline_backup_queue') || '[]');
       const filtered = q.filter(item => item.fid !== fid);
       filtered.push({ fid, fields, queuedAt: Date.now() });
       localStorage.setItem('fc_offline_backup_queue', JSON.stringify(filtered.slice(-15)));
     } catch (_) {}
+    if (typeof refreshBmOfflineCacheUi === 'function') refreshBmOfflineCacheUi();
   }
 
-  async function flushOfflineBackupQueue() {
-    if (!navigator.onLine) return;
+  async function flushOfflineBackupQueue(manualTrigger = false) {
+    if (!navigator.onLine) {
+      if (manualTrigger) showToast('📴 ইন্টারনেট সংযোগ নেই — ব্যাকআপ IndexedDB-তে সুরক্ষিত আছে।');
+      return;
+    }
     try {
-      const raw = localStorage.getItem('fc_offline_backup_queue');
-      if (!raw) return;
-      const queue = JSON.parse(raw);
-      if (!Array.isArray(queue) || !queue.length) return;
+      const idbItems = await listOfflineBackupsFromIdb();
+      const lsRaw = localStorage.getItem('fc_offline_backup_queue');
+      const lsItems = lsRaw ? (safeJsonParse(lsRaw, []) || []) : [];
+      const mergedMap = new Map();
+      for (const item of [...(Array.isArray(lsItems) ? lsItems : []), ...idbItems]) {
+        if (item && item.fid && item.fields) mergedMap.set(item.fid, item);
+      }
+      const queue = Array.from(mergedMap.values());
+      if (!queue.length) {
+        if (manualTrigger) showToast('✅ পেন্ডিং কোনো অফলাইন ব্যাকআপ নেই।');
+        return;
+      }
 
       const remaining = [];
+      let syncedCount = 0;
       for (const item of queue) {
         try {
           const updateMask = Object.keys(item.fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
@@ -6482,20 +7280,27 @@ ${JSON.stringify(sourceOnly)}`;
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields: item.fields })
           });
-          if (!r.ok) remaining.push(item);
+          if (r.ok) {
+            syncedCount += 1;
+            await removeOfflineBackupFromIdb(item.fid);
+          } else {
+            remaining.push(item);
+          }
         } catch (_) {
           remaining.push(item);
         }
       }
       localStorage.setItem('fc_offline_backup_queue', JSON.stringify(remaining));
-      if (remaining.length === 0) {
+      if (remaining.length === 0 && syncedCount > 0) {
         updateBackupUIBadge('☁️ অফলাইন ব্যাকআপ স্বয়ংক্রিয়ভাবে ক্লাউডে সিঙ্ক সম্পন্ন! ✅');
+        if (manualTrigger) showToast(`☁️ ${toBnDigits(syncedCount)}টি অফলাইন ব্যাকআপ ক্লাউডে সিঙ্ক হয়েছে!`);
       }
+      if (typeof refreshBmOfflineCacheUi === 'function') refreshBmOfflineCacheUi();
     } catch (_) {}
   }
 
-  window.addEventListener('online', flushOfflineBackupQueue);
-  setInterval(flushOfflineBackupQueue, 15000);
+  window.addEventListener('online', () => flushOfflineBackupQueue(false));
+  setInterval(() => flushOfflineBackupQueue(false), 15000);
 
   // Restore All Steps from Smart Cloud Backup
   async function restorePortalFromSmartBackup(customFid = '') {
@@ -9996,6 +10801,7 @@ ${JSON.stringify(sourceOnly)}`;
           <div class="fc-s2-preload-btns">
             <button type="button" id="fc-s2-scan-member-btn" class="fc-s2-btn" style="background:#0d9488; color:#fff; border-color:#0f766e;">📷 সদস্য ২+ স্ক্যান</button>
             <button type="button" id="fc-s2-add-member-btn" class="fc-s2-btn" style="background:#334155; color:#fff; border-color:#1e293b;">➕ নতুন সদস্য (২+)</button>
+            <button type="button" id="fc-s2-batch-edit-btn" class="fc-s2-btn" style="background:#4f46e5; color:#fff; border-color:#4338ca;">📋 প্রিভিউ ও এডিট</button>
           </div>
         </div>
         <div class="fc-s2-preload-note">মূল আবেদনকারী (সদস্য ১) স্বয়ংক্রিয়ভাবে লোড হবে; শুধু সদস্য ২+ যোগ করলেই ধাপ ৫, ৭ ও ৮ অটো-ফিল হবে।</div>
@@ -10110,6 +10916,12 @@ ${JSON.stringify(sourceOnly)}`;
         list.push(normalizePreloadedMemberRecord({ relation: list.length === 0 ? 'স্বামী' : 'পুত্র', nameBn: `সদস্য ${toBnDigits(nextNum)}`, gender: 'পুরুষ' }));
         savePreloadedFamilyMembers(list);
         showToast(`✅ নতুন সদস্য (সদস্য ${toBnDigits(nextNum)}) যুক্ত হয়েছে — সদস্য ১ মূল আবেদনকারী থেকে অটো লোড থাকবে!`);
+      };
+    }
+    const btnBatchEdit = bar.querySelector('#fc-s2-batch-edit-btn');
+    if (btnBatchEdit) {
+      btnBatchEdit.onclick = () => {
+        if (typeof openPreloadedMembersModal === 'function') openPreloadedMembersModal();
       };
     }
     bar.querySelectorAll('[data-pre-rescan]').forEach((reBtn) => {
@@ -18359,8 +19171,12 @@ ${JSON.stringify(sourceOnly)}`;
           teamRows.innerHTML = names.map((cName) => {
             const st = statsMap[cName] || {};
             const isBlk = topQueueBlockedList.some(b => b.toLowerCase() === cName.toLowerCase());
+            const accTag = (st.accuracyPct !== undefined && st.accuracyPct !== null)
+              ? ` • 🎯${toBnDigits(st.accuracyPct)}%`
+              : '';
+            const todayTag = st.todayTotal ? ` • আজ:${toBnDigits(st.todayTotal)}` : '';
             return `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:rgba(255,255,255,0.08); padding:4px 6px; border-radius:6px;">
-              <span><b>${escapeHtml(cName)}</b> • ⏳${toBnDigits(st.queued || 0)} • ✅${toBnDigits(st.submitted || 0)} • ⚠️${toBnDigits(st.needs_fix || 0)}</span>
+              <span><b>${escapeHtml(cName)}</b>${todayTag} • ⏳${toBnDigits(st.queued || 0)} • ✅${toBnDigits(st.submitted || 0)} • ⚠️${toBnDigits(st.needs_fix || 0)}${accTag}</span>
               <button type="button" class="fc-tq-btn ${isBlk ? 'primary' : 'danger'}" data-tq-block-col="${escapeHtml(cName)}" data-tq-block-act="${isBlk ? 'unblock' : 'block'}" style="font-size:9.5px;">${isBlk ? '✅ আনব্লক' : '🚫 ব্লক'}</button>
             </div>`;
           }).join('');
@@ -19407,6 +20223,32 @@ ${JSON.stringify(sourceOnly)}`;
       docId: govFamilyId || activeLockedApp.canonicalDocNumber || '',
       applicantName
     });
+    try {
+      const snap = window.__fcOcrSnapshots?.[activeLockedApp.canonicalDocNumber] || window.__fcOcrSnapshots?.__latest;
+      if (snap && typeof computeOcrCorrectionStats === 'function' && typeof recordOcrAnalyticsEvent === 'function') {
+        const curStep1 = typeof scrapeStep1Identity === 'function' ? scrapeStep1Identity(document.querySelector('[data-family-card-tab="0"]')) : {};
+        const curStep2 = typeof readStep2FieldState === 'function' ? readStep2FieldState(document.querySelector('[data-family-card-tab="1"]')) : {};
+        const stats = computeOcrCorrectionStats(snap, {
+          name_bn: curStep1?.nameBn || curStep2?.nameBn || '',
+          name_en: curStep1?.nameEn || '',
+          father_name_bn: curStep2?.fatherBn || '',
+          mother_name_bn: curStep2?.motherBn || '',
+          spouse_name_bn: curStep2?.spouseBn || '',
+          doc_number: curStep1?.docNumber || '',
+          dob: curStep1?.dob || ''
+        });
+        if (stats.correctedCount > 0) {
+          recordOcrAnalyticsEvent({
+            mode: 'correction',
+            collectorName: activeLockedApp.collectorName || 'অপারেটর (লোকাল)',
+            docNum: activeLockedApp.canonicalDocNumber || '',
+            ocrModel: stats.ocrModel,
+            correctedFields: stats.correctedFields,
+            hadWarnings: stats.hadWarnings
+          });
+        }
+      }
+    } catch (_) {}
     await callAppsApi('', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -19424,7 +20266,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   let isRunningPortalAutomations = false;
   function isBmUiModalVisible() {
-    const ids = ['fc-bm-modal', 'fc-bm-summary-modal', 'fc-bm-chat-modal', 'fc-bm-timer-modal'];
+    const ids = ['fc-bm-modal', 'fc-bm-summary-modal', 'fc-bm-chat-modal', 'fc-bm-timer-modal', 'fc-bm-members-modal'];
     return ids.some((id) => {
       const el = document.getElementById(id);
       return Boolean(el && el.style && el.style.display && el.style.display !== 'none');

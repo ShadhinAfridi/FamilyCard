@@ -1484,7 +1484,16 @@
         },
         step12_consent: {
           agreed: Boolean($('s12Consent')?.checked !== false)
-        }
+        },
+        _ocrStats: (typeof buildCloneOcrCorrectionStats === 'function' ? buildCloneOcrCorrectionStats({
+          name_bn: nameBn,
+          name_en: nameEn,
+          father_name_bn: $('s2FatherBn')?.value.trim() || '',
+          mother_name_bn: $('s2MotherBn')?.value.trim() || '',
+          spouse_name_bn: $('s2SpouseBn')?.value.trim() || '',
+          doc_number: canonDoc,
+          dob
+        }) : null)
       },
       media: { ...activeMedia }
     };
@@ -2003,6 +2012,82 @@
     }
   }
 
+  let oaApplicantOcrSnapshot = null;
+  let oaOfflineDbPromise = null;
+  function openCloneOfflineIdb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (oaOfflineDbPromise) return oaOfflineDbPromise;
+    oaOfflineDbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open('fc_offline_idb_v1', 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains('scan_images')) {
+            const st = db.createObjectStore('scan_images', { keyPath: 'key' });
+            st.createIndex('by_ts', 'createdAtMs', { unique: false });
+          }
+          if (!db.objectStoreNames.contains('offline_backups')) {
+            db.createObjectStore('offline_backups', { keyPath: 'fid' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    return oaOfflineDbPromise;
+  }
+
+  async function saveCloneOfflineScanImage(key, docNum, memberName, dataUrl) {
+    const db = await openCloneOfflineIdb();
+    if (!db || !dataUrl) return;
+    try {
+      await new Promise((resolve) => {
+        const tx = db.transaction('scan_images', 'readwrite');
+        tx.objectStore('scan_images').put({
+          key: String(key || `clone_${Date.now()}`),
+          fid: 'clone_app',
+          docNum: String(docNum || ''),
+          memberName: String(memberName || ''),
+          thumbUrl: String(dataUrl).slice(0, 120000),
+          dataUrl: String(dataUrl).slice(0, 420000),
+          createdAtMs: Date.now()
+        });
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      });
+    } catch (_) {}
+  }
+
+  function buildCloneOcrCorrectionStats(curFields = {}) {
+    if (!oaApplicantOcrSnapshot) return null;
+    const fields = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn', 'spouse_name_bn', 'doc_number', 'dob'];
+    const correctedFields = [];
+    const norm = (k, v) => {
+      const s = String(v || '').trim();
+      if (!s) return '';
+      if (k === 'doc_number') return normalizeDigits(s).replace(/[^0-9]/g, '');
+      if (k === 'dob') return standardizeDate(s);
+      if (k === 'name_en') return s.toUpperCase().replace(/\s+/g, ' ');
+      return normalizeBn(s);
+    };
+    for (const f of fields) {
+      const a = norm(f, oaApplicantOcrSnapshot[f]);
+      const b = norm(f, curFields[f]);
+      if (a && b && a !== b) correctedFields.push(f);
+    }
+    return {
+      ocrModel: String(oaApplicantOcrSnapshot.ocr_model_used || ''),
+      totalFields: fields.length,
+      correctedCount: correctedFields.length,
+      correctedFields,
+      hadWarnings: Boolean(oaApplicantOcrSnapshot.hadWarnings),
+      wasCleanOcr: correctedFields.length === 0 && !oaApplicantOcrSnapshot.hadWarnings,
+      capturedAtMs: oaApplicantOcrSnapshot.capturedAtMs || Date.now()
+    };
+  }
+
   // OCR Scanning (Applicant or Member)
   async function runOcrForDataUrl(dataUrl, target = 'applicant', opts = {}) {
     const statusEl = (target === 'member' && $('oaMemberOcrStatus')) ? $('oaMemberOcrStatus') : $('oaOcrStatus');
@@ -2045,6 +2130,19 @@
       if (target === 'applicant') {
         const compactNidRef = await makeCompactNidRef(dataUrl);
         if (compactNidRef) activeMedia.nidFrontData = compactNidRef;
+        oaApplicantOcrSnapshot = {
+          name_bn: d.name_bn || '',
+          name_en: d.name_en || '',
+          father_name_bn: d.father_name_bn || '',
+          mother_name_bn: d.mother_name_bn || '',
+          spouse_name_bn: d.spouse_name_bn || '',
+          doc_number: d.doc_number || d.nid_number || d.birth_reg_no || '',
+          dob: standardizeDate(d.dob || ''),
+          ocr_model_used: d.ocr_model_used || '',
+          hadWarnings: Boolean(d.needs_review || (Array.isArray(d.ocr_warnings) && d.ocr_warnings.length)),
+          capturedAtMs: Date.now()
+        };
+        saveCloneOfflineScanImage(`img_clone_${oaApplicantOcrSnapshot.doc_number || 'applicant'}`, oaApplicantOcrSnapshot.doc_number, d.name_bn || d.name_en || '', compactNidRef || dataUrl).catch(() => {});
         pendingOcrReviewGate = Boolean(d.needs_review || (Array.isArray(d.ocr_warnings) && d.ocr_warnings.length));
         if ($('oaOcrVerifyGate')) $('oaOcrVerifyGate').style.display = pendingOcrReviewGate ? 'block' : 'none';
         if ($('chkOcrVerifiedGate')) $('chkOcrVerifiedGate').checked = false;
@@ -2402,7 +2500,8 @@
       const listEl = $('oaQueueList');
       if ($('oaQueueSummaryPill') && json?.summary) {
         const sm = json.summary;
-        $('oaQueueSummaryPill').textContent = `কিউ: ${toBnDigits(sm.queued || 0)} • সংশোধন: ${toBnDigits(sm.needs_fix || 0)} • শেষ: ${toBnDigits(sm.submitted || 0)}`;
+        const accPart = sm.ocrAnalytics && sm.ocrAnalytics.totalTracked > 0 ? ` • 🎯 OCR: ${toBnDigits(sm.ocrAnalytics.accuracyPct)}%` : '';
+        $('oaQueueSummaryPill').textContent = `কিউ: ${toBnDigits(sm.queued || 0)} • সংশোধন: ${toBnDigits(sm.needs_fix || 0)} • শেষ: ${toBnDigits(sm.submitted || 0)}${accPart}`;
       }
       if (!listEl) return;
       const visibleApps = activeQueueFilter === 'all'

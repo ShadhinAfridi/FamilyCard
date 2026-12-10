@@ -3025,15 +3025,86 @@ app.get('/api/applications', async (req, res) => {
     }
     if (roomFilter) allApps = allApps.filter((a) => !a.roomCode || a.roomCode === roomFilter);
 
-    const summary = { total: allApps.length, draft: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0, byCollector: {} };
+    const todayDhakaKey = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
+    const toDhakaDayKey = (ms) => new Date((Number(ms) || Date.now()) + 6 * 3600000).toISOString().slice(0, 10);
+    const summary = {
+      total: allApps.length,
+      draft: 0,
+      queued: 0,
+      in_progress: 0,
+      needs_fix: 0,
+      submitted: 0,
+      todayTotal: 0,
+      todaySubmitted: 0,
+      byCollector: {},
+      ocrAnalytics: {
+        totalTracked: 0,
+        cleanCount: 0,
+        correctedCount: 0,
+        accuracyPct: 100,
+        todayTotal: 0,
+        fieldCorrectionCounts: {},
+        topFields: []
+      }
+    };
     for (const a of allApps) {
       const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
       summary[st] = (summary[st] || 0) + 1;
       const cName = a.collectorName || 'অজানা';
-      if (!summary.byCollector[cName]) summary.byCollector[cName] = { total: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0 };
-      summary.byCollector[cName].total += 1;
-      if (summary.byCollector[cName][st] !== undefined) summary.byCollector[cName][st] += 1;
+      if (!summary.byCollector[cName]) {
+        summary.byCollector[cName] = {
+          total: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0,
+          todayTotal: 0, todaySubmitted: 0,
+          ocrTracked: 0, cleanOcrCount: 0, ocrCorrectedCount: 0, totalCorrectedFields: 0,
+          accuracyPct: null, topCorrectedFields: {}
+        };
+      }
+      const cRec = summary.byCollector[cName];
+      cRec.total += 1;
+      if (cRec[st] !== undefined) cRec[st] += 1;
+      const appDay = toDhakaDayKey(a.updatedAtMs || a.createdAtMs || 0);
+      if (appDay === todayDhakaKey) {
+        summary.todayTotal += 1;
+        cRec.todayTotal += 1;
+        if (st === 'submitted') {
+          summary.todaySubmitted += 1;
+          cRec.todaySubmitted += 1;
+        }
+      }
+      const oStats = a.payload && typeof a.payload === 'object' ? a.payload._ocrStats : null;
+      if (oStats && typeof oStats === 'object') {
+        const corrList = Array.isArray(oStats.correctedFields) ? oStats.correctedFields.filter(Boolean) : [];
+        const hadWarn = Boolean(oStats.hadWarnings);
+        const isClean = corrList.length === 0 && !hadWarn && oStats.wasCleanOcr !== false;
+        summary.ocrAnalytics.totalTracked += 1;
+        cRec.ocrTracked += 1;
+        if (appDay === todayDhakaKey) summary.ocrAnalytics.todayTotal += 1;
+        if (isClean) {
+          summary.ocrAnalytics.cleanCount += 1;
+          cRec.cleanOcrCount += 1;
+        } else {
+          summary.ocrAnalytics.correctedCount += 1;
+          cRec.ocrCorrectedCount += 1;
+        }
+        cRec.totalCorrectedFields += corrList.length;
+        for (const f of corrList) {
+          summary.ocrAnalytics.fieldCorrectionCounts[f] = (summary.ocrAnalytics.fieldCorrectionCounts[f] || 0) + 1;
+          cRec.topCorrectedFields[f] = (cRec.topCorrectedFields[f] || 0) + 1;
+        }
+      }
     }
+    for (const cRec of Object.values(summary.byCollector)) {
+      if (cRec.ocrTracked > 0) {
+        cRec.accuracyPct = Math.round((cRec.cleanOcrCount / cRec.ocrTracked) * 100);
+      }
+    }
+    if (summary.ocrAnalytics.totalTracked > 0) {
+      summary.ocrAnalytics.accuracyPct = Math.round((summary.ocrAnalytics.cleanCount / summary.ocrAnalytics.totalTracked) * 100);
+    }
+    summary.ocrAnalytics.topFields = Object.entries(summary.ocrAnalytics.fieldCorrectionCounts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([field, count]) => ({ field, count }));
 
     let filtered = allApps;
     if (statusFilter && statusFilter !== 'all') filtered = filtered.filter((a) => a.queueStatus === statusFilter);

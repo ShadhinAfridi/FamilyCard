@@ -1157,11 +1157,13 @@
     fabBtn.addEventListener('click', () => {
       const tab6 = document.querySelector('[data-family-card-tab="6"]');
       const isTab6Active = Boolean(tab6 && isPanelActiveVisible(tab6));
-      setScanTarget(isTab6Active ? 'member' : 'applicant', null, isTab6Active ? 'auto' : 1);
+      const mainStored = typeof isMainApplicantScannedAndStored === 'function' ? isMainApplicantScannedAndStored() : false;
+      setScanTarget((isTab6Active || mainStored) ? 'member' : 'applicant', null, (isTab6Active || mainStored) ? 'auto' : 1);
       openScannerModal();
     });
     directScanBtn.addEventListener('click', () => {
-      setScanTarget('applicant', null, 1);
+      const mainStored = typeof isMainApplicantScannedAndStored === 'function' ? isMainApplicantScannedAndStored() : false;
+      setScanTarget(mainStored ? 'member' : 'applicant', null, mainStored ? 'auto' : 1);
       openScannerModal();
     });
 
@@ -1224,6 +1226,7 @@
               👨‍👩‍👧‍👦 সদস্য ২+ (NID / জন্ম সনদ)
             </button>
           </div>
+          <div id="fc-modal-main-stored-banner" style="display: none; background: #ecfdf5; border: 1.5px solid #6ee7b7; border-left: 4px solid #059669; color: #065f46; border-radius: 9px; padding: 8px 10px; font-size: 11.5px; font-weight: 700; line-height: 1.45;"></div>
 
           <!-- Document & Camera Frame Size Bar (Works for Applicant + Member) -->
           <div id="fc-modal-doc-frame-bar" class="fc-modal-doc-pills">
@@ -1277,6 +1280,7 @@
                 <option value="অন্যান্য">অন্যান্য</option>
               </select>
             </div>
+            <div id="fc-modal-rescan-warn-box" style="display: none; background: #fffbeb; border: 1.5px solid #f59e0b; border-left: 4px solid #d97706; color: #92400e; border-radius: 8px; padding: 8px 10px; font-size: 11.5px; font-weight: 700; line-height: 1.45;"></div>
           </div>
 
           <input type="file" id="fc-modal-file-input" accept="image/*,application/pdf" style="display: none;">
@@ -1547,8 +1551,20 @@
     const inputNewVillage = document.getElementById('fc-modal-new-village');
     const btnAddVillage = document.getElementById('fc-modal-btn-add-village');
 
-    btnTargetSelf.addEventListener('click', () => setScanTarget('applicant'));
-    btnTargetMember.addEventListener('click', () => setScanTarget('member'));
+    btnTargetSelf.addEventListener('click', () => {
+      const mainInfo = typeof getMainApplicantStoredInfo === 'function' ? getMainApplicantStoredInfo() : { stored: false };
+      if (mainInfo.stored) {
+        const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`⚠️ মূল আবেদনকারী (${mainInfo.nameBn || mainInfo.nameEn || 'সদস্য ১'}${mainInfo.docNum ? ` • ID: ${mainInfo.docNum}` : ''})-এর ছবি ইতোমধ্যে স্ক্যান ও সংরক্ষিত আছে!\n\nপরবর্তী স্ক্যানগুলো স্বয়ংক্রিয়ভাবে "সদস্য ২+" ট্যাবে করা হয়।\nআপনি কি সত্যিই মূল আবেদনকারীর তথ্য পুনরায় স্ক্যান করতে চান?`)
+          : true;
+        if (!ok) {
+          showToast('👨‍👩‍👧‍👦 সদস্য ২+ স্ক্যান মোড চালু রাখা হয়েছে!');
+          return;
+        }
+      }
+      setScanTarget('applicant', null, 1);
+    });
+    btnTargetMember.addEventListener('click', () => setScanTarget('member', null, 'auto'));
 
     const modalSelProv = document.getElementById('fc-modal-ai-provider');
     const modalSelKeySlot = document.getElementById('fc-modal-default-key');
@@ -1605,6 +1621,7 @@
 
     if (memberSelect) {
       memberSelect.addEventListener('change', (e) => {
+        confirmedExtRescanSlotKey = '';
         const val = e.target.value;
         const badge = document.getElementById('fc-modal-member-badge');
         if (val === 'new') {
@@ -1615,6 +1632,11 @@
           activeScanTarget.card = null;
           activeScanTarget.index = 'auto';
           if (badge) badge.textContent = 'পরবর্তী খালি সদস্য কার্ড';
+        } else if (val.startsWith('pre_')) {
+          const pIdx = parseInt(val.slice(4), 10);
+          activeScanTarget.card = null;
+          activeScanTarget.index = val;
+          if (badge) badge.textContent = `সদস্য - ${toBnDigits(pIdx + 2)} নির্দিষ্ট`;
         } else {
           const cards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
           const idx = parseInt(val, 10);
@@ -1622,6 +1644,7 @@
           activeScanTarget.index = idx;
           if (badge) badge.textContent = `সদস্য - ${toBnDigits(idx)} নির্দিষ্ট`;
         }
+        if (typeof updateExtMemberRescanWarningBanner === 'function') updateExtMemberRescanWarningBanner();
       });
     }
 
@@ -1759,6 +1782,7 @@
     });
 
     btnCamera.addEventListener('click', async () => {
+      if (activeScanTarget?.type === 'member' && typeof confirmMemberRescanIfNeeded === 'function' && !confirmMemberRescanIfNeeded()) return;
       try {
         if (activeMediaStream) stopLiveCamera();
         const candidates = [
@@ -1823,6 +1847,9 @@
       const ctx = canvas.getContext('2d');
       if ('filter' in ctx) ctx.filter = 'contrast(1.08) brightness(1.03)';
       ctx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, outW, outH);
+      if (typeof window !== 'undefined' && typeof assessCanvasImageQuality === 'function') {
+        window.__fcLastCapturedImageMeta = assessCanvasImageQuality(ctx, outW, outH);
+      }
       return canvas.toDataURL('image/jpeg', quality);
     }
 
@@ -1849,6 +1876,7 @@
 
     if (btnGallery) {
       btnGallery.addEventListener('click', () => {
+        if (activeScanTarget?.type === 'member' && typeof confirmMemberRescanIfNeeded === 'function' && !confirmMemberRescanIfNeeded()) return;
         stopLiveCamera();
         fileInput.click();
       });
@@ -1857,6 +1885,7 @@
     fileInput.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
+      if (typeof window !== 'undefined') window.__fcLastCapturedImageMeta = null;
 
       const previewWrap = document.getElementById('fc-modal-preview-wrap');
       const imgPreview = document.getElementById('fc-modal-img-preview');
@@ -2085,30 +2114,194 @@
     }
   }
 
-  function updateMemberSelectDropdown() {
+  let confirmedExtRescanSlotKey = '';
+
+  function sanitizeOcrSecretText(msg) {
+    return String(msg || '')
+      .replace(/AIza[0-9A-Za-z_-]{12,}/g, 'AIza***REDACTED***')
+      .replace(/sk-[0-9A-Za-z_-]{10,}/g, 'sk-***REDACTED***')
+      .replace(/(Bearer\s+)[0-9A-Za-z._-]{10,}/gi, '$1***REDACTED***');
+  }
+
+  function validateOcrImageInput(base64Image) {
+    const rawStr = String(base64Image || '').trim();
+    if (!rawStr) {
+      return { ok: false, mime: '', rawBase64: '', error: 'কোনো ছবি বা ডকুমেন্ট পাওয়া যায়নি।' };
+    }
+    let detectedMime = 'image/jpeg';
+    let rawBase64 = rawStr;
+    const uriMatch = rawStr.match(/^data:([^;,]+)(?:;[^,]*)?;base64,(.+)$/si);
+    if (uriMatch) {
+      detectedMime = String(uriMatch[1] || '').trim().toLowerCase();
+      rawBase64 = uriMatch[2];
+    } else if (/^data:/i.test(rawStr)) {
+      return { ok: false, mime: '', rawBase64: '', error: 'নিরাপত্তা নিয়ম: অবৈধ ডাটা URI ফরম্যাট!' };
+    }
+    const allowedMimes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf']);
+    if (!allowedMimes.has(detectedMime)) {
+      return { ok: false, mime: detectedMime, rawBase64: '', error: `অননুমোদিত ফাইল ধরন (${detectedMime}) — শুধু JPG/PNG/WEBP ছবি বা PDF গ্রহণযোগ্য।` };
+    }
+    if (detectedMime === 'image/jpg') detectedMime = 'image/jpeg';
+    rawBase64 = rawBase64.replace(/\s+/g, '');
+    if (!rawBase64 || rawBase64.length < 8 || !/^[A-Za-z0-9+/=]+$/.test(rawBase64)) {
+      return { ok: false, mime: detectedMime, rawBase64: '', error: 'ছবি বা ডকুমেন্ট ডেটা সঠিক নয়। অনুগ্রহ করে আবার স্পষ্ট ছবি তুলুন।' };
+    }
+    if (rawBase64.length > 13500000) {
+      return { ok: false, mime: detectedMime, rawBase64: '', error: 'ফাইলের আকার ১০ MB-এর বেশি — ছোট সাইজের স্পষ্ট ছবি দিন।' };
+    }
+    return { ok: true, mime: detectedMime, rawBase64, error: '' };
+  }
+
+  function assessCanvasImageQuality(ctxOrStats, wArg = 0, hArg = 0) {
+    let width = Number(wArg || 0);
+    let height = Number(hArg || 0);
+    let meanLuma = null;
+    let lumaStdDev = null;
+    if (ctxOrStats && typeof ctxOrStats.getImageData === 'function' && width > 0 && height > 0) {
+      try {
+        const sw = Math.max(8, Math.min(32, width));
+        const sh = Math.max(8, Math.min(32, height));
+        const imgData = ctxOrStats.getImageData(0, 0, sw, sh)?.data;
+        if (imgData && imgData.length >= 16) {
+          let sum = 0, sumSq = 0;
+          const n = Math.floor(imgData.length / 4);
+          for (let i = 0; i < imgData.length; i += 4) {
+            const luma = 0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2];
+            sum += luma;
+            sumSq += luma * luma;
+          }
+          meanLuma = sum / n;
+          lumaStdDev = Math.sqrt(Math.max(0, (sumSq / n) - (meanLuma * meanLuma)));
+        }
+      } catch (_) {}
+    } else if (ctxOrStats && typeof ctxOrStats === 'object') {
+      width = Number(ctxOrStats.width || width);
+      height = Number(ctxOrStats.height || height);
+      meanLuma = typeof ctxOrStats.meanLuma === 'number' ? ctxOrStats.meanLuma : null;
+      lumaStdDev = typeof ctxOrStats.lumaStdDev === 'number' ? ctxOrStats.lumaStdDev : null;
+    }
+    let issue = '';
+    if (width > 0 && height > 0 && (width < 200 || height < 120)) {
+      issue = `ছবির রেজোলিউশন খুবই কম (${width}×${height}px) — ক্যামেরা কাছে ধরে স্পষ্ট ছবি তুলুন।`;
+    } else if (meanLuma !== null && meanLuma < 22) {
+      issue = 'ছবিটি অতিরিক্ত অন্ধকার — ভালো আলোতে NID/সনদ রাখুন।';
+    } else if (meanLuma !== null && meanLuma > 246) {
+      issue = 'ছবিতে অতিরিক্ত ফ্ল্যাশ/সাদা আলো — সরাসরি ঝলক এড়িয়ে ছবি তুলুন।';
+    } else if (lumaStdDev !== null && lumaStdDev < 8) {
+      issue = 'ছবিটি সম্পূর্ণ ফাঁকা বা অতিরিক্ত ঝাপসা — ফোকাস ঠিক করে পুনরায় ছবি তুলুন।';
+    }
+    return {
+      width,
+      height,
+      meanLuma: meanLuma !== null ? Number(meanLuma.toFixed(1)) : null,
+      lumaStdDev: lumaStdDev !== null ? Number(lumaStdDev.toFixed(1)) : null,
+      qualityOk: !issue,
+      issue
+    };
+  }
+
+  function updateExtMainStoredBanner(infoOverride = null) {
+    const banner = document.getElementById('fc-modal-main-stored-banner');
+    if (!banner) return;
+    const info = infoOverride || (typeof getMainApplicantStoredInfo === 'function' ? getMainApplicantStoredInfo() : { stored: false });
+    if (info && info.stored) {
+      banner.innerHTML = `✅ মূল আবেদনকারীর তথ্য সংরক্ষিত: <b>${escapeHtml(info.nameBn || info.nameEn || 'আবেদনকারী')}</b>${info.docNum ? ` (${escapeHtml(info.docNum)})` : ''} — পরবর্তী সব স্ক্যান <b>পরিবারের সদস্য (সদস্য ২+)</b> হিসেবে যুক্ত হবে।`;
+      banner.style.display = 'block';
+    } else {
+      banner.style.display = 'none';
+    }
+  }
+
+  function updateExtMemberRescanWarningBanner() {
+    const box = document.getElementById('fc-modal-rescan-warn-box');
+    if (!box) return;
+    if (!activeScanTarget || activeScanTarget.type !== 'member') {
+      box.style.display = 'none';
+      return;
+    }
+    const idx = activeScanTarget.index;
+    let info = null;
+    if (typeof idx === 'string' && idx.startsWith('pre_')) {
+      const pIdx = parseInt(idx.slice(4), 10);
+      info = typeof getMemberSlotFilledInfo === 'function' ? getMemberSlotFilledInfo(null, pIdx + 2, pIdx) : null;
+    } else if (typeof idx === 'number') {
+      const cards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+      const card = activeScanTarget.card || cards[idx - 1] || null;
+      info = typeof getMemberSlotFilledInfo === 'function' ? getMemberSlotFilledInfo(card, idx, idx - 2) : null;
+    }
+    if (info && info.isFilled) {
+      box.innerHTML = `⚠️ <b>সতর্কতা (রিস্ক্যান):</b> <b>সদস্য - ${toBnDigits(info.memberNum)} (${escapeHtml(info.name || 'তথ্য পূরণকৃত')}${info.docNum ? ` • ${escapeHtml(info.docNum)}` : ''})</b>-এর তথ্য ইতোমধ্যে ফর্মে রয়েছে! পুনরায় স্ক্যান করলে পূর্বের তথ্য ওভাররাইট হবে। নতুন সদস্য যোগ করতে উপরে <b>"➕ নতুন সদস্য কার্ড"</b> নির্বাচন করুন।`;
+      box.style.display = 'block';
+    } else {
+      box.style.display = 'none';
+    }
+  }
+
+  function confirmMemberRescanIfNeeded(card = null, index = null, preIdx = null) {
+    const resolvedIdx = index ?? activeScanTarget?.index;
+    const resolvedCard = card || activeScanTarget?.card || null;
+    if (resolvedIdx === 'new' || resolvedIdx === 'auto') return true;
+    const key = `${resolvedIdx || 'card'}`;
+    if (confirmedExtRescanSlotKey && confirmedExtRescanSlotKey === key) return true;
+    const resolvedPreIdx = preIdx !== null
+      ? preIdx
+      : (typeof resolvedIdx === 'string' && resolvedIdx.startsWith('pre_')
+          ? parseInt(resolvedIdx.slice(4), 10)
+          : (typeof resolvedIdx === 'number' ? resolvedIdx - 2 : null));
+    const info = typeof getMemberSlotFilledInfo === 'function'
+      ? getMemberSlotFilledInfo(resolvedCard, typeof resolvedIdx === 'number' ? resolvedIdx : (resolvedPreIdx !== null ? resolvedPreIdx + 2 : 2), resolvedPreIdx)
+      : null;
+    if (!info || !info.isFilled) return true;
+    const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+      ? window.confirm(`⚠️ সতর্কতা: সদস্য - ${toBnDigits(info.memberNum)} (${info.name || 'পূরণকৃত'}${info.docNum ? ` • ID: ${info.docNum}` : ''})-এর তথ্য ইতোমধ্যে ফর্মে পূরণ করা আছে!\n\nপুনরায় স্ক্যান করলে পূর্বের তথ্য পরিবর্তন/ওভাররাইট হবে।\nআপনি কি নিশ্চিতভাবে এই সদস্যকে পুনরায় স্ক্যান করতে চান?`)
+      : true;
+    if (ok) confirmedExtRescanSlotKey = key;
+    return ok;
+  }
+
+  function updateMemberSelectDropdown(selectedIndex) {
     const sel = document.getElementById('fc-modal-member-select');
     if (!sel) return;
 
     const cards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
-    let html = '<option value="auto">পরবর্তী খালি সদস্য কার্ড</option>';
+    const preList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+    let html = '<option value="auto">পরবর্তী খালি সদস্য কার্ড (নিরাপদ অটো)</option>';
+    let depCardCount = 0;
 
     cards.forEach((card, idx) => {
       const isSelf = idx === 0 || card.classList.contains('fm-member-card--self') || (card.textContent.includes('সদস্য - ১') && card.textContent.includes('নিজ'));
       if (isSelf) return;
-
-      const nameVal = card.querySelector('input:not([disabled])')?.value || '';
-      const label = `সদস্য - ${toBnDigits(idx + 1)}${nameVal ? ' (' + nameVal + ')' : ' (খালি)'}`;
+      depCardCount++;
+      const info = typeof getMemberSlotFilledInfo === 'function' ? getMemberSlotFilledInfo(card, idx + 1) : { isFilled: false, name: '', docNum: '' };
+      const label = `সদস্য - ${toBnDigits(idx + 1)}${info.isFilled ? ` — ${info.name || info.docNum || 'ডাটা আছে'} ✅ (রিস্ক্যান সতর্কতা)` : ' (খালি)'}`;
       html += `<option value="${idx + 1}">${escapeHtml(label)}</option>`;
+    });
+
+    preList.forEach((pm, pIdx) => {
+      if (pIdx < depCardCount) return;
+      const memNum = pIdx + 2;
+      const isFilled = Boolean(pm.docNum || pm.dob || (pm.nameBn && !/^সদস্য\s*[০-৯0-9]+$/.test(pm.nameBn.trim())));
+      const label = `প্রিলোড সদস্য - ${toBnDigits(memNum)}${isFilled ? ` — ${pm.nameBn || pm.docNum} ✅ (ডাটা আছে)` : ' (প্রিলোড খালি)'}`;
+      html += `<option value="pre_${pIdx}">${escapeHtml(label)}</option>`;
     });
 
     html += '<option value="new">➕ নতুন সদস্য কার্ড যোগ করে ফিল করুন</option>';
     sel.innerHTML = html;
+    if (selectedIndex === 'new' || (typeof selectedIndex === 'string' && selectedIndex.startsWith('pre_'))) {
+      sel.value = selectedIndex;
+    } else if (typeof selectedIndex === 'number') {
+      sel.value = String(selectedIndex);
+    } else {
+      sel.value = 'auto';
+    }
+    updateExtMemberRescanWarningBanner();
   }
 
   function setScanTarget(target, memberCard = null, memberIdx = null) {
     activeScanTarget.type = target;
     activeScanTarget.card = memberCard;
     activeScanTarget.index = memberIdx || 'auto';
+    confirmedExtRescanSlotKey = '';
 
     const btnSelf = document.getElementById('fc-modal-target-self-btn');
     const btnMember = document.getElementById('fc-modal-target-member-btn');
@@ -2116,45 +2309,51 @@
     const applicantSettings = document.getElementById('fc-modal-applicant-settings');
     const memberBadge = document.getElementById('fc-modal-member-badge');
 
-    if (!btnSelf || !btnMember) return;
+    if (btnSelf && btnMember) {
+      if (target === 'member') {
+        btnSelf.style.background = '#e2e8f0';
+        btnSelf.style.color = '#334155';
+        btnMember.style.background = '#0d9488';
+        btnMember.style.color = '#fff';
 
-    if (target === 'member') {
-      btnSelf.style.background = '#e2e8f0';
-      btnSelf.style.color = '#334155';
-      btnMember.style.background = '#0d9488';
-      btnMember.style.color = '#fff';
+        if (memberSettings) memberSettings.style.display = 'flex';
+        if (applicantSettings) applicantSettings.style.display = 'none';
 
-      if (memberSettings) memberSettings.style.display = 'flex';
-      if (applicantSettings) applicantSettings.style.display = 'none';
-
-      updateMemberSelectDropdown();
-      if (memberIdx && memberIdx !== 'auto') {
-        const sel = document.getElementById('fc-modal-member-select');
-        if (sel) sel.value = String(memberIdx);
+        updateMemberSelectDropdown(memberIdx);
         if (memberBadge) {
-          memberBadge.textContent = memberIdx === 'new' ? 'টার্গেট: নতুন সদস্য' : `সদস্য - ${toBnDigits(memberIdx)} নির্দিষ্ট`;
+          if (typeof memberIdx === 'number') memberBadge.textContent = `টার্গেট: সদস্য - ${toBnDigits(memberIdx)}`;
+          else if (typeof memberIdx === 'string' && memberIdx.startsWith('pre_')) memberBadge.textContent = `টার্গেট: সদস্য - ${toBnDigits(parseInt(memberIdx.slice(4), 10) + 2)}`;
+          else if (memberIdx === 'new') memberBadge.textContent = 'টার্গেট: নতুন সদস্য';
+          else memberBadge.textContent = 'পরবর্তী খালি সদস্য কার্ড';
         }
-      } else if (memberBadge) {
-        memberBadge.textContent = 'পরবর্তী খালি সদস্য কার্ড';
-      }
-    } else {
-      btnSelf.style.background = '#0284c7';
-      btnSelf.style.color = '#fff';
-      btnMember.style.background = '#e2e8f0';
-      btnMember.style.color = '#334155';
+      } else {
+        btnSelf.style.background = '#0284c7';
+        btnSelf.style.color = '#fff';
+        btnMember.style.background = '#e2e8f0';
+        btnMember.style.color = '#334155';
 
-      if (memberSettings) memberSettings.style.display = 'none';
-      if (applicantSettings) applicantSettings.style.display = 'flex';
+        if (memberSettings) memberSettings.style.display = 'none';
+        if (applicantSettings) applicantSettings.style.display = 'flex';
+      }
     }
+    updateExtMainStoredBanner();
+    updateExtMemberRescanWarningBanner();
   }
 
   function openScannerModal() {
     const modal = document.getElementById('fc-scanner-modal');
     if (modal) {
       updateModalVillageSelect();
-      if (activeScanTarget.type === 'member') {
-        updateMemberSelectDropdown();
+      const tab6 = document.querySelector('[data-family-card-tab="6"]');
+      const isTab6Active = Boolean(tab6 && isPanelActiveVisible(tab6));
+      const mainStored = typeof isMainApplicantScannedAndStored === 'function' ? isMainApplicantScannedAndStored() : false;
+      if (activeScanTarget.type === 'applicant' && (isTab6Active || mainStored)) {
+        setScanTarget('member', null, 'auto');
+      } else if (activeScanTarget.type === 'member') {
+        updateMemberSelectDropdown(activeScanTarget.index);
       }
+      updateExtMainStoredBanner();
+      updateExtMemberRescanWarningBanner();
       modal.style.display = 'flex';
     }
   }
@@ -2601,10 +2800,159 @@
     return data;
   }
 
+  function getCanonicalDocVariants(rawDoc, dob = '') {
+    const out = [];
+    const digits = normalizeDigits(String(rawDoc || '')).replace(/[^0-9]/g, '');
+    if (digits.length < 10) return out;
+    out.push(digits);
+    const dobYr = (String(dob || '').match(/\b(19\d{2}|20\d{2})\b/) || [])[1] || '';
+    if (digits.length === 13 && dobYr) out.push(dobYr + digits);
+    if (digits.length === 17) out.push(digits.slice(4));
+    return Array.from(new Set(out));
+  }
+
+  function docVariantsOverlap(aDoc, aDob, bDoc, bDob) {
+    const va = getCanonicalDocVariants(aDoc, aDob);
+    if (!va.length) return false;
+    const vb = new Set(getCanonicalDocVariants(bDoc, bDob));
+    if (!vb.size) return false;
+    return va.some((v) => vb.has(v));
+  }
+
+  function getMainApplicantStoredInfo() {
+    const fid = typeof scrapeFamilyId === 'function' ? (scrapeFamilyId() || '') : '';
+    const cached = (typeof lastExtractedData !== 'undefined' && lastExtractedData && (!fid || !lastExtractedData.family_id || lastExtractedData.family_id === fid))
+      ? lastExtractedData
+      : (typeof getCachedFamilyScan === 'function' ? getCachedFamilyScan(fid, false) : null);
+    const cachedDoc = normalizeDigits(cached?.nid_number || cached?.birth_reg_no || cached?.doc_number || '').replace(/[^0-9]/g, '');
+    const hasCachedCore = Boolean(
+      cached &&
+      (cached.name_bn || cached.name_en) &&
+      (cachedDoc.length >= 10 || Boolean(cached.ocr_model_used || cached._scanned_from_image))
+    );
+    const storedFlag = typeof window !== 'undefined' ? String(window.__fcMainApplicantStoredFid || '') : '';
+    const flagMatches = Boolean(storedFlag && (!fid || storedFlag === fid || storedFlag === '__active__'));
+    const appSig = typeof getApplicantProfileSignals === 'function' ? getApplicantProfileSignals() : {};
+    const hasDomAndFlag = Boolean(flagMatches && (appSig.nid || cachedDoc) && (appSig.nameBn || cached?.name_bn));
+    return {
+      stored: Boolean(hasCachedCore || hasDomAndFlag),
+      familyId: fid,
+      nameBn: cached?.name_bn || appSig.nameBn || '',
+      nameEn: cached?.name_en || appSig.nameEn || '',
+      docNum: cachedDoc || appSig.nid || '',
+      dob: cached?.dob || appSig.dob || ''
+    };
+  }
+
+  function isMainApplicantScannedAndStored() {
+    return getMainApplicantStoredInfo().stored;
+  }
+
+  function getMemberSlotFilledInfo(card = null, index = 2, preIdx = null) {
+    let nameBn = '';
+    let docNum = '';
+    let dob = '';
+    let rel = '';
+    let autoFlag = false;
+    if (card) {
+      const sum = typeof scrapeMemberCardSummary === 'function' ? scrapeMemberCardSummary(card, Math.max(0, (index || 2) - 1)) : {};
+      const nameEn = typeof findLabelVal === 'function' ? (findLabelVal(card, FC_FIELD_SPECS.nameEn) || '') : '';
+      const fBn = typeof findLabelVal === 'function' ? (findLabelVal(card, FC_FIELD_SPECS.fatherBn) || '') : '';
+      const mBn = typeof findLabelVal === 'function' ? (findLabelVal(card, FC_FIELD_SPECS.motherBn) || '') : '';
+      nameBn = sum.nameBn || nameEn || fBn || mBn || '';
+      docNum = sum.docNum || '';
+      dob = sum.dob || '';
+      rel = sum.rel || '';
+      autoFlag = card.dataset?.fcMemberAutoFilled === 'true';
+    }
+    const resolvedPreIdx = preIdx !== null ? preIdx : (typeof index === 'number' && index >= 2 ? index - 2 : -1);
+    const preList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+    const pm = (resolvedPreIdx >= 0 && preList[resolvedPreIdx]) ? preList[resolvedPreIdx] : null;
+    if (pm) {
+      const pmHasRealName = Boolean(pm.nameBn && !/^সদস্য\s*[০-৯0-9]+$/.test(pm.nameBn.trim()));
+      if (!nameBn && pmHasRealName) nameBn = pm.nameBn;
+      if (!docNum && pm.docNum) docNum = pm.docNum;
+      if (!dob && pm.dob) dob = pm.dob;
+      if (!rel && pm.relation) rel = pm.relation;
+    }
+    const isRealPlaceholderOnly = Boolean(nameBn && /^সদস্য\s*[০-৯0-9]+$/.test(nameBn.trim()) && !docNum && !dob);
+    const isFilled = Boolean((!isRealPlaceholderOnly && nameBn) || docNum || dob || autoFlag);
+    return {
+      isFilled,
+      memberNum: typeof index === 'number' ? index : (resolvedPreIdx >= 0 ? resolvedPreIdx + 2 : 2),
+      name: isRealPlaceholderOnly ? '' : (nameBn || ''),
+      docNum,
+      dob,
+      relation: rel
+    };
+  }
+
+  function findDuplicateMemberMatch(candidate = {}, opts = {}) {
+    const { excludeCardIndex = null, excludePreIndex = null } = opts || {};
+    const candNameBn = String(candidate.name_bn || candidate.nameBn || '').trim();
+    const candNameEn = String(candidate.name_en || candidate.nameEn || '').trim();
+    const candDoc = candidate.doc_number || candidate.nid_number || candidate.birth_reg_no || candidate.docNum || '';
+    const candDob = typeof standardizeDate === 'function' ? standardizeDate(candidate.dob || '') : String(candidate.dob || '').trim();
+
+    const appSig = typeof getApplicantProfileSignals === 'function' ? getApplicantProfileSignals() : {};
+    const mainInfo = getMainApplicantStoredInfo();
+    const selfDoc = mainInfo.docNum || appSig.nid || '';
+    const selfDob = mainInfo.dob || appSig.dob || '';
+    const selfNameBn = mainInfo.nameBn || appSig.nameBn || '';
+    const selfNameEn = mainInfo.nameEn || appSig.nameEn || '';
+    if (docVariantsOverlap(candDoc, candDob, selfDoc, selfDob)) {
+      return { matched: true, isSelf: true, source: 'self', reason: 'doc_number', memberNum: 1, name: selfNameBn || selfNameEn, docNum: selfDoc };
+    }
+    if ((candNameBn || candNameEn) && (selfNameBn || selfNameEn) && candDob && selfDob && candDob === selfDob &&
+        typeof isSamePersonName === 'function' && isSamePersonName(candNameBn, selfNameBn, candNameEn, selfNameEn)) {
+      return { matched: true, isSelf: true, source: 'self', reason: 'name_dob', memberNum: 1, name: selfNameBn || selfNameEn, docNum: selfDoc };
+    }
+
+    const preList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+    for (let i = 0; i < preList.length; i++) {
+      if (excludePreIndex !== null && excludePreIndex === i) continue;
+      const m = preList[i];
+      if (docVariantsOverlap(candDoc, candDob, m.docNum || '', m.dob || '')) {
+        return { matched: true, isSelf: false, source: 'preloaded', preIndex: i, reason: 'doc_number', memberNum: i + 2, name: m.nameBn || m.nameEn, docNum: m.docNum };
+      }
+      if ((candNameBn || candNameEn) && (m.nameBn || m.nameEn) && candDob && m.dob && candDob === m.dob &&
+          typeof isSamePersonName === 'function' && isSamePersonName(candNameBn, m.nameBn, candNameEn, m.nameEn)) {
+        return { matched: true, isSelf: false, source: 'preloaded', preIndex: i, reason: 'name_dob', memberNum: i + 2, name: m.nameBn || m.nameEn, docNum: m.docNum };
+      }
+    }
+
+    const cards = typeof document !== 'undefined'
+      ? Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'))
+      : [];
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      const cardNum = i + 1;
+      if (excludeCardIndex !== null && excludeCardIndex === cardNum) continue;
+      const isSelf = i === 0 || card.classList?.contains('fm-member-card--self') || (card.textContent.includes('সদস্য - ১') && card.textContent.includes('নিজ'));
+      const sum = typeof scrapeMemberCardSummary === 'function' ? scrapeMemberCardSummary(card, i) : {};
+      const cNameEn = typeof findLabelVal === 'function' ? (findLabelVal(card, FC_FIELD_SPECS.nameEn) || '') : '';
+      if (docVariantsOverlap(candDoc, candDob, sum.docNum || '', sum.dob || '')) {
+        if (isSelf) return { matched: true, isSelf: true, source: 'dom_self', reason: 'doc_number', memberNum: 1, name: sum.nameBn || selfNameBn, docNum: sum.docNum };
+        return { matched: true, isSelf: false, source: 'dom', cardIndex: cardNum, card, reason: 'doc_number', memberNum: cardNum, name: sum.nameBn || cNameEn, docNum: sum.docNum };
+      }
+      if ((candNameBn || candNameEn) && (sum.nameBn || cNameEn) && candDob && sum.dob && candDob === sum.dob &&
+          typeof isSamePersonName === 'function' && isSamePersonName(candNameBn, sum.nameBn || '', candNameEn, cNameEn)) {
+        if (isSelf) return { matched: true, isSelf: true, source: 'dom_self', reason: 'name_dob', memberNum: 1, name: sum.nameBn || selfNameBn, docNum: sum.docNum };
+        return { matched: true, isSelf: false, source: 'dom', cardIndex: cardNum, card, reason: 'name_dob', memberNum: cardNum, name: sum.nameBn || cNameEn, docNum: sum.docNum };
+      }
+    }
+    return { matched: false };
+  }
+
   // --- SECTION 8: FAMILY MEMBER AUTOMATION HELPERS ---
   function openMemberScanner(card = null, index = 'auto') {
+    if (typeof confirmMemberRescanIfNeeded === 'function' && !confirmMemberRescanIfNeeded(card, index)) {
+      return false;
+    }
     setScanTarget('member', card, index);
+    if (card && typeof index === 'number') confirmedExtRescanSlotKey = `${index}`;
     openScannerModal();
+    return true;
   }
 
   function triggerPortalAddMember() {
@@ -2796,18 +3144,28 @@
       if (isSelf) return;
 
       const header = card.querySelector('.fm-member-header') || card.firstElementChild;
-      if (!header || header.querySelector('.fc-card-scan-btn')) return;
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'fc-card-scan-btn';
-      btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #0d9488, #0f766e); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);';
-      btn.innerHTML = '<span>📸 NID / জন্ম নিবন্ধন স্ক্যান</span>';
+      if (!header) return;
+      const slotInfo = typeof getMemberSlotFilledInfo === 'function' ? getMemberSlotFilledInfo(card, idx + 1) : { isFilled: false };
+      let btn = header.querySelector('.fc-card-scan-btn');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fc-card-scan-btn';
+        header.appendChild(btn);
+      }
+      if (slotInfo.isFilled) {
+        btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #d97706, #b45309); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.12);';
+        btn.innerHTML = '<span>🔄 পুনরায় স্ক্যান (ডাটা আছে)</span>';
+        btn.title = 'এই সদস্যের তথ্য ইতোমধ্যে পূরণ করা আছে — রিস্ক্যান করলে সতর্কতা দেখাবে';
+      } else {
+        btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #0d9488, #0f766e); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);';
+        btn.innerHTML = '<span>📸 NID / জন্ম নিবন্ধন স্ক্যান</span>';
+        btn.title = 'এই সদস্যের NID বা জন্ম নিবন্ধন স্ক্যান করুন';
+      }
       btn.onclick = (e) => {
         e.stopPropagation();
         openMemberScanner(card, idx + 1);
       };
-      header.appendChild(btn);
     });
   }
 
@@ -2984,7 +3342,13 @@
           let depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
           for (let i = 0; i < toFillDeps.length; i++) {
             const pm = toFillDeps[i];
-            let card = depCards[i];
+            const matchedExisting = depCards.find((dc) => {
+              const s = typeof scrapeMemberCardSummary === 'function' ? scrapeMemberCardSummary(dc, 1) : {};
+              if (pm.docNum && s.docNum && docVariantsOverlap(pm.docNum, pm.dob, s.docNum, s.dob)) return true;
+              if (pm.nameBn && s.nameBn && pm.dob && s.dob && pm.dob === s.dob && typeof isSamePersonName === 'function' && isSamePersonName(pm.nameBn, s.nameBn)) return true;
+              return false;
+            });
+            let card = matchedExisting || depCards[i];
             if (!card && typeof triggerPortalAddMember === 'function') {
               triggerPortalAddMember();
               await new Promise((r) => setTimeout(r, 340));
@@ -3121,6 +3485,9 @@
           ctx.fillRect(0, 0, width, height);
           if ('filter' in ctx) ctx.filter = 'contrast(1.06) brightness(1.02)';
           ctx.drawImage(img, 0, 0, width, height);
+          if (typeof window !== 'undefined' && typeof assessCanvasImageQuality === 'function') {
+            window.__fcLastCapturedImageMeta = assessCanvasImageQuality(ctx, width, height);
+          }
           resolve(canvas.toDataURL('image/jpeg', quality));
         };
         img.src = evt.target.result;
@@ -3152,14 +3519,28 @@
     const mobileNumber = document.getElementById('fc-modal-mobile')?.value?.trim() || '';
     const docTypeChoice = window.__fcModalDocChoice || document.getElementById('fc-modal-doc-type')?.value || 'auto';
 
+    const imgCheck = typeof validateOcrImageInput === 'function'
+      ? validateOcrImageInput(base64Data)
+      : { ok: true, mime: 'image/jpeg' };
+    if (!imgCheck.ok) {
+      showModalOcrWarnings([imgCheck.error || 'ছবি বা ডকুমেন্ট ডেটা সঠিক নয়।']);
+      alert(imgCheck.error || 'ছবি বা ডকুমেন্ট ডেটা সঠিক নয়।');
+      return;
+    }
+    const capMeta = typeof window !== 'undefined' ? window.__fcLastCapturedImageMeta : null;
+    if (capMeta && capMeta.qualityOk === false && capMeta.issue && imgCheck.mime !== 'application/pdf') {
+      const proceedBadImg = typeof window !== 'undefined' && typeof window.confirm === 'function'
+        ? window.confirm(`⚠️ ছবি মান নিরাপত্তা সতর্কতা:\n${capMeta.issue}\n\nতবুও কি এই ছবি দিয়ে OCR চালাতে চান?`)
+        : true;
+      if (!proceedBadImg) return;
+    }
+
     showModalOcrWarnings([]);
     loading.style.display = 'flex';
     btnCamera.style.display = 'none';
     btnSubmit.style.display = 'none';
 
-    let detectedMime = 'image/jpeg';
-    const mimeMatch = String(base64Data || '').match(/^data:([^;]+);base64,/);
-    if (mimeMatch) detectedMime = mimeMatch[1] || 'image/jpeg';
+    const detectedMime = imgCheck.mime || 'image/jpeg';
 
     const modalProvider = document.getElementById('fc-modal-ai-provider')?.value || aiProvider || 'economy';
     const modalKeySlot = document.getElementById('fc-modal-default-key')?.value || defaultKeySlot || 'auto';
@@ -3212,6 +3593,21 @@
           ...response.data,
           family_id: response.data.family_id || curFid
         });
+        if (!data || data.doc_type === 'unknown' || (!data.name_bn && !data.name_en && !data.doc_number)) {
+          const rejMsg = (data?.ocr_warnings && data.ocr_warnings[0]) || 'ছবিটি বৈধ বাংলাদেশী NID বা জন্ম নিবন্ধন সনদ হিসেবে শনাক্ত হয়নি। অনুগ্রহ করে পরিষ্কার ছবি তুলুন।';
+          showModalOcrWarnings([rejMsg]);
+          showToast(`🚫 ${rejMsg}`);
+          return;
+        }
+        if (activeScanTarget?.type === 'applicant') {
+          const appAge = typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(data.dob || '', '') : null;
+          if (!Array.isArray(data.ocr_warnings)) data.ocr_warnings = [];
+          if (data.doc_type === 'birth_certificate') {
+            data.ocr_warnings.push('মূল আবেদনকারীর ক্ষেত্রে জন্ম নিবন্ধন শনাক্ত হয়েছে — ১৮+ NID কার্ড ব্যবহার করা উত্তম।');
+          } else if (typeof appAge === 'number' && appAge < 18) {
+            data.ocr_warnings.push(`মূল আবেদনকারীর বয়স ${toBnDigits(appAge)} বছর (<১৮) — জন্মতারিখ ও NID যাচাই করুন।`);
+          }
+        }
         window.__fcLastScannedAny = data;
         const warnings = Array.isArray(data.ocr_warnings) ? [...data.ocr_warnings] : [];
         if (data.needs_review === true && !warnings.some(w => /যাচাই|Needs Review|পড়া যায়নি|ঝাপসা/i.test(w))) {
@@ -3240,28 +3636,49 @@
         if (window.__fcScanHistory.length > 20) window.__fcScanHistory.length = 20;
 
         showModalOcrWarnings(warnings);
-        closeScannerModal();
 
         if (activeScanTarget.type === 'member') {
+          const isExplicitPreTarget = typeof activeScanTarget.index === 'string' && activeScanTarget.index.startsWith('pre_');
+          const explicitPreIdx = isExplicitPreTarget
+            ? parseInt(activeScanTarget.index.slice(4), 10)
+            : (typeof activeScanTarget.index === 'number' ? activeScanTarget.index - 2 : null);
+          const explicitCardIdx = typeof activeScanTarget.index === 'number' ? activeScanTarget.index : null;
+          const dup = typeof findDuplicateMemberMatch === 'function'
+            ? findDuplicateMemberMatch(data, { excludeCardIndex: explicitCardIdx, excludePreIndex: explicitPreIdx })
+            : { matched: false };
+          if (dup && dup.matched) {
+            const dupMsg = dup.isSelf
+              ? `🚫 ডুপ্লিকেট প্রতিরোধ: "${data.name_bn || data.name_en || data.doc_number}" ইতোমধ্যেই মূল আবেদনকারী (সদস্য - ১) হিসেবে নিবন্ধিত! একই ব্যক্তিকে সদস্য ২+ হিসেবে যোগ করা যাবে না।`
+              : `🚫 ডুপ্লিকেট সদস্য প্রতিরোধ: "${data.name_bn || data.name_en || data.doc_number}" (${data.doc_number || data.dob || ''}) ইতোমধ্যেই "সদস্য - ${toBnDigits(dup.memberNum)}" হিসেবে যুক্ত আছেন — একই সদস্য দুইবার যোগ করা যাবে না!`;
+            showModalOcrWarnings([dupMsg, ...warnings]);
+            showToast(dupMsg);
+            if (typeof alert === 'function') alert(dupMsg);
+            return;
+          }
+
+          closeScannerModal();
+          confirmedExtRescanSlotKey = '';
           let targetCard = activeScanTarget.card;
           if (!targetCard) {
             const cards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
             if (activeScanTarget.index === 'new') {
-              triggerPortalAddMember();
-              await new Promise(r => setTimeout(r, 450));
-              const updatedCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
-              targetCard = updatedCards[updatedCards.length - 1];
+              if (cards.length > 0 && typeof triggerPortalAddMember === 'function') {
+                triggerPortalAddMember();
+                await new Promise(r => setTimeout(r, 450));
+                const updatedCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+                targetCard = updatedCards[updatedCards.length - 1];
+              }
             } else if (typeof activeScanTarget.index === 'number' && cards[activeScanTarget.index - 1]) {
               targetCard = cards[activeScanTarget.index - 1];
-            } else {
+            } else if (!isExplicitPreTarget) {
               targetCard = cards.find((c, i) => {
                 const isSelf = i === 0 || c.classList.contains('fm-member-card--self') || (c.textContent.includes('সদস্য - ১') && c.textContent.includes('নিজ'));
                 if (isSelf) return false;
-                const hasName = c.querySelector('input:not([disabled])')?.value;
-                return !hasName && c.dataset.fcMemberAutoFilled !== 'true';
+                const info = typeof getMemberSlotFilledInfo === 'function' ? getMemberSlotFilledInfo(c, i + 1) : { isFilled: false };
+                return !info.isFilled && c.dataset.fcMemberAutoFilled !== 'true';
               });
 
-              if (!targetCard) {
+              if (!targetCard && cards.length > 0 && typeof triggerPortalAddMember === 'function') {
                 triggerPortalAddMember();
                 await new Promise(r => setTimeout(r, 450));
                 const updatedCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
@@ -3296,12 +3713,17 @@
               religion: data.religion || 'ইসলাম',
               safetyNet: data.safety_net || 'না',
               govCardType: data.gov_card_type || ''
+            }, {
+              rejectDuplicate: activeScanTarget.index === 'new' || activeScanTarget.index === 'auto',
+              allowPreIndex: explicitPreIdx
             });
           }
 
           if (targetCard) {
             await fillMemberCard(targetCard, data);
             handleSection5AndCrossMatch();
+            if (typeof injectMemberCardButtons === 'function') injectMemberCardButtons();
+            if (typeof updateMemberSelectDropdown === 'function') updateMemberSelectDropdown('auto');
             const allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
             const realIdx = allCards.indexOf(targetCard);
             const cardIdx = realIdx >= 0 ? (realIdx + 1) : ((typeof activeScanTarget.index === 'number') ? activeScanTarget.index : allCards.length || 2);
@@ -3312,11 +3734,18 @@
               showToast(`✅ সদস্য (${data.name_bn || data.doc_number}) প্রিলোড ও পূরণ হয়েছে!${costTag ? ` ${costTag}` : ''}`);
             }
           } else {
+            if (typeof updateMemberSelectDropdown === 'function') updateMemberSelectDropdown('auto');
             showToast(`✅ সদস্য (${data.name_bn || data.doc_number}) ধাপ ২ প্রিলোড তালিকায় যুক্ত হয়েছে — ধাপ ৫, ৭ ও ৮-এ অটো বসবে!`);
           }
+          if (typeof setScanTarget === 'function') setScanTarget('member', null, 'auto');
         } else {
+          data._scanned_from_image = true;
           lastExtractedData = data;
           cacheFamilyScan(data);
+          if (typeof window !== 'undefined') {
+            window.__fcMainApplicantStoredFid = data.family_id || scrapeFamilyId() || '__active__';
+          }
+          closeScannerModal();
           adoptOrStartPortalTimerForScan(data, { startReason: 'ext_modal_ocr_scan' });
           window.__fcStep1FilledKey = '';
           updateWidgetPreview(data);
@@ -3327,18 +3756,20 @@
               injectSection2Toolbar(tab1Refresh);
             }
           }
+          if (typeof setScanTarget === 'function') setScanTarget('member', null, 'auto');
           syncToFirestore(data);
           if (warnings.length > 0) {
-            showToast(`⚠️ NID তথ্য পূরণ — সতর্কতা: ${warnings[0]}${costTag ? ` • ${costTag}` : ''}`);
+            showToast(`⚠️ NID তথ্য পূরণ — সতর্কতা: ${warnings[0]}${costTag ? ` • ${costTag}` : ''} • পরবর্তী স্ক্যান: সদস্য ২+`);
           } else {
-            showToast(`✅ এনআইডি তথ্য সফলভাবে পূরণ করা হয়েছে!${costTag ? ` ${costTag}` : ''}`);
+            showToast(`✅ মূল আবেদনকারীর NID সংরক্ষিত হয়েছে! পরবর্তী স্ক্যান পরিবারের সদস্য ট্যাবে যাবে।${costTag ? ` ${costTag}` : ''}`);
           }
         }
         updateSummaryBadge(true);
       } else {
         if (btnSubmit) btnSubmit.style.display = 'flex';
-        fcLogTelemetry('error', 'triggerModalOCR-failed', response?.error || 'OCR failed', `provider=${modalProvider}`);
-        alert('ডকুমেন্ট বিশ্লেষণ ব্যর্থ: ' + (response?.error || 'সঠিক NID বা জন্ম নিবন্ধন ছবি পাওয়া যায়নি।'));
+        const safeErr = typeof sanitizeOcrSecretText === 'function' ? sanitizeOcrSecretText(response?.error || 'OCR failed') : (response?.error || 'OCR failed');
+        fcLogTelemetry('error', 'triggerModalOCR-failed', safeErr, `provider=${modalProvider}`);
+        alert('ডকুমেন্ট বিশ্লেষণ ব্যর্থ: ' + (safeErr || 'সঠিক NID বা জন্ম নিবন্ধন ছবি পাওয়া যায়নি।'));
       }
     });
   }
@@ -3678,7 +4109,31 @@
         showToast(`⚡ রুম থেকে "${norm.name_bn || norm.doc_number}" আবেদনকারী ফর্মে পূরণ হয়েছে!`);
       } else if (act === 'fill-member' && msg.payload) {
         const normMember = normalizeApplicantPayload(msg.payload);
+        const dup = typeof findDuplicateMemberMatch === 'function' ? findDuplicateMemberMatch(normMember) : { matched: false };
+        if (dup && dup.matched) {
+          const dupMsg = dup.isSelf
+            ? `🚫 "${normMember.name_bn || normMember.doc_number}" মূল আবেদনকারী (সদস্য ১) — সদস্য কার্ডে দুইবার যোগ করা যাবে না!`
+            : `🚫 "${normMember.name_bn || normMember.doc_number}" ইতোমধ্যেই "সদস্য - ${toBnDigits(dup.memberNum)}" হিসেবে যুক্ত আছেন — ডুপ্লিকেট যোগ বন্ধ করা হয়েছে!`;
+          showToast(dupMsg);
+          if (typeof alert === 'function') alert(dupMsg);
+          return;
+        }
         cm.style.display = 'none';
+        if (typeof upsertPreloadedFamilyMember === 'function') {
+          upsertPreloadedFamilyMember({
+            relation: normMember.relationship || normMember.relation_suggestion || 'অন্যান্য',
+            nameBn: normMember.name_bn || '',
+            nameEn: normMember.name_en || '',
+            docType: normMember.doc_type || 'nid',
+            docNum: normMember.doc_number || normMember.nid_number || normMember.birth_reg_no || '',
+            dob: normMember.dob || '',
+            gender: normMember.gender || '',
+            fatherBn: normMember.father_name_bn || '',
+            motherBn: normMember.mother_name_bn || '',
+            maritalStatus: normMember.marital_status || normMember.marital_status_suggestion || '',
+            religion: normMember.religion || 'ইসলাম'
+          }, { rejectDuplicate: true });
+        }
         const cards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
         let targetCard = cards.find((c, i) => {
           const isSelf = i === 0 || c.classList.contains('fm-member-card--self') || (c.textContent.includes('সদস্য - ১') && c.textContent.includes('নিজ'));
@@ -6194,37 +6649,78 @@
 
   function savePreloadedFamilyMembers(list) {
     const primaryNid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '';
-    const clean = (Array.isArray(list) ? list : [])
+    const mainInfo = typeof getMainApplicantStoredInfo === 'function' ? getMainApplicantStoredInfo() : { nameBn: '', nameEn: '', docNum: '', dob: '' };
+    const normalized = (Array.isArray(list) ? list : [])
       .map(normalizePreloadedMemberRecord)
-      .filter((m) => !isSelfPreloadedRecord(m, primaryNid));
+      .filter((m) => {
+        if (isSelfPreloadedRecord(m, primaryNid)) return false;
+        if (mainInfo.docNum && m.docNum && typeof docVariantsOverlap === 'function' && docVariantsOverlap(m.docNum, m.dob, mainInfo.docNum, mainInfo.dob)) return false;
+        if ((m.nameBn || m.nameEn) && (mainInfo.nameBn || mainInfo.nameEn) && m.dob && mainInfo.dob && m.dob === mainInfo.dob &&
+            typeof isSamePersonName === 'function' && isSamePersonName(m.nameBn, mainInfo.nameBn, m.nameEn, mainInfo.nameEn)) {
+          return false;
+        }
+        return true;
+      });
+    const deduped = [];
+    for (const m of normalized) {
+      const dupIdx = deduped.findIndex((ex) => {
+        if (m.docNum && ex.docNum && ((typeof docVariantsOverlap === 'function' && docVariantsOverlap(m.docNum, m.dob, ex.docNum, ex.dob)) || m.docNum === ex.docNum)) return true;
+        if ((m.nameBn || m.nameEn) && (ex.nameBn || ex.nameEn) && m.dob && ex.dob && m.dob === ex.dob &&
+            typeof isSamePersonName === 'function' && isSamePersonName(m.nameBn, ex.nameBn, m.nameEn, ex.nameEn)) {
+          return true;
+        }
+        return false;
+      });
+      if (dupIdx !== -1) {
+        deduped[dupIdx] = normalizePreloadedMemberRecord({ ...deduped[dupIdx], ...m });
+      } else {
+        deduped.push(m);
+      }
+    }
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(getPreloadedMembersStorageKey(), JSON.stringify(clean));
+      localStorage.setItem(getPreloadedMembersStorageKey(), JSON.stringify(deduped));
     }
     const tab1 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="1"]') : null;
     if (tab1 && typeof isPanelActiveVisible === 'function' && isPanelActiveVisible(tab1) && typeof injectSection2Toolbar === 'function') {
       injectSection2Toolbar(tab1);
     }
-    return clean;
+    return deduped;
   }
 
-  function upsertPreloadedFamilyMember(rawMember = {}) {
+  function upsertPreloadedFamilyMember(rawMember = {}, opts = {}) {
     const rawRel = String(rawMember?.relation || '').trim();
     const entry = normalizePreloadedMemberRecord(rawMember);
     const knownPrimaryNid = typeof getPrimaryApplicantNid === 'function'
       ? getPrimaryApplicantNid()
       : (typeof lastExtractedData !== 'undefined' && lastExtractedData ? (lastExtractedData.nid_number || lastExtractedData.doc_number || lastExtractedData.nid || '') : '');
-    const sameAsPrimary = Boolean(knownPrimaryNid && entry.docNum && entry.docNum === knownPrimaryNid);
-    // Ignore Member 1 ('নিজে' / primary NID): Main Applicant auto-loads from primary applicant data
-    if (sameAsPrimary || ((rawRel === 'নিজে' || rawRel === 'নিজ') && (!entry.docNum || !knownPrimaryNid))) {
+    const mainInfo = typeof getMainApplicantStoredInfo === 'function' ? getMainApplicantStoredInfo() : { nameBn: '', nameEn: '', docNum: knownPrimaryNid, dob: '' };
+    const sameAsPrimaryDoc = Boolean(knownPrimaryNid && entry.docNum && ((typeof docVariantsOverlap === 'function' && docVariantsOverlap(entry.docNum, entry.dob, knownPrimaryNid, mainInfo.dob)) || entry.docNum === knownPrimaryNid));
+    const sameAsPrimaryIdentity = Boolean(
+      (entry.nameBn || entry.nameEn) && (mainInfo.nameBn || mainInfo.nameEn) && entry.dob && mainInfo.dob && entry.dob === mainInfo.dob &&
+      typeof isSamePersonName === 'function' && isSamePersonName(entry.nameBn, mainInfo.nameBn, entry.nameEn, mainInfo.nameEn)
+    );
+    // Ignore Member 1 ('নিজে' / primary NID / primary identity): Main Applicant auto-loads from primary applicant data
+    if (sameAsPrimaryDoc || sameAsPrimaryIdentity || ((rawRel === 'নিজে' || rawRel === 'নিজ') && (!entry.docNum || !knownPrimaryNid))) {
       return getPreloadedFamilyMembers();
     }
     if (entry.relation === 'নিজে' || entry.relation === 'নিজ') {
       entry.relation = 'অন্যান্য';
     }
     const list = getPreloadedFamilyMembers();
-    const idx = entry.docNum ? list.findIndex((m) => m.docNum && m.docNum === entry.docNum) : -1;
-    if (idx !== -1) {
-      list[idx] = normalizePreloadedMemberRecord({ ...list[idx], ...entry });
+    let dupIdx = -1;
+    if (entry.docNum) {
+      dupIdx = list.findIndex((m) => m.docNum && ((typeof docVariantsOverlap === 'function' && docVariantsOverlap(entry.docNum, entry.dob, m.docNum, m.dob)) || m.docNum === entry.docNum));
+    }
+    if (dupIdx === -1 && (entry.nameBn || entry.nameEn) && entry.dob) {
+      dupIdx = list.findIndex((m) => m.dob && m.dob === entry.dob && typeof isSamePersonName === 'function' && isSamePersonName(entry.nameBn, m.nameBn, entry.nameEn, m.nameEn));
+    }
+    const allowIdx = typeof opts?.allowPreIndex === 'number' && opts.allowPreIndex >= 0 ? opts.allowPreIndex : null;
+    if (opts?.rejectDuplicate && dupIdx !== -1 && (allowIdx === null || dupIdx !== allowIdx)) {
+      return list;
+    }
+    const targetIdx = dupIdx !== -1 ? dupIdx : (allowIdx !== null && allowIdx < list.length ? allowIdx : -1);
+    if (targetIdx !== -1) {
+      list[targetIdx] = normalizePreloadedMemberRecord({ ...list[targetIdx], ...entry });
     } else {
       list.push(entry);
     }
@@ -6360,6 +6856,7 @@
             <span class="fc-s2-pre-name"><span class="fc-s2-pre-num">সদস্য ${toBnDigits(memNum)}</span> ${escapeHtml(m.nameBn || m.nameEn || '(নাম)')}${m.docNum ? ` <small class="fc-s2-pre-doc">(${escapeHtml(m.docNum)})</small>` : ''}</span>
             <div class="fc-s2-pre-top-actions">
               <select class="fc-s2-pre-sel" data-pre-field="relation" data-pre-idx="${idx}" aria-label="সম্পর্ক">${relSel}</select>
+              <button type="button" class="fc-s2-pre-rescan" data-pre-rescan="${idx}" title="এই সদস্যের কার্ড পুনরায় স্ক্যান করুন" style="border:1px solid #f59e0b; background:#fffbeb; color:#92400e; border-radius:6px; padding:2px 6px; font-size:10.5px; font-weight:700; cursor:pointer;">🔄 রিস্ক্যান</button>
               <button type="button" class="fc-s2-pre-del" data-pre-del="${idx}" title="সদস্য মুছুন">✕</button>
             </div>
           </div>
@@ -6440,6 +6937,12 @@
         savePreloadedFamilyMembers(list);
       });
       bar.addEventListener('click', async (e) => {
+        const rescanBtn = e.target.closest('[data-pre-rescan]');
+        if (rescanBtn) {
+          const pIdx = Number(rescanBtn.getAttribute('data-pre-rescan'));
+          if (typeof openMemberScanner === 'function') openMemberScanner(null, `pre_${pIdx}`);
+          return;
+        }
         const delBtn = e.target.closest('[data-pre-del]');
         if (delBtn) {
           removePreloadedFamilyMember(Number(delBtn.getAttribute('data-pre-del')));
@@ -10621,7 +11124,10 @@
 
     const cleanNid = normalizeDigits(nidRaw).replace(/[^0-9]/g, '');
     const cleanBrc = normalizeDigits(brcRaw).replace(/[^0-9]/g, '');
-    const docNum = cleanNid || cleanBrc || '';
+    const selfFallbackDoc = isSelf
+      ? normalizeDigits(lastExtractedData?.nid_number || lastExtractedData?.birth_reg_no || lastExtractedData?.doc_number || '').replace(/[^0-9]/g, '')
+      : '';
+    const docNum = cleanNid || cleanBrc || selfFallbackDoc || '';
     const docType = cleanBrc && !cleanNid ? 'birth_certificate' : (cleanNid ? 'nid' : (docNum.length === 17 ? 'birth_certificate' : 'unknown'));
 
     let age = null;
@@ -10688,15 +11194,21 @@
     const rawCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
     const members = rawCards.map((c, i) => scrapeMemberCardSummary(c, i));
 
-    const seenIds = new Map();
+    const seenIds = [];
     const duplicateIds = [];
     members.forEach(m => {
-      if (!m.docNum) return;
-      if (seenIds.has(m.docNum)) {
-        duplicateIds.push({ id: m.docNum, first: seenIds.get(m.docNum), second: m.title });
-        m.issues.push('ডুপ্লিকেট আইডি!');
-      } else {
-        seenIds.set(m.docNum, m.title);
+      const mNameBn = String(m.nameBn || '').trim();
+      const dupHit = seenIds.find((s) => {
+        if (m.docNum && s.docNum && typeof docVariantsOverlap === 'function' && docVariantsOverlap(m.docNum, m.dob, s.docNum, s.dob)) return true;
+        if (m.docNum && s.docNum && m.docNum === s.docNum) return true;
+        if (mNameBn && s.nameBn && m.dob && s.dob && m.dob === s.dob && typeof isSamePersonName === 'function' && isSamePersonName(mNameBn, s.nameBn)) return true;
+        return false;
+      });
+      if (dupHit) {
+        duplicateIds.push({ id: m.docNum || `${mNameBn} (${m.dob})`, first: dupHit.title, second: m.title });
+        m.issues.push('ডুপ্লিকেট সদস্য!');
+      } else if (m.docNum || (mNameBn && m.dob)) {
+        seenIds.push({ docNum: m.docNum || '', dob: m.dob || '', nameBn: mNameBn, title: m.title });
       }
     });
 
@@ -12202,6 +12714,8 @@
           if (cachedForFamily) {
             lastExtractedData = cachedForFamily;
             updateWidgetPreview(cachedForFamily);
+          } else if (typeof window !== 'undefined' && window.__fcMainApplicantStoredFid && window.__fcMainApplicantStoredFid !== curFid) {
+            window.__fcMainApplicantStoredFid = '';
           }
         }
       }

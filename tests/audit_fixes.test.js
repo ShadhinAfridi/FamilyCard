@@ -6155,3 +6155,202 @@ test('Member Relation Auto-Detection: Mother name matching Main Applicant detect
     );
   }
 });
+
+test('Auto-Route Subsequent Scans to Member Tab, Rescan Warning, Strict Member Deduplication & OCR Security Rules', () => {
+  for (const relPath of ['bookmarklet/bookmarklet.js', 'extension/content.js']) {
+    const src = readRepoFile(relPath);
+    const code = extractDeclCode(src, [
+      'normalizeDigits',
+      'normalizeBn',
+      'safeJsonParse',
+      'stripPersonPrefixes',
+      'normalizePersonNameForMatch',
+      'isSamePersonName',
+      'isValidCalendarDate',
+      'standardizeDate',
+      'computeExactAgeFromDob',
+      'getPrimaryApplicantNid',
+      'getApplicantProfileSignals',
+      'getPreloadedMembersStorageKey',
+      'normalizePreloadedMemberRecord',
+      'isSelfPreloadedRecord',
+      'getPreloadedFamilyMembers',
+      'savePreloadedFamilyMembers',
+      'upsertPreloadedFamilyMember',
+      'getCanonicalDocVariants',
+      'docVariantsOverlap',
+      'getMainApplicantStoredInfo',
+      'isMainApplicantScannedAndStored',
+      'getMemberSlotFilledInfo',
+      'findDuplicateMemberMatch',
+      'sanitizeOcrSecretText',
+      'validateOcrImageInput',
+      'assessCanvasImageQuality',
+    ]);
+
+    const store = new Map();
+    const ctx = createSandbox({
+      FC_FIELD_SPECS: {
+        nameBn: ['সম্পূর্ণ নাম (বাংলা)', 'নাম (বাংলা)', 'নাম'],
+        nameEn: ['সম্পূর্ণ নাম (ইংরেজি)', 'নাম (ইংরেজি)', 'Name'],
+        fatherBn: ['পিতার নাম (বাংলা)', 'পিতা'],
+        motherBn: ['মাতার নাম (বাংলা)', 'মাতা'],
+        dob: ['জন্ম তারিখ'],
+        docNid: ['জাতীয় পরিচিতি নম্বর', 'NID'],
+        docBrc: ['জন্ম নিবন্ধন'],
+      },
+      lastExtractedData: {
+        family_id: '551100',
+        doc_type: 'nid',
+        nid_number: '19852694501234567',
+        doc_number: '19852694501234567',
+        name_bn: 'মোছাঃ ফাতেমা বেগম',
+        name_en: 'MST. FATEMA BEGUM',
+        dob: '10/05/1985',
+        gender: 'নারী',
+        ocr_model_used: 'gemini-3.8-flash',
+      },
+      window: { __fcMainApplicantStoredFid: '551100' },
+      scrapeFamilyId: () => '551100',
+      getPrimaryApplicantNid: () => '19852694501234567',
+      findLabelVal: () => '',
+      scrapeMemberCardSummary: () => ({}),
+      injectSection2Toolbar: () => {},
+      syncCrossStepDependencies: () => {},
+      isPanelActiveVisible: () => false,
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+        removeItem: (k) => { store.delete(k); },
+      },
+      document: {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      },
+    });
+    vm.runInContext(code, ctx, { filename: relPath });
+
+    // 1. Main applicant scanned & stored -> isMainApplicantScannedAndStored returns true for this family
+    assert.equal(ctx.isMainApplicantScannedAndStored(), true, `${relPath}: stored main applicant must return true`);
+    ctx.scrapeFamilyId = () => '999888';
+    ctx.lastExtractedData = null;
+    ctx.window.__fcMainApplicantStoredFid = '';
+    ctx.getPrimaryApplicantNid = () => '';
+    assert.equal(ctx.isMainApplicantScannedAndStored(), false, `${relPath}: fresh unsaved family must start on applicant`);
+
+    // Restore stored applicant for duplicate & slot tests
+    ctx.scrapeFamilyId = () => '551100';
+    ctx.getPrimaryApplicantNid = () => '19852694501234567';
+    ctx.lastExtractedData = {
+      family_id: '551100',
+      nid_number: '19852694501234567',
+      doc_number: '19852694501234567',
+      name_bn: 'মোছাঃ ফাতেমা বেগম',
+      name_en: 'MST. FATEMA BEGUM',
+      dob: '10/05/1985',
+      ocr_model_used: 'gemini-3.8-flash',
+    };
+
+    // 2. Strict deduplication across 13/17-digit variants, (name + dob), and Main Applicant
+    const afterFirst = ctx.upsertPreloadedFamilyMember({
+      relation: 'স্বামী',
+      nameBn: 'মোঃ আব্দুল করিম',
+      nameEn: 'MD. ABDUL KARIM',
+      docNum: '2694501999888', // 13-digit
+      dob: '01/01/1978',
+      gender: 'পুরুষ',
+    }, { rejectDuplicate: true });
+    assert.equal(afterFirst.length, 1);
+
+    // Same member scanned with 17-digit birthYear+13-digit NID MUST match as duplicate!
+    const dup17 = ctx.findDuplicateMemberMatch({
+      doc_number: '19782694501999888',
+      dob: '01/01/1978',
+      name_bn: 'মোঃ আব্দুল করিম',
+    });
+    assert.equal(dup17.matched, true, `${relPath}: 17-digit equivalent must match 13-digit preloaded member`);
+    assert.equal(dup17.isSelf, false);
+    assert.equal(dup17.memberNum, 2);
+
+    // Try pushing a duplicate with rejectDuplicate: true -> must NOT add a 2nd entry
+    const afterDupAttempt = ctx.upsertPreloadedFamilyMember({
+      relation: 'স্বামী',
+      nameBn: 'মোঃ আব্দুল করিম',
+      docNum: '19782694501999888',
+      dob: '01/01/1978',
+      gender: 'পুরুষ',
+    }, { rejectDuplicate: true });
+    assert.equal(afterDupAttempt.length, 1, `${relPath}: duplicate member must never be added twice`);
+
+    // Same name + dob without NID MUST also match as duplicate!
+    const dupByNameDob = ctx.findDuplicateMemberMatch({
+      name_bn: 'মো: আব্দুল করিম',
+      dob: '01/01/1978',
+      doc_number: '',
+    });
+    assert.equal(dupByNameDob.matched, true, `${relPath}: same normalized name + dob must be flagged as duplicate`);
+
+    // Trying to add Main Applicant again as Member 2+ (even via 13-digit NID suffix) MUST block as self!
+    const dupSelf = ctx.findDuplicateMemberMatch({
+      doc_number: '2694501234567',
+      dob: '10/05/1985',
+      name_bn: 'মোসাঃ ফাতেমা বেগম',
+    });
+    assert.equal(dupSelf.matched, true);
+    assert.equal(dupSelf.isSelf, true, `${relPath}: Main Applicant 13-digit variant must be blocked from member list`);
+
+    // savePreloadedFamilyMembers deduplicates accidentally duplicated input arrays
+    const afterBulkSave = ctx.savePreloadedFamilyMembers([
+      { relation: 'স্বামী', nameBn: 'মোঃ আব্দুল করিম', docNum: '19782694501999888', dob: '01/01/1978' },
+      { relation: 'স্বামী', nameBn: 'মোঃ আব্দুল করিম', docNum: '2694501999888', dob: '01/01/1978' },
+      { relation: 'নিজে', nameBn: 'মোছাঃ ফাতেমা বেগম', docNum: '19852694501234567', dob: '10/05/1985' },
+    ]);
+    assert.equal(afterBulkSave.length, 1, `${relPath}: savePreloadedFamilyMembers must strip self & collapse duplicates`);
+
+    // 3. Rescan warning helper detects filled preloaded slot
+    const slotInfo = ctx.getMemberSlotFilledInfo(null, 2, 0);
+    assert.equal(slotInfo.isFilled, true, `${relPath}: preloaded member 2 with data triggers filled rescan warning`);
+    assert.equal(slotInfo.name, 'মোঃ আব্দুল করিম');
+
+    // 4. OCR security & image quality guards
+    assert.match(ctx.sanitizeOcrSecretText('Key AIzaSyDUMMYKEY1234567890 & sk-testSecretKey12345 failed'), /\*\*\*REDACTED\*\*\*/);
+    assert.equal(ctx.validateOcrImageInput('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=').ok, false, `${relPath}: SVG upload rejected`);
+    assert.equal(ctx.validateOcrImageInput('data:text/html;base64,PGh0bWw+').ok, false, `${relPath}: HTML URI rejected`);
+    assert.equal(ctx.validateOcrImageInput('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=').ok, true);
+    assert.equal(ctx.assessCanvasImageQuality({ width: 120, height: 80, meanLuma: 120, lumaStdDev: 30 }).qualityOk, false);
+    assert.equal(ctx.assessCanvasImageQuality({ width: 1200, height: 800, meanLuma: 10, lumaStdDev: 25 }).qualityOk, false);
+    assert.equal(ctx.assessCanvasImageQuality({ width: 1200, height: 800, meanLuma: 130, lumaStdDev: 3 }).qualityOk, false);
+    assert.equal(ctx.assessCanvasImageQuality({ width: 1200, height: 800, meanLuma: 135, lumaStdDev: 42 }).qualityOk, true);
+
+    // Static checks verifying wiring of UI banners & Clone/Room duplicate prevention
+    assert.match(src, /fc-(?:bm|modal)-main-stored-banner/);
+    assert.match(src, /fc-(?:bm|modal)-rescan-warn-box/);
+    assert.match(src, /confirmMemberRescanIfNeeded/);
+    assert.match(src, /পুনরায় স্ক্যান \(ডাটা আছে\)/);
+  }
+
+  // Verify OCR validation security rules across Server, Worker, Background & Bookmarklet
+  const srv = loadServerOcrSandbox();
+  const rejRes = srv.validateAndNormalizeOcrData({ doc_type: 'unknown', confidence: 'low' }, { docType: 'auto' });
+  assert.equal(rejRes.doc_type, 'unknown', 'server validateAndNormalizeOcrData preserves unknown rejection');
+  assert.equal(rejRes.needs_review, true);
+
+  const badRegRes = srv.validateAndNormalizeOcrData({
+    doc_type: 'birth_certificate',
+    birth_reg_no: '20152694501122334',
+    name_bn: 'মোঃ সাকিব আল হাসান',
+    name_en: 'MD. SAKIB AL HASAN',
+    father_name_bn: 'আব্দুল জব্বার',
+    mother_name_bn: 'রাহেলা বেগম',
+    dob: '15/06/2015',
+    registration_date: '10/01/2014', // BEFORE DOB!
+    gender: 'পুরুষ',
+    confidence: 'high',
+  }, { docType: 'birth_certificate' });
+  assert.equal(badRegRes.needs_review, true);
+  assert.ok(badRegRes.ocr_warnings.some(w => /নিবন্ধনের তারিখ জন্ম তারিখের আগে/.test(w)), 'BRC chronological guard triggers warning');
+
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.match(cloneSrc, /isSelfByNameDob/);
+  assert.match(cloneSrc, /রিস্ক্যান আপডেট/);
+});

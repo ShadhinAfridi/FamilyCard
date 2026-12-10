@@ -2125,15 +2125,36 @@
         ensureMainApplicantAsMember1();
         if (memObj.relation === 'নিজে' || memObj.relation === 'নিজ') memObj.relation = 'অন্যান্য';
         const selfDoc = canonicalizeDocNumber($('s1DocNumber')?.value || '', $('s1Dob')?.value || '', $('s1DocType')?.value || 'nid');
-        if (memObj.docNum && selfDoc && memObj.docNum === selfDoc) {
-          throw new Error('এই NID / BRC নম্বরটি মূল আবেদনকারীর (সদস্য ১) — অনুগ্রহ করে পরিবারের অন্য সদস্যের কার্ড স্ক্যান করুন।');
+        const selfNameBn = $('s2NameBn')?.value.trim() || '';
+        const selfNameEn = $('s2NameEn')?.value.trim() || '';
+        const selfDob = $('s1Dob')?.value || '';
+        const isSelfByNameDob = Boolean(memObj.dob && selfDob && memObj.dob === selfDob && isSamePersonName(memObj.nameBn, selfNameBn, memObj.nameEn, selfNameEn));
+        if ((memObj.docNum && selfDoc && memObj.docNum === selfDoc) || isSelfByNameDob) {
+          throw new Error('এই ব্যক্তি মূল আবেদনকারী (সদস্য ১) — একই ব্যক্তিকে দ্বিতীয়বার পরিবারের সদস্য হিসেবে যোগ করা যাবে না।');
         }
-        const dupIdx = memObj.docNum
-          ? membersList.findIndex((m) => m.docNum === memObj.docNum)
-          : -1;
-        if (dupIdx !== -1) membersList[dupIdx] = { ...membersList[dupIdx], ...memObj };
-        else membersList.push(memObj);
-        const memPos = membersList.findIndex((m) => ((memObj.docNum && m.docNum === memObj.docNum) || m === memObj));
+        const dupIdx = membersList.findIndex((m) => {
+          if (memObj.docNum && m.docNum && m.docNum === memObj.docNum) return true;
+          if (memObj.dob && m.dob && memObj.dob === m.dob && isSamePersonName(memObj.nameBn, m.nameBn, memObj.nameEn, m.nameEn)) return true;
+          return false;
+        });
+        let wasRescanUpdate = false;
+        if (dupIdx !== -1) {
+          const exMem = membersList[dupIdx];
+          const okRescan = typeof window !== 'undefined' && typeof window.confirm === 'function'
+            ? window.confirm(`⚠️ সতর্কতা: সদস্য ${toBnDigits(dupIdx + 2)} (${exMem.nameBn || exMem.nameEn || exMem.docNum})-এর তথ্য ইতোমধ্যে পূরণ করা আছে!\n\nএকই সদস্য দুইবার যোগ করা যাবে না।\nআপনি কি পূর্বের তথ্য নতুন স্ক্যান দিয়ে আপডেট করতে চান?`)
+            : true;
+          if (!okRescan) {
+            if (!opts.silentStatus) {
+              showBanner(statusEl, `🚫 ডুপ্লিকেট প্রতিরোধ: সদস্য ${toBnDigits(dupIdx + 2)} (${escapeHtml(exMem.nameBn || exMem.docNum)}) অপরিবর্তিত রাখা হয়েছে।`, 'warn');
+            }
+            return { ok: false, duplicate: true, memberNum: dupIdx + 2 };
+          }
+          membersList[dupIdx] = { ...membersList[dupIdx], ...memObj };
+          wasRescanUpdate = true;
+        } else {
+          membersList.push(memObj);
+        }
+        const memPos = dupIdx !== -1 ? dupIdx : membersList.indexOf(memObj);
         renderMembers();
         syncMemberCountsToStep5();
         autoDistribute2500();
@@ -2142,13 +2163,16 @@
           const memWarnText = Array.isArray(d.ocr_warnings) && d.ocr_warnings.length
             ? ` ⚠️ ${escapeHtml(d.ocr_warnings[0])}`
             : (d.needs_review ? ' ⚠️ কিছু তথ্য মিলিয়ে নিন' : '');
+          const prefixTxt = wasRescanUpdate
+            ? `⚠️ রিস্ক্যান আপডেট — সদস্য ${toBnDigits(memPos + 2)}:`
+            : `✅ সদস্য ${toBnDigits(memPos !== -1 ? memPos + 2 : membersList.length + 1)} স্ক্যান ও স্মার্ট অটো-ফিল সম্পন্ন:`;
           showBanner(
             statusEl,
-            `✅ সদস্য ${toBnDigits(memPos !== -1 ? memPos + 2 : membersList.length + 1)} স্ক্যান ও স্মার্ট অটো-ফিল সম্পন্ন: <b>${escapeHtml(memObj.nameBn || memObj.docNum)}</b> (${escapeHtml(memObj.relation)})${memWarnText}`,
-            (d.needs_review || (Array.isArray(d.ocr_warnings) && d.ocr_warnings.length)) ? 'warn' : 'ok'
+            `${prefixTxt} <b>${escapeHtml(memObj.nameBn || memObj.docNum)}</b> (${escapeHtml(memObj.relation)})${memWarnText}`,
+            (wasRescanUpdate || d.needs_review || (Array.isArray(d.ocr_warnings) && d.ocr_warnings.length)) ? 'warn' : 'ok'
           );
         }
-        return { ok: true, member: memObj };
+        return { ok: true, member: memObj, wasRescanUpdate };
       }
     } catch (err) {
       if (!opts.silentStatus) showBanner(statusEl, `❌ স্ক্যান ব্যর্থ: ${escapeHtml(err.message)}`, 'err');

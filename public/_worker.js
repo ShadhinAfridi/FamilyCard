@@ -1384,9 +1384,22 @@ function validateAndNormalizeOcrData(parsed, body = {}) {
   parsed.father_nid = fatherNid;
   parsed.mother_nid = motherNid;
   const parentExclude = new Set([fatherNid, motherNid, dobDigits, regDigits].filter(Boolean));
+  const rawDocType = String(parsed.doc_type || '').toLowerCase().trim();
   const rawAiNid = extractDigitCandidate(parsed.nid_number);
   const rawAiBrc = extractDigitCandidate(parsed.birth_reg_no);
   const rawAiDoc = extractDigitCandidate(parsed.doc_number);
+  if (rawDocType === 'unknown' && !rawAiNid && !rawAiBrc && !rawAiDoc && !String(parsed.name_bn || '').trim() && !String(parsed.name_en || '').trim()) {
+    parsed.doc_type = 'unknown';
+    parsed.doc_number = '';
+    parsed.nid_number = '';
+    parsed.birth_reg_no = '';
+    warnings.push('ছবিটি বৈধ বাংলাদেশী NID বা জন্ম নিবন্ধন সনদ নয় অথবা পড়া যাচ্ছে না — স্পষ্ট ছবি তুলুন।');
+    parsed.ocr_warnings = warnings;
+    parsed.confidence = 'low';
+    parsed.needs_review = true;
+    parsed.ocr_completeness = { valid: false, scorePct: 0, filledCore: 0, totalCore: 7, missingFields: ['doc_type', 'name_bn', 'name_en', 'doc_number', 'dob', 'gender', 'mother_name', 'father_or_spouse'], repaired: false };
+    return parsed;
+  }
   const cleanNidNotParent = rawAiNid && !parentExclude.has(rawAiNid) ? rawAiNid : '';
   const hasStrongBrcMetadata = Boolean(fatherNid || motherNid || parsed.registration_date);
   const hasBrcEvidence =
@@ -1450,6 +1463,14 @@ function validateAndNormalizeOcrData(parsed, body = {}) {
       warnings.push(`জন্ম নিবন্ধনের প্রথম ৪ অঙ্ক (${cleanDoc.slice(0, 4)}) জন্মসাল (${birthYear})-এর সাথে মিলছে না — ১৭ ডিজিট নম্বর যাচাই করুন।`);
     }
     if (cleanDoc.length !== 17) warnings.push(`জন্ম নিবন্ধন নম্বরটি ${cleanDoc.length || 0} সংখ্যার (১৭ সংখ্যা প্রয়োজন) — যাচাই করুন।`);
+    const dobP = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(parsed.dob || ''));
+    const stdReg = parsed.registration_date ? (standardizeDate(parsed.registration_date) || parsed.registration_date) : '';
+    const regP = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(stdReg || ''));
+    if (dobP && regP) {
+      const dobT = new Date(Number(dobP[3]), Number(dobP[2]) - 1, Number(dobP[1])).getTime();
+      const regT = new Date(Number(regP[3]), Number(regP[2]) - 1, Number(regP[1])).getTime();
+      if (regT < dobT) warnings.push('জন্ম তারিখ ও নিবন্ধনের তারিখ অসামঞ্জস্যপূর্ণ (নিবন্ধনের তারিখ জন্ম তারিখের আগে) — তারিখ যাচাই করুন।');
+    }
   } else {
     let cleanDoc = pickBestDocDigits([rawAiNid, rawAiDoc, rawAiBrc], [10, 17, 13], { excludeSet: parentExclude, birthYear });
     if (cleanDoc.length === 13) {
@@ -1463,6 +1484,13 @@ function validateAndNormalizeOcrData(parsed, body = {}) {
     if (cleanDoc.length !== 10 && cleanDoc.length !== 17) {
       warnings.push(`NID নম্বরটি ${cleanDoc.length || 0} সংখ্যার (১০ বা ১৭ সংখ্যা প্রয়োজন) — যাচাই করুন।`);
     }
+  }
+
+  const selfNormWk = stripPersonPrefixes(parsed.name_bn || '');
+  const fNormWk = stripPersonPrefixes(parsed.father_name_bn || '');
+  const mNormWk = stripPersonPrefixes(parsed.mother_name_bn || '');
+  if (selfNormWk && selfNormWk.length >= 4 && (selfNormWk === fNormWk || selfNormWk === mNormWk)) {
+    warnings.push('নাম এবং পিতা/মাতার নাম হুবহু এক — স্ক্যান লাইন শিফট হয়েছে কি না যাচাই করুন।');
   }
 
   const enAutoFilled = [];

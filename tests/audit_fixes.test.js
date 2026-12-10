@@ -6354,3 +6354,67 @@ test('Auto-Route Subsequent Scans to Member Tab, Rescan Warning, Strict Member D
   assert.match(cloneSrc, /isSelfByNameDob/);
   assert.match(cloneSrc, /রিস্ক্যান আপডেট/);
 });
+
+test('Bookmarklet & Extension: findLabelVal handles FC_FIELD_SPECS objects, openAssistantModalForTab opens scan options without throwing, and geolocation/polling guards are wired', async () => {
+  for (const relPath of ['bookmarklet/bookmarklet.js', 'extension/content.js']) {
+    const src = readRepoFile(relPath);
+    const fnSrc = extractDeclCode(src, ['readColVal', 'findLabelVal']);
+    const runner = new Function(`
+      const normalizeBn = (s) => String(s || '').trim();
+      const isFillableTextInput = (el) => Boolean(el && el.tagName === 'INPUT');
+      const document = { getElementById: () => null };
+      ${fnSrc}
+      return findLabelVal;
+    `);
+    const findLabelVal = runner();
+
+    const makeMockCol = (labelText, valueText) => {
+      const col = {
+        matches: (sel) => sel.includes('col'),
+        querySelectorAll: (sel) => {
+          if (sel === '.v-select__selection') return [];
+          if (sel.includes('input')) return [{ tagName: 'INPUT', value: valueText }];
+          return [];
+        },
+        querySelector: () => null,
+      };
+      const lbl = {
+        textContent: labelText,
+        closest: () => null,
+        htmlFor: '',
+        parentElement: col,
+      };
+      return lbl;
+    };
+    const lblSpouse = makeMockCol('স্বামী/স্ত্রীর নাম (বাংলা)', 'মোঃ করিম মিয়া');
+    const lblBn = makeMockCol('সম্পূর্ণ নাম (বাংলা) *', 'মোছাঃ রাহেলা খাতুন');
+    const mockScope = {
+      querySelectorAll: (sel) => (sel === 'label' ? [lblSpouse, lblBn] : []),
+    };
+
+    // Passing FC_FIELD_SPECS object { keys, exclude } MUST NOT throw keys.map is not a function
+    const foundWithSpec = findLabelVal(mockScope, {
+      keys: ['সম্পূর্ণ নাম (বাংলা)', 'নাম (বাংলা)'],
+      exclude: ['পিতা', 'মাতা', 'স্বামী', 'স্ত্রী'],
+    });
+    assert.equal(foundWithSpec, 'মোছাঃ রাহেলা খাতুন', `${relPath}: findLabelVal must unwrap FC_FIELD_SPECS object cleanly`);
+
+    const foundWithArray = findLabelVal(mockScope, ['সম্পূর্ণ নাম (বাংলা)']);
+    assert.equal(foundWithArray, 'মোছাঃ রাহেলা খাতুন', `${relPath}: findLabelVal must still accept keyword arrays`);
+
+    assert.equal(findLabelVal(null, { keys: ['নাম'] }), '', `${relPath}: findLabelVal null scope must return empty string`);
+    assert.match(src, /dataset\.fcFilledState/, `${relPath}: injectMemberCardButtons caches button state`);
+    assert.match(src, /typeof navigator\.geolocation\.getCurrentPosition === 'function'/, `${relPath}: acquirePortalGpsLocation guards missing getCurrentPosition`);
+  }
+
+  // Verify Bookmarklet UI modal opening & CSS specificity fixes
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /\.fc-bm-pane\.active\s*\{\s*display:\s*flex\s*!important;/, 'Active scan tab pane must force display:flex !important');
+  assert.match(bmSrc, /function openAssistantModalForTab\(opts = \{\}\)/, 'openAssistantModalForTab must accept explicit options');
+  assert.match(bmSrc, /openAssistantModalForTab\(\{\s*targetType:\s*'member',\s*targetIndex:\s*'new'\s*\}\)/, 'Step 2 Add Member Scan button passes explicit member/new target');
+  assert.match(bmSrc, /isBmUiModalVisible\(\)/, 'runPortalAutomations yields while bookmarklet UI modal is open');
+
+  const extSrc = readRepoFile('extension/content.js');
+  assert.match(extSrc, /openScannerModal\(\{\s*targetType:\s*'member',\s*targetIndex:\s*'new'\s*\}\)/, 'Extension Step 2 scan_member uses openScannerModal');
+  assert.match(extSrc, /isExtModalVisible\(\)/, 'runExtensionAutomations yields while extension modal is open');
+});

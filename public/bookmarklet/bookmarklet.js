@@ -1778,7 +1778,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex: 1; min-height: 0;
     }
     .fc-bm-pane { display: none; flex-direction: column; gap: 10px; }
-    .fc-bm-pane.active { display: flex; }
+    .fc-bm-pane.active { display: flex !important; }
     .fc-bm-section-card {
       background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 11px; padding: 10px;
       display: flex; flex-direction: column; gap: 8px;
@@ -4220,33 +4220,55 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     return ok;
   }
 
-  function openAssistantModalForTab() {
-    hydrateBmAllDefaultsModal();
-    const tab6 = document.querySelector('[data-family-card-tab="6"]');
-    const isTab6Active = Boolean(tab6 && isPanelActiveVisible(tab6));
-    const mainStored = typeof isMainApplicantScannedAndStored === 'function' ? isMainApplicantScannedAndStored() : false;
-    if (isTab6Active || mainStored) {
-      setScanTarget('member', null, 'auto');
-    } else {
-      setScanTarget('applicant', null, 1);
-      if (typeof captureApplicationStartLocation === 'function') {
-        captureApplicationStartLocation(false);
+  function openAssistantModalForTab(opts = {}) {
+    const o = (opts && typeof opts === 'object' && !opts.nodeType && typeof opts.preventDefault !== 'function') ? opts : {};
+    try {
+      if (!activeMediaStream && typeof stopLiveCamera === 'function') stopLiveCamera();
+      if (loading) loading.style.display = 'none';
+      if (!activeMediaStream) {
+        if (btnCam) btnCam.style.display = 'flex';
+        if (btnGallery) btnGallery.style.display = 'flex';
+        if (btnSnap) btnSnap.style.display = 'none';
+        if (viewFinder) viewFinder.style.display = 'none';
       }
-      if (typeof ensureApplicantScanTimerStarted === 'function') {
-        const st = typeof getPortalSurveyTimerState === 'function' ? getPortalSurveyTimerState() : null;
-        if (!st || st.status === 'ended') {
-          ensureApplicantScanTimerStarted('bm_open_applicant');
+      if (typeof hydrateBmAllDefaultsModal === 'function') hydrateBmAllDefaultsModal();
+
+      if (o.targetType === 'member') {
+        setScanTarget('member', o.targetCard || null, o.targetIndex !== undefined ? o.targetIndex : 'auto');
+        if (o.confirmedSlotKey) confirmedRescanSlotKey = String(o.confirmedSlotKey);
+      } else if (o.targetType === 'applicant') {
+        setScanTarget('applicant', null, 1);
+      } else {
+        const tab6 = document.querySelector('[data-family-card-tab="6"]');
+        const isTab6Active = Boolean(tab6 && isPanelActiveVisible(tab6));
+        const mainStored = typeof isMainApplicantScannedAndStored === 'function' ? isMainApplicantScannedAndStored() : false;
+        if (isTab6Active || mainStored) {
+          setScanTarget('member', null, 'auto');
+        } else {
+          setScanTarget('applicant', null, 1);
+          if (typeof captureApplicationStartLocation === 'function') {
+            captureApplicationStartLocation(false);
+          }
+          if (typeof ensureApplicantScanTimerStarted === 'function') {
+            const st = typeof getPortalSurveyTimerState === 'function' ? getPortalSurveyTimerState() : null;
+            if (!st || st.status === 'ended') {
+              ensureApplicantScanTimerStarted('bm_open_applicant');
+            }
+          }
         }
       }
+      const curFid = scrapeFamilyId() || '';
+      const cached = (lastExtractedData && (!curFid || !lastExtractedData.family_id || lastExtractedData.family_id === curFid))
+        ? lastExtractedData
+        : getCachedFamilyScan(curFid, false);
+      renderLastScanPreview(cached);
+      updateMainStoredBanner();
+      if (typeof updateMemberRescanWarningBanner === 'function') updateMemberRescanWarningBanner();
+    } catch (err) {
+      console.warn('[FC-BM] Modal preparation fallback:', err);
     }
-    const curFid = scrapeFamilyId() || '';
-    const cached = (lastExtractedData && (!curFid || !lastExtractedData.family_id || lastExtractedData.family_id === curFid))
-      ? lastExtractedData
-      : getCachedFamilyScan(curFid, false);
-    renderLastScanPreview(cached);
-    updateMainStoredBanner();
-    switchBmTab('scan');
-    modal.style.display = 'flex';
+    try { switchBmTab('scan'); } catch (_) {}
+    if (modal) modal.style.display = 'flex';
   }
   const hdrSumBtn = document.getElementById('fc-bm-hdr-sum');
   if (hdrSumBtn) {
@@ -4257,7 +4279,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   }
   window.__fcOpenModal = openAssistantModalForTab;
 
-  fab.addEventListener('click', openAssistantModalForTab);
+  fab.addEventListener('click', () => openAssistantModalForTab());
   closeBtn.addEventListener('click', () => {
     stopLiveCamera();
     modal.style.display = 'none';
@@ -4461,6 +4483,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     viewFinder.style.display = 'none';
     btnSnap.style.display = 'none';
     btnCam.style.display = 'flex';
+    if (btnGallery) btnGallery.style.display = 'flex';
   }
 
   function compressImage(file, maxDim = 2048, quality = 0.92) {
@@ -6164,16 +6187,18 @@ ${JSON.stringify(sourceOnly)}`;
     const tab0 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="0"]') : null;
     const tab1 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="1"]') : null;
     const domDoc = typeof getVisiblePortalDocDigits === 'function' ? getVisiblePortalDocDigits(tab0, tab1) : '';
+    const _last = typeof lastExtractedData !== 'undefined' ? lastExtractedData : null;
+    const _locked = typeof activeLockedApp !== 'undefined' ? activeLockedApp : null;
     const candidates = [
       backupData?.nid,
       backupData?.step1?.nid,
       backupData?.step1?.docNumber,
       domDoc,
-      lastExtractedData?.nid_number,
-      lastExtractedData?.birth_reg_no,
-      lastExtractedData?.doc_number,
-      activeLockedApp?.canonical_doc_number,
-      activeLockedApp?.payload?.step1?.docNumber
+      _last?.nid_number,
+      _last?.birth_reg_no,
+      _last?.doc_number,
+      _locked?.canonical_doc_number,
+      _locked?.payload?.step1?.docNumber
     ];
     for (const c of candidates) {
       const d = normalizeDigits(String(c || '')).replace(/[^0-9]/g, '');
@@ -6648,9 +6673,12 @@ ${JSON.stringify(sourceOnly)}`;
     if (typeof confirmMemberRescanIfNeeded === 'function' && !confirmMemberRescanIfNeeded(card, index)) {
       return false;
     }
-    setScanTarget('member', card, index);
-    if (card && typeof index === 'number') confirmedRescanSlotKey = `${index}`;
-    modal.style.display = 'flex';
+    openAssistantModalForTab({
+      targetType: 'member',
+      targetCard: card,
+      targetIndex: index,
+      confirmedSlotKey: (card && typeof index === 'number') ? `${index}` : ''
+    });
     return true;
   }
 
@@ -7468,7 +7496,13 @@ ${JSON.stringify(sourceOnly)}`;
     const spouseBn = String(s2Live?.spouseBn || lastExtractedData?.spouse_name_bn || appLockedS2.spouseBn || '').trim();
     const spouseEn = String(s2Live?.spouseEn || lastExtractedData?.spouse_name_en || appLockedS2.spouseEn || '').trim().toUpperCase();
     const maritalStatus = String(s2Live?.marital || lastExtractedData?.marital_status || appLockedS2.maritalStatus || '').trim();
-    return { gender, dob, ageText, religion, nameBn, nameEn, fatherBn, fatherEn, motherBn, motherEn, spouseBn, spouseEn, maritalStatus };
+    const rawNid = (typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '') ||
+      lastExtractedData?.nid_number || lastExtractedData?.doc_number || lastExtractedData?.birth_reg_no ||
+      findLabelVal(tab0 || tab1, ['জাতীয় পরিচিতি নম্বর', 'জন্ম নিবন্ধন নম্বর', 'এনআইডি']) || '';
+    const nid = typeof extractDigitCandidate === 'function'
+      ? extractDigitCandidate(rawNid)
+      : normalizeDigits(String(rawNid)).replace(/[^0-9]/g, '');
+    return { nid, gender, dob, ageText, religion, nameBn, nameEn, fatherBn, fatherEn, motherBn, motherEn, spouseBn, spouseEn, maritalStatus };
   }
 
   function normalizePersonNameForMatch(raw, isEn = false) {
@@ -7991,26 +8025,35 @@ ${JSON.stringify(sourceOnly)}`;
       const header = card.querySelector('.fm-member-header') || card.firstElementChild;
       if (!header) return;
       const slotInfo = typeof getMemberSlotFilledInfo === 'function' ? getMemberSlotFilledInfo(card, idx + 1) : { isFilled: false };
+      const isFilledState = slotInfo && slotInfo.isFilled ? '1' : '0';
       let btn = header.querySelector('.fc-card-scan-btn');
       if (!btn) {
         btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'fc-card-scan-btn';
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          openMemberScanner(card, idx + 1);
+        };
         header.appendChild(btn);
       }
-      if (slotInfo.isFilled) {
-        btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #d97706, #b45309); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.12);';
-        btn.innerHTML = '<span>🔄 পুনরায় স্ক্যান (ডাটা আছে)</span>';
-        btn.title = 'এই সদস্যের তথ্য ইতোমধ্যে পূরণ করা আছে — রিস্ক্যান করলে সতর্কতা দেখাবে';
-      } else {
-        btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #0d9488, #0f766e); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);';
-        btn.innerHTML = '<span>📸 NID / জন্ম নিবন্ধন স্ক্যান</span>';
-        btn.title = 'এই সদস্যের NID বা জন্ম নিবন্ধন স্ক্যান করুন';
+      if (btn.dataset.fcFilledState !== isFilledState || btn.dataset.fcSlotIdx !== String(idx + 1)) {
+        btn.dataset.fcFilledState = isFilledState;
+        btn.dataset.fcSlotIdx = String(idx + 1);
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          openMemberScanner(card, idx + 1);
+        };
+        if (slotInfo && slotInfo.isFilled) {
+          btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #d97706, #b45309); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.12);';
+          btn.innerHTML = '<span>🔄 পুনরায় স্ক্যান (ডাটা আছে)</span>';
+          btn.title = 'এই সদস্যের তথ্য ইতোমধ্যে পূরণ করা আছে — রিস্ক্যান করলে সতর্কতা দেখাবে';
+        } else {
+          btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #0d9488, #0f766e); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);';
+          btn.innerHTML = '<span>📸 NID / জন্ম নিবন্ধন স্ক্যান</span>';
+          btn.title = 'এই সদস্যের NID বা জন্ম নিবন্ধন স্ক্যান করুন';
+        }
       }
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        openMemberScanner(card, idx + 1);
-      };
     });
   }
 
@@ -9313,12 +9356,15 @@ ${JSON.stringify(sourceOnly)}`;
           timeout: timeoutMs,
           maximumAge: forceFresh ? 0 : 3000
         });
-      } else {
+      } else if (typeof navigator.geolocation.getCurrentPosition === 'function') {
         navigator.geolocation.getCurrentPosition(onSuccess, onError, {
           enableHighAccuracy: true,
           timeout: timeoutMs,
           maximumAge: forceFresh ? 0 : 3000
         });
+      } else {
+        clearTimeout(timer);
+        runNetworkFallback(new Error('Geolocation API unavailable'));
       }
     });
   }
@@ -10048,13 +10094,12 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     const btnScan = bar.querySelector('#fc-s2-scan-btn');
-    if (btnScan) btnScan.onclick = openAssistantModalForTab;
+    if (btnScan) btnScan.onclick = () => openAssistantModalForTab();
 
     const btnScanMem = bar.querySelector('#fc-s2-scan-member-btn');
     if (btnScanMem) {
       btnScanMem.onclick = () => {
-        if (typeof setScanTarget === 'function') setScanTarget('member', null, 'new');
-        openAssistantModalForTab();
+        openAssistantModalForTab({ targetType: 'member', targetIndex: 'new' });
       };
     }
     const btnAddMem = bar.querySelector('#fc-s2-add-member-btn');
@@ -14984,13 +15029,20 @@ ${JSON.stringify(sourceOnly)}`;
     return String(spanVal).trim();
   }
 
-  function findLabelVal(scope, keys) {
-    if (!scope) return '';
-    const normKeys = keys.map(k => normalizeBn(k));
+  function findLabelVal(scope, specOrKeys) {
+    if (!scope || !specOrKeys) return '';
+    const isSpec = !Array.isArray(specOrKeys) && typeof specOrKeys === 'object';
+    const rawKeys = Array.isArray(specOrKeys)
+      ? specOrKeys
+      : (Array.isArray(specOrKeys.keys) ? specOrKeys.keys : (Array.isArray(specOrKeys.keywords) ? specOrKeys.keywords : []));
+    if (!rawKeys.length) return '';
+    const normKeys = rawKeys.map(k => normalizeBn(k));
+    const normExcl = isSpec && Array.isArray(specOrKeys.exclude) ? specOrKeys.exclude.map(k => normalizeBn(k)) : [];
     const labels = Array.from(scope.querySelectorAll('label'));
     for (const l of labels) {
       if (l.closest('.v-radio, .v-checkbox, .v-input--selection-controls, [role="radiogroup"]')) continue;
       const t = normalizeBn(l.textContent || '');
+      if (normExcl.some(ek => t.includes(ek))) continue;
       if (normKeys.some(k => t.includes(k))) {
         if (l.htmlFor) {
           const inp = document.getElementById(l.htmlFor);
@@ -15000,7 +15052,7 @@ ${JSON.stringify(sourceOnly)}`;
         for (let d = 0; cur && cur !== scope && d < 5; d++, cur = cur.parentElement) {
           const v = readColVal(cur);
           if (v) return v;
-          if (cur.matches('.col, [class*="col-"]')) break;
+          if (cur.matches && cur.matches('.col, [class*="col-"]')) break;
         }
       }
     }
@@ -19371,9 +19423,16 @@ ${JSON.stringify(sourceOnly)}`;
   setInterval(() => fetchTopQueueApplications(false), 10000);
 
   let isRunningPortalAutomations = false;
+  function isBmUiModalVisible() {
+    const ids = ['fc-bm-modal', 'fc-bm-summary-modal', 'fc-bm-chat-modal', 'fc-bm-timer-modal'];
+    return ids.some((id) => {
+      const el = document.getElementById(id);
+      return Boolean(el && el.style && el.style.display && el.style.display !== 'none');
+    });
+  }
   async function runPortalAutomations() {
     syncPortalSurveyLifecycle();
-    if (document.hidden || activeMediaStream || isRunningPortalAutomations) return;
+    if (document.hidden || activeMediaStream || isRunningPortalAutomations || isBmUiModalVisible()) return;
     isRunningPortalAutomations = true;
     try {
 

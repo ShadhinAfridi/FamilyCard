@@ -2340,20 +2340,30 @@
     updateExtMemberRescanWarningBanner();
   }
 
-  function openScannerModal() {
+  function openScannerModal(opts = {}) {
+    const o = (opts && typeof opts === 'object' && !opts.nodeType && typeof opts.preventDefault !== 'function') ? opts : {};
     const modal = document.getElementById('fc-scanner-modal');
     if (modal) {
-      updateModalVillageSelect();
-      const tab6 = document.querySelector('[data-family-card-tab="6"]');
-      const isTab6Active = Boolean(tab6 && isPanelActiveVisible(tab6));
-      const mainStored = typeof isMainApplicantScannedAndStored === 'function' ? isMainApplicantScannedAndStored() : false;
-      if (activeScanTarget.type === 'applicant' && (isTab6Active || mainStored)) {
-        setScanTarget('member', null, 'auto');
-      } else if (activeScanTarget.type === 'member') {
-        updateMemberSelectDropdown(activeScanTarget.index);
+      try {
+        updateModalVillageSelect();
+        if (o.targetType === 'member') {
+          setScanTarget('member', o.targetCard || null, o.targetIndex !== undefined ? o.targetIndex : 'auto');
+          if (o.confirmedSlotKey) confirmedExtRescanSlotKey = String(o.confirmedSlotKey);
+        } else {
+          const tab6 = document.querySelector('[data-family-card-tab="6"]');
+          const isTab6Active = Boolean(tab6 && isPanelActiveVisible(tab6));
+          const mainStored = typeof isMainApplicantScannedAndStored === 'function' ? isMainApplicantScannedAndStored() : false;
+          if (activeScanTarget.type === 'applicant' && (isTab6Active || mainStored)) {
+            setScanTarget('member', null, 'auto');
+          } else if (activeScanTarget.type === 'member') {
+            updateMemberSelectDropdown(activeScanTarget.index);
+          }
+        }
+        updateExtMainStoredBanner();
+        updateExtMemberRescanWarningBanner();
+      } catch (err) {
+        console.warn('[FC-EXT] openScannerModal fallback:', err);
       }
-      updateExtMainStoredBanner();
-      updateExtMemberRescanWarningBanner();
       modal.style.display = 'flex';
     }
   }
@@ -2581,7 +2591,13 @@
     const spouseBn = String(s2Live?.spouseBn || lastExtractedData?.spouse_name_bn || '').trim();
     const spouseEn = String(s2Live?.spouseEn || lastExtractedData?.spouse_name_en || '').trim().toUpperCase();
     const maritalStatus = String(s2Live?.marital || lastExtractedData?.marital_status || '').trim();
-    return { gender, dob, ageText, nameBn, nameEn, fatherBn, fatherEn, motherBn, motherEn, spouseBn, spouseEn, maritalStatus };
+    const rawNid = (typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '') ||
+      lastExtractedData?.nid_number || lastExtractedData?.doc_number || lastExtractedData?.birth_reg_no ||
+      findLabelVal(tab0 || tab1, ['জাতীয় পরিচিতি নম্বর', 'জন্ম নিবন্ধন নম্বর', 'এনআইডি']) || '';
+    const nid = typeof extractDigitCandidate === 'function'
+      ? extractDigitCandidate(rawNid)
+      : normalizeDigits(String(rawNid)).replace(/[^0-9]/g, '');
+    return { nid, gender, dob, ageText, nameBn, nameEn, fatherBn, fatherEn, motherBn, motherEn, spouseBn, spouseEn, maritalStatus };
   }
 
   function normalizePersonNameForMatch(raw, isEn = false) {
@@ -2949,9 +2965,12 @@
     if (typeof confirmMemberRescanIfNeeded === 'function' && !confirmMemberRescanIfNeeded(card, index)) {
       return false;
     }
-    setScanTarget('member', card, index);
-    if (card && typeof index === 'number') confirmedExtRescanSlotKey = `${index}`;
-    openScannerModal();
+    openScannerModal({
+      targetType: 'member',
+      targetCard: card,
+      targetIndex: index,
+      confirmedSlotKey: (card && typeof index === 'number') ? `${index}` : ''
+    });
     return true;
   }
 
@@ -3146,26 +3165,35 @@
       const header = card.querySelector('.fm-member-header') || card.firstElementChild;
       if (!header) return;
       const slotInfo = typeof getMemberSlotFilledInfo === 'function' ? getMemberSlotFilledInfo(card, idx + 1) : { isFilled: false };
+      const isFilledState = slotInfo && slotInfo.isFilled ? '1' : '0';
       let btn = header.querySelector('.fc-card-scan-btn');
       if (!btn) {
         btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'fc-card-scan-btn';
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          openMemberScanner(card, idx + 1);
+        };
         header.appendChild(btn);
       }
-      if (slotInfo.isFilled) {
-        btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #d97706, #b45309); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.12);';
-        btn.innerHTML = '<span>🔄 পুনরায় স্ক্যান (ডাটা আছে)</span>';
-        btn.title = 'এই সদস্যের তথ্য ইতোমধ্যে পূরণ করা আছে — রিস্ক্যান করলে সতর্কতা দেখাবে';
-      } else {
-        btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #0d9488, #0f766e); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);';
-        btn.innerHTML = '<span>📸 NID / জন্ম নিবন্ধন স্ক্যান</span>';
-        btn.title = 'এই সদস্যের NID বা জন্ম নিবন্ধন স্ক্যান করুন';
+      if (btn.dataset.fcFilledState !== isFilledState || btn.dataset.fcSlotIdx !== String(idx + 1)) {
+        btn.dataset.fcFilledState = isFilledState;
+        btn.dataset.fcSlotIdx = String(idx + 1);
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          openMemberScanner(card, idx + 1);
+        };
+        if (slotInfo && slotInfo.isFilled) {
+          btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #d97706, #b45309); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.12);';
+          btn.innerHTML = '<span>🔄 পুনরায় স্ক্যান (ডাটা আছে)</span>';
+          btn.title = 'এই সদস্যের তথ্য ইতোমধ্যে পূরণ করা আছে — রিস্ক্যান করলে সতর্কতা দেখাবে';
+        } else {
+          btn.style.cssText = 'margin-left: auto; padding: 4px 10px; background: linear-gradient(135deg, #0d9488, #0f766e); color: #fff; font-weight: 700; border: none; border-radius: 6px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);';
+          btn.innerHTML = '<span>📸 NID / জন্ম নিবন্ধন স্ক্যান</span>';
+          btn.title = 'এই সদস্যের NID বা জন্ম নিবন্ধন স্ক্যান করুন';
+        }
       }
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        openMemberScanner(card, idx + 1);
-      };
     });
   }
 
@@ -5567,12 +5595,15 @@
           timeout: timeoutMs,
           maximumAge: forceFresh ? 0 : 3000
         });
-      } else {
+      } else if (typeof navigator.geolocation.getCurrentPosition === 'function') {
         navigator.geolocation.getCurrentPosition(onSuccess, onError, {
           enableHighAccuracy: true,
           timeout: timeoutMs,
           maximumAge: forceFresh ? 0 : 3000
         });
+      } else {
+        clearTimeout(timer);
+        finish();
       }
     });
   }
@@ -6952,9 +6983,7 @@
         if (!btn) return;
         const act = btn.getAttribute('data-s2-act');
         if (act === 'scan_member') {
-          setScanTarget('member', null, 'new');
-          if (typeof openAssistantModal === 'function') openAssistantModal();
-          else showToast('📷 স্ক্যান বাটনে ক্লিক করে নতুন সদস্যের কার্ড স্ক্যান করুন');
+          openScannerModal({ targetType: 'member', targetIndex: 'new' });
           return;
         } else if (act === 'add_member') {
           const list = getPreloadedFamilyMembers();
@@ -11044,13 +11073,20 @@
     return inp ? String(inp.value || '').trim() : '';
   }
 
-  function findLabelVal(scope, keys) {
-    if (!scope) return '';
-    const normKeys = keys.map(k => normalizeBn(k));
+  function findLabelVal(scope, specOrKeys) {
+    if (!scope || !specOrKeys) return '';
+    const isSpec = !Array.isArray(specOrKeys) && typeof specOrKeys === 'object';
+    const rawKeys = Array.isArray(specOrKeys)
+      ? specOrKeys
+      : (Array.isArray(specOrKeys.keys) ? specOrKeys.keys : (Array.isArray(specOrKeys.keywords) ? specOrKeys.keywords : []));
+    if (!rawKeys.length) return '';
+    const normKeys = rawKeys.map(k => normalizeBn(k));
+    const normExcl = isSpec && Array.isArray(specOrKeys.exclude) ? specOrKeys.exclude.map(k => normalizeBn(k)) : [];
     const labels = Array.from(scope.querySelectorAll('label'));
     for (const l of labels) {
       if (l.closest('.v-radio, .v-checkbox, .v-input--selection-controls, [role="radiogroup"]')) continue;
       const t = normalizeBn(l.textContent || '');
+      if (normExcl.some(ek => t.includes(ek))) continue;
       if (normKeys.some(k => t.includes(k))) {
         if (l.htmlFor) {
           const inp = document.getElementById(l.htmlFor);
@@ -11060,7 +11096,7 @@
         for (let d = 0; cur && cur !== scope && d < 5; d++, cur = cur.parentElement) {
           const v = readColVal(cur);
           if (v) return v;
-          if (cur.matches('.col, [class*="col-"]')) break;
+          if (cur.matches && cur.matches('.col, [class*="col-"]')) break;
         }
       }
     }
@@ -12701,9 +12737,16 @@
   // Auto-fill Step 2 (ব্যক্তিগত তথ্য) and Sections 3-9 safely with debounced MutationObserver
   function setupStepObserver() {
     let isRunningExtAutomations = false;
+    function isExtModalVisible() {
+      const ids = ['fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal'];
+      return ids.some((id) => {
+        const el = document.getElementById(id);
+        return Boolean(el && el.style && el.style.display && el.style.display !== 'none');
+      });
+    }
     async function runExtensionAutomations() {
       syncPortalSurveyLifecycle();
-      if (document.hidden || activeMediaStream || isRunningExtAutomations) return;
+      if (document.hidden || activeMediaStream || isRunningExtAutomations || isExtModalVisible()) return;
       isRunningExtAutomations = true;
       try {
 

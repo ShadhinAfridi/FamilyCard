@@ -3764,7 +3764,7 @@ test('Step 10 (এন্ট্রি ব্যবহারকারীর তথ
 
   // Verify sidebar navigation fix, tab7 handler & clone parity
   assert.match(bmSrc, /'7': \['অতিরিক্ত তথ্য', 'এন্ট্রি ব্যবহারকারীর তথ্য', 'ব্যবহারকারী'\]/);
-  assert.match(bmSrc, /handleSection10EntryUser\(\);[\r\n\s]+handleSection11Consent\(\);/);
+  assert.match(bmSrc, /handleSection10EntryUser\(\);[\r\n\s]+(?:if \(isPanelVis\('11'\)\) )?handleSection11Consent\(\);/);
   assert.match(bmSrc, /data-family-card-tab="7"/);
   assert.match(htmlSrc, /id="s11EntryUser"/);
   assert.match(htmlSrc, /id="btnSmartNoteStep11"/);
@@ -7076,4 +7076,140 @@ test('Wave 1-3 UI/UX Redesign invariants (Clone Site, Bookmarklet Installer, Mai
   assert.match(bmSrc, /'fc-bm-house-modal'/, 'Bookmarklet isBmUiModalVisible must include fc-bm-house-modal');
   assert.match(bmSrc, /'fc-bm-nidref-lightbox'/, 'Bookmarklet isBmUiModalVisible must include fc-bm-nidref-lightbox');
   assert.match(bmSrc, /if\s*\(e\.key\s*!==\s*'Escape'\)\s*return;/, 'Bookmarklet must have a global Escape key handler for modals');
+});
+
+test('Live Portal Bugfix Regression: keyboard-datepicker Vue/VeeValidate DOB sync, scroll lock removal & interaction lag guards', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Scroll lock bug: body.fc-bm-modal-open must NEVER freeze host body overflow
+  assert.ok(!/body\.fc-bm-modal-open\s*\{[^}]*overflow:\s*hidden/i.test(bmSrc), 'Bookmarklet CSS must NOT lock host body overflow on fc-bm-modal-open');
+  assert.match(bmSrc, /document\.body\.classList\.remove\('fc-bm-modal-open'\)/, 'syncBmModalBodyLock must always clear fc-bm-modal-open');
+  assert.match(bmSrc, /document\.documentElement\.classList\.remove\('overflow-y-hidden'\)/, 'syncBmModalBodyLock must self-heal stray Vuetify html.overflow-y-hidden');
+
+  // 2. Lag & smoothness guards: passive interaction pause, O(1) MutationObserver attribute gate, zero-reflow panel check, idle summary badge
+  assert.match(bmSrc, /function isUserActivelyInteracting\(/, 'Bookmarklet must guard background automations during scroll/typing/open dropdowns');
+  assert.match(bmSrc, /menuable__content__active/, 'isUserActivelyInteracting must yield while any Vuetify dropdown menu is open');
+  assert.match(bmSrc, /window\.addEventListener\('scroll',[\s\S]{0,80}passive:\s*true/, 'Bookmarklet must use passive scroll listener');
+  assert.match(bmSrc, /if \(m\.type === 'attributes'\)\s*\{\s*return Boolean\(\s*t\.hasAttribute\('data-family-card-tab'\)/, 'MutationObserver must filter attribute mutations in O(1) to panel/dialog visibility switches');
+  assert.match(bmSrc, /if \(isPanelVis\('7'\)\) await handleSection10EntryUser\(\)/, 'runPortalAutomations must gate handleSection10EntryUser on tab 7 visibility');
+  assert.match(bmSrc, /if \(isPanelVis\('11'\)\) handleSection11Consent\(\)/, 'runPortalAutomations must gate handleSection11Consent on tab 11 visibility');
+  assert.match(bmSrc, /now - lastSummaryUpdateAt < 12000/, 'updateSummaryBadge passive refresh must throttle to >=12s');
+  assert.match(bmSrc, /requestIdleCallback/, 'updateSummaryBadge passive refresh must defer to idle time');
+
+  // 3. DOB keyboard-datepicker: functional VM execution test matching fc.bhata.gov.bd markup
+  const dobCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'isValidCalendarDate',
+    'standardizeDate',
+    'parseDatePartsForPortal',
+    'syncVueValidationProviders',
+    'findDatepickerVueInstance',
+    'isVueDatepickerModelInSync',
+    'syncVueDatepickerValue',
+    'isElementVisible',
+    'setReactiveValue'
+  ]);
+  const helperFns = createSandbox({
+    window: { HTMLInputElement: { prototype: {} }, HTMLTextAreaElement: { prototype: {} } },
+    document: { activeElement: null, body: {}, querySelector: () => null },
+    Event: class MockEvent { constructor(type, opts) { this.type = type; Object.assign(this, opts); } },
+    InputEvent: class MockInputEvent { constructor(type, opts) { this.type = type; Object.assign(this, opts); } },
+    KeyboardEvent: class MockKeyboardEvent { constructor(type, opts) { this.type = type; Object.assign(this, opts); } },
+    FocusEvent: class MockFocusEvent { constructor(type, opts) { this.type = type; Object.assign(this, opts); } },
+    setTimeout: () => 1,
+    clearTimeout: () => {}
+  });
+  vm.runInContext(dobCode, helperFns);
+
+  const emittedDp = [];
+  const emittedTf = [];
+  const providerCalls = [];
+  const firedEvents = [];
+
+  const providerVm = {
+    errors: ['জন্ম তারিখ আবশ্যক'],
+    syncValue(v) { providerCalls.push(['syncValue', v]); },
+    setFlags(f) { providerCalls.push(['setFlags', f]); },
+    validate(v) { providerCalls.push(['validate', v]); this.errors = []; return Promise.resolve({ valid: true }); }
+  };
+  const dpVm = {
+    $parent: providerVm,
+    value: '',
+    displayDate: '',
+    date: '',
+    menu: true,
+    $children: [{ isActive: true }],
+    $emit(evt, val) {
+      emittedDp.push([evt, val]);
+      if (evt === 'input') {
+        this.value = val;
+        outerSpan._attrs.value = val;
+      }
+    }
+  };
+  const tfVm = {
+    $parent: dpVm,
+    lazyValue: '',
+    internalValue: '',
+    $emit(evt, val) { emittedTf.push([evt, val]); }
+  };
+  const outerSpan = {
+    _attrs: { value: '' },
+    getAttribute(k) { return this._attrs[k]; },
+    __vue__: providerVm,
+    parentElement: null
+  };
+  const dpWrap = {
+    classList: { contains: (c) => c === 'keyboard-datepicker' },
+    parentElement: outerSpan,
+    __vue__: dpVm
+  };
+  const vInputEl = {
+    classList: { contains: (c) => c === 'v-input' || c === 'error--text' },
+    parentElement: dpWrap,
+    style: {},
+    dataset: {},
+    __vue__: tfVm
+  };
+  const dobInput = {
+    tagName: 'INPUT',
+    value: '',
+    disabled: false,
+    readOnly: false,
+    isConnected: true,
+    placeholder: 'DD/MM/YYYY',
+    dataset: {},
+    style: {},
+    getAttribute: (k) => (k === 'aria-haspopup' ? 'true' : null),
+    closest(sel) {
+      if (sel === '.keyboard-datepicker') return dpWrap;
+      if (sel === '.v-input') return vInputEl;
+      return null;
+    },
+    dispatchEvent(ev) { firedEvents.push(ev.type); },
+    focus() {},
+    blur() {}
+  };
+
+  // Pass ISO date (e.g. from member card or preloaded data)
+  const ok1 = helperFns.setReactiveValue(dobInput, '1937-02-03');
+  assert.equal(ok1, true, 'setReactiveValue must return true for keyboard-datepicker DOB');
+  assert.equal(dobInput.value, '03/02/1937', 'input display value must be formatted as DD/MM/YYYY');
+  assert.ok(firedEvents.includes('input') && firedEvents.includes('change') && firedEvents.includes('blur'), 'must dispatch input, change, and blur events');
+  assert.ok(emittedTf.some(([e, v]) => e === 'input' && v === '03/02/1937'), 'inner VTextField must receive DD/MM/YYYY');
+  assert.ok(emittedDp.some(([e, v]) => e === 'input' && v === '1937-02-03'), 'keyboard-datepicker must emit ISO YYYY-MM-DD to parent v-model');
+  assert.ok(emittedDp.some(([e, v]) => e === 'change' && v === '1937-02-03'), 'keyboard-datepicker must emit change with ISO YYYY-MM-DD');
+  assert.equal(dpVm.menu, false, 'keyboard-datepicker menu must stay closed');
+  assert.equal(dpVm.$children[0].isActive, false, 'child v-menu must stay closed');
+  assert.ok(providerCalls.some(([fn, v]) => fn === 'syncValue' && v === '1937-02-03'), 'VeeValidate ValidationProvider.syncValue must receive ISO date');
+  assert.ok(providerCalls.some(([fn, v]) => fn === 'validate' && v === '1937-02-03'), 'VeeValidate ValidationProvider.validate must run with ISO date');
+  assert.equal(providerVm.errors.length, 0, 'ValidationProvider errors must clear');
+
+  // If input visually shows DD/MM/YYYY while outer span model value is still empty, re-fill MUST still sync Vue!
+  outerSpan._attrs.value = '';
+  dpVm.value = '';
+  emittedDp.length = 0;
+  const ok2 = helperFns.setReactiveValue(dobInput, '03/02/1937');
+  assert.equal(ok2, true, 'must re-sync Vue model when input text matches but Vue model is out of sync');
+  assert.ok(emittedDp.some(([e, v]) => e === 'input' && v === '1937-02-03'), 'must re-emit ISO date to keyboard-datepicker');
 });

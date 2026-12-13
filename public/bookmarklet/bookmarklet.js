@@ -2680,7 +2680,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap;
     }
     @keyframes fc-bm-pop { from { transform: scale(0.82); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-    body.fc-bm-modal-open { overflow: hidden !important; }
+    body.fc-bm-modal-open { /* Never lock host body overflow; .fc-bm-overlay contains modal scroll safely */ }
     .fc-bm-overlay {
       position: fixed; inset: 0; width: 100%; height: 100dvh;
       background: rgba(2, 6, 23, 0.68); z-index: 10050; overscroll-behavior: contain;
@@ -4336,6 +4336,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         lastExtractedData = enriched;
         window.__fcStep1FilledKey = '';
         modal.style.display = 'none';
+        if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
         await fillPortalFields(enriched, { overwriteExisting: true });
         showToast('✅ স্ক্যানকৃত তথ্য ফর্মে বসানো হয়েছে!');
       };
@@ -4367,6 +4368,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
           lastExtractedData = item.data;
           window.__fcStep1FilledKey = '';
           modal.style.display = 'none';
+          if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
           await fillPortalFields(item.data, { overwriteExisting: true });
           showToast(`⚡ "${item.name_bn || item.doc_number}" ফর্মে বসানো হয়েছে!`);
         }
@@ -4536,6 +4538,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         const t = btn.getAttribute('data-jump-tab');
         const k = btn.getAttribute('data-jump-key') || '';
         modal.style.display = 'none';
+        if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
         if (k && typeof focusPortalField === 'function') {
           await focusPortalField(t, [k]);
         } else {
@@ -4687,6 +4690,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       if (typeof handleSection11Consent === 'function') handleSection11Consent();
       updateSummaryBadge(true);
       modal.style.display = 'none';
+      if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
       showToast('✅ স্ক্যান ডাটা ও সকল ডিফল্ট ফর্মে প্রয়োগ হয়েছে!');
     });
   }
@@ -7257,6 +7261,7 @@ ${JSON.stringify(sourceOnly)}`;
         }
 
         modal.style.display = 'none';
+        if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
         confirmedRescanSlotKey = '';
         if (typeof upsertPreloadedFamilyMember === 'function') {
           upsertPreloadedFamilyMember({
@@ -7317,6 +7322,7 @@ ${JSON.stringify(sourceOnly)}`;
         renderLastScanPreview(data);
         window.__fcStep1FilledKey = '';
         modal.style.display = 'none';
+        if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
 
         await fillPortalFields(data, { overwriteExisting: true });
         if (typeof injectSection2Toolbar === 'function') {
@@ -8767,6 +8773,7 @@ ${JSON.stringify(sourceOnly)}`;
       };
       mModal.querySelector('#fc-bm-mem-scan-new').onclick = () => {
         mModal.style.display = 'none';
+        syncBmModalBodyLock();
         if (typeof openAssistantModalForTab === 'function') openAssistantModalForTab({ targetType: 'member', targetIndex: 'new' });
       };
       mModal.querySelectorAll('[data-pm-del]').forEach((b) => {
@@ -8780,6 +8787,7 @@ ${JSON.stringify(sourceOnly)}`;
         b.onclick = () => {
           const idx = Number(b.getAttribute('data-pm-rescan'));
           mModal.style.display = 'none';
+          syncBmModalBodyLock();
           if (typeof openMemberScanner === 'function') openMemberScanner(null, `pre_${idx}`);
         };
       });
@@ -9183,18 +9191,29 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function isElementVisible(el) {
-    if (!el) return false;
-    if (el.style && el.style.display === 'none') return false;
-    try {
-      const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
-      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
-    } catch (_) {}
+    if (!el || el.hidden || el.isConnected === false) return false;
+    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
+    if (typeof el.closest === 'function') {
+      const tabAnc = el.closest('[data-family-card-tab]');
+      if (tabAnc && tabAnc !== el && tabAnc.style && tabAnc.style.display === 'none') return false;
+    }
+    if (typeof el.offsetParent !== 'undefined' && el.offsetParent === null && el.tagName !== 'BODY' && el.tagName !== 'HTML') {
+      if (el.style && el.style.position === 'fixed') return true;
+      try {
+        const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+        if (cs && cs.position === 'fixed') return true;
+      } catch (_) {}
+      return false;
+    }
     return true;
   }
 
-  // Portal keeps v-expansion-panel--active on all tabs and switches via style="display: none;"
+  // Portal keeps v-expansion-panel--active on all tabs and switches via style="display: none;" (zero-reflow check)
   function isPanelActiveVisible(panel) {
-    return Boolean(panel && isElementVisible(panel));
+    if (!panel || panel.hidden || panel.isConnected === false) return false;
+    if (panel.style && (panel.style.display === 'none' || panel.style.visibility === 'hidden')) return false;
+    return true;
   }
 
   function resolveDocNumberAndType(data) {
@@ -10334,10 +10353,11 @@ ${JSON.stringify(sourceOnly)}`;
       if (idInp) setReactiveValue(idInp, docNumber);
     }
 
-    // 3. Date of birth
+    // 3. Date of birth (normalize to DD/MM/YYYY so keyboard-datepicker + ISO v-model sync cleanly)
     if (data.dob) {
       const dobInp = findCardInput(FC_FIELD_SPECS.dob);
-      if (dobInp) setReactiveValue(dobInp, data.dob);
+      const stdDob = typeof standardizeDate === 'function' ? (standardizeDate(data.dob) || data.dob) : data.dob;
+      if (dobInp) setReactiveValue(dobInp, stdDob);
     }
 
     // 4. Name Bangla
@@ -11101,8 +11121,8 @@ ${JSON.stringify(sourceOnly)}`;
     const force = Boolean(opts && opts.force);
     const tab6 = document.querySelector('[data-family-card-tab="6"]') ||
                  Array.from(document.querySelectorAll('.v-expansion-panel')).find(p => normalizeBn(p.textContent).includes('ফ্যামিলি সদস্য'));
+    if (!tab6 || !isPanelActiveVisible(tab6)) return null;
     const sec8Data = trackSection8Data();
-    if (!tab6 || !isPanelActiveVisible(tab6)) return sec8Data;
     injectSection8Toolbar(tab6);
 
     if (isFillingSection8) {
@@ -11297,19 +11317,177 @@ ${JSON.stringify(sourceOnly)}`;
     });
   }
 
+  function parseDatePartsForPortal(rawVal) {
+    const std = typeof standardizeDate === 'function' ? standardizeDate(rawVal) : String(rawVal || '').trim();
+    const m = String(std || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!m) return null;
+    return {
+      day: m[1],
+      month: m[2],
+      year: m[3],
+      displayVal: `${m[1]}/${m[2]}/${m[3]}`,
+      isoVal: `${m[3]}-${m[2]}-${m[1]}`
+    };
+  }
+
+  function syncVueValidationProviders(startVm, modelVal, domAnchor = null) {
+    try {
+      const visited = new Set();
+      const candidates = [];
+      let cur = startVm;
+      for (let depth = 0; cur && depth < 5; depth++) {
+        candidates.push(cur);
+        cur = cur.$parent;
+      }
+      if (domAnchor) {
+        let el = domAnchor;
+        for (let depth = 0; el && depth < 5; depth++) {
+          if (el.__vue__) candidates.push(el.__vue__);
+          el = el.parentElement;
+        }
+      }
+      for (const vm of candidates) {
+        if (!vm || visited.has(vm)) continue;
+        visited.add(vm);
+        const isProvider = Boolean(
+          typeof vm.syncValue === 'function' ||
+          (typeof vm.validate === 'function' && ('errors' in vm || 'flags' in vm || 'invalid' in vm || 'failedRules' in vm))
+        );
+        if (!isProvider) continue;
+        try { if (typeof vm.syncValue === 'function') vm.syncValue(modelVal); } catch (_) {}
+        try { if (typeof vm.setFlags === 'function') vm.setFlags({ dirty: true, touched: true, changed: true, pristine: false }); } catch (_) {}
+        try {
+          if (typeof vm.validate === 'function') {
+            const res = vm.validate(modelVal);
+            if (res && typeof res.catch === 'function') res.catch(() => {});
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  function findDatepickerVueInstance(input) {
+    if (!input) return null;
+    const dpWrap = input.closest?.('.keyboard-datepicker');
+    if (dpWrap && dpWrap.__vue__) return { wrap: dpWrap, vm: dpWrap.__vue__ };
+    const vi = input.closest?.('.v-input');
+    let cur = (vi && vi.__vue__) || input.__vue__ || null;
+    for (let depth = 0; cur && depth < 4; depth++) {
+      const el = cur.$el;
+      const tag = String(cur.$options?._componentTag || cur.$options?.name || '').toLowerCase();
+      if ((el && el.classList?.contains('keyboard-datepicker')) || /datepicker|date-picker|keyboarddate/.test(tag)) {
+        return { wrap: el || dpWrap || vi, vm: cur };
+      }
+      cur = cur.$parent;
+    }
+    return dpWrap ? { wrap: dpWrap, vm: null } : null;
+  }
+
+  function isVueDatepickerModelInSync(input, dateParts) {
+    if (!input || !dateParts) return true;
+    try {
+      const dpInfo = findDatepickerVueInstance(input);
+      if (!dpInfo) return true;
+      const dpVm = dpInfo.vm;
+      const outerSpanVal = dpInfo.wrap?.parentElement?.getAttribute?.('value');
+      if (outerSpanVal !== null && outerSpanVal !== undefined) {
+        return outerSpanVal === dateParts.isoVal || outerSpanVal === dateParts.displayVal;
+      }
+      if (dpVm) {
+        const vmVal = dpVm.value ?? dpVm.$props?.value ?? dpVm.internalValue ?? dpVm.date ?? '';
+        return vmVal === dateParts.isoVal || vmVal === dateParts.displayVal;
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  function syncVueDatepickerValue(input, dateParts) {
+    if (!input || !dateParts) return;
+    const { displayVal, isoVal } = dateParts;
+    try {
+      const vi = input.closest?.('.v-input');
+      const tfVm = vi && vi.__vue__;
+      const dpInfo = findDatepickerVueInstance(input);
+      const dpWrap = dpInfo?.wrap || input.closest?.('.keyboard-datepicker');
+      const dpVm = dpInfo?.vm || null;
+
+      if (tfVm) {
+        try {
+          if ('lazyValue' in tfVm) tfVm.lazyValue = displayVal;
+          if ('internalValue' in tfVm && typeof tfVm.internalValue !== 'object') {
+            try { tfVm.internalValue = displayVal; } catch (_) {}
+          }
+          if (typeof tfVm.$emit === 'function') {
+            tfVm.$emit('input', displayVal);
+            tfVm.$emit('change', displayVal);
+            tfVm.$emit('blur', { target: input });
+          }
+        } catch (_) {}
+      }
+
+      let modelVal = isoVal;
+      if (dpVm) {
+        const existingModel = String(dpVm.value ?? dpVm.$props?.value ?? '').trim();
+        const fmtHint = String(dpVm.valueFormat ?? dpVm.outputFormat ?? dpVm.modelFormat ?? '').trim();
+        if (/^\d{2}\/\d{2}\/\d{4}$/.test(existingModel) || /^DD\/MM\/YYYY$/i.test(fmtHint)) {
+          modelVal = displayVal;
+        }
+        const displayKeys = ['displayDate', 'formattedDate', 'displayValue', 'inputValue', 'textValue', 'typedDate', 'dateFormatted', 'rawValue', 'maskedValue'];
+        for (const k of displayKeys) {
+          if (k in dpVm) {
+            try { dpVm[k] = displayVal; } catch (_) {}
+          }
+        }
+        const modelKeys = ['internalDate', 'selectedDate', 'localDate', 'dateValue', 'modelValue', 'innerValue', 'date', 'internalValue'];
+        for (const k of modelKeys) {
+          if (k in dpVm && dpVm[k] !== modelVal) {
+            try { dpVm[k] = modelVal; } catch (_) {}
+          }
+        }
+        const menuKeys = ['menu', 'menuOpen', 'isMenuOpen', 'showMenu', 'isActive'];
+        for (const k of menuKeys) {
+          if (k in dpVm) {
+            try { dpVm[k] = false; } catch (_) {}
+          }
+        }
+        if (typeof dpVm.$emit === 'function') {
+          dpVm.$emit('input', modelVal);
+          dpVm.$emit('change', modelVal);
+          dpVm.$emit('update:value', modelVal);
+          dpVm.$emit('blur');
+        }
+        if (Array.isArray(dpVm.$children)) {
+          for (const ch of dpVm.$children) {
+            if (ch && 'isActive' in ch) {
+              try { ch.isActive = false; } catch (_) {}
+            }
+          }
+        }
+      }
+
+      syncVueValidationProviders(dpVm || tfVm, modelVal, dpWrap || vi || input);
+    } catch (_) {}
+  }
+
   function setReactiveValue(input, value, opts = {}) {
     if (!input || value === undefined || value === null || value === '') return false;
     if (input.disabled) return false;
-    const isDateInput = /DD\/MM/i.test(input.placeholder || '') || input.getAttribute('aria-haspopup') === 'true';
+    const isDateInput = Boolean(
+      input.closest?.('.keyboard-datepicker') ||
+      /DD\/MM/i.test(input.placeholder || '') ||
+      input.getAttribute('aria-haspopup') === 'true'
+    );
     if (input.readOnly && !isDateInput) return false;
-    const nextVal = String(value).trim();
+    const dateParts = isDateInput ? parseDatePartsForPortal(value) : null;
+    const nextVal = dateParts ? dateParts.displayVal : String(value).trim();
     if (!nextVal) return false;
     const curVal = String(input.value || '').trim();
-    if (!opts.ignoreUserGuard && input.dataset?.fcUserEdited === 'true' && curVal) return false;
-    if (!opts.ignoreUserGuard && opts.respectNonEmpty && curVal !== '') return false;
-    if (!opts.allowSameValue && curVal === nextVal) return false;
+    const dateNeedsVueSync = Boolean(dateParts && !isVueDatepickerModelInSync(input, dateParts));
+    if (!opts.ignoreUserGuard && input.dataset?.fcUserEdited === 'true' && curVal && !dateNeedsVueSync) return false;
+    if (!opts.ignoreUserGuard && opts.respectNonEmpty && curVal !== '' && !dateNeedsVueSync) return false;
+    if (!opts.allowSameValue && curVal === nextVal && !dateNeedsVueSync) return false;
 
-    const shouldFocus = !opts.noFocus && isElementVisible(input) && (!document.activeElement || document.activeElement === document.body || document.activeElement === input);
+    const shouldFocus = !opts.noFocus && !isDateInput && isElementVisible(input) && (!document.activeElement || document.activeElement === document.body || document.activeElement === input);
     if (shouldFocus) {
       try { input.focus({ preventScroll: true }); } catch (_) { try { input.focus(); } catch (__) {} }
     }
@@ -11322,31 +11500,60 @@ ${JSON.stringify(sourceOnly)}`;
       input.value = nextVal;
     }
 
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    if (shouldFocus) input.dispatchEvent(new Event('blur', { bubbles: true }));
-    try {
-      const vi = input.closest?.('.v-input');
-      const vm = vi && vi.__vue__;
-      if (vm && typeof vm.$emit === 'function' && vm.internalValue !== nextVal) {
-        vm.$emit('input', nextVal);
+    if (dateParts) {
+      try {
+        if (typeof InputEvent === 'function') {
+          input.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: nextVal, inputType: 'insertText' }));
+        } else {
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } catch (_) {
+        input.dispatchEvent(new Event('input', { bubbles: true }));
       }
-    } catch (_) {}
-
-    // Dismiss Vuetify date-picker menu cleanly via VM (avoid global Escape)
-    if (isDateInput && shouldFocus) {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      try {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      } catch (_) {}
+      try {
+        input.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+      } catch (_) {
+        input.dispatchEvent(new Event('blur', { bubbles: true }));
+      }
+      syncVueDatepickerValue(input, dateParts);
+      // Verify after Vue nextTick that display value & menu closed state held
       setTimeout(() => {
         try {
-          const dpWrap = input.closest?.('.keyboard-datepicker, .v-menu');
-          const dpVm = dpWrap && dpWrap.__vue__;
-          if (dpVm && 'menu' in dpVm) dpVm.menu = false;
-          if (dpVm && 'isActive' in dpVm) dpVm.isActive = false;
+          if (input.isConnected && !input.disabled && String(input.value || '').trim() !== nextVal) {
+            if (nativeSetter) nativeSetter.call(input, nextVal);
+            else input.value = nextVal;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            syncVueDatepickerValue(input, dateParts);
+          }
+          const dpInfo = findDatepickerVueInstance(input);
+          if (dpInfo?.vm && 'menu' in dpInfo.vm) dpInfo.vm.menu = false;
+          if (dpInfo?.vm && 'isActive' in dpInfo.vm) dpInfo.vm.isActive = false;
           if (document.querySelector('.v-menu__content.menuable__content__active .v-picker--date')) {
             input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
             input.blur();
           }
         } catch (_) {}
-      }, 60);
+      }, 45);
+    } else {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      if (shouldFocus) input.dispatchEvent(new Event('blur', { bubbles: true }));
+      try {
+        const vi = input.closest?.('.v-input');
+        const vm = vi && vi.__vue__;
+        if (vm && typeof vm.$emit === 'function' && vm.internalValue !== nextVal) {
+          vm.$emit('input', nextVal);
+        }
+        if (vi && vi.classList?.contains('error--text')) {
+          syncVueValidationProviders(vm, nextVal, vi);
+        }
+      } catch (_) {}
     }
 
     const container = (input.closest && input.closest('.v-input')) || input;
@@ -17907,7 +18114,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   function jumpToPortalSection(tabAttr, opts = {}) {
     const sModal = document.getElementById('fc-bm-summary-modal');
-    if (sModal) sModal.style.display = 'none';
+    if (sModal) { sModal.style.display = 'none'; if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock(); }
     const tabKey = String(tabAttr);
     const target = document.querySelector(`[data-family-card-tab="${tabKey}"]`);
     if (!target) {
@@ -19299,6 +19506,7 @@ ${JSON.stringify(sourceOnly)}`;
         payload: { familyId: s.familyId, readinessPct: s.readinessPct, memberCount: s.members.length, blockersCount: s.blockers.length }
       });
       sm.style.display = 'none';
+      syncBmModalBodyLock();
       openChatModal();
       showToast(`💬 রুম ${roomCode}-এ সারসংক্ষেপ পাঠানো হয়েছে!`);
     };
@@ -19329,6 +19537,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (openTraceBtn) {
       openTraceBtn.onclick = () => {
         sm.style.display = 'none';
+        syncBmModalBodyLock();
         if (typeof window.__fcOpenModal === 'function') window.__fcOpenModal();
         switchBmTab('trace');
       };
@@ -19336,6 +19545,7 @@ ${JSON.stringify(sourceOnly)}`;
     traceCard.querySelectorAll('[data-sum-focus-tab]').forEach(btn => {
       btn.addEventListener('click', async () => {
         sm.style.display = 'none';
+        syncBmModalBodyLock();
         const t = btn.getAttribute('data-sum-focus-tab');
         const k = btn.getAttribute('data-sum-focus-key') || '';
         if (k) await focusPortalField(t, [k]);
@@ -19345,6 +19555,7 @@ ${JSON.stringify(sourceOnly)}`;
 
     body.querySelector('#fc-sum-scan-btn').onclick = () => {
       sm.style.display = 'none';
+      syncBmModalBodyLock();
       openMemberScanner(null, 'auto');
     };
 
@@ -19696,6 +19907,7 @@ ${JSON.stringify(sourceOnly)}`;
         renderLastScanPreview(norm);
         window.__fcStep1FilledKey = '';
         cm.style.display = 'none';
+        syncBmModalBodyLock();
         await fillPortalFields(norm, { overwriteExisting: true });
         updateSummaryBadge(true);
         showToast(`⚡ রুম থেকে "${norm.name_bn || norm.doc_number}" আবেদনকারী ফর্মে পূরণ হয়েছে!`);
@@ -19711,6 +19923,7 @@ ${JSON.stringify(sourceOnly)}`;
           return;
         }
         cm.style.display = 'none';
+        syncBmModalBodyLock();
         if (typeof upsertPreloadedFamilyMember === 'function') {
           upsertPreloadedFamilyMember({
             relation: normMember.relationship || normMember.relation_suggestion || 'অন্যান্য',
@@ -20200,6 +20413,7 @@ ${JSON.stringify(sourceOnly)}`;
   if (hdrChatBtn) {
     hdrChatBtn.addEventListener('click', () => {
       modal.style.display = 'none';
+      syncBmModalBodyLock();
       openChatModal();
     });
   }
@@ -20223,13 +20437,10 @@ ${JSON.stringify(sourceOnly)}`;
   }, 6000);
 
   let lastSummaryUpdateAt = 0;
+  let pendingSummaryIdleHandle = null;
 
-  function updateSummaryBadge(force = false, precomputed = null) {
-    if (!summaryBtn) return;
-    const now = Date.now();
-    if (!force && !precomputed && now - lastSummaryUpdateAt < 1800) return;
-    lastSummaryUpdateAt = now;
-    const s = precomputed || collectFullFamilyCardSummary();
+  function renderSummaryBadgeFromData(s) {
+    if (!summaryBtn || !s) return;
     const label = `📊 সারসংক্ষেপ (${toBnDigits(s.readinessPct)}%)`;
     const cls = (s.readinessPct >= 85 && s.blockers.length === 0) ? 'ready' : (s.blockers.length > 0 ? 'warn' : '');
     if (summaryBtn.dataset.lastLabel !== label) {
@@ -20237,6 +20448,35 @@ ${JSON.stringify(sourceOnly)}`;
       summaryBtn.innerHTML = `<span>${label}</span>`;
     }
     if (summaryBtn.className !== cls) summaryBtn.className = cls;
+  }
+
+  function updateSummaryBadge(force = false, precomputed = null) {
+    if (!summaryBtn) return;
+    const now = Date.now();
+    if (precomputed) {
+      lastSummaryUpdateAt = now;
+      renderSummaryBadgeFromData(precomputed);
+      return;
+    }
+    if (force) {
+      lastSummaryUpdateAt = now;
+      renderSummaryBadgeFromData(collectFullFamilyCardSummary());
+      return;
+    }
+    if (now - lastSummaryUpdateAt < 12000) return;
+    if (typeof isUserActivelyInteracting === 'function' && isUserActivelyInteracting()) return;
+    if (pendingSummaryIdleHandle) return;
+    const runIdle = () => {
+      pendingSummaryIdleHandle = null;
+      if (document.hidden || (typeof isUserActivelyInteracting === 'function' && isUserActivelyInteracting())) return;
+      lastSummaryUpdateAt = Date.now();
+      renderSummaryBadgeFromData(collectFullFamilyCardSummary());
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      pendingSummaryIdleHandle = window.requestIdleCallback(runIdle, { timeout: 1500 });
+    } else {
+      pendingSummaryIdleHandle = setTimeout(runIdle, 180);
+    }
   }
 
   // ==========================================================================
@@ -22873,10 +23113,76 @@ ${JSON.stringify(sourceOnly)}`;
     });
   }
   function syncBmModalBodyLock() {
-    if (document.body) {
-      document.body.classList.toggle('fc-bm-modal-open', isBmUiModalVisible());
-    }
+    try {
+      if (document.body) {
+        // Never freeze host page scroll with body overflow:hidden; remove any legacy lock class
+        document.body.classList.remove('fc-bm-modal-open');
+      }
+      // Self-heal stray Vuetify html.overflow-y-hidden if no portal dialog/overlay/drawer/Swal is active
+      if (document.documentElement?.classList?.contains('overflow-y-hidden')) {
+        const hasActivePortalOverlay = Boolean(
+          document.querySelector('.v-dialog--active, .v-overlay--active, .v-navigation-drawer--open, .swal2-container.swal2-backdrop-show')
+        );
+        if (!hasActivePortalOverlay) {
+          document.documentElement.classList.remove('overflow-y-hidden');
+        }
+      }
+    } catch (_) {}
   }
+
+  // Passive user-interaction guards: keep scroll, typing, and dropdown menus 100% lag-free
+  let lastUserScrollTs = 0;
+  let lastUserTypeTs = 0;
+  let lastUserDropdownClickTs = 0;
+  let deferredAutomationTimer = null;
+
+  function isUserActivelyInteracting() {
+    const now = Date.now();
+    if (now - lastUserScrollTs < 450) return true;
+    if (now - lastUserTypeTs < 900) return true;
+    if (now - lastUserDropdownClickTs < 600) return true;
+    if (document.querySelector('.v-menu__content.menuable__content__active, .v-autocomplete__content.menuable__content__active')) return true;
+    return false;
+  }
+
+  function scheduleDeferredPortalAutomation(delayMs = 550) {
+    if (deferredAutomationTimer) return;
+    deferredAutomationTimer = setTimeout(() => {
+      deferredAutomationTimer = null;
+      if (!document.hidden && !isRunningPortalAutomations && !isBmUiModalVisible()) {
+        if (isUserActivelyInteracting()) {
+          scheduleDeferredPortalAutomation(550);
+        } else {
+          runPortalAutomations();
+        }
+      }
+    }, delayMs);
+  }
+
+  if (!window.__fcPerfGuardsAttached) {
+    window.__fcPerfGuardsAttached = true;
+    const onPassiveScroll = () => { lastUserScrollTs = Date.now(); };
+    window.addEventListener('scroll', onPassiveScroll, { passive: true, capture: true });
+    window.addEventListener('wheel', onPassiveScroll, { passive: true });
+    window.addEventListener('touchmove', onPassiveScroll, { passive: true });
+    const onPassiveType = (e) => {
+      if (!e || !e.isTrusted) return;
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) && !t.closest?.('[id^="fc-"]')) {
+        lastUserTypeTs = Date.now();
+      }
+    };
+    document.addEventListener('keydown', onPassiveType, { passive: true, capture: true });
+    document.addEventListener('input', onPassiveType, { passive: true, capture: true });
+    document.addEventListener('pointerdown', (e) => {
+      if (!e || !e.isTrusted) return;
+      if (e.target?.closest?.('.v-select, .v-autocomplete, .keyboard-datepicker, .v-menu__content, .v-autocomplete__content')) {
+        lastUserDropdownClickTs = Date.now();
+      }
+    }, { passive: true, capture: true });
+  }
+  syncBmModalBodyLock();
+
   // Global Escape key handler to close topmost Bookmarklet modal cleanly
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
@@ -22895,8 +23201,13 @@ ${JSON.stringify(sourceOnly)}`;
     }
   });
   async function runPortalAutomations() {
-    syncPortalSurveyLifecycle();
     if (document.hidden || activeMediaStream || isRunningPortalAutomations || isBmUiModalVisible()) return;
+    if (isUserActivelyInteracting()) {
+      scheduleDeferredPortalAutomation(550);
+      return;
+    }
+    syncBmModalBodyLock();
+    syncPortalSurveyLifecycle();
     isRunningPortalAutomations = true;
     try {
 
@@ -22982,8 +23293,8 @@ ${JSON.stringify(sourceOnly)}`;
       await handleSection8Members();
     }
     if (isPanelVis('10')) handleSection9MoneyUsage();
-    await handleSection10EntryUser();
-    handleSection11Consent();
+    if (isPanelVis('7')) await handleSection10EntryUser();
+    if (isPanelVis('11')) handleSection11Consent();
     updateSummaryBadge(false);
 
     // Auto Smart Cloud Backup (true throttle — never starved by 2500ms interval!)
@@ -23005,15 +23316,41 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  // Debounced MutationObserver (ignores assistant UI, Vuetify overlays/menus, ripples & own automation runs for lag-free scrolling/tapping)
+  // Debounced MutationObserver (O(1) attribute filter + interaction yield for lag-free scrolling, typing & dropdowns)
   let observerTimer = null;
   const observer = new MutationObserver((mutations) => {
     if (isRunningPortalAutomations || isBmUiModalVisible() || document.hidden) return;
+    if (isUserActivelyInteracting()) {
+      scheduleDeferredPortalAutomation(550);
+      return;
+    }
     const hasPortalMutation = mutations.some(m => {
       const t = m.target;
       if (!t || t.nodeType !== 1) return false;
+      // Fast O(1) gate for attribute mutations: only care about tab panel / snack / dialog visibility switches
+      if (m.type === 'attributes') {
+        return Boolean(
+          t.hasAttribute('data-family-card-tab') ||
+          t.classList?.contains('v-expansion-panel') ||
+          t.classList?.contains('v-snack') ||
+          t.classList?.contains('swal2-popup')
+        );
+      }
+      // Fast O(1) skip for own assistant UI and Vuetify transient widgets before walking ancestors
+      const tid = t.id || '';
+      if (tid.startsWith('fc-')) return false;
+      const cl = t.classList;
+      if (cl && (
+        cl.contains('v-ripple__container') ||
+        cl.contains('v-ripple__animation') ||
+        cl.contains('v-menu__content') ||
+        cl.contains('v-autocomplete__content') ||
+        cl.contains('v-overlay') ||
+        cl.contains('v-tooltip__content') ||
+        cl.contains('v-messages') ||
+        cl.contains('v-progress-linear')
+      )) return false;
       if (t.closest('[id^="fc-"], [class*="fc-bm-"], .fc-card-scan-btn, .v-ripple__container, .v-ripple__animation, .v-menu__content, .v-autocomplete__content, .v-overlay, .v-tooltip__content, .v-messages, .v-progress-linear')) return false;
-      if (m.type === 'attributes' && document.activeElement && (document.activeElement === t || t.contains(document.activeElement))) return false;
       return true;
     });
     if (!hasPortalMutation) return;
@@ -23075,9 +23412,13 @@ ${JSON.stringify(sourceOnly)}`;
     });
   }
 
-  // Non-blocking initial pass + lightweight 2500ms fallback polling
+  // Non-blocking initial pass + calm 4000ms fallback polling (yields during scroll/typing/dropdowns)
   setTimeout(runPortalAutomations, 30);
-  setInterval(runPortalAutomations, 2500);
+  setInterval(() => {
+    if (!document.hidden && !isBmUiModalVisible() && !isUserActivelyInteracting()) {
+      runPortalAutomations();
+    }
+  }, 4000);
 
   function showToast(msg) {
     const existing = document.querySelector('.fc-bm-toast');

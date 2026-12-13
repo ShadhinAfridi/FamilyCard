@@ -13598,7 +13598,15 @@ ${JSON.stringify(sourceOnly)}`;
     const bg = imgDiv?.style?.backgroundImage || '';
     const urlMatch = bg.match(/url\(["']?([^"')]+)["']?\)/);
     let url = urlMatch ? urlMatch[1].replace(/&quot;/g, '').trim() : '';
-    if (!url || url === 'none' || url.includes('data:image/svg') || /\.svg(?:$|\?)/i.test(url)) {
+    const isPlaceholderClass = Boolean(
+      previewEl?.classList?.contains('fc-signature-preview--placeholder') ||
+      previewEl?.classList?.contains('fc-photo-preview--placeholder') ||
+      previewEl?.classList?.contains('fc-house-preview--placeholder')
+    );
+    const isPlaceholderUrl = Boolean(
+      url && /\/assets\/images\/(?:profile|sign|signature|placeholder|default|avatar|no-image)\.(?:png|jpe?g|webp|gif)(?:$|\?)/i.test(url)
+    );
+    if (!url || url === 'none' || isPlaceholderClass || isPlaceholderUrl || url.includes('data:image/svg') || /\.svg(?:$|\?)/i.test(url)) {
       url = '';
     }
 
@@ -13693,6 +13701,8 @@ ${JSON.stringify(sourceOnly)}`;
       <div class="fc-s3v-grid">${chipHtml}</div>
       ${mediaState.issues.length ? `<div style="font-size:11px; color:#b45309; font-weight:700;">⏳ করণীয়: ${escapeHtml(mediaState.issues.join(' • '))}</div>` : '<div style="font-size:11px; color:#15803d; font-weight:700;">✅ ৩টি প্রয়োজনীয় ছবিই সরকারি শর্ত অনুযায়ী ১০০% আপলোড সম্পন্ন!</div>'}
       <div class="fc-s2-actions">
+        <button type="button" class="fc-s2-btn" style="background:#0f766e;" data-s3-act="capture-photo">📷 আবেদনকারীর ছবি তুলুন</button>
+        <button type="button" class="fc-s2-btn" style="background:#0284c7;" data-s3-act="pick-photo">🖼️ গ্যালারি থেকে ছবি</button>
         <button type="button" class="fc-s2-btn primary" data-s3-act="validate">🔍 স্টেপ ৩ যাচাই করুন</button>
       </div>
     `;
@@ -13712,8 +13722,18 @@ ${JSON.stringify(sourceOnly)}`;
     if (!bar.__fcS3Bound) {
       bar.__fcS3Bound = true;
       bar.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-s3-act="validate"]');
-        if (!btn) return;
+        const actEl = e.target.closest('[data-s3-act]');
+        if (!actEl) return;
+        const act = actEl.getAttribute('data-s3-act');
+        if (act === 'capture-photo') {
+          if (typeof openBmStep3PhotoCapture === 'function') openBmStep3PhotoCapture(tab9, 'photo');
+          return;
+        }
+        if (act === 'pick-photo') {
+          if (typeof pickBmStep3PhotoFile === 'function') pickBmStep3PhotoFile(tab9, 'photo');
+          return;
+        }
+        if (act !== 'validate') return;
         const latest = inspectSection3Media(tab9);
         injectSection3ValidatorBar(tab9, latest);
         updateSummaryBadge(true);
@@ -13723,6 +13743,160 @@ ${JSON.stringify(sourceOnly)}`;
           showToast(`⚠️ স্টেপ ৩ অসম্পূর্ণ (${toBnDigits(latest.completedCount)}/৩): ${latest.issues[0] || 'মিডিয়া যাচাই করুন'}`);
         }
       });
+    }
+  }
+
+  async function applyStep3PhotoDataUrlToPortal(tab9Root, dataUrl) {
+    if (!dataUrl) return false;
+    const scope = tab9Root || document.querySelector('[data-family-card-tab="9"]') || document;
+    const fileInputs = Array.from(scope.querySelectorAll('input[type="file"]'));
+    const target = scope.querySelector('#image')
+      || document.getElementById('image')
+      || fileInputs.find((inp) => /ছবি|photo/i.test(inp.closest('.fc-media-col, .col, .v-input, div')?.textContent || ''))
+      || fileInputs[0];
+    if (!target) {
+      showToast('⚠️ স্টেপ ৩ ছবি ইনপুট (#image) খুঁজে পাওয়া যায়নি।');
+      return false;
+    }
+    const ok = await applyDataUrlToFileInput(target, dataUrl, `applicant_photo_${Date.now()}.jpg`, {
+      maxW: 600,
+      maxH: 720,
+      maxBytes: 190 * 1024
+    });
+    if (ok) {
+      if (lastExtractedData && typeof lastExtractedData === 'object') {
+        lastExtractedData.applicant_photo_data = dataUrl;
+      }
+      if (activeLockedMedia && typeof activeLockedMedia === 'object') {
+        activeLockedMedia.photoData = dataUrl;
+      }
+      setTimeout(() => {
+        try { traceSection3Media(); } catch (_) {}
+        try { updateSummaryBadge(true); } catch (_) {}
+      }, 250);
+      showToast('✅ আবেদনকারীর ছবি স্টেপ ৩-এ সংযুক্ত ও অপ্টিমাইজ হয়েছে!');
+    } else {
+      showToast('⚠️ ছবি সংযুক্ত করা যায়নি — পোর্টালের আপলোড বাটন ব্যবহার করুন।');
+    }
+    return ok;
+  }
+
+  function pickBmStep3PhotoFile(tab9Root) {
+    let hiddenInp = document.getElementById('fc-s3-photo-file-picker');
+    if (!hiddenInp) {
+      hiddenInp = document.createElement('input');
+      hiddenInp.type = 'file';
+      hiddenInp.id = 'fc-s3-photo-file-picker';
+      hiddenInp.accept = 'image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png';
+      hiddenInp.style.display = 'none';
+      document.body.appendChild(hiddenInp);
+    }
+    hiddenInp.onchange = async () => {
+      const f = hiddenInp.files?.[0];
+      hiddenInp.value = '';
+      if (!f) return;
+      try {
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const rawUrl = String(reader.result || '');
+          if (rawUrl) await applyStep3PhotoDataUrlToPortal(tab9Root, rawUrl);
+        };
+        reader.readAsDataURL(f);
+      } catch (_) {
+        showToast('⚠️ ছবি পড়া যায়নি।');
+      }
+    };
+    hiddenInp.click();
+  }
+
+  async function openBmStep3PhotoCapture(tab9Root) {
+    let camStream = null;
+    let facing = 'environment';
+    let camModal = document.getElementById('fc-s3-cam-modal');
+    if (camModal) camModal.remove();
+
+    camModal = document.createElement('div');
+    camModal.id = 'fc-s3-cam-modal';
+    camModal.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,0.88);display:flex;align-items:center;justify-content:center;padding:12px;';
+    camModal.innerHTML = `
+      <div style="width:100%;max-width:440px;background:#0f172a;color:#fff;border-radius:16px;padding:12px;border:1.5px solid #38bdf8;box-shadow:0 20px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:13.5px;">👤 আবেদনকারীর ছবি তুলুন (ধাপ ৩)</strong>
+          <button type="button" id="fc-s3-cam-close" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:8px;padding:4px 10px;cursor:pointer;font-weight:700;">✕ বন্ধ</button>
+        </div>
+        <div style="position:relative;width:100%;aspect-ratio:3/4;max-height:58vh;background:#020617;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;">
+          <video id="fc-s3-cam-video" playsinline autoplay muted style="width:100%;height:100%;object-fit:cover;"></video>
+          <div style="position:absolute;inset:12%;border:2px dashed rgba(56,189,248,0.85);border-radius:14px;pointer-events:none;"></div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">
+          <button type="button" id="fc-s3-cam-flip" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:10px;padding:8px 11px;cursor:pointer;font-size:12px;font-weight:700;">🔄 ক্যামেরা</button>
+          <button type="button" id="fc-s3-cam-snap" style="flex:1;background:#059669;color:#fff;border:none;border-radius:10px;padding:9px 14px;cursor:pointer;font-size:13px;font-weight:800;">📸 ছবি তুলুন</button>
+          <button type="button" id="fc-s3-cam-gallery" style="background:#0284c7;color:#fff;border:none;border-radius:10px;padding:8px 11px;cursor:pointer;font-size:12px;font-weight:700;">🖼️ গ্যালারি</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(camModal);
+
+    const stopCam = () => {
+      if (camStream) {
+        try { camStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        camStream = null;
+      }
+      if (camModal) camModal.style.display = 'none';
+      if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
+    };
+
+    const startStream = async () => {
+      if (camStream) {
+        try { camStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        camStream = null;
+      }
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        throw new Error('No getUserMedia');
+      }
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 960 } },
+        audio: false
+      });
+      const vid = document.getElementById('fc-s3-cam-video');
+      if (vid) {
+        vid.srcObject = camStream;
+        try { await vid.play(); } catch (_) {}
+      }
+    };
+
+    document.getElementById('fc-s3-cam-close').onclick = () => { stopCam(); camModal.remove(); };
+    document.getElementById('fc-s3-cam-gallery').onclick = () => { stopCam(); camModal.remove(); pickBmStep3PhotoFile(tab9Root); };
+    document.getElementById('fc-s3-cam-flip').onclick = async () => {
+      facing = facing === 'environment' ? 'user' : 'environment';
+      try { await startStream(); } catch (_) { showToast('⚠️ অন্য ক্যামেরা পাওয়া যায়নি'); }
+    };
+    document.getElementById('fc-s3-cam-snap').onclick = async () => {
+      const vid = document.getElementById('fc-s3-cam-video');
+      if (!vid || !vid.videoWidth) return;
+      const cv = document.createElement('canvas');
+      const maxEdge = 900;
+      const sc = Math.min(1, maxEdge / Math.max(vid.videoWidth, vid.videoHeight));
+      cv.width = Math.max(1, Math.round(vid.videoWidth * sc));
+      cv.height = Math.max(1, Math.round(vid.videoHeight * sc));
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(vid, 0, 0, cv.width, cv.height);
+      const dataUrl = cv.toDataURL('image/jpeg', 0.88);
+      stopCam();
+      camModal.remove();
+      await applyStep3PhotoDataUrlToPortal(tab9Root, dataUrl);
+    };
+
+    try {
+      await startStream();
+      if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
+    } catch (_) {
+      stopCam();
+      camModal.remove();
+      showToast('📷 লাইভ ক্যামেরা চালু হয়নি — ফাইল/ক্যামেরা পিকার খোলা হচ্ছে');
+      pickBmStep3PhotoFile(tab9Root);
     }
   }
 
@@ -22591,9 +22765,18 @@ ${JSON.stringify(sourceOnly)}`;
     if (!inputEl || !dataUrl || typeof DataTransfer === 'undefined') return false;
     try {
       const fittedUrl = await fitDataUrlForPortalSlot(dataUrl, opts.maxW || 800, opts.maxH || 800, opts.maxBytes || (192 * 1024));
-      const resp = await fetch(fittedUrl);
-      const blob = await resp.blob();
-      const file = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
+      let file = null;
+      const m = String(fittedUrl || '').match(/^data:([^;,]+);base64,(.+)$/i);
+      if (m) {
+        const bin = atob(m[2]);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        file = new File([arr], fileName, { type: m[1] || 'image/jpeg' });
+      } else {
+        const resp = await fetch(fittedUrl);
+        const blob = await resp.blob();
+        file = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
+      }
       const dt = new DataTransfer();
       dt.items.add(file);
       inputEl.files = dt.files;
@@ -22858,8 +23041,14 @@ ${JSON.stringify(sourceOnly)}`;
         }
         injectActiveAppMediaHelper(tab9);
         if (activeLockedMedia && (forceRefill || !activeStepDoneFlags[`${appId}_tab9`])) {
-          await attachActiveAppMediaToTab9(tab9, { force: forceRefill });
-          activeStepDoneFlags[`${appId}_tab9`] = true;
+          const attached = await attachActiveAppMediaToTab9(tab9, { force: forceRefill });
+          const postS3 = typeof inspectSection3Media === 'function' ? inspectSection3Media(tab9) : null;
+          const missingPhoto = Boolean(activeLockedMedia.photoData && !postS3?.photo?.ok && postS3?.photo?.status !== 'uploading');
+          const missingSig = Boolean(activeLockedMedia.signatureData && !postS3?.signature?.ok && postS3?.signature?.status !== 'uploading');
+          const missingHouse = Boolean(activeLockedMedia.houseData && !postS3?.house?.ok && postS3?.house?.status !== 'uploading');
+          if (attached > 0 || (!missingPhoto && !missingSig && !missingHouse)) {
+            activeStepDoneFlags[`${appId}_tab9`] = true;
+          }
         }
       }
 
@@ -23425,6 +23614,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   let isRunningPortalAutomations = false;
   const FC_BM_MODAL_IDS = [
+    'fc-s3-cam-modal',
     'fc-bm-nidref-lightbox',
     'fc-bm-house-modal',
     'fc-bm-members-modal',

@@ -8833,7 +8833,15 @@
     const bg = imgDiv?.style?.backgroundImage || '';
     const urlMatch = bg.match(/url\(["']?([^"')]+)["']?\)/);
     let url = urlMatch ? urlMatch[1].replace(/&quot;/g, '').trim() : '';
-    if (!url || url === 'none' || url.includes('data:image/svg') || /\.svg(?:$|\?)/i.test(url)) {
+    const isPlaceholderClass = Boolean(
+      previewEl?.classList?.contains('fc-signature-preview--placeholder') ||
+      previewEl?.classList?.contains('fc-photo-preview--placeholder') ||
+      previewEl?.classList?.contains('fc-house-preview--placeholder')
+    );
+    const isPlaceholderUrl = Boolean(
+      url && /\/assets\/images\/(?:profile|sign|signature|placeholder|default|avatar|no-image)\.(?:png|jpe?g|webp|gif)(?:$|\?)/i.test(url)
+    );
+    if (!url || url === 'none' || isPlaceholderClass || isPlaceholderUrl || url.includes('data:image/svg') || /\.svg(?:$|\?)/i.test(url)) {
       url = '';
     }
 
@@ -8843,10 +8851,11 @@
     const detWidth = col?.querySelector('.v-progress-linear__determinate')?.style?.width || '';
     const hasCheckIcon = Boolean(statusBox?.querySelector('.mdi-check-circle, .success--text'));
     const attrVal = progBar?.getAttribute?.('aria-valuenow');
+    const isRemoteUrl = Boolean(url && (url.includes('familycard-api.bhata.gov.bd') || /^https?:\/\//i.test(url)));
     let pctRaw = (attrVal !== null && attrVal !== undefined && attrVal !== '')
       ? parseInt(String(attrVal), 10)
-      : (url ? 100 : 0);
-    if ((!Number.isFinite(pctRaw) || pctRaw === 0) && (statusText.includes('100%') || statusText.includes('১০০%') || detWidth === '100%')) {
+      : (progBar ? (isRemoteUrl ? 100 : 0) : (url ? 100 : 0));
+    if ((!Number.isFinite(pctRaw) || pctRaw === 0) && (statusText.includes('100%') || statusText.includes('১০০%') || detWidth === '100%' || hasCheckIcon)) {
       pctRaw = 100;
     }
     const progressPct = Number.isFinite(pctRaw) ? Math.max(0, Math.min(100, pctRaw)) : 0;
@@ -8858,7 +8867,6 @@
     const file = inputEl?.files?.[0] || null;
     const hasFile = Boolean(file);
     const fileSizeKb = file ? Math.round(file.size / 1024) : 0;
-    const isRemoteUrl = Boolean(url && (url.includes('familycard-api.bhata.gov.bd') || /^https?:\/\//i.test(url)));
     const isPreviewReady = Boolean(url && (isRemoteUrl || url.startsWith('blob:') || url.startsWith('data:')));
     const isUpload100 = progressPct === 100 || statusText.includes('100%') || statusText.includes('১০০%') || (detWidth === '100%' && hasCheckIcon);
 
@@ -8928,6 +8936,8 @@
       <div class="fc-s3v-grid">${chipHtml}</div>
       ${mediaState.issues.length ? `<div style="font-size:11px; color:#b45309; font-weight:700;">⏳ করণীয়: ${escapeHtml(mediaState.issues.join(' • '))}</div>` : '<div style="font-size:11px; color:#15803d; font-weight:700;">✅ ৩টি প্রয়োজনীয় ছবিই সরকারি শর্ত অনুযায়ী ১০০% আপলোড সম্পন্ন!</div>'}
       <div class="fc-s2-actions">
+        <button type="button" class="fc-s2-btn" style="background:#0f766e;" data-s3-act="capture-photo">📷 আবেদনকারীর ছবি তুলুন</button>
+        <button type="button" class="fc-s2-btn" style="background:#0284c7;" data-s3-act="pick-photo">🖼️ গ্যালারি থেকে ছবি</button>
         <button type="button" class="fc-s2-btn primary" data-s3-act="validate">🔍 স্টেপ ৩ যাচাই করুন</button>
       </div>
     `;
@@ -8947,8 +8957,18 @@
     if (!bar.__fcS3Bound) {
       bar.__fcS3Bound = true;
       bar.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-s3-act="validate"]');
-        if (!btn) return;
+        const actEl = e.target.closest('[data-s3-act]');
+        if (!actEl) return;
+        const act = actEl.getAttribute('data-s3-act');
+        if (act === 'capture-photo') {
+          if (typeof openExtStep3PhotoCapture === 'function') openExtStep3PhotoCapture(tab9);
+          return;
+        }
+        if (act === 'pick-photo') {
+          if (typeof pickExtStep3PhotoFile === 'function') pickExtStep3PhotoFile(tab9);
+          return;
+        }
+        if (act !== 'validate') return;
         const latest = inspectSection3Media(tab9);
         injectSection3ValidatorBar(tab9, latest);
         updateSummaryBadge(true);
@@ -8958,6 +8978,147 @@
           showToast(`⚠️ স্টেপ ৩ অসম্পূর্ণ (${toBnDigits(latest.completedCount)}/৩): ${latest.issues[0] || 'মিডিয়া যাচাই করুন'}`);
         }
       });
+    }
+  }
+
+  async function applyExtStep3PhotoDataUrlToPortal(tab9Root, dataUrl) {
+    if (!dataUrl || typeof DataTransfer === 'undefined') return false;
+    const scope = tab9Root || document.querySelector('[data-family-card-tab="9"]') || document;
+    const target = scope.querySelector('#image') || document.getElementById('image') || scope.querySelector('input[type="file"]');
+    const f = typeof dataUrlToExtFile === 'function' ? dataUrlToExtFile(dataUrl, `applicant_photo_${Date.now()}.jpg`) : null;
+    if (!target || !f) {
+      showToast('⚠️ স্টেপ ৩ ছবি ইনপুট (#image) খুঁজে পাওয়া যায়নি।');
+      return false;
+    }
+    const dt = new DataTransfer();
+    dt.items.add(f);
+    target.files = dt.files;
+    target.dispatchEvent(new Event('change', { bubbles: true }));
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+    if (lastExtractedData && typeof lastExtractedData === 'object') {
+      lastExtractedData.applicant_photo_data = dataUrl;
+    }
+    if (activeLockedMedia && typeof activeLockedMedia === 'object') {
+      activeLockedMedia.photoData = dataUrl;
+    }
+    setTimeout(() => {
+      try { traceSection3Media(); } catch (_) {}
+      try { updateSummaryBadge(true); } catch (_) {}
+    }, 300);
+    showToast('✅ আবেদনকারীর ছবি স্টেপ ৩-এ সংযুক্ত হয়েছে!');
+    return true;
+  }
+
+  function pickExtStep3PhotoFile(tab9Root) {
+    let hiddenInp = document.getElementById('fc-s3-photo-file-picker');
+    if (!hiddenInp) {
+      hiddenInp = document.createElement('input');
+      hiddenInp.type = 'file';
+      hiddenInp.id = 'fc-s3-photo-file-picker';
+      hiddenInp.accept = 'image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png';
+      hiddenInp.style.display = 'none';
+      document.body.appendChild(hiddenInp);
+    }
+    hiddenInp.onchange = () => {
+      const f = hiddenInp.files?.[0];
+      hiddenInp.value = '';
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const rawUrl = String(reader.result || '');
+        if (rawUrl) await applyExtStep3PhotoDataUrlToPortal(tab9Root, rawUrl);
+      };
+      reader.readAsDataURL(f);
+    };
+    hiddenInp.click();
+  }
+
+  async function openExtStep3PhotoCapture(tab9Root) {
+    let camStream = null;
+    let facing = 'environment';
+    let camModal = document.getElementById('fc-s3-cam-modal');
+    if (camModal) camModal.remove();
+
+    camModal = document.createElement('div');
+    camModal.id = 'fc-s3-cam-modal';
+    camModal.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,0.88);display:flex;align-items:center;justify-content:center;padding:12px;';
+    camModal.innerHTML = `
+      <div style="width:100%;max-width:440px;background:#0f172a;color:#fff;border-radius:16px;padding:12px;border:1.5px solid #38bdf8;box-shadow:0 20px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:13.5px;">👤 আবেদনকারীর ছবি তুলুন (ধাপ ৩)</strong>
+          <button type="button" id="fc-s3-cam-close" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:8px;padding:4px 10px;cursor:pointer;font-weight:700;">✕ বন্ধ</button>
+        </div>
+        <div style="position:relative;width:100%;aspect-ratio:3/4;max-height:58vh;background:#020617;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;">
+          <video id="fc-s3-cam-video" playsinline autoplay muted style="width:100%;height:100%;object-fit:cover;"></video>
+          <div style="position:absolute;inset:12%;border:2px dashed rgba(56,189,248,0.85);border-radius:14px;pointer-events:none;"></div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">
+          <button type="button" id="fc-s3-cam-flip" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:10px;padding:8px 11px;cursor:pointer;font-size:12px;font-weight:700;">🔄 ক্যামেরা</button>
+          <button type="button" id="fc-s3-cam-snap" style="flex:1;background:#059669;color:#fff;border:none;border-radius:10px;padding:9px 14px;cursor:pointer;font-size:13px;font-weight:800;">📸 ছবি তুলুন</button>
+          <button type="button" id="fc-s3-cam-gallery" style="background:#0284c7;color:#fff;border:none;border-radius:10px;padding:8px 11px;cursor:pointer;font-size:12px;font-weight:700;">🖼️ গ্যালারি</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(camModal);
+
+    const stopCam = () => {
+      if (camStream) {
+        try { camStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        camStream = null;
+      }
+      if (camModal) camModal.style.display = 'none';
+    };
+
+    const startStream = async () => {
+      if (camStream) {
+        try { camStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        camStream = null;
+      }
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        throw new Error('No getUserMedia');
+      }
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 960 } },
+        audio: false
+      });
+      const vid = document.getElementById('fc-s3-cam-video');
+      if (vid) {
+        vid.srcObject = camStream;
+        try { await vid.play(); } catch (_) {}
+      }
+    };
+
+    document.getElementById('fc-s3-cam-close').onclick = () => { stopCam(); camModal.remove(); };
+    document.getElementById('fc-s3-cam-gallery').onclick = () => { stopCam(); camModal.remove(); pickExtStep3PhotoFile(tab9Root); };
+    document.getElementById('fc-s3-cam-flip').onclick = async () => {
+      facing = facing === 'environment' ? 'user' : 'environment';
+      try { await startStream(); } catch (_) { showToast('⚠️ অন্য ক্যামেরা পাওয়া যায়নি'); }
+    };
+    document.getElementById('fc-s3-cam-snap').onclick = async () => {
+      const vid = document.getElementById('fc-s3-cam-video');
+      if (!vid || !vid.videoWidth) return;
+      const cv = document.createElement('canvas');
+      const maxEdge = 900;
+      const sc = Math.min(1, maxEdge / Math.max(vid.videoWidth, vid.videoHeight));
+      cv.width = Math.max(1, Math.round(vid.videoWidth * sc));
+      cv.height = Math.max(1, Math.round(vid.videoHeight * sc));
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(vid, 0, 0, cv.width, cv.height);
+      const dataUrl = cv.toDataURL('image/jpeg', 0.88);
+      stopCam();
+      camModal.remove();
+      await applyExtStep3PhotoDataUrlToPortal(tab9Root, dataUrl);
+    };
+
+    try {
+      await startStream();
+    } catch (_) {
+      stopCam();
+      camModal.remove();
+      showToast('📷 লাইভ ক্যামেরা চালু হয়নি — গ্যালারি থেকে ছবি দিন');
+      pickExtStep3PhotoFile(tab9Root);
     }
   }
 
@@ -15342,13 +15503,16 @@
           }
         }
         if (activeLockedMedia && (forceRefill || !activeStepDoneFlags[`${appId}_tab9`])) {
+          const curS3 = typeof inspectSection3Media === 'function' ? inspectSection3Media(tab9) : null;
           const slots = [
-            ['#image', activeLockedMedia.photoData, 'applicant_photo.jpg'],
-            ['#signature', activeLockedMedia.signatureData, 'applicant_signature.jpg'],
-            ['#house_image', activeLockedMedia.houseData, 'house_photo.jpg']
+            [curS3?.photo, '#image', activeLockedMedia.photoData, 'applicant_photo.jpg'],
+            [curS3?.signature, '#signature', activeLockedMedia.signatureData, 'applicant_signature.jpg'],
+            [curS3?.house, '#house_image', activeLockedMedia.houseData, 'house_photo.jpg']
           ];
-          for (const [sel, dUrl, fname] of slots) {
+          let attached = 0;
+          for (const [slotState, sel, dUrl, fname] of slots) {
             if (!dUrl) continue;
+            if (!forceRefill && slotState && (slotState.status === 'ok' || slotState.status === 'uploading')) continue;
             const inp = tab9.querySelector(sel);
             if (!inp) continue;
             const f = dataUrlToExtFile(dUrl, fname);
@@ -15357,9 +15521,13 @@
               dt.items.add(f);
               inp.files = dt.files;
               inp.dispatchEvent(new Event('change', { bubbles: true }));
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              attached++;
             }
           }
-          activeStepDoneFlags[`${appId}_tab9`] = true;
+          if (attached > 0 || curS3?.allValid) {
+            activeStepDoneFlags[`${appId}_tab9`] = true;
+          }
         }
       }
 
@@ -15521,7 +15689,7 @@
   // Auto-fill Step 1/2 and Sections 3-11 safely with debounced MutationObserver
   function setupStepObserver() {
     let isRunningExtAutomations = false;
-    const FC_EXT_MODAL_IDS = ['fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal'];
+    const FC_EXT_MODAL_IDS = ['fc-s3-cam-modal', 'fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal'];
     function isExtModalVisible() {
       return FC_EXT_MODAL_IDS.some((id) => {
         const el = document.getElementById(id);

@@ -130,7 +130,7 @@
       <button type="button" class="oa-step-pill active" data-jump-step="1">১. যাচাই/NID</button>
       <button type="button" class="oa-step-pill" data-jump-step="2">২. বৈবাহিক ও মোবাইল</button>
       <button type="button" class="oa-step-pill" data-jump-step="9">২ক. সদস্য তালিকা</button>
-      <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="3">৩. ছবি</button>
+      <button type="button" class="oa-step-pill" data-jump-step="3">৩. ছবি</button>
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="4">৪. ঠিকানা</button>
       <button type="button" class="oa-step-pill" data-jump-step="5">৫. কার্ড ও MFS</button>
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="6">৬. ব্যাংক/MFS</button>
@@ -140,9 +140,9 @@
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="11">১১. GPS/নোট</button>
     </div>
     <div class="oa-mode-banner" id="oaTwoPersonModeBanner">
-      <span>⚡ সহকারী অটোমেশন মোড: আপনি শুধু <strong>ধাপ ১, ২ (বৈবাহিক ও মোবাইল), ৫, ৮ (১১টি) ও ৯ (সদস্য)</strong> পূরণ করে কিউতে পাঠান।</span>
+      <span>⚡ সহকারী অটোমেশন মোড: আপনি শুধু <strong>ধাপ ১, ২ (বৈবাহিক ও মোবাইল), ২ক (সদস্য), ৩ (আবেদনকারীর ছবি), ৫ ও ৮ (১১টি)</strong> পূরণ করে কিউতে পাঠান।</span>
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-        <span style="color:#0f766e;">🤖 ধাপ ৩, ৪, ৬, ৭, ১০ ও ১১ মূল সার্ভারে অটো পূরণ হবে</span>
+        <span style="color:#0f766e;">🤖 ধাপ ৪, ৬, ৭, ১০ ও ১১ মূল সার্ভারে অটো পূরণ হবে</span>
         <button type="button" id="btnToggleAllDefaults" class="oa-btn oa-btn-outline oa-btn-sm">🎛️ সব ডিফল্ট দেখুন/বদলান</button>
         <button type="button" id="btnSaveOaDefaults" class="oa-btn oa-btn-primary oa-btn-sm" style="display:none;">💾 ডিফল্ট সেভ</button>
       </div>
@@ -328,35 +328,59 @@
       </div>
     </section>
 
-    <!-- STEP 3: Media / Photos (Hidden: handled on main server) -->
-    <section class="oa-step-card collapsed oa-hidden-auto" data-step="3">
+    <!-- STEP 3: Media / Photos (User photo active by default; synced to server Step 3 / tab="9") -->
+    <section class="oa-step-card" data-step="3">
       <div class="oa-step-hdr">
-        <h2>৩. ছবি, স্বাক্ষর ও বাড়ির ছবি (ঐচ্ছিক / অটো-অ্যাটাচ)</h2>
-        <span class="oa-step-badge" id="badgeStep3">০/৩</span>
+        <h2>৩. ছবি ও সনাক্তকরণ (আবেদনকারীর ছবি*)</h2>
+        <span class="oa-step-badge warn" id="badgeStep3">ছবি বাকি</span>
       </div>
       <div class="oa-step-body">
-        <p style="margin:0; font-size:0.78rem; color:#475569;">শুধু JPG/PNG · সর্বোচ্চ ২০০ KB · বাড়ির ছবি সর্বোচ্চ ৬০০×৪০০ পিক্সেল (অটো-রিসাইজ হবে)। বুকমার্কলেটে ধাপ ৩-এ অটো-অ্যাটাচ হবে।</p>
+        <p style="margin:0; font-size:0.78rem; color:#475569;">শুধু JPG/PNG · সর্বোচ্চ ২০০ KB · বাড়ির ছবি সর্বোচ্চ ৬০০×৪০০ পিক্সেল (অটো-কম্প্রেস হবে)। বুকমার্কলেটে ধাপ ৩-এ অটো-অ্যাটাচ হবে।</p>
         <div class="oa-photo-grid">
-          <div class="oa-photo-slot">
-            <strong style="font-size:0.8rem;">👤 আবেদনকারীর ছবি*</strong>
+          <div class="oa-photo-slot oa-photo-slot--primary" id="slotPhotoBox">
+            <strong style="font-size:0.82rem; color:#0f172a;">👤 আবেদনকারীর ছবি*</strong>
             <small id="prevPhotoMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB</small>
+            <div class="oa-photo-placeholder" id="prevPhotoEmpty" aria-label="ছবি এখনো নেওয়া হয়নি">
+              <span class="oa-photo-placeholder-ico">👤</span>
+              <span class="oa-photo-placeholder-txt">খালি অবস্থা · ছবি তুলুন</span>
+            </div>
             <img id="prevPhoto" alt="Applicant Photo">
             <input type="file" id="inpPhoto" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
-            <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="photo">📷 ছবি তুলুন/বাছুন</button>
+            <div class="oa-photo-actions">
+              <button type="button" class="oa-btn oa-btn-primary oa-btn-sm" data-cam-photo="photo">📷 ক্যামেরা</button>
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="photo">🖼️ গ্যালারি</button>
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-clear-photo="photo" style="display:none; color:#b91c1c; border-color:#fca5a5;">✕</button>
+            </div>
           </div>
-          <div class="oa-photo-slot">
-            <strong style="font-size:0.8rem;">✍️ স্বাক্ষর*</strong>
+          <div class="oa-photo-slot" id="slotSignatureBox">
+            <strong style="font-size:0.8rem;">✍️ স্বাক্ষর (ঐচ্ছিক)</strong>
             <small id="prevSignatureMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB</small>
+            <div class="oa-photo-placeholder oa-photo-placeholder--sig" id="prevSignatureEmpty" aria-label="স্বাক্ষর এখনো নেওয়া হয়নি">
+              <span class="oa-photo-placeholder-ico">✍️</span>
+              <span class="oa-photo-placeholder-txt">খালি · স্বাক্ষর</span>
+            </div>
             <img id="prevSignature" alt="Signature">
             <input type="file" id="inpSignature" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
-            <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="signature">✍️ স্বাক্ষর তুলুন</button>
+            <div class="oa-photo-actions">
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-cam-photo="signature">📷 ক্যামেরা</button>
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="signature">🖼️ ফাইল</button>
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-clear-photo="signature" style="display:none; color:#b91c1c; border-color:#fca5a5;">✕</button>
+            </div>
           </div>
-          <div class="oa-photo-slot">
-            <strong style="font-size:0.8rem;">🏠 বাড়ির ছবি*</strong>
+          <div class="oa-photo-slot" id="slotHouseBox">
+            <strong style="font-size:0.8rem;">🏠 বাড়ির ছবি (ঐচ্ছিক)</strong>
             <small id="prevHouseMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB · ৬০০×৪০০</small>
+            <div class="oa-photo-placeholder" id="prevHouseEmpty" aria-label="বাড়ির ছবি এখনো নেওয়া হয়নি">
+              <span class="oa-photo-placeholder-ico">🏠</span>
+              <span class="oa-photo-placeholder-txt">খালি · বাড়ির ছবি</span>
+            </div>
             <img id="prevHouse" alt="House Photo">
             <input type="file" id="inpHouse" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
-            <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="house">🏠 বাড়ির ছবি তুলুন</button>
+            <div class="oa-photo-actions">
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-cam-photo="house">📷 ক্যামেরা</button>
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-pick-photo="house">🖼️ ফাইল</button>
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-clear-photo="house" style="display:none; color:#b91c1c; border-color:#fca5a5;">✕</button>
+            </div>
           </div>
         </div>
       </div>

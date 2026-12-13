@@ -4458,11 +4458,13 @@ test('Two-person streamlined workflow: Clone App hides server steps & auto-field
   const oaApp = readRepoFile('public/online-application-family-card/app.js');
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
 
-  // 1. Server-automated steps (3, 4, 6, 7, 10, 11) must be hidden via .oa-hidden-auto (preserving DOM IDs)
-  for (const stepNum of ['3', '4', '6', '7', '10', '11']) {
+  // 1. Server-automated steps (4, 6, 7, 10, 11) must be hidden via .oa-hidden-auto (Step 3 is visible so collectors capture applicant photo)
+  for (const stepNum of ['4', '6', '7', '10', '11']) {
     assert.match(oaHtml, new RegExp(`<section class="oa-step-card[^>]*oa-hidden-auto" data-step="${stepNum}">`));
     assert.match(oaHtml, new RegExp(`<button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="${stepNum}">`));
   }
+  assert.doesNotMatch(oaHtml, /<section class="oa-step-card[^>]*oa-hidden-auto" data-step="3">/);
+  assert.doesNotMatch(oaHtml, /<button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="3">/);
 
   // 2. Step 2 visible section has ONLY s2Marital & s2Mobile + scanned summary; auto identity is wrapped in #s2AutoIdentityWrap.oa-hidden-auto
   const step2Chunk = oaHtml.slice(oaHtml.indexOf('data-step="2"'), oaHtml.indexOf('data-step="3"'));
@@ -5320,6 +5322,111 @@ test('Step 3 inspectMediaSlot marks image complete when 100% uploaded even witho
   assert.equal(res.progressPct, 100);
   assert.equal(res.status, 'ok');
   assert.equal(res.ok, true);
+});
+
+test('Step 3 Empty State & Direct User Photo Capture: rejects portal profile.png/sign.png placeholders and enables capture in Bookmarklet, Extension & Clone App', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  const oaApp = readRepoFile('public/online-application-family-card/app.js');
+
+  for (const label of ['bookmarklet', 'extension']) {
+    const src = label === 'bookmarklet' ? bmSrc : extSrc;
+    const code = extractDeclCode(src, ['toBnDigits', 'inspectMediaSlot', 'inspectSection3Media']);
+    const mkEmptySlot = (previewCls, placeholderUrl, inputId, extraCls = []) => {
+      const inp = { id: inputId, files: [] };
+      const imgDiv = { style: { backgroundImage: `url("${placeholderUrl}")` } };
+      const col = {
+        querySelector: (sel) => {
+          if (sel === '.v-image__image') return imgDiv;
+          if (sel === '.fc-media-upload-status') return { textContent: '', querySelector: () => null };
+          return null;
+        }
+      };
+      inp.closest = () => col;
+      const preview = {
+        classList: { contains: (c) => c === previewCls.replace(/^\./, '') || extraCls.includes(c) },
+        querySelector: (sel) => (sel === '.v-image__image' ? imgDiv : null),
+        closest: () => col
+      };
+      return { inp, preview };
+    };
+    const pSlot = mkEmptySlot('.fc-photo-preview', 'https://fc.bhata.gov.bd/assets/images/profile.png', 'image');
+    const sSlot = mkEmptySlot('.fc-signature-preview', 'https://fc.bhata.gov.bd/assets/images/sign.png', 'signature', ['fc-signature-preview--placeholder']);
+    const hSlot = mkEmptySlot('.fc-house-preview', 'https://fc.bhata.gov.bd/assets/images/profile.png', 'house_image');
+    const byId = { image: pSlot.inp, signature: sSlot.inp, house_image: hSlot.inp };
+
+    const ctx = createSandbox({
+      document: {
+        getElementById: (id) => byId[id] || null,
+        querySelector: () => null
+      }
+    });
+    vm.runInContext(code, ctx);
+    const fakeTab9 = {
+      querySelector: (sel) => {
+        if (sel === '.fc-photo-preview') return pSlot.preview;
+        if (sel === '.fc-signature-preview') return sSlot.preview;
+        if (sel === '.fc-house-preview') return hSlot.preview;
+        return null;
+      }
+    };
+    const state = ctx.inspectSection3Media(fakeTab9);
+    assert.equal(state.photo.status, 'missing', `${label}: profile.png placeholder must be missing`);
+    assert.equal(state.photo.ok, false, `${label}: empty photo must not be ok`);
+    assert.equal(state.signature.status, 'missing', `${label}: sign.png placeholder must be missing`);
+    assert.equal(state.house.status, 'missing', `${label}: house profile.png placeholder must be missing`);
+    assert.equal(state.completedCount, 0, `${label}: empty Step 3 must report 0/3`);
+  }
+
+  // Verify Bookmarklet attachActiveAppMediaToTab9 attaches photoData even when portal shows profile.png
+  const attachCode = extractDeclCode(bmSrc, ['toBnDigits', 'inspectMediaSlot', 'inspectSection3Media', 'attachActiveAppMediaToTab9']);
+  const attachedIds = [];
+  const mkMockInp = (id, url) => ({
+    id,
+    files: [],
+    closest: () => ({
+      querySelector: (sel) => (sel === '.v-image__image' ? { style: { backgroundImage: `url("${url}")` } } : null)
+    })
+  });
+  const inpImg = mkMockInp('image', 'https://fc.bhata.gov.bd/assets/images/profile.png');
+  const inpSig = mkMockInp('signature', 'https://fc.bhata.gov.bd/assets/images/sign.png');
+  const inpHouse = mkMockInp('house_image', 'https://fc.bhata.gov.bd/assets/images/profile.png');
+  const bmCtx = createSandbox({
+    activeLockedMedia: {
+      photoData: 'data:image/jpeg;base64,PHOTO',
+      signatureData: 'data:image/jpeg;base64,SIG',
+      houseData: 'data:image/jpeg;base64,HOUSE'
+    },
+    applyDataUrlToFileInput: async (t) => { attachedIds.push(t.id); return true; },
+    document: {
+      getElementById: (id) => ({ image: inpImg, signature: inpSig, house_image: inpHouse }[id] || null),
+      querySelector: () => null
+    }
+  });
+  vm.runInContext(attachCode, bmCtx);
+  const attachCount = await bmCtx.attachActiveAppMediaToTab9({
+    querySelector: (s) => ({ '#image': inpImg, '#signature': inpSig, '#house_image': inpHouse }[s] || null),
+    querySelectorAll: () => [inpImg, inpSig, inpHouse]
+  }, { force: false });
+  assert.equal(attachCount, 3);
+  assert.deepEqual(attachedIds, ['image', 'signature', 'house_image']);
+
+  // Verify Bookmarklet & Extension Step 3 validator bars expose user photo camera & gallery controls
+  assert.match(bmSrc, /data-s3-act="capture-photo"/);
+  assert.match(bmSrc, /data-s3-act="pick-photo"/);
+  assert.match(bmSrc, /function openBmStep3PhotoCapture\(/);
+  assert.match(extSrc, /data-s3-act="capture-photo"/);
+  assert.match(extSrc, /data-s3-act="pick-photo"/);
+  assert.match(extSrc, /function openExtStep3PhotoCapture\(/);
+
+  // Verify Clone App Step 3 is visible (not oa-hidden-auto), expanded, and supports camera + gallery capture
+  assert.match(oaHtml, /<section class="oa-step-card" data-step="3">/);
+  assert.match(oaHtml, /data-cam-photo="photo"/);
+  assert.match(oaHtml, /data-pick-photo="photo"/);
+  assert.match(oaHtml, /data-clear-photo="photo"/);
+  assert.match(oaApp, /startLiveOcrCamera\('applicant'\)|camLabels/);
+  assert.match(oaApp, /'3': Boolean\(activeMedia\.photoData\)/);
 });
 
 test('Step 4 (tab="2"): inspectSection4Address flags empty permanent dropdowns even when checkbox is checked, handleSection4Address auto-syncs them, and extension/content.js has full parity', async () => {
@@ -7052,7 +7159,7 @@ test('Wave 1-3 UI/UX Redesign invariants (Clone Site, Bookmarklet Installer, Mai
   const pmtSecIdx = cloneHtml.indexOf('id="oaPmtGateSection"');
   assert.ok(pmtSecIdx > step11Idx, 'Clone Site #oaPmtGateSection must be outside hidden Step 11');
   const pillOrder = [...cloneHtml.matchAll(/class="oa-step-pill(?:\s+active)?"\s+data-jump-step="(\d+)"/g)].map(m => m[1]);
-  assert.deepEqual(pillOrder, ['1', '2', '9', '5', '8'], 'Clone Site visible step pills must match actual DOM step order');
+  assert.deepEqual(pillOrder, ['1', '2', '9', '3', '5', '8'], 'Clone Site visible step pills must match actual DOM step order');
   assert.match(cloneJs, /oa-cam-open/, 'Clone Site JS must toggle body.oa-cam-open scroll lock');
 
   // 2. Wave 1B — Bookmarklet Installer: intact textarea code, no 180-char truncation, click guard on drag link

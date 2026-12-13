@@ -1773,9 +1773,12 @@
       ? 'সম্পন্ন ✅'
       : (!nameBn ? 'ধাপ ১ স্ক্যান বাকি' : '১১ ডিজিট মোবাইল দিন');
     $('badgeStep2').className = `oa-step-badge ${step2Done ? 'ok' : 'warn'}`;
+    const hasUserPhoto = Boolean(activeMedia.photoData);
     const photoCount = [activeMedia.photoData, activeMedia.signatureData, activeMedia.houseData].filter(Boolean).length;
-    $('badgeStep3').textContent = `${toBnDigits(photoCount)}/৩`;
-    $('badgeStep3').className = `oa-step-badge ${photoCount >= 2 ? 'ok' : ''}`;
+    $('badgeStep3').textContent = hasUserPhoto
+      ? `ছবি প্রস্তুত (${toBnDigits(photoCount)}/৩) ✅`
+      : (photoCount > 0 ? `আবেদনকারীর ছবি বাকি (${toBnDigits(photoCount)}/৩)` : 'ছবি বাকি');
+    $('badgeStep3').className = `oa-step-badge ${hasUserPhoto ? 'ok' : 'warn'}`;
     const badge7 = $('badgeStep7');
     if (badge7) {
       const nomName = $('s7NomNameBn')?.value.trim() || '';
@@ -1795,7 +1798,7 @@
     const doneFlags = {
       '1': step1Done,
       '2': step2Done,
-      '3': photoCount >= 2,
+      '3': Boolean(activeMedia.photoData),
       '4': step4Done,
       '5': Number($('s5Total')?.value || 0) > 0,
       '6': Boolean($('s6BankName')?.value.trim()),
@@ -2266,15 +2269,22 @@
 
   function updatePhotoPreviews() {
     const map = [
-      ['photoData', 'prevPhoto', 'prevPhotoMeta', '≤ ২০০ KB'],
-      ['signatureData', 'prevSignature', 'prevSignatureMeta', '≤ ২০০ KB'],
-      ['houseData', 'prevHouse', 'prevHouseMeta', '≤ ২০০ KB · ৬০০×৪০০']
+      ['photoData', 'prevPhoto', 'prevPhotoEmpty', 'slotPhotoBox', 'photo', 'prevPhotoMeta', '≤ ২০০ KB'],
+      ['signatureData', 'prevSignature', 'prevSignatureEmpty', 'slotSignatureBox', 'signature', 'prevSignatureMeta', '≤ ২০০ KB'],
+      ['houseData', 'prevHouse', 'prevHouseEmpty', 'slotHouseBox', 'house', 'prevHouseMeta', '≤ ২০০ KB · ৬০০×৪০০']
     ];
-    for (const [k, imgId, metaId, hint] of map) {
+    for (const [k, imgId, emptyId, slotId, actionKey, metaId, hint] of map) {
       const img = $(imgId);
+      const emptyBox = $(emptyId);
+      const slotBox = $(slotId);
+      const clearBtn = document.querySelector(`[data-clear-photo="${actionKey}"]`);
       const meta = $(metaId);
+      const hasVal = Boolean(activeMedia[k]);
+      if (slotBox) slotBox.classList.toggle('has-img', hasVal);
+      if (emptyBox) emptyBox.style.display = hasVal ? 'none' : 'flex';
+      if (clearBtn) clearBtn.style.display = hasVal ? 'inline-flex' : 'none';
       if (!img) continue;
-      if (activeMedia[k]) {
+      if (hasVal) {
         img.src = activeMedia[k];
         img.style.display = 'block';
         if (meta) {
@@ -4107,18 +4117,53 @@
       }
     }
 
+    const photoInputs = { photo: ['inpPhoto', 'photoData', 360, 440], signature: ['inpSignature', 'signatureData', 360, 160], house: ['inpHouse', 'houseData', 600, 400] };
+
+    async function processStep3PhotoFile(key, file) {
+      const cfg = photoInputs[key];
+      if (!cfg || !file) return false;
+      const [, dataKey, w, h] = cfg;
+      const maxChars = dataKey === 'signatureData' ? Math.min(110 * 1024, 230 * 1024) : Math.min(160 * 1024, 380 * 1024);
+      try {
+        activeMedia[dataKey] = await compressImageFile(file, w, h, 0.68, maxChars);
+        updatePhotoPreviews();
+        persistDraftSafe(collectFormPayload());
+        showOaToast('✅ ছবি সংযুক্ত ও অপ্টিমাইজ হয়েছে!', 'ok');
+        return true;
+      } catch (err) {
+        showBanner($('oaSaveStatusBanner'), `⚠️ ছবি প্রসেসিং ব্যর্থ: ${escapeHtml(err?.message || 'অনুগ্রহ করে ছোট/স্পষ্ট ছবি দিন')}`, 'err');
+        return false;
+      }
+    }
+
     async function startLiveOcrCamera(target = 'applicant') {
       camTarget = target;
       const box = $('oaCamBox');
       const targetLbl = $('oaCamTargetLabel');
       const snapBtn = $('btnSnapCam');
+      const guideTxt = document.querySelector('#oaCamBox .oa-cam-guide span');
+      const camLabels = {
+        member: '👨‍👩‍👧 সদস্য ২+ এর NID / জন্ম সনদ স্ক্যান',
+        photo: '👤 আবেদনকারীর ছবি তুলুন (ধাপ ৩)',
+        signature: '✍️ আবেদনকারীর স্বাক্ষর তুলুন (ধাপ ৩)',
+        house: '🏠 বাড়ির ছবি তুলুন (ধাপ ৩)'
+      };
       if (targetLbl) {
-        targetLbl.textContent = target === 'member'
-          ? '👨‍👩‍👧 সদস্য ২+ এর NID / জন্ম সনদ স্ক্যান'
-          : '🪪 মূল আবেদনকারীর NID / জন্ম সনদ স্ক্যান';
+        targetLbl.textContent = camLabels[target] || '🪪 মূল আবেদনকারীর NID / জন্ম সনদ স্ক্যান';
+      }
+      if (guideTxt) {
+        guideTxt.textContent = target === 'photo'
+          ? 'আবেদনকারীর মুখমণ্ডল ফ্রেমের ভেতর স্থির রাখুন'
+          : (target === 'signature'
+            ? 'সাদা কাগজে স্বাক্ষরটি ফ্রেমের ভেতর রাখুন'
+            : (target === 'house'
+              ? 'পুরো বসতঘর ফ্রেমের ভেতর রাখুন'
+              : 'NID / জন্ম সনদ নীল ফ্রেমের ভেতর স্থির রাখুন'));
       }
       if (snapBtn) {
-        snapBtn.textContent = target === 'member' ? '📸 সদস্যের ছবি তুলুন' : '📸 ছবি তুলুন';
+        snapBtn.textContent = target === 'member'
+          ? '📸 সদস্যের ছবি তুলুন'
+          : (target === 'photo' || target === 'signature' || target === 'house' ? '📸 ছবি সেভ করুন' : '📸 ছবি তুলুন');
         snapBtn.disabled = false;
       }
       try {
@@ -4142,6 +4187,7 @@
       } catch (err) {
         showOaToast('ক্যামেরা চালু হয়নি — গ্যালারি থেকে ছবি নির্বাচন করুন', 'warn');
         if (target === 'member') $('oaMemberFileInput')?.click();
+        else if (photoInputs[target]) $(photoInputs[target][0])?.click();
         else $('oaOcrFileInput')?.click();
       }
     }
@@ -4156,6 +4202,7 @@
         const curTarget = camTarget;
         stopLiveOcrCamera();
         if (curTarget === 'member') $('oaMemberFileInput')?.click();
+        else if (photoInputs[curTarget]) $(photoInputs[curTarget][0])?.click();
         else $('oaOcrFileInput')?.click();
       });
     }
@@ -4188,8 +4235,11 @@
         flash.classList.add('active');
         setTimeout(() => flash.classList.remove('active'), 160);
       }
+      const curTarget = camTarget;
+      const isStep3Photo = Boolean(photoInputs[curTarget]);
       const maxEdge = 1600;
-      const scale = Math.min(1, maxEdge / Math.max(vid.videoWidth, vid.videoHeight));
+      const effEdge = isStep3Photo ? 960 : maxEdge;
+      const scale = Math.min(1, effEdge / Math.max(vid.videoWidth, vid.videoHeight));
       const cv = document.createElement('canvas');
       cv.width = Math.max(1, Math.round(vid.videoWidth * scale));
       cv.height = Math.max(1, Math.round(vid.videoHeight * scale));
@@ -4198,17 +4248,30 @@
       ctx.fillRect(0, 0, cv.width, cv.height);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      if ('filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
+      if (!isStep3Photo && 'filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
       ctx.drawImage(vid, 0, 0, cv.width, cv.height);
       if ('filter' in ctx) ctx.filter = 'none';
+      if (isStep3Photo) {
+        stopLiveOcrCamera();
+        cv.toBlob(async (blob) => {
+          if (!blob) return;
+          const file = new File([blob], `${curTarget}_${Date.now()}.jpg`, { type: 'image/jpeg' });
+          await processStep3PhotoFile(curTarget, file);
+        }, 'image/jpeg', 0.88);
+        return;
+      }
       const dataUrl = cv.toDataURL('image/jpeg', 0.86);
-      const curTarget = camTarget;
       stopLiveOcrCamera();
       runOcrForDataUrl(dataUrl, curTarget);
     });
 
     // Photos Step 3
-    const photoInputs = { photo: ['inpPhoto', 'photoData', 360, 440], signature: ['inpSignature', 'signatureData', 360, 160], house: ['inpHouse', 'houseData', 600, 400] };
+    document.querySelectorAll('[data-cam-photo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-cam-photo');
+        if (photoInputs[key]) startLiveOcrCamera(key);
+      });
+    });
     document.querySelectorAll('[data-pick-photo]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const key = btn.getAttribute('data-pick-photo');
@@ -4216,19 +4279,22 @@
         if (cfg && $(cfg[0])) $(cfg[0]).click();
       });
     });
-    Object.values(photoInputs).forEach(([inpId, dataKey, w, h]) => {
+    document.querySelectorAll('[data-clear-photo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-clear-photo');
+        const cfg = photoInputs[key];
+        if (!cfg) return;
+        activeMedia[cfg[1]] = '';
+        updatePhotoPreviews();
+        persistDraftSafe(collectFormPayload());
+      });
+    });
+    Object.entries(photoInputs).forEach(([key, [inpId]]) => {
       $(inpId).addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
         e.target.value = '';
-        const maxChars = dataKey === 'signatureData' ? Math.min(110 * 1024, 230 * 1024) : Math.min(160 * 1024, 380 * 1024);
-        try {
-          activeMedia[dataKey] = await compressImageFile(f, w, h, 0.68, maxChars);
-          updatePhotoPreviews();
-          persistDraftSafe(collectFormPayload());
-        } catch (err) {
-          showBanner($('oaSaveStatusBanner'), `⚠️ ছবি প্রসেসিং ব্যর্থ: ${escapeHtml(err?.message || 'অনুগ্রহ করে ছোট/স্পষ্ট ছবি দিন')}`, 'err');
-        }
+        await processStep3PhotoFile(key, f);
       });
     });
 

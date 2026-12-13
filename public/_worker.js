@@ -224,7 +224,7 @@ function extractWorkerActivePeers(mf = {}, nowMs = Date.now()) {
   return out.sort((a, b) => b.seenAt - a.seenAt).slice(0, 20);
 }
 
-async function pruneWorkerPeersMapIfNeeded(room, peerFieldsObj) {
+async function pruneWorkerPeersMapIfNeeded(room, peerFieldsObj, env = {}) {
   if (!peerFieldsObj || typeof peerFieldsObj !== 'object') return;
   const entries = Object.entries(peerFieldsObj);
   if (entries.length <= 20) return;
@@ -238,14 +238,14 @@ async function pruneWorkerPeersMapIfNeeded(room, peerFieldsObj) {
     .slice(0, 20);
   const prunedFields = {};
   for (const item of sorted) prunedFields[item.id] = item.val;
-  await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=peers`, {
+  await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=peers`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields: { peers: { mapValue: { fields: prunedFields } } } })
   }).catch(() => null);
 }
 
-async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = Date.now()) {
+async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = Date.now(), env = {}) {
   const cleanId = sanitizeWorkerPeerId(peerId);
   if (!cleanId) return null;
   const peerEntry = {
@@ -267,7 +267,7 @@ async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = D
       }
     }
   };
-  const res = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers.${encodeURIComponent(cleanId)}`, {
+  const res = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers.${encodeURIComponent(cleanId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields })
@@ -275,13 +275,13 @@ async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = D
   if (res && res.ok) {
     const json = await res.json().catch(() => null);
     if (json?.fields?.peers?.mapValue?.fields && Object.keys(json.fields.peers.mapValue.fields).length > 20) {
-      await pruneWorkerPeersMapIfNeeded(room, json.fields.peers.mapValue.fields);
+      await pruneWorkerPeersMapIfNeeded(room, json.fields.peers.mapValue.fields, env);
     }
     return json;
   }
   // Recover from 25-peer firestore.rules cap (HTTP 403/400) by pruning stale peers atomically
   if (res && (res.status === 403 || res.status === 400)) {
-    const getRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`).catch(() => null);
+    const getRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`).catch(() => null);
     const curDoc = getRes && getRes.ok ? await getRes.json().catch(() => null) : null;
     const existingPeers = curDoc?.fields?.peers?.mapValue?.fields || {};
     const sorted = Object.entries(existingPeers)
@@ -295,7 +295,7 @@ async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = D
       .slice(0, 19);
     const prunedFields = { [cleanId]: peerEntry };
     for (const item of sorted) prunedFields[item.id] = item.val;
-    const retryRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers`, {
+    const retryRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fields: { room: { stringValue: room }, peers: { mapValue: { fields: prunedFields } } } })
@@ -306,9 +306,9 @@ async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = D
   return null;
 }
 
-async function fetchWorkerRoomMessageDocs(room, nowMs = Date.now()) {
+async function fetchWorkerRoomMessageDocs(room, nowMs = Date.now(), env = {}) {
   try {
-    const qRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}:runQuery`, {
+    const qRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}:runQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
       body: JSON.stringify({
@@ -326,7 +326,7 @@ async function fetchWorkerRoomMessageDocs(room, nowMs = Date.now()) {
       }
     }
   } catch (_) {}
-  const listRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages?pageSize=200&t=${nowMs}`, {
+  const listRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages?pageSize=200&t=${nowMs}`, {
     headers: { 'Cache-Control': 'no-cache' }
   }).catch(() => null);
   const listJson = listRes && listRes.ok ? await listRes.json().catch(() => ({})) : {};
@@ -1226,7 +1226,7 @@ function parseOcrJsonText(rawInput) {
   return normalizeOcrKeyAliases(parsed);
 }
 
-async function logWorkerErrorToFirebase(entry = {}) {
+async function logWorkerErrorToFirebase(entry = {}, env = {}) {
   try {
     const nowMs = Date.now();
     const id = `err_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1241,13 +1241,13 @@ async function logWorkerErrorToFirebase(entry = {}) {
       ts: { integerValue: String(nowMs) },
       createdAt: { stringValue: new Date(nowMs).toISOString() }
     };
-    const res = await fetch(`${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(id)}`, {
+    const res = await workerFirestoreFetch(env, `${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fields })
     }).catch(() => null);
     if (!res || res.status === 403 || !res.ok) {
-      await fetch(`${FIRESTORE_ROOMS_BASE}/FC_SYSTEM_LOGS/messages/${encodeURIComponent(id)}`, {
+      await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/FC_SYSTEM_LOGS/messages/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3048,7 +3048,7 @@ ${JSON.stringify(sourceOnly)}`;
           level: 'error',
           stage: 'api-extract-nid',
           message: err.message || 'Worker OCR error'
-        });
+        }, env);
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(logPromise);
         return Response.json({ success: false, error: err.message }, { status: err.statusCode || 500, headers: CORS_HEADERS });
       }
@@ -3073,10 +3073,10 @@ ${JSON.stringify(sourceOnly)}`;
 
           let metaJson = null;
           if (peerId) {
-            metaJson = await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs);
+            metaJson = await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env);
           }
           if (!metaJson) {
-            const metaRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`, {
+            const metaRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`, {
               headers: { 'Cache-Control': 'no-cache' }
             });
             metaJson = metaRes.ok ? await metaRes.json().catch(() => ({})) : {};
@@ -3094,7 +3094,7 @@ ${JSON.stringify(sourceOnly)}`;
           if (metaOnly) {
             return Response.json({ success: true, room, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
-          const docs = await fetchWorkerRoomMessageDocs(room, nowMs);
+          const docs = await fetchWorkerRoomMessageDocs(room, nowMs, env);
           let messages = docs.map((d) => {
             const f = d.fields || {};
             return normalizeWorkerRoomMsg({
@@ -3123,9 +3123,9 @@ ${JSON.stringify(sourceOnly)}`;
           const peerClient = String(body.peerClient || body.senderClient || 'web').slice(0, 24);
 
           if (body.type === 'presence' || body.presenceOnly) {
-            let metaJson = peerId ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs) : null;
+            let metaJson = peerId ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env) : null;
             if (!metaJson) {
-              const metaRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`, {
+              const metaRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`, {
                 headers: { 'Cache-Control': 'no-cache' }
               });
               metaJson = metaRes.ok ? await metaRes.json().catch(() => ({})) : {};
@@ -3158,7 +3158,7 @@ ${JSON.stringify(sourceOnly)}`;
             ts: { integerValue: String(msg.ts) },
             createdAt: { stringValue: msg.createdAt }
           };
-          const writeRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}/messages/${encodeURIComponent(msg.id)}`, {
+          const writeRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}/messages/${encodeURIComponent(msg.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields })
@@ -3195,17 +3195,17 @@ ${JSON.stringify(sourceOnly)}`;
             maskPaths.push('peers.' + peerId);
           }
           const metaMask = maskPaths.map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          let metaPatchRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${metaMask}`, {
+          let metaPatchRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${metaMask}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields: metaFields })
           }).catch(() => null);
           if (metaPatchRes && (metaPatchRes.status === 403 || metaPatchRes.status === 400) && peerId) {
-            await touchWorkerRoomPeer(msg.room, peerId, peerName, peerClient, nowMs);
+            await touchWorkerRoomPeer(msg.room, peerId, peerName, peerClient, nowMs, env);
             const fallbackMask = ['room', 'last_msg_id', 'last_sender', 'last_preview', 'updated_at'].map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
             const fallbackFields = { ...metaFields };
             delete fallbackFields.peers;
-            metaPatchRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${fallbackMask}`, {
+            metaPatchRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${fallbackMask}`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ fields: fallbackFields })
@@ -3213,7 +3213,7 @@ ${JSON.stringify(sourceOnly)}`;
           }
           const metaPatchJson = metaPatchRes && metaPatchRes.ok ? await metaPatchRes.json().catch(() => ({})) : {};
           if (metaPatchJson?.fields?.peers?.mapValue?.fields && Object.keys(metaPatchJson.fields.peers.mapValue.fields).length > 20) {
-            const prunePromise = pruneWorkerPeersMapIfNeeded(msg.room, metaPatchJson.fields.peers.mapValue.fields);
+            const prunePromise = pruneWorkerPeersMapIfNeeded(msg.room, metaPatchJson.fields.peers.mapValue.fields, env);
             if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(prunePromise);
             else await prunePromise;
           }
@@ -3231,7 +3231,7 @@ ${JSON.stringify(sourceOnly)}`;
             updated_at: { timestampValue: new Date(clearedAt).toISOString() }
           };
           const metaMask = Object.keys(metaFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?${metaMask}`, {
+          await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?${metaMask}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields: metaFields })
@@ -3253,7 +3253,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (request.method === 'POST') {
         try {
           const entry = await request.json().catch(() => ({}));
-          await logWorkerErrorToFirebase({ ...entry, source: entry.source || 'client-telemetry' });
+          await logWorkerErrorToFirebase({ ...entry, source: entry.source || 'client-telemetry' }, env);
           return Response.json({ success: true }, { headers: LOG_HEADERS });
         } catch (err) {
           return Response.json({ success: false, error: err.message }, { status: 500, headers: LOG_HEADERS });
@@ -3262,7 +3262,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (request.method === 'GET') {
         try {
           let logs = [];
-          const qRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+          const qRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}:runQuery`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
             body: JSON.stringify({
@@ -3292,7 +3292,7 @@ ${JSON.stringify(sourceOnly)}`;
             });
           }
           if (!logs.length) {
-            const res = await fetch(`${FIRESTORE_ERROR_LOGS_BASE}?pageSize=50&t=${Date.now()}`).catch(() => null);
+            const res = await workerFirestoreFetch(env, `${FIRESTORE_ERROR_LOGS_BASE}?pageSize=50&t=${Date.now()}`).catch(() => null);
             if (res && res.ok) {
               const j = await res.json().catch(() => ({}));
               const docs = Array.isArray(j.documents) ? j.documents : [];
@@ -3313,7 +3313,7 @@ ${JSON.stringify(sourceOnly)}`;
             }
           }
           // Also merge recent FC_SYSTEM_LOGS fallback entries so fallback logs are never invisible
-          const fbRes = await fetch(`${FIRESTORE_ROOMS_BASE}/FC_SYSTEM_LOGS:runQuery`, {
+          const fbRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/FC_SYSTEM_LOGS:runQuery`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
             body: JSON.stringify({
@@ -3445,12 +3445,12 @@ ${JSON.stringify(sourceOnly)}`;
           const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
           const syncPromise = (async () => {
             const ops = [
-              fetch(`${TIMERS_LOG_BASE}/${encodeURIComponent(entry.sessionId)}?${mask}`, {
+              workerFirestoreFetch(env, `${TIMERS_LOG_BASE}/${encodeURIComponent(entry.sessionId)}?${mask}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ fields })
               }).catch(() => null),
-              fetch(`${TIMERS_TOP_BASE}/${encodeURIComponent(entry.sessionId)}?${mask}`, {
+              workerFirestoreFetch(env, `${TIMERS_TOP_BASE}/${encodeURIComponent(entry.sessionId)}?${mask}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ fields })
@@ -3469,17 +3469,17 @@ ${JSON.stringify(sourceOnly)}`;
               const docMask = Object.keys(docFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
               for (const targetId of targetDocIds) {
                 ops.push(
-                  fetch(`${FIRESTORE_CARDS_BASE}/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
+                  workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ fields: docFields })
                   }).catch(() => null),
-                  fetch(`${FIRESTORE_CARDS_BASE}/${encodeURIComponent(targetId)}/logs/${encodeURIComponent(`timer_${entry.sessionId}`)}?${mask}`, {
+                  workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(targetId)}/logs/${encodeURIComponent(`timer_${entry.sessionId}`)}?${mask}`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ fields })
                   }).catch(() => null),
-                  fetch(`${HOUSES_BASE}/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
+                  workerFirestoreFetch(env, `${HOUSES_BASE}/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ fields: docFields })
@@ -3532,7 +3532,7 @@ ${JSON.stringify(sourceOnly)}`;
               durationLabel: f.duration_label?.stringValue || ''
             };
           };
-          const qRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+          const qRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}:runQuery`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
             body: JSON.stringify({
@@ -3553,7 +3553,7 @@ ${JSON.stringify(sourceOnly)}`;
             let pageToken = '';
             for (let page = 0; page < 10; page++) {
               const pageUrl = `${TIMERS_LOG_BASE}?pageSize=300&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-              const fsRes = await fetch(pageUrl).catch(() => null);
+              const fsRes = await workerFirestoreFetch(env, pageUrl).catch(() => null);
               if (!fsRes || !fsRes.ok) break;
               const j = await fsRes.json().catch(() => ({}));
               const docs = Array.isArray(j.documents) ? j.documents : [];
@@ -3701,7 +3701,7 @@ ${JSON.stringify(sourceOnly)}`;
           const liteMode = url.searchParams.get('lite') === '1';
 
           let allApps = [];
-          const qAppsRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+          const qAppsRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}:runQuery`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
             body: JSON.stringify({
@@ -3724,7 +3724,7 @@ ${JSON.stringify(sourceOnly)}`;
             let pageToken = '';
             for (let page = 0; page < 8; page++) {
               const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-              const fsRes = await fetch(pageUrl).catch(() => null);
+              const fsRes = await workerFirestoreFetch(env, pageUrl).catch(() => null);
               if (!fsRes || !fsRes.ok) break;
               const j = await fsRes.json().catch(() => ({}));
               const docs = Array.isArray(j.documents) ? j.documents : [];

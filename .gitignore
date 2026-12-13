@@ -20,3 +20,5 @@ Thumbs.db
 # Local applicant PDFs & generated Cloudflare upload manifest
 applications/
 scripts/manifest.json
+scripts/tool_args.json
+scripts/upload_code.js

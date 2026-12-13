@@ -10,27 +10,27 @@ service cloud.firestore {
       return request.resource.data.keys().size() <= 120;
     }
 
-    // Allow read, create and update to family_cards collection, members, and smart step backups
-    // Explicitly disallow unauthenticated permanent deletions
+    // Allow read to authenticated clients/server-side service accounts, and bounded create/update
+    // Explicitly disallow unauthenticated public PII reads and permanent deletions
     match /family_cards/{docId} {
-      allow read: if true;
+      allow read: if request.auth != null;
       allow create, update: if isReasonableFamilyCardDoc() && docId.size() <= 128;
       allow delete: if false;
 
       match /members/{memberId} {
-        allow read: if true;
+        allow read: if request.auth != null;
         allow create, update: if isReasonableDoc() && memberId.size() <= 64;
         allow delete: if false;
       }
 
       match /backups/{backupId} {
-        allow read: if true;
+        allow read: if request.auth != null;
         allow create, update: if isReasonableDoc() && backupId.size() <= 64;
         allow delete: if false;
       }
 
       match /logs/{logId} {
-        allow read: if true;
+        allow read: if request.auth != null;
         allow create, update: if isReasonableDoc() && logId.size() <= 128;
         allow delete: if false;
       }
@@ -46,7 +46,7 @@ service cloud.firestore {
         return (('lady_name' in request.resource.data && request.resource.data.lady_name is string && request.resource.data.lady_name.size() > 0)
           || ('primary_lady_name_bn' in request.resource.data && request.resource.data.primary_lady_name_bn is string && request.resource.data.primary_lady_name_bn.size() > 0));
       }
-      allow read: if true;
+      allow read: if request.auth != null;
       allow create: if isReasonableDoc()
         && houseId.size() <= 128
         && !houseId.matches('.*[<>"\'\\\\].*')
@@ -59,28 +59,32 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Server-side collector access control (strictly blocked from direct client access;
+    // readable/writable only by server/worker using Firebase Service Account IAM credentials)
+    match /collector_access/{roomCode} {
+      allow read, write: if false;
+    }
+
     // Cross-device room messaging & live NID/summary data sharing channels
-    // Note: Full Firebase Auth / Service Account lockdown on blocked_collectors and write endpoints
-    // requires configuring a server-side service account credential on the Worker/Node backend.
     match /room_channels/{roomCode} {
       function isValidRoomChannelWrite() {
         return isReasonableDoc()
           && roomCode.matches('^[A-Za-z0-9_-]{2,40}$')
           && roomCode != 'blocked_collectors'
-          && (!('blocked_collectors' in request.resource.data)
-              || (request.resource.data.blocked_collectors is string
-                  && request.resource.data.blocked_collectors.size() <= 4096))
+          && !('blocked_collectors' in request.resource.data)
           && (!('cleared_at_ms' in request.resource.data)
               || (request.resource.data.cleared_at_ms is int && request.resource.data.cleared_at_ms >= 0))
           && (!('peers' in request.resource.data)
               || (request.resource.data.peers is map && request.resource.data.peers.keys().size() <= 25));
       }
-      allow read: if true;
-      allow create, update: if isValidRoomChannelWrite();
+      allow read: if request.auth != null;
+      allow create: if isValidRoomChannelWrite();
+      allow update: if isValidRoomChannelWrite()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['blocked_collectors']);
       allow delete: if false;
 
       match /messages/{messageId} {
-        allow read: if true;
+        allow read: if request.auth != null;
         allow create, update: if isReasonableDoc()
           && messageId.size() <= 80
           && !messageId.matches('.*[<>"\'\\\\].*')
@@ -94,7 +98,7 @@ service cloud.firestore {
 
     // Diagnostic telemetry, OCR/DeepSeek repair traces & error logs
     match /fc_error_logs/{logId} {
-      allow read: if true;
+      allow read: if request.auth != null;
       allow create, update: if isReasonableDoc()
         && logId.size() <= 80
         && !logId.matches('.*[<>"\'\\\\].*')
@@ -105,7 +109,7 @@ service cloud.firestore {
 
     // Per-survey duration & completion timing records
     match /survey_timers/{timerId} {
-      allow read: if true;
+      allow read: if request.auth != null;
       allow create, update: if isReasonableDoc()
         && timerId.size() <= 128
         && !timerId.matches('.*[<>"\'\\\\].*')
@@ -127,12 +131,12 @@ service cloud.firestore {
           && (!('fix_note' in request.resource.data)
               || (request.resource.data.fix_note is string && request.resource.data.fix_note.size() <= 1500));
       }
-      allow read: if true;
+      allow read: if request.auth != null;
       allow create, update: if isValidSurveyApplication();
       allow delete: if false;
 
       match /media/{mediaId} {
-        allow read: if true;
+        allow read: if request.auth != null;
         allow create, update: if isReasonableDoc()
           && mediaId.size() <= 64
           && mediaId.matches('^[A-Za-z0-9_-]{1,64}$')

@@ -4994,7 +4994,6 @@ function switchView(target, opts = {}) {
 
 // Live Team Observer Module (Survey Applications Queue & Collector Monitor)
 const EDGE_APPLICATIONS_API = 'https://familycard-10n.pages.dev/api/applications';
-const EDGE_APPLICATIONS_MIRROR = 'https://familycard.afridi.app/api/applications';
 let observerAppsList = [];
 let observerSummaryCache = null;
 let observerFilterStatus = 'all';
@@ -5103,7 +5102,6 @@ async function fetchTeamObserverApplications() {
     endpoints.push(`${window.location.origin}/api/applications?room=${encodeURIComponent(room)}&limit=200&lite=1`);
   }
   endpoints.push(`${EDGE_APPLICATIONS_API}?room=${encodeURIComponent(room)}&limit=200&lite=1`);
-  endpoints.push(`${EDGE_APPLICATIONS_MIRROR}?room=${encodeURIComponent(room)}&limit=200&lite=1`);
   for (const ep of endpoints) {
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;

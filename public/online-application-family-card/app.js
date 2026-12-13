@@ -3,7 +3,6 @@
 
   const API_ORIGIN = window.location.origin;
   const EDGE_API_FALLBACK = 'https://familycard-10n.pages.dev';
-  const EDGE_API_MIRROR = 'https://familycard.afridi.app';
   const IS_STATIC_HOST = /(?:binary-ict\.web\.app|binary-ict\.firebaseapp\.com|github\.io)$/i.test(window.location.hostname || '') || !/^https?:/i.test(API_ORIGIN);
 
   function normalizeRoomCode(room) {
@@ -277,29 +276,76 @@
   }
 
   function simpleBnToEnUpper(bnText) {
+    const wordMap = {
+      'মোঃ': 'MD.', 'মো:': 'MD.', 'মো.': 'MD.', 'মোং': 'MD.', 'মোহাম্মদ': 'MOHAMMAD', 'মোহাম্মাদ': 'MOHAMMAD', 'মুহাম্মদ': 'MUHAMMAD', 'মুহাম্মাদ': 'MUHAMMAD',
+      'মোছাঃ': 'MST.', 'মোছা:': 'MST.', 'মোছা.': 'MST.', 'মোছাং': 'MST.', 'মোসাম্মাৎ': 'MOSAMMAT', 'মোসাম্মৎ': 'MOSAMMAT', 'মোসাম্মত': 'MOSAMMAT',
+      'মোসাঃ': 'MOSA.', 'মোসা:': 'MOSA.', 'মোসা.': 'MOSA.', 'মোসাং': 'MOSA.',
+      'আঃ': 'ABDUL', 'আ:': 'ABDUL', 'আ.': 'ABDUL', 'মৃত': 'LATE', 'লেট': 'LATE', 'হাজী': 'HAJI', 'হাজি': 'HAJI', 'শ্রী': 'SRI', 'শ্রীমতী': 'SRIMOTI',
+      'আব্দুল': 'ABDUL', 'আবদুল': 'ABDUL', 'আব্দুর': 'ABDUR', 'আবদুর': 'ABDUR', 'আব্দুস': 'ABDUS', 'আবুল': 'ABUL', 'আবু': 'ABU',
+      'রহমান': 'RAHMAN', 'ইসলাম': 'ISLAM', 'খাতুন': 'KHATUN', 'বেগম': 'BEGUM', 'আক্তার': 'AKTER', 'আখতার': 'AKHTAR', 'সুলতানা': 'SULTANA',
+      'হোসেন': 'HOSSAIN', 'হোসাইন': 'HOSSAIN', 'আহমেদ': 'AHMED', 'আহম্মেদ': 'AHMED', 'আহমদ': 'AHMED', 'আলী': 'ALI', 'আলি': 'ALI',
+      'শেখ': 'SHEIKH', 'মিয়া': 'MIA', 'মিয়া': 'MIA', 'বিবি': 'BIBI', 'হক': 'HAQUE', 'খান': 'KHAN', 'উদ্দিন': 'UDDIN', 'উদ্দীন': 'UDDIN',
+      'হাসান': 'HASAN', 'হাছান': 'HASAN', 'রহিম': 'RAHIM', 'করিম': 'KARIM', 'সালাম': 'SALAM', 'কামাল': 'KAMAL', 'জামাল': 'JAMAL',
+      'আলম': 'ALAM', 'নজরুল': 'NAZRUL', 'রফিক': 'RAFIQ', 'রফিকুল': 'RAFIQUL', 'শফিক': 'SHAFIQ', 'শফিকুল': 'SHAFIQUL',
+      'সুমন': 'SUMON', 'সুজন': 'SUJAN', 'মামুন': 'MAMUN', 'রাসেল': 'RASEL', 'সজীব': 'SAJIB', 'সজিব': 'SAJIB', 'আরিফ': 'ARIF', 'আরিফুল': 'ARIFUL',
+      'জাহিদ': 'ZAHID', 'জাহিদুল': 'ZAHIDUL', 'নাজমুল': 'NAZMUL', 'কামরুল': 'KAMRUL', 'সাইফুল': 'SAIFUL', 'মনির': 'MONIR', 'মনিরুল': 'MONIRUL',
+      'নূর': 'NUR', 'নুর': 'NUR', 'নূরুল': 'NURUL', 'শহীদ': 'SHAHID', 'শহিদ': 'SHAHID', 'মাহমুদ': 'MAHMUD', 'ইমরান': 'IMRAN', 'ফয়সাল': 'FAISAL',
+      'ফাতেমা': 'FATEMA', 'আয়েশা': 'AYESHA', 'আয়েশা': 'AYESHA', 'খাদিজা': 'KHADIJA', 'মরিয়ম': 'MARIYAM', 'মরিয়ম': 'MARIYAM',
+      'সুমাইয়া': 'SUMAIYA', 'সুমাইয়া': 'SUMAIYA', 'তাসনিম': 'TASNIM', 'নুসরাত': 'NUSRAT', 'শারমিন': 'SHARMIN', 'ফারজানা': 'FARZANA',
+      'তানিয়া': 'TANIA', 'তানিয়া': 'TANIA', 'সালমা': 'SALMA', 'হালিমা': 'HALIMA', 'সখিনা': 'SAKHINA', 'সকিনা': 'SAKINA', 'জাহানারা': 'JAHANARA',
+      'আনোয়ারা': 'ANOWARA', 'আনোয়ারা': 'ANOWARA', 'মনোয়ারা': 'MONOWARA', 'মনোয়ারা': 'MONOWARA', 'রেহানা': 'REHANA', 'রাবেয়া': 'RABEYA', 'রাবেয়া': 'RABEYA',
+      'সাহা': 'SAHA', 'দাস': 'DAS', 'দাশ': 'DAS', 'পাল': 'PAL', 'রায়': 'ROY', 'রায়': 'ROY', 'সরকার': 'SARKAR', 'মন্ডল': 'MONDAL', 'মণ্ডল': 'MONDAL',
+      'বিশ্বাস': 'BISWAS', 'চৌধুরী': 'CHOWDHURY', 'ভূঁইয়া': 'BHUIYAN', 'ভুইয়া': 'BHUIYAN', 'শিকদার': 'SHIKDER', 'মোল্লা': 'MOLLA', 'রানী': 'RANI', 'রাণী': 'RANI', 'দেবী': 'DEVI'
+    };
     const raw = normalizeBn(bnText || '');
     if (!raw) return '';
     if (!/[\u0980-\u09FF]/.test(raw)) return raw.toUpperCase();
-    const map = {
-      'মোঃ': 'MD.', 'মো:': 'MD.', 'মো.': 'MD.', 'মোং': 'MD.',
-      'মোছাঃ': 'MST.', 'মোছা:': 'MST.', 'মোছা.': 'MST.', 'মোছাং': 'MST.',
-      'মোসাঃ': 'MOSA.', 'মোসা:': 'MOSA.', 'মোসা.': 'MOSA.', 'মোসাং': 'MOSA.',
-      'আঃ': 'ABDUL', 'আ:': 'ABDUL', 'আ.': 'ABDUL', 'মৃত': 'LATE', 'শ্রী': 'SRI', 'শ্রীমতী': 'SRIMOTI',
-      'আব্দুল': 'ABDUL', 'আবদুল': 'ABDUL', 'রহমান': 'RAHMAN', 'ইসলাম': 'ISLAM', 'খাতুন': 'KHATUN',
-      'বেগম': 'BEGUM', 'আক্তার': 'AKTER', 'আখতার': 'AKHTAR', 'হোসেন': 'HOSSAIN', 'আহমেদ': 'AHMED',
-      'আলী': 'ALI', 'শেখ': 'SHEIKH', 'মিয়া': 'MIA', 'মিয়া': 'MIA', 'বিবি': 'BIBI', 'হক': 'HAQUE',
-      'খান': 'KHAN', 'উদ্দিন': 'UDDIN', 'উদ্দীন': 'UDDIN', 'হাসান': 'HASAN', 'রহিম': 'RAHIM', 'করিম': 'KARIM',
-      'অ': 'O', 'আ': 'A', 'ই': 'I', 'ঈ': 'I', 'উ': 'U', 'ঊ': 'U', 'এ': 'E', 'ঐ': 'OI', 'ও': 'O', 'ঔ': 'OU',
-      'ক': 'K', 'খ': 'KH', 'গ': 'G', 'ঘ': 'GH', 'ঙ': 'NG', 'চ': 'CH', 'ছ': 'CHH', 'জ': 'J', 'ঝ': 'JH',
+    const vowels = { 'অ': 'O', 'আ': 'A', 'ই': 'I', 'ঈ': 'I', 'উ': 'U', 'ঊ': 'U', 'ঋ': 'RI', 'এ': 'E', 'ঐ': 'OI', 'ও': 'O', 'ঔ': 'OU' };
+    const kars = { 'া': 'A', 'ি': 'I', 'ী': 'I', 'ু': 'U', 'ূ': 'U', 'ৃ': 'RI', 'ে': 'E', 'ৈ': 'OI', 'ো': 'O', 'ৌ': 'OU' };
+    const cons = {
+      'ক': 'K', 'খ': 'KH', 'গ': 'G', 'ঘ': 'GH', 'ঙ': 'NG', 'চ': 'CH', 'ছ': 'CHH', 'জ': 'J', 'ঝ': 'JH', 'ঞ': 'N',
       'ট': 'T', 'ঠ': 'TH', 'ড': 'D', 'ঢ': 'DH', 'ণ': 'N', 'ত': 'T', 'থ': 'TH', 'দ': 'D', 'ধ': 'DH', 'ন': 'N',
       'প': 'P', 'ফ': 'F', 'ব': 'B', 'ভ': 'BH', 'ম': 'M', 'য': 'J', 'র': 'R', 'ল': 'L', 'শ': 'SH', 'ষ': 'SH', 'স': 'S', 'হ': 'H',
-      'ড়': 'R', 'ঢ়': 'RH', 'য়': 'Y', 'ৎ': 'T', 'ং': 'NG', 'ঃ': 'H', 'ঁ': '',
-      'া': 'A', 'ি': 'I', 'ী': 'I', 'ু': 'U', 'ূ': 'U', 'ে': 'E', 'ৈ': 'OI', 'ো': 'O', 'ৌ': 'OU', '্': ''
+      'ড়': 'R', 'ঢ়': 'RH', 'য়': 'Y'
     };
+    const codas = { 'ৎ': 'T', 'ং': 'NG', 'ঃ': 'H', 'ঁ': '' };
+    const oDefaultCons = new Set(['ব', 'ম', 'ন', 'ল', 'হ', 'স', 'প', 'য', 'র']);
     return raw.split(/\s+/).map((w) => {
-      if (map[w]) return map[w];
+      if (wordMap[w]) return wordMap[w];
+      const chars = Array.from(w);
       let out = '';
-      for (const ch of w) out += map[ch] !== undefined ? map[ch] : ch;
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        const next = chars[i + 1] || '';
+        const prev = chars[i - 1] || '';
+        if (vowels[ch] !== undefined) { out += vowels[ch]; continue; }
+        if (kars[ch] !== undefined) { out += kars[ch]; continue; }
+        if (codas[ch] !== undefined) { out += codas[ch]; continue; }
+        if (ch === '্') continue;
+        if (cons[ch] !== undefined) {
+          if (ch === 'য' && prev === '্') {
+            out += kars[next] ? '' : 'Y';
+            continue;
+          }
+          if (ch === 'ব' && prev === '্') {
+            out += 'W';
+            continue;
+          }
+          out += cons[ch];
+          const hasExplicitVowelOrJoin = Boolean(kars[next] !== undefined || next === '্' || codas[next] !== undefined);
+          if (!hasExplicitVowelOrJoin) {
+            const atWordEnd = i === chars.length - 1;
+            const beforeWordEndCons = i === chars.length - 2 && cons[next] !== undefined;
+            if (!atWordEnd && !beforeWordEndCons) {
+              out += 'A';
+            } else if (beforeWordEndCons) {
+              out += oDefaultCons.has(ch) ? 'O' : 'A';
+            }
+          }
+          continue;
+        }
+        out += ch;
+      }
       return out.toUpperCase();
     }).join(' ').replace(/\s+/g, ' ').trim();
   }
@@ -308,7 +354,6 @@
     const urls = [];
     if (!IS_STATIC_HOST) urls.push(`${API_ORIGIN}${pathAndQuery}`);
     if (!urls.includes(`${EDGE_API_FALLBACK}${pathAndQuery}`)) urls.push(`${EDGE_API_FALLBACK}${pathAndQuery}`);
-    if (!urls.includes(`${EDGE_API_MIRROR}${pathAndQuery}`)) urls.push(`${EDGE_API_MIRROR}${pathAndQuery}`);
     const isOcrCall = /\/api\/(?:ocr|extract)-nid/i.test(String(pathAndQuery));
     const timeoutMs = Number(options.timeoutMs || (isOcrCall ? 45000 : 18000));
     const colToken = (localStorage.getItem(STORAGE_KEYS.collectorToken) || '').trim();
@@ -359,6 +404,7 @@
         urlDirty = true;
       }
 
+      let pairCode = '';
       const rawHash = String(window.location.hash || '').replace(/^#/, '');
       if (rawHash) {
         const hParams = new URLSearchParams(rawHash);
@@ -367,15 +413,54 @@
         const prov = hParams.get('provider');
         const gmodel = hParams.get('gmodel');
         const htoken = hParams.get('token');
+        const pcode = hParams.get('pair');
         if (gkey) { localStorage.setItem(STORAGE_KEYS.geminiKey, gkey.trim()); urlDirty = true; }
         if (dkey) { localStorage.setItem(STORAGE_KEYS.deepseekKey, dkey.trim()); urlDirty = true; }
         if (prov) { localStorage.setItem(STORAGE_KEYS.aiProvider, prov.trim()); urlDirty = true; }
         if (gmodel) { localStorage.setItem(STORAGE_KEYS.geminiModel, gmodel.trim()); urlDirty = true; }
         if (htoken) { localStorage.setItem(STORAGE_KEYS.collectorToken, htoken.trim()); urlDirty = true; }
+        if (pcode) { pairCode = pcode.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); urlDirty = true; }
       }
       if (urlDirty && window.history?.replaceState) {
         const cleanSearch = params.toString();
         window.history.replaceState(null, '', window.location.pathname + (cleanSearch ? `?${cleanSearch}` : ''));
+      }
+      if (pairCode) {
+        apiFetchJson(`/api/pairing-code?code=${encodeURIComponent(pairCode)}`).then(({ ok, json }) => {
+          const p = ok && json?.success ? json.pairing : null;
+          if (!p) {
+            if (typeof showOaToast === 'function') showOaToast(json?.error || 'পেয়ারিং কোড অবৈধ বা মেয়াদ শেষ।', 'warn');
+            return;
+          }
+          if (p.room) {
+            const r = normalizeRoomCode(p.room);
+            localStorage.setItem(STORAGE_KEYS.room, r);
+            if ($('oaRoomCode')) $('oaRoomCode').value = r;
+          }
+          if (p.collectorName) {
+            localStorage.setItem(STORAGE_KEYS.collector, p.collectorName.trim());
+            if ($('oaCollectorName')) $('oaCollectorName').value = p.collectorName.trim();
+          }
+          if (p.gkey) {
+            localStorage.setItem(STORAGE_KEYS.geminiKey, p.gkey.trim());
+            if ($('oaGeminiKey')) $('oaGeminiKey').value = p.gkey.trim();
+          }
+          if (p.dkey) {
+            localStorage.setItem(STORAGE_KEYS.deepseekKey, p.dkey.trim());
+            if ($('oaDeepseekKey')) $('oaDeepseekKey').value = p.dkey.trim();
+          }
+          if (p.provider) {
+            localStorage.setItem(STORAGE_KEYS.aiProvider, p.provider.trim());
+            if ($('oaAiProvider')) $('oaAiProvider').value = p.provider.trim();
+          }
+          if (p.gmodel) localStorage.setItem(STORAGE_KEYS.geminiModel, p.gmodel.trim());
+          if (p.token) {
+            localStorage.setItem(STORAGE_KEYS.collectorToken, p.token.trim());
+            if ($('oaCollectorToken')) $('oaCollectorToken').value = p.token.trim();
+          }
+          if (typeof showOaToast === 'function') showOaToast('✅ শর্ট-লিভড পেয়ারিং কোড সফলভাবে যুক্ত হয়েছে!', 'ok');
+          if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ পেয়ারিং কোড থেকে রুম ও AI কনফিগারেশন সংরক্ষিত হয়েছে।';
+        }).catch(() => {});
       }
     } catch (_) {}
   }
@@ -408,8 +493,66 @@
     return `${base}?${q.toString()}${hashStr ? `#${hashStr}` : ''}`;
   }
 
+  async function createShortLivedPairingUrl(opts = {}) {
+    const origin = (window.location.origin && window.location.origin.startsWith('http'))
+      ? window.location.origin
+      : EDGE_API_FALLBACK;
+    const base = `${origin}/online-application-family-card/`;
+    const room = normalizeRoomCode(opts.room || $('oaRoomCode')?.value || 'FC-101');
+    const collectorName = (opts.collectorName !== undefined ? opts.collectorName : ($('oaAssistantInviteName')?.value || $('oaCollectorName')?.value || '')).trim();
+    const token = (opts.token !== undefined ? opts.token : ($('oaCollectorToken')?.value || localStorage.getItem(STORAGE_KEYS.collectorToken) || '')).trim();
+    const shareKeys = opts.shareKeys !== undefined
+      ? Boolean(opts.shareKeys)
+      : ($('oaShareApiKeysInLink') ? Boolean($('oaShareApiKeysInLink').checked) : true);
+    const gkey = shareKeys ? (localStorage.getItem(STORAGE_KEYS.geminiKey) || '') : '';
+    const dkey = shareKeys ? (localStorage.getItem(STORAGE_KEYS.deepseekKey) || '') : '';
+    const provider = shareKeys ? (localStorage.getItem(STORAGE_KEYS.aiProvider) || '') : '';
+    const gmodel = shareKeys ? (localStorage.getItem(STORAGE_KEYS.geminiModel) || '') : '';
+
+    const q = new URLSearchParams();
+    if (room) q.set('room', room);
+    if (collectorName) q.set('collector', collectorName);
+    const safeUrl = `${base}?${q.toString()}`;
+
+    const hasSensitiveCreds = Boolean(token || gkey || dkey);
+    if (!hasSensitiveCreds) {
+      return { url: safeUrl, isShortLived: false, expiresAtMs: 0, warning: '' };
+    }
+    try {
+      const { ok, json } = await apiFetchJson('/api/pairing-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room, collectorName, token, gkey, dkey, provider, gmodel })
+      });
+      if (ok && json?.success && json.code) {
+        return {
+          url: `${safeUrl}#pair=${encodeURIComponent(json.code)}`,
+          isShortLived: true,
+          code: json.code,
+          expiresAtMs: Number(json.expiresAtMs || 0),
+          warning: ''
+        };
+      }
+      return {
+        url: safeUrl,
+        isShortLived: false,
+        expiresAtMs: 0,
+        warning: json?.error || 'সার্ভারে পেয়ারিং কোড তৈরি হয়নি — API কী ছাড়া নিরাপদ লিংক তৈরি হয়েছে।'
+      };
+    } catch (_) {
+      return {
+        url: safeUrl,
+        isShortLived: false,
+        expiresAtMs: 0,
+        warning: 'সার্ভার সংযোগ না থাকায় API কী ছাড়া নিরাপদ রুম লিংক তৈরি হয়েছে।'
+      };
+    }
+  }
+
   function makeCompactNidRef(dataUrl, maxBase64Chars = 160 * 1024) {
     if (!dataUrl || !String(dataUrl).startsWith('data:image/')) return Promise.resolve('');
+    const hardCap = Math.min(Number(maxBase64Chars) || 160 * 1024, 380 * 1024);
+    if (String(dataUrl).length <= hardCap) return Promise.resolve(String(dataUrl));
     return new Promise((resolve) => {
       const img = new Image();
       img.onerror = () => resolve('');
@@ -417,10 +560,10 @@
         try {
           let curMaxEdge = 900;
           let lastOut = '';
-          for (let pass = 0; pass < 3; pass++) {
+          for (let pass = 0; pass < 6; pass++) {
             const scale = Math.min(1, curMaxEdge / Math.max(img.width || 1, img.height || 1));
-            const w = Math.max(1, Math.round(img.width * scale));
-            const h = Math.max(1, Math.round(img.height * scale));
+            const w = Math.max(64, Math.round(img.width * scale));
+            const h = Math.max(64, Math.round(img.height * scale));
             const cv = document.createElement('canvas');
             cv.width = w;
             cv.height = h;
@@ -430,14 +573,14 @@
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(img, 0, 0, w, h);
-            for (const q of [0.72, 0.56, 0.42, 0.32]) {
+            for (const q of [0.72, 0.56, 0.42, 0.30, 0.20]) {
               const out = cv.toDataURL('image/jpeg', q);
               lastOut = out;
-              if (out.length <= maxBase64Chars) return resolve(out);
+              if (out.length <= hardCap) return resolve(out);
             }
-            curMaxEdge = Math.round(curMaxEdge * 0.72);
+            curMaxEdge = Math.max(120, Math.round(curMaxEdge * 0.70));
           }
-          resolve(lastOut);
+          resolve(lastOut.length <= hardCap ? lastOut : '');
         } catch (_) { resolve(''); }
       };
       img.src = dataUrl;
@@ -472,12 +615,20 @@
   }
 
   function persistDraftSafe(body) {
+    if (!body || typeof body !== 'object') return false;
+    const hasMedia = Boolean(body.media && Object.values(body.media).some(Boolean));
+    if (hasMedia && typeof saveDraftIdb === 'function') {
+      saveDraftIdb(body).catch((err) => {
+        console.warn('[CloneDraft] IndexedDB media draft save failed:', err?.message || err);
+      });
+    }
+    const liteBody = { ...body, media: {}, ...(hasMedia ? { _hasIdbMedia: true } : {}) };
     try {
       localStorage.setItem(STORAGE_KEYS.draft, JSON.stringify(body));
       return true;
     } catch (_) {
       try {
-        localStorage.setItem(STORAGE_KEYS.draft, JSON.stringify({ ...body, media: {} }));
+        localStorage.setItem(STORAGE_KEYS.draft, JSON.stringify(liteBody));
         return true;
       } catch (_) {
         return false;
@@ -2139,21 +2290,107 @@
     collectFormPayload();
   }
 
+  function parseJpegExifOrientation(arrayBuffer) {
+    try {
+      const view = new DataView(arrayBuffer);
+      if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return 1;
+      let offset = 2;
+      while (offset + 4 <= view.byteLength) {
+        const marker = view.getUint16(offset, false);
+        offset += 2;
+        if (marker === 0xFFE1) {
+          if (offset + 8 > view.byteLength || view.getUint32(offset + 2, false) !== 0x45786966) return 1;
+          const tiffStart = offset + 8;
+          const little = view.getUint16(tiffStart, false) === 0x4949;
+          const ifdOffset = view.getUint32(tiffStart + 4, little);
+          const dirStart = tiffStart + ifdOffset;
+          if (dirStart + 2 > view.byteLength) return 1;
+          const entries = view.getUint16(dirStart, little);
+          for (let i = 0; i < entries; i++) {
+            const ent = dirStart + 2 + i * 12;
+            if (ent + 10 > view.byteLength) break;
+            if (view.getUint16(ent, little) === 0x0112) {
+              const val = view.getUint16(ent + 8, little);
+              return (val >= 1 && val <= 8) ? val : 1;
+            }
+          }
+          return 1;
+        } else if ((marker & 0xFF00) !== 0xFF00) break;
+        else {
+          if (offset + 2 > view.byteLength) break;
+          offset += view.getUint16(offset, false);
+        }
+      }
+    } catch (_) {}
+    return 1;
+  }
+
+  function applyCanvasExifOrientation(ctx, width, height, orientation) {
+    if (!ctx || !orientation || orientation === 1) return;
+    switch (orientation) {
+      case 2: ctx.transform(-1, 0, 0, 1, width, 0); break;
+      case 3: ctx.transform(-1, 0, 0, -1, width, height); break;
+      case 4: ctx.transform(1, 0, 0, -1, 0, height); break;
+      case 5: ctx.transform(0, 1, 1, 0, 0, 0); break;
+      case 6: ctx.transform(0, 1, -1, 0, height, 0); break;
+      case 7: ctx.transform(0, -1, -1, 0, height, width); break;
+      case 8: ctx.transform(0, -1, 1, 0, 0, width); break;
+      default: break;
+    }
+  }
+
+  function rotateImageDataUrl(dataUrl, degrees = 90) {
+    if (!dataUrl || !/^data:image\//i.test(String(dataUrl))) return Promise.resolve('');
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onerror = () => resolve('');
+      img.onload = () => {
+        try {
+          const deg = ((Number(degrees) % 360) + 360) % 360;
+          const swap = deg === 90 || deg === 270;
+          const cv = document.createElement('canvas');
+          cv.width = swap ? (img.height || 1) : (img.width || 1);
+          cv.height = swap ? (img.width || 1) : (img.height || 1);
+          const ctx = cv.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, cv.width, cv.height);
+          ctx.translate(cv.width / 2, cv.height / 2);
+          ctx.rotate((deg * Math.PI) / 180);
+          ctx.drawImage(img, -img.width / 2, -img.height / 2);
+          resolve(cv.toDataURL('image/jpeg', 0.86));
+        } catch (_) { resolve(''); }
+      };
+      img.src = dataUrl;
+    });
+  }
+
   function compressImageFile(file, maxW = 480, maxH = 480, quality = 0.68, maxBase64Chars = 160 * 1024) {
+    const hardCap = Number(maxBase64Chars) > 0 ? Number(maxBase64Chars) : 380 * 1024;
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('ফাইল পড়া যায়নি'));
-      reader.onload = () => {
+      reader.onload = async () => {
+        let orientation = 1;
+        try {
+          if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+            orientation = parseJpegExifOrientation(await file.arrayBuffer());
+          }
+        } catch (_) {}
+        const swapDims = orientation >= 5 && orientation <= 8;
         const img = new Image();
         img.onerror = () => reject(new Error('ইমেজ লোড হয়নি'));
         img.onload = () => {
+          const srcW = swapDims ? (img.height || 1) : (img.width || 1);
+          const srcH = swapDims ? (img.width || 1) : (img.height || 1);
           let curMaxW = maxW;
           let curMaxH = maxH;
           let lastOut = '';
-          for (let pass = 0; pass < 3; pass++) {
-            const scale = Math.min(1, curMaxW / (img.width || 1), curMaxH / (img.height || 1));
-            const w = Math.max(1, Math.round(img.width * scale));
-            const h = Math.max(1, Math.round(img.height * scale));
+          for (let pass = 0; pass < 6; pass++) {
+            const scale = Math.min(1, curMaxW / srcW, curMaxH / srcH);
+            const w = Math.max(64, Math.round(srcW * scale));
+            const h = Math.max(48, Math.round(srcH * scale));
+            const drawW = swapDims ? h : w;
+            const drawH = swapDims ? w : h;
             const cv = document.createElement('canvas');
             cv.width = w;
             cv.height = h;
@@ -2163,20 +2400,24 @@
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
             if (curMaxW >= 1200 && 'filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
-            ctx.drawImage(img, 0, 0, w, h);
+            ctx.save();
+            applyCanvasExifOrientation(ctx, drawW, drawH, orientation);
+            ctx.drawImage(img, 0, 0, drawW, drawH);
+            ctx.restore();
             if ('filter' in ctx) ctx.filter = 'none';
-            const qualities = Array.from(new Set([quality, 0.56, 0.44, 0.34]));
+            const qualities = Array.from(new Set([quality, 0.56, 0.44, 0.34, 0.25, 0.18]));
             for (let i = 0; i < qualities.length; i++) {
               const out = cv.toDataURL('image/jpeg', qualities[i]);
               lastOut = out;
-              if (out.length <= maxBase64Chars) {
+              if (out.length <= hardCap) {
                 return resolve(out);
               }
             }
-            curMaxW = Math.max(200, Math.round(curMaxW * 0.75));
-            curMaxH = Math.max(120, Math.round(curMaxH * 0.75));
+            curMaxW = Math.max(120, Math.round(curMaxW * 0.72));
+            curMaxH = Math.max(80, Math.round(curMaxH * 0.72));
           }
-          return resolve(lastOut);
+          if (lastOut && lastOut.length <= hardCap) return resolve(lastOut);
+          return reject(new Error(`ইমেজটি সর্বোচ্চ সীমা (${Math.round(hardCap / 1024)} KB)-এর নিচে কম্প্রেস করা যায়নি`));
         };
         img.src = reader.result;
       };
@@ -2495,6 +2736,52 @@
     return oaOfflineDbPromise;
   }
 
+  async function saveDraftIdb(item) {
+    const db = await openCloneOfflineIdb();
+    if (!db || !item) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction('offline_backups', 'readwrite');
+        tx.objectStore('offline_backups').put({
+          fid: 'oa_active_draft_v1',
+          kind: 'clone_draft',
+          savedAt: Date.now(),
+          item
+        });
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (_) { resolve(false); }
+    });
+  }
+
+  async function loadDraftIdb() {
+    const db = await openCloneOfflineIdb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction('offline_backups', 'readonly');
+        const req = tx.objectStore('offline_backups').get('oa_active_draft_v1');
+        req.onsuccess = () => resolve(req.result?.item || null);
+        req.onerror = () => resolve(null);
+      } catch (_) { resolve(null); }
+    });
+  }
+
+  async function removeDraftIdb() {
+    const db = await openCloneOfflineIdb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction('offline_backups', 'readwrite');
+        tx.objectStore('offline_backups').delete('oa_active_draft_v1');
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (_) { resolve(false); }
+    });
+  }
+
   async function saveOutboxItemIdb(item) {
     const db = await openCloneOfflineIdb();
     if (!db || !item) return false;
@@ -2657,7 +2944,41 @@
         }
         throw new Error(errMsg);
       }
-      const d = json.data;
+      let d = json.data;
+      const isUnreadableCloneScan = !d || d.doc_type === 'unknown' || (d.confidence === 'low' && !d.name_bn && !d.name_en && !d.doc_number);
+      if (isUnreadableCloneScan && !opts._rotRetrying && !opts.silentStatus && /^data:image\//i.test(String(dataUrl || ''))) {
+        for (const rotDeg of [90, 270, 180]) {
+          showBanner(statusEl, `🔄 ছবিটি ঘোরানো আছে কি না যাচাই (${toBnDigits(rotDeg)}° রোটেশন) হচ্ছে...`, 'warn');
+          const rotatedUrl = await rotateImageDataUrl(dataUrl, rotDeg);
+          if (!rotatedUrl) continue;
+          const rotResp = await apiFetchJson('/api/ocr-nid', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              image: rotatedUrl,
+              room: normalizeRoomCode($('oaRoomCode').value || 'FC-101'),
+              aiProvider: localStorage.getItem(STORAGE_KEYS.aiProvider) || 'economy',
+              defaultKeySlot: localStorage.getItem('fc_default_key_slot') || 'deepseek',
+              geminiModel: localStorage.getItem(STORAGE_KEYS.geminiModel) || 'gemini-3.5-flash-lite',
+              deepseekModel: localStorage.getItem('fc_deepseek_model') || 'deepseek-flash',
+              apiKey: localStorage.getItem(STORAGE_KEYS.geminiKey) || '',
+              deepseekApiKey: localStorage.getItem(STORAGE_KEYS.deepseekKey) || '',
+              collectorName: ($('oaCollectorName')?.value || '').trim(),
+              collectorToken: localStorage.getItem(STORAGE_KEYS.collectorToken) || '',
+              docType: target === 'applicant' ? $('s1DocType').value : 'auto',
+              maritalStatus: $('s2Marital').value,
+              religion: $('s2Religion').value,
+              mobileNumber: normalizeMobile($('s2Mobile').value)
+            })
+          }).catch(() => null);
+          const rd = rotResp?.json?.data;
+          if (rotResp?.json?.success && rd && rd.doc_type !== 'unknown' && (rd.name_bn || rd.name_en || rd.doc_number)) {
+            rd.ocr_rotated_deg = rotDeg;
+            d = rd;
+            break;
+          }
+        }
+      }
       if (d.doc_type === 'unknown') {
         const msg = '⚠️ ছবিটিতে কোনো বৈধ বাংলাদেশি NID বা জন্ম নিবন্ধন শনাক্ত হয়নি — স্পষ্ট ছবি তুলে আবার চেষ্টা করুন।';
         if (!opts.silentStatus) showBanner(statusEl, msg, 'err');
@@ -2896,20 +3217,21 @@
     }
   }
 
-  function saveOutboxLocal(item) {
-    saveOutboxItemIdb(item).then(() => updateOutboxBadge()).catch(() => {});
+  async function saveOutboxLocal(item) {
+    const idbOk = await saveOutboxItemIdb(item).catch(() => false);
     try {
       const arr = JSON.parse(localStorage.getItem(STORAGE_KEYS.outbox) || '[]');
       const key = item.canonical_doc_number || item.app_id || '';
       const idx = key ? arr.findIndex((x) => (x.canonical_doc_number || x.app_id || '') === key) : -1;
-      const compactItem = { ...item, media: {} };
+      const compactItem = { ...item, media: {}, ...(item.media && Object.values(item.media).some(Boolean) ? { _hasIdbMedia: true } : {}) };
       if (idx !== -1) arr[idx] = compactItem;
       else arr.unshift(compactItem);
       localStorage.setItem(STORAGE_KEYS.outbox, JSON.stringify(arr.slice(0, 40)));
-      updateOutboxBadge();
+      await updateOutboxBadge();
     } catch (_) {
-      updateOutboxBadge();
+      await updateOutboxBadge();
     }
+    return idbOk;
   }
 
   function getOutboxLocal() {
@@ -2997,8 +3319,11 @@
       persistDraftSafe(body);
 
       if (navigator.onLine === false) {
-        saveOutboxLocal(body);
-        showBanner($('oaSaveStatusBanner'), '📴 ইন্টারনেট নেই — আবেদনটি অফলাইন আউটবক্সে নিরাপদে সংরক্ষিত হয়েছে। নেট ফিরলেই সিঙ্ক হবে!', 'warn');
+        const idbSaved = await saveOutboxLocal(body);
+        const mediaNote = (!idbSaved && body.media && Object.values(body.media).some(Boolean))
+          ? ' (⚠️ সতর্কতা: IndexedDB-তে ছবি সেভ করা যায়নি — অনলাইন হলে ছবি আবার সংযুক্ত করতে হতে পারে)'
+          : '';
+        showBanner($('oaSaveStatusBanner'), `📴 ইন্টারনেট নেই — আবেদনটি অফলাইন আউটবক্সে সংরক্ষিত হয়েছে। নেট ফিরলেই সিঙ্ক হবে!${mediaNote}`, 'warn');
         return;
       }
 
@@ -3029,16 +3354,22 @@
         activeAppId = json.application.appId;
         justSubmittedForm = targetStatus === 'queued';
         try { localStorage.removeItem(STORAGE_KEYS.draft); } catch (_) {}
-        loadQueueList(true).catch(() => {});
+        removeDraftIdb().catch(() => false);
+        loadQueueList(true).catch((e) => console.warn('[CloneQueue] refresh error:', e?.message || e));
 
+        const sentAnyMedia = Boolean(body.media && Object.values(body.media).some(Boolean));
+        const mediaSaveWarn = (sentAnyMedia && json.mediaSaved === false)
+          ? `<div style="margin-top:4px; color:#b91c1c; font-size:0.78rem;">⚠️ ছবি ক্লাউডে সংরক্ষণ ব্যর্থ: ${escapeHtml(json.mediaError || 'ছবি সীমা বা সার্ভার ত্রুটি')}</div>`
+          : '';
         const omittedWarn = Array.isArray(json.omittedMediaFields) && json.omittedMediaFields.length
           ? `<div style="margin-top:4px; color:#b45309; font-size:0.78rem;">⚠️ সাইজ বড় হওয়ায় কিছু ছবি বাদ পড়েছে: ${escapeHtml(json.omittedMediaFields.join(', '))}</div>`
           : '';
+        const combinedMediaWarn = `${mediaSaveWarn}${omittedWarn}`;
         if (targetStatus === 'queued') {
           showBanner(
             $('oaSaveStatusBanner'),
-            `✅ <b>${escapeHtml(body.name_bn)}</b> (${escapeHtml(body.canonical_doc_number)}) বুকমার্কলেটের উপরের কিউতে পাঠানো হয়েছে! <button type="button" id="btnStartNextApp" class="oa-btn oa-btn-primary oa-btn-sm" style="margin-left:8px;">🆕 পরের ব্যক্তির ফর্ম শুরু করুন</button>${omittedWarn}`,
-            omittedWarn ? 'warn' : 'ok'
+            `✅ <b>${escapeHtml(body.name_bn)}</b> (${escapeHtml(body.canonical_doc_number)}) বুকমার্কলেটের উপরের কিউতে পাঠানো হয়েছে! <button type="button" id="btnStartNextApp" class="oa-btn oa-btn-primary oa-btn-sm" style="margin-left:8px;">🆕 পরের ব্যক্তির ফর্ম শুরু করুন</button>${combinedMediaWarn}`,
+            combinedMediaWarn ? 'warn' : 'ok'
           );
           if ($('btnStartNextApp')) {
             $('btnStartNextApp').onclick = () => {
@@ -3047,11 +3378,14 @@
             };
           }
         } else {
-          showBanner($('oaSaveStatusBanner'), `💾 ড্রাফট ক্লাউডে সেভ হয়েছে (${escapeHtml(activeAppId)})।${omittedWarn}`, omittedWarn ? 'warn' : 'ok');
+          showBanner($('oaSaveStatusBanner'), `💾 ড্রাফট ক্লাউডে সেভ হয়েছে (${escapeHtml(activeAppId)})।${combinedMediaWarn}`, combinedMediaWarn ? 'warn' : 'ok');
         }
       } catch (err) {
-        saveOutboxLocal(body);
-        showBanner($('oaSaveStatusBanner'), `⚠️ সার্ভার সংযোগ ব্যর্থ (${escapeHtml(err.message)}) — অফলাইন আউটবক্সে সংরক্ষিত হয়েছে।`, 'warn');
+        const idbSaved = await saveOutboxLocal(body);
+        const mediaNote = (!idbSaved && body.media && Object.values(body.media).some(Boolean))
+          ? ' (⚠️ ছবি IndexedDB-তে সংরক্ষণ ব্যর্থ)'
+          : '';
+        showBanner($('oaSaveStatusBanner'), `⚠️ সার্ভার সংযোগ ব্যর্থ (${escapeHtml(err.message)}) — অফলাইন আউটবক্সে সংরক্ষিত হয়েছে।${mediaNote}`, 'warn');
       }
     } finally {
       isSubmitting = false;
@@ -3245,18 +3579,19 @@
         localStorage.setItem(STORAGE_KEYS.aiProvider, $('oaAiProvider')?.value || 'economy');
         if ($('oaCollectorToken')) localStorage.setItem(STORAGE_KEYS.collectorToken, ($('oaCollectorToken').value || '').trim());
         const targetCol = ($('oaAssistantInviteName')?.value || '').trim() || $('oaCollectorName').value.trim();
-        const link = buildDevicePairingUrl({
+        const pairingRes = await createShortLivedPairingUrl({
           collectorName: targetCol,
           shareKeys: Boolean($('oaShareApiKeysInLink')?.checked),
           token: ($('oaCollectorToken')?.value || '').trim()
         });
+        const link = pairingRes.url;
         const safeQrLink = buildDevicePairingUrl({
           collectorName: targetCol,
           shareKeys: false,
           token: ''
         });
         if ($('oaInviteQrWrap') && $('oaInviteQrImg') && $('oaInviteUrlPreview')) {
-          // Never send plaintext API keys or collector tokens to third-party QR servers
+          // Never send plaintext API keys or pairing codes to third-party QR servers
           $('oaInviteQrImg').src = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(safeQrLink)}`;
           $('oaInviteUrlPreview').textContent = link;
           $('oaInviteQrWrap').style.display = 'flex';
@@ -3270,7 +3605,11 @@
         }
         try {
           if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(link);
-          if ($('oaPairingHint')) $('oaPairingHint').textContent = `✅ "${targetCol || 'সহকারী'}"-এর জন্য পেয়ারিং লিংক ও QR তৈরি হয়েছে!`;
+          if ($('oaPairingHint')) {
+            $('oaPairingHint').textContent = pairingRes.isShortLived
+              ? `✅ "${targetCol || 'সহকারী'}"-এর জন্য ১-বার ব্যবহারযোগ্য (৫ মিনিট মেয়াদী) নিরাপদ পেয়ারিং লিংক তৈরি হয়েছে!`
+              : (pairingRes.warning || `✅ "${targetCol || 'সহকারী'}"-এর জন্য পেয়ারিং লিংক ও QR তৈরি হয়েছে!`);
+          }
         } catch (_) {
           if ($('oaPairingHint')) $('oaPairingHint').textContent = link;
         }
@@ -3882,10 +4221,14 @@
         const f = e.target.files?.[0];
         if (!f) return;
         e.target.value = '';
-        const maxChars = dataKey === 'signatureData' ? 110 * 1024 : 160 * 1024;
-        activeMedia[dataKey] = await compressImageFile(f, w, h, 0.68, maxChars);
-        updatePhotoPreviews();
-        persistDraftSafe(collectFormPayload());
+        const maxChars = dataKey === 'signatureData' ? Math.min(110 * 1024, 230 * 1024) : Math.min(160 * 1024, 380 * 1024);
+        try {
+          activeMedia[dataKey] = await compressImageFile(f, w, h, 0.68, maxChars);
+          updatePhotoPreviews();
+          persistDraftSafe(collectFormPayload());
+        } catch (err) {
+          showBanner($('oaSaveStatusBanner'), `⚠️ ছবি প্রসেসিং ব্যর্থ: ${escapeHtml(err?.message || 'অনুগ্রহ করে ছোট/স্পষ্ট ছবি দিন')}`, 'err');
+        }
       });
     });
 
@@ -4076,10 +4419,11 @@
     } else {
       try {
         const savedDraft = JSON.parse(localStorage.getItem(STORAGE_KEYS.draft) || 'null');
-        if (savedDraft && savedDraft.payload) {
-          const s4Old = savedDraft.payload.step4 || {};
-          if (!savedDraft.app_id && !savedDraft.canonical_doc_number && (s4Old.union === 'কসবামাজাইল' || s4Old.ward === '০৩')) {
-            savedDraft.payload.step4 = {
+        const hydrateDraft = (draftObj) => {
+          if (!draftObj || !draftObj.payload) return;
+          const s4Old = draftObj.payload.step4 || {};
+          if (!draftObj.app_id && !draftObj.canonical_doc_number && (s4Old.union === 'কসবামাজাইল' || s4Old.ward === '০৩')) {
+            draftObj.payload.step4 = {
               ...SAJIB_DEFAULT_ADDRESS,
               permSame: true,
               permDivision: SAJIB_DEFAULT_ADDRESS.division,
@@ -4093,7 +4437,31 @@
               permVillage: SAJIB_DEFAULT_ADDRESS.village
             };
           }
-          applyApplicationToForm(savedDraft, savedDraft.media || null);
+          applyApplicationToForm(draftObj, draftObj.media || null);
+        };
+        const hasLocalMedia = Boolean(savedDraft?.media && Object.values(savedDraft.media).some(Boolean));
+        if (savedDraft && savedDraft.payload) {
+          hydrateDraft(savedDraft);
+        }
+        if ((!savedDraft || !hasLocalMedia) && typeof loadDraftIdb === 'function') {
+          loadDraftIdb().then((idbDraft) => {
+            if (!idbDraft || !idbDraft.payload) return;
+            if (!savedDraft) {
+              hydrateDraft(idbDraft);
+            } else if (!hasLocalMedia && idbDraft.media && Object.values(idbDraft.media).some(Boolean)) {
+              const curDoc = $('s1DocNumber')?.value || '';
+              if (!curDoc || !idbDraft.canonical_doc_number || curDoc === idbDraft.canonical_doc_number) {
+                activeMedia = {
+                  photoData: idbDraft.media.photoData || activeMedia.photoData || '',
+                  signatureData: idbDraft.media.signatureData || activeMedia.signatureData || '',
+                  houseData: idbDraft.media.houseData || activeMedia.houseData || '',
+                  nidFrontData: idbDraft.media.nidFrontData || activeMedia.nidFrontData || ''
+                };
+                updatePhotoPreviews();
+                updateReadinessAndCollect();
+              }
+            }
+          }).catch(() => {});
         }
       } catch (_) {}
     }

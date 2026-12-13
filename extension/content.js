@@ -3792,20 +3792,102 @@
   }
 
   // Compress & enhance document image on an off-screen canvas
+  function parseJpegExifOrientation(arrayBuffer) {
+    try {
+      const view = new DataView(arrayBuffer);
+      if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return 1;
+      let offset = 2;
+      while (offset + 4 <= view.byteLength) {
+        const marker = view.getUint16(offset, false);
+        offset += 2;
+        if (marker === 0xFFE1) {
+          if (offset + 8 > view.byteLength || view.getUint32(offset + 2, false) !== 0x45786966) return 1;
+          const tiffStart = offset + 8;
+          const little = view.getUint16(tiffStart, false) === 0x4949;
+          const ifdOffset = view.getUint32(tiffStart + 4, little);
+          const dirStart = tiffStart + ifdOffset;
+          if (dirStart + 2 > view.byteLength) return 1;
+          const entries = view.getUint16(dirStart, little);
+          for (let i = 0; i < entries; i++) {
+            const ent = dirStart + 2 + i * 12;
+            if (ent + 10 > view.byteLength) break;
+            if (view.getUint16(ent, little) === 0x0112) {
+              const val = view.getUint16(ent + 8, little);
+              return (val >= 1 && val <= 8) ? val : 1;
+            }
+          }
+          return 1;
+        } else if ((marker & 0xFF00) !== 0xFF00) break;
+        else {
+          if (offset + 2 > view.byteLength) break;
+          offset += view.getUint16(offset, false);
+        }
+      }
+    } catch (_) {}
+    return 1;
+  }
+
+  function applyCanvasExifOrientation(ctx, width, height, orientation) {
+    if (!ctx || !orientation || orientation === 1) return;
+    switch (orientation) {
+      case 2: ctx.transform(-1, 0, 0, 1, width, 0); break;
+      case 3: ctx.transform(-1, 0, 0, -1, width, height); break;
+      case 4: ctx.transform(1, 0, 0, -1, 0, height); break;
+      case 5: ctx.transform(0, 1, 1, 0, 0, 0); break;
+      case 6: ctx.transform(0, 1, -1, 0, height, 0); break;
+      case 7: ctx.transform(0, -1, -1, 0, height, width); break;
+      case 8: ctx.transform(0, -1, 1, 0, 0, width); break;
+      default: break;
+    }
+  }
+
+  function rotateImageDataUrl(dataUrl, degrees = 90) {
+    if (!dataUrl || !/^data:image\//i.test(String(dataUrl))) return Promise.resolve('');
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onerror = () => resolve('');
+      img.onload = () => {
+        try {
+          const deg = ((Number(degrees) % 360) + 360) % 360;
+          const swap = deg === 90 || deg === 270;
+          const canvas = document.createElement('canvas');
+          canvas.width = swap ? (img.height || 1) : (img.width || 1);
+          canvas.height = swap ? (img.width || 1) : (img.height || 1);
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate((deg * Math.PI) / 180);
+          ctx.drawImage(img, -img.width / 2, -img.height / 2);
+          resolve(canvas.toDataURL('image/jpeg', 0.86));
+        } catch (_) { resolve(''); }
+      };
+      img.src = dataUrl;
+    });
+  }
+
   function compressImageFile(file, maxDimension = 1440, quality = 0.86) {
     return new Promise((resolve, reject) => {
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
       const reader = new FileReader();
       reader.onerror = reject;
-      reader.onload = (evt) => {
+      reader.onload = async (evt) => {
         if (isPdf) {
           resolve(evt.target.result);
           return;
         }
+        let orientation = 1;
+        try {
+          if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+            orientation = parseJpegExifOrientation(await file.arrayBuffer());
+          }
+        } catch (_) {}
+        const swapDims = orientation >= 5 && orientation <= 8;
         const img = new Image();
         img.onerror = reject;
         img.onload = () => {
-          let { width, height } = img;
+          let width = swapDims ? (img.height || 1) : (img.width || 1);
+          let height = swapDims ? (img.width || 1) : (img.height || 1);
           if (width > maxDimension || height > maxDimension) {
             if (width > height) {
               height = Math.round((height * maxDimension) / width);
@@ -3816,6 +3898,8 @@
             }
           }
 
+          const drawW = swapDims ? height : width;
+          const drawH = swapDims ? width : height;
           const canvas = document.createElement('canvas');
           canvas.width = width;
           canvas.height = height;
@@ -3823,7 +3907,10 @@
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, width, height);
           if ('filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
-          ctx.drawImage(img, 0, 0, width, height);
+          ctx.save();
+          applyCanvasExifOrientation(ctx, drawW, drawH, orientation);
+          ctx.drawImage(img, 0, 0, drawW, drawH);
+          ctx.restore();
           if (typeof window !== 'undefined' && typeof assessCanvasImageQuality === 'function') {
             window.__fcLastCapturedImageMeta = assessCanvasImageQuality(ctx, width, height);
           }
@@ -3900,29 +3987,53 @@
       : `${modalGemModel} দিয়ে ডকুমেন্ট স্ক্যান হচ্ছে...`;
     startExtModalProgress(headline);
 
-    chrome.runtime.sendMessage({
-      action: 'ocr_nid_direct',
-      imageBase64: base64Data,
-      mimeType: detectedMime,
-      maritalStatus,
-      religion,
-      mobileNumber,
-      docType: docTypeChoice,
-      aiProvider: modalProvider,
-      defaultKeySlot: modalKeySlot,
-      geminiModel: modalGemModel,
-      deepseekModel: modalDsModel,
-      apiKey: geminiApiKey,
-      deepseekApiKey: deepseekApiKey
-    }, async (response) => {
+    const sendExtOcrOnce = (imgDataUrl, mime) => new Promise((resolve) => {
+      chrome.runtime.sendMessage({
+        action: 'ocr_nid_direct',
+        imageBase64: imgDataUrl,
+        mimeType: mime,
+        maritalStatus,
+        religion,
+        mobileNumber,
+        docType: docTypeChoice,
+        aiProvider: modalProvider,
+        defaultKeySlot: modalKeySlot,
+        geminiModel: modalGemModel,
+        deepseekModel: modalDsModel,
+        apiKey: geminiApiKey,
+        deepseekApiKey: deepseekApiKey
+      }, (resp) => resolve({ resp, lastErr: chrome.runtime.lastError }));
+    });
+
+    (async () => {
+      let { resp: response, lastErr } = await sendExtOcrOnce(base64Data, detectedMime);
+      if (!lastErr && response?.success && response?.data && /^image\//i.test(detectedMime)) {
+        const d0 = response.data;
+        const needRot = d0.doc_type === 'unknown' || (d0.confidence === 'low' && !d0.name_bn && !d0.name_en && !d0.doc_number);
+        if (needRot) {
+          for (const rotDeg of [90, 270, 180]) {
+            updateExtModalProgress(92, `রোটেশন যাচাই (${toBnDigits(rotDeg)}°)`, `${headline} (${toBnDigits(rotDeg)}°)`);
+            const rotUrl = await rotateImageDataUrl(base64Data, rotDeg);
+            if (!rotUrl) continue;
+            const rotTry = await sendExtOcrOnce(rotUrl, 'image/jpeg');
+            const rd = rotTry?.resp?.data;
+            if (!rotTry.lastErr && rotTry?.resp?.success && rd && rd.doc_type !== 'unknown' && (rd.name_bn || rd.name_en || rd.doc_number)) {
+              rd.ocr_rotated_deg = rotDeg;
+              response = rotTry.resp;
+              lastErr = rotTry.lastErr;
+              break;
+            }
+          }
+        }
+      }
       stopExtModalProgress(response && response.success ? 100 : 0, response && response.success ? 'সম্পন্ন!' : 'ত্রুটি');
       loading.style.display = 'none';
       btnCamera.style.display = 'flex';
 
-      if (chrome.runtime.lastError) {
+      if (lastErr) {
         if (btnSubmit) btnSubmit.style.display = 'flex';
-        fcLogTelemetry('error', 'triggerModalOCR-runtime', chrome.runtime.lastError.message, `provider=${modalProvider}`);
-        alert('OCR রিকোয়েস্ট এরর: ' + chrome.runtime.lastError.message);
+        fcLogTelemetry('error', 'triggerModalOCR-runtime', lastErr.message, `provider=${modalProvider}`);
+        alert('OCR রিকোয়েস্ট এরর: ' + lastErr.message);
         return;
       }
 
@@ -4135,13 +4246,12 @@
         fcLogTelemetry('error', 'triggerModalOCR-failed', safeErr, `provider=${modalProvider}`);
         alert('ডকুমেন্ট বিশ্লেষণ ব্যর্থ: ' + (safeErr || 'সঠিক NID বা জন্ম নিবন্ধন ছবি পাওয়া যায়নি।'));
       }
-    });
+    })();
   }
 
   // --- Cross-Device Room Messaging & Cloud/Socket Bridge ---
   const ROOM_FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels';
   const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/room-messages';
-  const ROOM_EDGE_MIRROR = 'https://familycard.afridi.app/api/room-messages';
   const SILENT_ROOM_MSG_TYPES = new Set(['survey_house_saved', 'survey_timer_ended', 'application_queued']);
   function normalizeRoomCode(r) {
     const clean = String(r || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
@@ -4213,7 +4323,7 @@
       if (dotEl) dotEl.style.display = 'none';
       if (stEl) {
         stEl.style.color = '#92400e';
-        stEl.textContent = `🟡 রুম "${targetRoom}": আপনি যুক্ত — অন্য ফোনে familycard.afridi.app খুলুন`;
+        stEl.textContent = `🟡 রুম "${targetRoom}": আপনি যুক্ত — অন্য ফোনে familycard-10n.pages.dev খুলুন`;
       }
     }
   }
@@ -4355,7 +4465,7 @@
 
     cm.querySelector('#fc-chat-room-link').onclick = async () => {
       const r = normalizeRoomCode(inpRoom.value);
-      const url = `https://familycard.afridi.app/?room=${encodeURIComponent(r)}`;
+      const url = `https://familycard-10n.pages.dev/?room=${encodeURIComponent(r)}`;
       try {
         await navigator.clipboard.writeText(url);
         showToast('🔗 ফোনের রুম লিংক কপি হয়েছে — অন্য ফোনে খুলুন!');
@@ -4690,8 +4800,8 @@
 
     try {
 
-    // 1. Primary: Cloudflare Edge API with dual-host failover + 8s timeout
-    for (const edgeBase of [ROOM_EDGE_API, ROOM_EDGE_MIRROR]) {
+    // 1. Primary: Cloudflare Edge API with 8s timeout
+    for (const edgeBase of [ROOM_EDGE_API]) {
       try {
         const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=extension&t=${Date.now()}`;
         const er = await fetchRoomTimeout(edgeUrl, { cache: 'no-store' }, 8000);
@@ -4893,7 +5003,7 @@
       });
     }
 
-    for (const edgeBase of [ROOM_EDGE_API, ROOM_EDGE_MIRROR]) {
+    for (const edgeBase of [ROOM_EDGE_API]) {
       if (delivered) break;
       try {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -5172,14 +5282,57 @@
     return run;
   }
 
-  function tryBridgeVueEmit(el, value) {
+  function parseDatePartsForPortal(rawVal) {
+    const std = typeof standardizeDate === 'function' ? standardizeDate(rawVal) : String(rawVal || '').trim();
+    const m = String(std || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!m) return null;
+    return {
+      day: m[1],
+      month: m[2],
+      year: m[3],
+      displayVal: `${m[1]}/${m[2]}/${m[3]}`,
+      isoVal: `${m[3]}-${m[2]}-${m[1]}`
+    };
+  }
+
+  function isVueDatepickerModelInSync(input, dateParts) {
+    if (!input || !dateParts || typeof window === 'undefined') return true;
+    const target = input.closest?.('.v-input') || input;
+    const reqId = `fcdpc_${Date.now()}_${++_fcBridgeSeq}`;
+    try {
+      target.setAttribute('data-fc-vue-req', reqId);
+      target.removeAttribute('data-fc-vue-res');
+      window.dispatchEvent(new CustomEvent('fc-ext-vue-datepicker-check', {
+        detail: JSON.stringify({ reqId, isoVal: dateParts.isoVal, displayVal: dateParts.displayVal })
+      }));
+      const rawRes = target.getAttribute('data-fc-vue-res');
+      target.removeAttribute('data-fc-vue-req');
+      target.removeAttribute('data-fc-vue-res');
+      if (!rawRes) return true;
+      const parsed = JSON.parse(rawRes);
+      return parsed?.inSync !== false;
+    } catch (_) {
+      try { target.removeAttribute('data-fc-vue-req'); target.removeAttribute('data-fc-vue-res'); } catch (__) {}
+      return true;
+    }
+  }
+
+  function tryBridgeVueEmit(el, value, dateParts = null) {
     if (!el || typeof window === 'undefined') return false;
     const target = el.closest?.('.v-input') || el;
     const reqId = `fcve_${Date.now()}_${++_fcBridgeSeq}`;
     try {
       target.setAttribute('data-fc-vue-req', reqId);
       target.removeAttribute('data-fc-vue-res');
-      window.dispatchEvent(new CustomEvent('fc-ext-vue-emit', { detail: JSON.stringify({ reqId, value }) }));
+      window.dispatchEvent(new CustomEvent('fc-ext-vue-emit', {
+        detail: JSON.stringify(dateParts ? {
+          reqId,
+          value,
+          isDatepicker: true,
+          displayVal: dateParts.displayVal,
+          isoVal: dateParts.isoVal
+        } : { reqId, value })
+      }));
       const rawRes = target.getAttribute('data-fc-vue-res');
       target.removeAttribute('data-fc-vue-req');
       target.removeAttribute('data-fc-vue-res');
@@ -5257,19 +5410,25 @@
   function setReactiveValue(input, value, opts = {}) {
     if (!input || value === undefined || value === null || value === '') return false;
     if (input.disabled) return false;
-    const isDateInput = /DD\/MM/i.test(input.placeholder || '') || input.getAttribute('aria-haspopup') === 'true';
+    const isDateInput = Boolean(
+      input.closest?.('.keyboard-datepicker') ||
+      /DD\/MM/i.test(input.placeholder || '') ||
+      input.getAttribute('aria-haspopup') === 'true'
+    );
     if (input.readOnly && !isDateInput && input.closest('.v-input--is-readonly')) return false;
 
-    const strVal = String(value).trim();
+    const dateParts = isDateInput ? parseDatePartsForPortal(value) : null;
+    const strVal = dateParts ? dateParts.displayVal : String(value).trim();
     if (!strVal) return false;
 
     const curVal = String(input.value || '').trim();
-    if (!opts.ignoreUserGuard && input.dataset?.fcUserEdited === 'true' && curVal) return false;
-    if (opts.respectNonEmpty && curVal) {
+    const dateNeedsVueSync = Boolean(dateParts && !isVueDatepickerModelInSync(input, dateParts));
+    if (!opts.ignoreUserGuard && input.dataset?.fcUserEdited === 'true' && curVal && !dateNeedsVueSync) return false;
+    if (opts.respectNonEmpty && curVal && !dateNeedsVueSync) {
       return curVal === strVal;
     }
 
-    if (curVal === strVal) {
+    if (curVal === strVal && !dateNeedsVueSync && !opts.allowSameValue) {
       const container = input.closest('.v-input') || input;
       if (!container.dataset.fcHighlighted) {
         container.dataset.fcHighlighted = '1';
@@ -5281,6 +5440,11 @@
       return true;
     }
 
+    const shouldFocus = !opts.noFocus && !isDateInput && isElementVisible(input) && (!document.activeElement || document.activeElement === document.body || document.activeElement === input);
+    if (shouldFocus) {
+      try { input.focus({ preventScroll: true }); } catch (_) { try { input.focus(); } catch (__) {} }
+    }
+
     const proto = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
     const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
     if (nativeSetter) {
@@ -5289,17 +5453,47 @@
       input.value = strVal;
     }
 
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    if (!opts.noFocus) input.dispatchEvent(new Event('blur', { bubbles: true }));
-    tryBridgeVueEmit(input, strVal);
-
-    if (isDateInput) {
-      setTimeout(() => {
-        if (document.querySelector('.v-menu__content.menuable__content__active .v-picker--date')) {
-          closeVuetifyMenuSafely();
+    if (dateParts) {
+      try {
+        if (typeof InputEvent === 'function') {
+          input.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: strVal, inputType: 'insertText' }));
+        } else {
+          input.dispatchEvent(new Event('input', { bubbles: true }));
         }
-      }, 60);
+      } catch (_) {
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      try {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      } catch (_) {}
+      try {
+        input.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+      } catch (_) {
+        input.dispatchEvent(new Event('blur', { bubbles: true }));
+      }
+      tryBridgeVueEmit(input, strVal, dateParts);
+      setTimeout(() => {
+        try {
+          if (input.isConnected && !input.disabled && String(input.value || '').trim() !== strVal) {
+            if (nativeSetter) nativeSetter.call(input, strVal);
+            else input.value = strVal;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            tryBridgeVueEmit(input, strVal, dateParts);
+          }
+          if (document.querySelector('.v-menu__content.menuable__content__active .v-picker--date')) {
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+            closeVuetifyMenuSafely();
+          }
+        } catch (_) {}
+      }, 45);
+    } else {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      if (!opts.noFocus) input.dispatchEvent(new Event('blur', { bubbles: true }));
+      tryBridgeVueEmit(input, strVal);
     }
 
     const container = input.closest('.v-input') || input;
@@ -13813,7 +14007,6 @@
   const FIRESTORE_SURVEY_TIMERS_LOG_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/SURVEY_TIMERS/logs';
   const FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_timers';
   const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
-  const EDGE_SURVEY_TIMER_MIRROR = 'https://familycard.afridi.app/api/survey-timer';
   let isFlushingPortalTimers = false;
 
   let activePortalTimer = null;
@@ -14042,8 +14235,8 @@
     } catch (_) {}
 
     let synced = false;
-    // 1. Primary: Edge API dual-host failover
-    for (const apiUrl of [EDGE_SURVEY_TIMER_API, EDGE_SURVEY_TIMER_MIRROR]) {
+    // 1. Primary: Edge API
+    for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
       try {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
@@ -14515,8 +14708,8 @@
       if (Array.isArray(r)) localArr = r;
     } catch (_) {}
     let remoteArr = [];
-    // 1. Primary: Edge API /api/survey-timer (dual-host failover)
-    for (const apiUrl of [EDGE_SURVEY_TIMER_API, EDGE_SURVEY_TIMER_MIRROR]) {
+    // 1. Primary: Edge API /api/survey-timer
+    for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
       try {
         const r = await fetch(`${apiUrl}?limit=100&t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
         if (r && r.ok) {
@@ -14583,12 +14776,10 @@
   // 📥 APPLICATIONS QUEUE TOP BAR & ZERO-MISMATCH LOCK ENGINE (Extension Parity)
   // ==========================================================================
   const EXT_APPS_API_BASES = [
-    'https://familycard-10n.pages.dev/api/applications',
-    'https://familycard.afridi.app/api/applications'
+    'https://familycard-10n.pages.dev/api/applications'
   ];
   const EXT_COLLECTORS_API_BASES = [
-    'https://familycard-10n.pages.dev/api/collectors',
-    'https://familycard.afridi.app/api/collectors'
+    'https://familycard-10n.pages.dev/api/collectors'
   ];
   const EXT_FIRESTORE_APPS_DIRECT = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
   const EXT_ACTIVE_APP_SESSION_KEY = 'fc_bm_active_locked_app_v1';
@@ -15330,16 +15521,89 @@
   // Auto-fill Step 1/2 and Sections 3-11 safely with debounced MutationObserver
   function setupStepObserver() {
     let isRunningExtAutomations = false;
+    const FC_EXT_MODAL_IDS = ['fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal'];
     function isExtModalVisible() {
-      const ids = ['fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal'];
-      return ids.some((id) => {
+      return FC_EXT_MODAL_IDS.some((id) => {
         const el = document.getElementById(id);
         return Boolean(el && el.style && el.style.display && el.style.display !== 'none');
       });
     }
+    function syncExtModalBodyLock() {
+      try {
+        if (document.body) {
+          document.body.classList.remove('fc-ext-modal-open');
+        }
+        if (document.documentElement?.classList?.contains('overflow-y-hidden')) {
+          const hasActivePortalOverlay = Boolean(
+            document.querySelector('.v-dialog--active, .v-overlay--active, .v-navigation-drawer--open, .swal2-container.swal2-backdrop-show')
+          );
+          if (!hasActivePortalOverlay) {
+            document.documentElement.classList.remove('overflow-y-hidden');
+          }
+        }
+      } catch (_) {}
+    }
+
+    let lastUserScrollTs = 0;
+    let lastUserTypeTs = 0;
+    let lastUserDropdownClickTs = 0;
+    let deferredExtTimer = null;
+
+    function isUserActivelyInteracting() {
+      const now = Date.now();
+      if (now - lastUserScrollTs < 450) return true;
+      if (now - lastUserTypeTs < 900) return true;
+      if (now - lastUserDropdownClickTs < 600) return true;
+      if (document.querySelector('.v-menu__content.menuable__content__active, .v-autocomplete__content.menuable__content__active')) return true;
+      return false;
+    }
+
+    function scheduleDeferredExtAutomation(delayMs = 550) {
+      if (deferredExtTimer) return;
+      deferredExtTimer = setTimeout(() => {
+        deferredExtTimer = null;
+        if (!document.hidden && !isRunningExtAutomations && !isExtModalVisible()) {
+          if (isUserActivelyInteracting()) {
+            scheduleDeferredExtAutomation(550);
+          } else {
+            runExtensionAutomations();
+          }
+        }
+      }, delayMs);
+    }
+
+    if (!window.__fcExtPerfGuardsAttached) {
+      window.__fcExtPerfGuardsAttached = true;
+      const onPassiveScroll = () => { lastUserScrollTs = Date.now(); };
+      window.addEventListener('scroll', onPassiveScroll, { passive: true, capture: true });
+      window.addEventListener('wheel', onPassiveScroll, { passive: true });
+      window.addEventListener('touchmove', onPassiveScroll, { passive: true });
+      const onPassiveType = (e) => {
+        if (!e || !e.isTrusted) return;
+        const t = e.target;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) && !t.closest?.('[id^="fc-"]')) {
+          lastUserTypeTs = Date.now();
+        }
+      };
+      document.addEventListener('keydown', onPassiveType, { passive: true, capture: true });
+      document.addEventListener('input', onPassiveType, { passive: true, capture: true });
+      document.addEventListener('pointerdown', (e) => {
+        if (!e || !e.isTrusted) return;
+        if (e.target?.closest?.('.v-select, .v-autocomplete, .keyboard-datepicker, .v-radio, .v-checkbox, .v-menu__content, .v-autocomplete__content')) {
+          lastUserDropdownClickTs = Date.now();
+        }
+      }, { passive: true, capture: true });
+    }
+    syncExtModalBodyLock();
+
     async function runExtensionAutomations() {
-      syncPortalSurveyLifecycle();
       if (document.hidden || activeMediaStream || isRunningExtAutomations || isExtModalVisible()) return;
+      if (isUserActivelyInteracting()) {
+        scheduleDeferredExtAutomation(550);
+        return;
+      }
+      syncExtModalBodyLock();
+      syncPortalSurveyLifecycle();
       isRunningExtAutomations = true;
       try {
 
@@ -15434,9 +15698,9 @@
 
     let observerTimer = null;
     const observer = new MutationObserver((mutations) => {
-      if (isRunningExtAutomations || isExtModalVisible() || document.hidden) return;
+      if (isRunningExtAutomations || isExtModalVisible() || document.hidden || isUserActivelyInteracting()) return;
       const ae = document.activeElement;
-      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') && !ae.readOnly && !ae.closest('[id^="fc-"]')) return;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.closest?.('.v-select, .v-autocomplete, .keyboard-datepicker')) && !ae.closest('[id^="fc-"]')) return;
       const hasPortalMutation = mutations.some(m => {
         const t = m.target;
         if (!t || t.nodeType !== 1) return false;

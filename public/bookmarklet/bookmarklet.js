@@ -147,13 +147,31 @@
       }
       const dob = _dagParseDobParts(dobStr);
       const yearMatchesDob = dob ? (brcYear === dob.year) : true;
-      if (dob && !yearMatchesDob) {
+      const isLegacyRegYearPrefix = Boolean(dob && brcYear > dob.year && (dob.year < 2012 || brcYear <= 2012));
+      if (dob && !yearMatchesDob && !isLegacyRegYearPrefix) {
         return {
           valid: false,
           is17: true,
           brcYear,
           dobYear: dob.year,
           reason: `জন্ম নিবন্ধনের সাল (${_dagToBnDigits(brcYear)}) ও জন্ম তারিখের সাল (${_dagToBnDigits(dob.year)}) মিলছে না`
+        };
+      }
+      if (isLegacyRegYearPrefix) {
+        return {
+          valid: true,
+          warning: true,
+          legacyRegYear: true,
+          is17: true,
+          brcYear,
+          dobYear: dob.year,
+          yearMatchesDob: false,
+          isModernDateEncoded: false,
+          mmddMismatch: false,
+          rmoCode: '',
+          rmoLabel: '',
+          inferredResidenceLocation: '',
+          reason: `পুরনো/ম্যানুয়াল BRC-র প্রথম ৪ অঙ্ক (${_dagToBnDigits(brcYear)}) নিবন্ধনের সাল হতে পারে (জন্মসাল ${_dagToBnDigits(dob.year)}) — সনদ যাচাই করুন`
         };
       }
   
@@ -2404,6 +2422,7 @@
       mother_name_en: { type: 'string' },
       spouse_name_bn: { type: 'string' },
       spouse_name_en: { type: 'string' },
+      mrz_text: { type: 'string' },
       relation_suggestion: { type: 'string' },
       marital_status_suggestion: { type: 'string' },
       confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
@@ -2544,7 +2563,7 @@ ${hintLine}
      * Disambiguate visually similar Bangla/English optical traps using Bangladeshi context: মোঃ vs মোং (use মোঃ / মোছাঃ / মোসাঃ with Visarga ঃ + space, never মোং), ক্ষ vs হ্ম (ব্রাহ্মণবাড়িয়া), জ্ঞ vs ঞ্জ vs ঙ্গ (গঞ্জ, ময়মনসিংহ), ত্ত vs ত্থ vs ঙ (উত্তর, সাত্তার), ব vs র vs ক (রহমান, করিম), ঘ vs ধ, ণ vs ন, খ vs থ, Khanda Ta (ৎ) vs ত্, Bangla ৪ vs English 8, ও vs ০ vs 0 vs O, 1 vs I/l, 5 vs S, 8 vs B.
    - STRICT SCRIPT ISOLATION: Keep Bangla digits (০–৯) ONLY inside Bangla fields (*_bn) and ASCII digits (0–9) ONLY inside English (*_en), ID, and Date fields. Never mix ০/0 or ৪/8. NEVER put Bengali characters inside *_en fields, NEVER put English letters inside *_bn fields.
 2. PRESERVE EXISTING VALUES, DOCUMENT LAYOUTS & CONDITIONAL BILINGUAL EXTRACTION:
-   - NEW SMART NID (10-digit Plastic Chip Card): Prints "নাম:" + "Name:" (bilingual applicant), "পিতা:" (Bangla only), "মাতা:" (Bangla only), "Date of Birth:" (e.g., "15 Aug 1985" -> "15/08/1985"), and 10-digit "NID No" (strip internal spaces like "123 456 7890" -> "1234567890").
+   - NEW SMART NID (10-digit Plastic Chip Card): Prints "নাম:" + "Name:" (bilingual applicant), "পিতা:" (Bangla only), "মাতা:" (Bangla only), "Date of Birth:" (e.g., "15 Aug 1985" -> "15/08/1985"), and 10-digit "NID No" (strip internal spaces like "123 456 7890" -> "1234567890"). If the Smart NID back side shows 3-line ICAO MRZ ("I<BGD..."), transcribe those 3 lines verbatim separated by "\n" into "mrz_text".
    - OLD CLASSIC LAMINATED NID (13- or 17-digit Paper Card): Prints "নাম:", "Name:", "পিতা:" OR "স্বামী:" (put স্বামী ONLY into "spouse_name_bn", NEVER into "father_name_*"), "মাতা:", "Date of Birth:", and 13- or 17-digit "ID NO:".
    - OLD MANUAL / HANDWRITTEN BIRTH CERTIFICATE (ফরম-৩): Handwritten/typed Bangla-only form on ruled/dotted lines. Convert 17-digit "জন্ম নিবন্ধন নম্বর" (Bangla or ASCII digits) to 17 ASCII digits starting with birth year YYYY. Father/Mother NIDs are often absent -> return "" (NEVER fabricate). Read handwritten "জন্ম তারিখ" into "dob" and "নিবন্ধনের/প্রদানের তারিখ" into "registration_date".
    - NEW DIGITAL ONLINE BRC (BDRIS 2-Column Bilingual Sheet with QR/Barcode): Left column = Bangla, Right column = English. Top header has "নিবন্ধনের তারিখ / Date of Registration" & "সনদ প্রদানের তারিখ / Date of Issuance" -> put into "registration_date". Table has "Birth Registration Number / জন্ম নিবন্ধন নম্বর" (17 digits starting with YYYY), "জন্ম তারিখ / Date of Birth" -> "dob", "Sex / লিঙ্গ" -> "gender", Father/Mother Name & "Father's/Mother's NID" -> "father_nid"/"mother_nid". NEVER copy nationality ("বাংলাদেশী"/"BANGLADESHI") as a person's name!
@@ -2564,7 +2583,7 @@ ${hintLine}
      * Classic NID ("স্বামী:" present): {"doc_type":"nid","detected_language":"bn_only","nid_number":"19852694501234567","name_bn":"মোছাঃ নুরজাহান","name_en":"MST. NURJAHAN","spouse_name_bn":"মোঃ খালেক","father_name_bn":"","marital_status_suggestion":"বিবাহিত"}
      * Digital BRC (2-column bilingual): {"doc_type":"birth_certificate","detected_language":"bilingual","birth_reg_no":"20122694501098765","dob":"15/03/2012","registration_date":"10/08/2014","father_nid":"19822694501123456","name_bn":"আঃ কাদের","name_en":"ABDUL KADER"}
 
-Return ONLY a single valid JSON object with keys: doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, relation_suggestion, marital_status_suggestion, confidence, needs_review.
+Return ONLY a single valid JSON object with keys: doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, mrz_text, relation_suggestion, marital_status_suggestion, confidence, needs_review.
 `;
   }
 
@@ -5878,20 +5897,105 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     if (btnGallery) btnGallery.style.display = 'flex';
   }
 
+  function parseJpegExifOrientation(arrayBuffer) {
+    try {
+      const view = new DataView(arrayBuffer);
+      if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return 1;
+      let offset = 2;
+      while (offset + 4 <= view.byteLength) {
+        const marker = view.getUint16(offset, false);
+        offset += 2;
+        if (marker === 0xFFE1) {
+          if (offset + 8 > view.byteLength || view.getUint32(offset + 2, false) !== 0x45786966) return 1;
+          const tiffStart = offset + 8;
+          const little = view.getUint16(tiffStart, false) === 0x4949;
+          const ifdOffset = view.getUint32(tiffStart + 4, little);
+          const dirStart = tiffStart + ifdOffset;
+          if (dirStart + 2 > view.byteLength) return 1;
+          const entries = view.getUint16(dirStart, little);
+          for (let i = 0; i < entries; i++) {
+            const ent = dirStart + 2 + i * 12;
+            if (ent + 10 > view.byteLength) break;
+            if (view.getUint16(ent, little) === 0x0112) {
+              const val = view.getUint16(ent + 8, little);
+              return (val >= 1 && val <= 8) ? val : 1;
+            }
+          }
+          return 1;
+        } else if ((marker & 0xFF00) !== 0xFF00) break;
+        else {
+          if (offset + 2 > view.byteLength) break;
+          offset += view.getUint16(offset, false);
+        }
+      }
+    } catch (_) {}
+    return 1;
+  }
+
+  function applyCanvasExifOrientation(ctx, width, height, orientation) {
+    if (!ctx || !orientation || orientation === 1) return;
+    switch (orientation) {
+      case 2: ctx.transform(-1, 0, 0, 1, width, 0); break;
+      case 3: ctx.transform(-1, 0, 0, -1, width, height); break;
+      case 4: ctx.transform(1, 0, 0, -1, 0, height); break;
+      case 5: ctx.transform(0, 1, 1, 0, 0, 0); break;
+      case 6: ctx.transform(0, 1, -1, 0, height, 0); break;
+      case 7: ctx.transform(0, -1, -1, 0, height, width); break;
+      case 8: ctx.transform(0, -1, 1, 0, 0, width); break;
+      default: break;
+    }
+  }
+
+  function rotateImageDataUrl(dataUrl, degrees = 90) {
+    if (!dataUrl || !/^data:image\//i.test(String(dataUrl))) return Promise.resolve('');
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onerror = () => resolve('');
+      img.onload = () => {
+        try {
+          const deg = ((Number(degrees) % 360) + 360) % 360;
+          const swap = deg === 90 || deg === 270;
+          const canvas = document.createElement('canvas');
+          canvas.width = swap ? (img.height || 1) : (img.width || 1);
+          canvas.height = swap ? (img.width || 1) : (img.height || 1);
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate((deg * Math.PI) / 180);
+          ctx.drawImage(img, -img.width / 2, -img.height / 2);
+          const out = canvas.toDataURL('image/jpeg', 0.86);
+          canvas.width = 0;
+          canvas.height = 0;
+          resolve(out);
+        } catch (_) { resolve(''); }
+      };
+      img.src = dataUrl;
+    });
+  }
+
   function compressImage(file, maxDim = 1440, quality = 0.86) {
     return new Promise((resolve, reject) => {
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('ফাইল পড়া যায়নি'));
-      reader.onload = (evt) => {
+      reader.onload = async (evt) => {
         if (isPdf) {
           resolve(evt.target.result);
           return;
         }
+        let orientation = 1;
+        try {
+          if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+            orientation = parseJpegExifOrientation(await file.arrayBuffer());
+          }
+        } catch (_) {}
+        const swapDims = orientation >= 5 && orientation <= 8;
         const img = new Image();
         img.onerror = () => reject(new Error('ছবিটি ডিকোড করা যায়নি (অসমর্থিত বা ক্ষতিগ্রস্ত ফাইল)'));
         img.onload = () => {
-          let { width, height } = img;
+          let width = swapDims ? (img.height || 1) : (img.width || 1);
+          let height = swapDims ? (img.width || 1) : (img.height || 1);
           if (width < 1400 && width >= 240) {
             const upScale = Math.min(2.5, 1600 / width);
             width = Math.round(width * upScale);
@@ -5906,6 +6010,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
               height = maxDim;
             }
           }
+          const drawW = swapDims ? height : width;
+          const drawH = swapDims ? width : height;
           const canvas = document.createElement('canvas');
           canvas.width = width;
           canvas.height = height;
@@ -5916,7 +6022,10 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
           if ('filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
-          ctx.drawImage(img, 0, 0, width, height);
+          ctx.save();
+          applyCanvasExifOrientation(ctx, drawW, drawH, orientation);
+          ctx.drawImage(img, 0, 0, drawW, drawH);
+          ctx.restore();
           if (typeof window !== 'undefined' && typeof assessCanvasImageQuality === 'function') {
             window.__fcLastCapturedImageMeta = assessCanvasImageQuality(ctx, width, height);
           }
@@ -6170,48 +6279,88 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     return attempts;
   }
 
+  function parseRetryAfterMs(headersOrRes, retryIdx = 0, maxCapMs = 6000) {
+    const hdrs = headersOrRes && headersOrRes.headers ? headersOrRes.headers : headersOrRes;
+    let headerVal = '';
+    try {
+      if (hdrs && typeof hdrs.get === 'function') {
+        headerVal = String(hdrs.get('retry-after') || hdrs.get('Retry-After') || '').trim();
+      } else if (hdrs && typeof hdrs === 'object') {
+        headerVal = String(hdrs['retry-after'] || hdrs['Retry-After'] || '').trim();
+      }
+    } catch (_) {}
+    if (headerVal) {
+      const asNum = Number(headerVal);
+      if (Number.isFinite(asNum) && asNum >= 0) {
+        return { delayMs: Math.min(maxCapMs, Math.max(250, Math.round(asNum * 1000))), rawMs: Math.round(asNum * 1000), fromHeader: true };
+      }
+      const parsedDate = Date.parse(headerVal);
+      if (Number.isFinite(parsedDate)) {
+        const rawMs = Math.max(0, parsedDate - Date.now());
+        return { delayMs: Math.min(maxCapMs, Math.max(250, rawMs)), rawMs, fromHeader: true };
+      }
+    }
+    const baseMs = Math.min(maxCapMs, 600 * Math.pow(2, Math.max(0, retryIdx)));
+    const jitter = Math.floor(Math.random() * 250);
+    const delayMs = Math.min(maxCapMs, baseMs + jitter);
+    return { delayMs, rawMs: delayMs, fromHeader: false };
+  }
+
   async function callGeminiResilientOCR(apiKey, rawBase64, detectedMime, promptText, profile = 'accurate', preferredGeminiModel = DEFAULT_GEMINI_MODEL, attemptOpts = {}) {
     const modelsOrder = getOrderedGeminiModels(profile, preferredGeminiModel);
     const attempts = buildGeminiAttemptsForModels(modelsOrder, apiKey, rawBase64, detectedMime, promptText, attemptOpts);
+    const calc429Backoff = (res, retryIdx) => typeof parseRetryAfterMs === 'function'
+      ? parseRetryAfterMs(res, retryIdx, 6000)
+      : { delayMs: Math.min(6000, 600 * Math.pow(2, retryIdx) + Math.floor(Math.random() * 250)), rawMs: 600 * Math.pow(2, retryIdx), fromHeader: false };
 
     let lastErr = 'Gemini থেকে উত্তর পাওয়া যায়নি।';
     for (const attempt of attempts) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), attempt.timeoutMs || 28000);
-      try {
-        const res = await fetch(attempt.url, {
-          method: 'POST',
-          headers: attempt.headers,
-          body: JSON.stringify(attempt.body),
-          signal: controller.signal
-        });
-        clearTimeout(timer);
-        const jsonRes = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = jsonRes?.error?.message || jsonRes?.message || `HTTP ${res.status}`;
-          if ((res.status === 400 || res.status === 401 || res.status === 403) && /API[_\s]?key|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg)) {
-            throw new Error('Gemini API Key সঠিক নয়। অনুগ্রহ করে সঠিক API Key দিন।');
+      for (let retry429 = 0; retry429 < 3; retry429++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), attempt.timeoutMs || 28000);
+        try {
+          const res = await fetch(attempt.url, {
+            method: 'POST',
+            headers: attempt.headers,
+            body: JSON.stringify(attempt.body),
+            signal: controller.signal
+          });
+          clearTimeout(timer);
+          const jsonRes = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = jsonRes?.error?.message || jsonRes?.message || `HTTP ${res.status}`;
+            if ((res.status === 400 || res.status === 401 || res.status === 403) && /API[_\s]?key|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg)) {
+              throw new Error('Gemini API Key সঠিক নয়। অনুগ্রহ করে সঠিক API Key দিন।');
+            }
+            if (res.status === 429 && retry429 < 2) {
+              const { delayMs, rawMs } = calc429Backoff(res, retry429);
+              if (rawMs <= 8000) {
+                await new Promise((r) => setTimeout(r, delayMs));
+                continue;
+              }
+            }
+            lastErr = `${attempt.label}: ${msg}`;
+            break;
           }
-          lastErr = `${attempt.label}: ${msg}`;
-          continue;
+          const outputText = extractTextFromGeminiResponse(jsonRes);
+          if (!outputText) {
+            lastErr = `${attempt.label}: খালি উত্তর`;
+            break;
+          }
+          const fenceMatch = outputText.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+          let cleanText = fenceMatch ? fenceMatch[1].trim() : outputText.trim();
+          const objMatch = cleanText.match(/\{[\s\S]*\}/);
+          if (objMatch) cleanText = objMatch[0];
+          const parsed = parseOcrJsonText(cleanText);
+          parsed.ocr_model_used = attempt.label;
+          parsed.ocr_usage = computeScanUsageAndCost(attempt.model, jsonRes);
+          return parsed;
+        } catch (e) {
+          clearTimeout(timer);
+          if (/API Key সঠিক নয়/.test(e.message || '')) throw e;
+          lastErr = e.name === 'AbortError' ? `${attempt.label}: Timeout` : `${attempt.label}: ${e.message}`;
+          break;
         }
-        const outputText = extractTextFromGeminiResponse(jsonRes);
-        if (!outputText) {
-          lastErr = `${attempt.label}: খালি উত্তর`;
-          continue;
-        }
-        const fenceMatch = outputText.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-        let cleanText = fenceMatch ? fenceMatch[1].trim() : outputText.trim();
-        const objMatch = cleanText.match(/\{[\s\S]*\}/);
-        if (objMatch) cleanText = objMatch[0];
-        const parsed = parseOcrJsonText(cleanText);
-        parsed.ocr_model_used = attempt.label;
-        parsed.ocr_usage = computeScanUsageAndCost(attempt.model, jsonRes);
-        return parsed;
-      } catch (e) {
-        clearTimeout(timer);
-        if (/API Key সঠিক নয়/.test(e.message || '')) throw e;
-        lastErr = e.name === 'AbortError' ? `${attempt.label}: Timeout` : `${attempt.label}: ${e.message}`;
       }
     }
     throw new Error(`OCR ব্যর্থ: ${lastErr}`);
@@ -6428,139 +6577,155 @@ ${JSON.stringify(sourceOnly)}`;
       { disableThinking: false, useJsonMode: false, maxTokens: 8192, timeoutMs: 45000 }
     ];
 
+    const calc429Backoff = (res, retryIdx) => typeof parseRetryAfterMs === 'function'
+      ? parseRetryAfterMs(res, retryIdx, 6000)
+      : { delayMs: Math.min(6000, 600 * Math.pow(2, retryIdx) + Math.floor(Math.random() * 250)), rawMs: 600 * Math.pow(2, retryIdx), fromHeader: false };
+
     for (const targetModel of modelCandidates) {
       for (const cfg of attemptConfigs) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
-        try {
-          const payload = {
-            model: targetModel,
-            temperature: 0,
-            messages: [
-              {
-                role: 'system',
-                content: 'You are a deterministic Bangladeshi document OCR specialist for Smart NID cards (10 digits), Classic Laminated NID cards (13/17 digits), Old Manual Birth Certificates (ফরম-৩), and New Online Digital BDRIS Birth Certificates (17-digit BRN starting with YYYY). Output 100% document-verbatim Bangla (NFC, ড়/ঢ়/য়, আ never অা, strictly Visarga "মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ " — NEVER "মো:", "মোছা:", or "মোং", exact যুক্তবর্ণ) and English. Ignore stamps, seals, watermarks, signatures, dotted lines, and nationality labels ("বাংলাদেশী"/"BANGLADESHI"). Put "স্বামী:" strictly in "spouse_name_bn" (never father_name_bn), keep registration_date separate from dob (DD/MM/YYYY ASCII), and keep father_nid/mother_nid separate from doc_number. If blurry or unreadable, return "" with "confidence": "low" and "needs_review": true — NEVER guess. Output strictly one valid JSON object.'
-              },
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: promptText },
-                  { type: 'image_url', image_url: { url: `data:${detectedMime};base64,${rawBase64}` } }
-                ]
-              }
-            ],
-            max_tokens: cfg.maxTokens
-          };
-          if (cfg.disableThinking) payload.thinking = { type: 'disabled' };
-          if (cfg.useJsonMode) payload.response_format = { type: 'json_object' };
-          const res = await fetch('https://api.deepseek.com/chat/completions', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${deepseekKey}`
-            },
-            body: JSON.stringify(payload),
-            signal: controller.signal
-          });
-          clearTimeout(timer);
-
-          const jsonRes = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            const msg = jsonRes?.error?.message || jsonRes?.message || `HTTP ${res.status}`;
-            if (res.status === 401) throw new Error('DeepSeek API Key সঠিক নয়।');
-            if (res.status === 402) throw new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ (Insufficient Balance)।');
-            lastErr = `${targetModel}: DeepSeek API (${res.status}): ${msg}`;
-            if (/image_url|multimodal|vision|deserialize|unknown variant|model\s*(?:does\s*)?not\s*exist|unsupported\s*model/i.test(msg) && !/thinking|reasoning|response_format/i.test(msg)) {
-              break;
-            }
-            continue;
-          }
-
-          const extractDsVisionText = (resObj) => {
-            const msg = resObj?.choices?.[0]?.message || {};
-            let c = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content.map(p => (typeof p === 'string' ? p : (p?.text || p?.content || ''))).join('\n') : '');
-            c = String(c || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-            if (c) return c;
-            const r = typeof msg.reasoning_content === 'string' ? msg.reasoning_content : (typeof msg.reasoning === 'string' ? msg.reasoning : '');
-            if (r) {
-              const hasKey = (o) => o && typeof o === 'object' && !Array.isArray(o) && ['doc_type', 'doc_number', 'nid_number', 'birth_reg_no', 'name_bn', 'name_en', 'dob', 'father_name_bn', 'mother_name_bn'].some(k => String(o[k] || '').trim() !== '');
-              const fences = [...r.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
-              for (let i = fences.length - 1; i >= 0; i--) {
-                try { const cand = JSON.parse(fences[i][1].trim()); if (hasKey(cand)) return JSON.stringify(cand); } catch (_) {}
-              }
-              const endIdx = r.lastIndexOf('}');
-              for (let sFrom = endIdx, d = 0; endIdx !== -1 && d < 12 && sFrom >= 0; d++) {
-                const st = r.lastIndexOf('{', sFrom);
-                if (st === -1) break;
-                try { const cand = JSON.parse(r.slice(st, endIdx + 1)); if (hasKey(cand)) return JSON.stringify(cand); } catch (_) {}
-                sFrom = st - 1;
-              }
-            }
-            return '';
-          };
-          const content = extractDsVisionText(jsonRes);
-          if (!content) {
-            const finishReason = jsonRes?.choices?.[0]?.finish_reason || '';
-            lastErr = finishReason === 'length'
-              ? `${targetModel}: DeepSeek টোকেন সীমা পূর্ণ হওয়ায় উত্তর অসম্পূর্ণ (পুনঃচেষ্টা ব্যর্থ)।`
-              : `${targetModel}: DeepSeek থেকে কোনো উত্তর পাওয়া যায়নি।`;
-            continue;
-          }
-          let parsed = parseOcrJsonText(content);
-          const hasAnyField = parsed && [
-            'name_bn', 'name_en', 'doc_number', 'nid_number', 'birth_reg_no', 'dob', 'father_name_bn', 'mother_name_bn'
-          ].some(k => String(parsed[k] || '').trim() !== '');
-          if (!parsed || (!hasAnyField && !/\{[\s\S]*\}/.test(content))) {
-            lastErr = `${targetModel}: DeepSeek থেকে বৈধ ডকুমেন্ট তথ্য পাওয়া যায়নি।`;
-            continue;
-          }
-          parsed.ocr_model_used = `${targetModel} (api.deepseek.com)`;
-          parsed.ocr_usage = computeScanUsageAndCost(targetModel, jsonRes);
-          if (needsEnglishCompletion(parsed)) {
-            parsed = await completeBanglaOnlyOcrWithDeepSeek(deepseekKey, parsed, targetModel);
-          }
-          return parsed;
-        } catch (e) {
-          clearTimeout(timer);
-          if (e.name === 'TypeError') {
-            const edgeCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            const edgeTimer = edgeCtrl ? setTimeout(() => edgeCtrl.abort(), 35000) : null;
-            try {
-              const edgeRes = await fetch('https://familycard-10n.pages.dev/api/ocr-nid', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  imageBase64: `data:${detectedMime};base64,${rawBase64}`,
-                  mimeType: detectedMime,
-                  docType: typeof selectedDocChoice !== 'undefined' ? selectedDocChoice : 'auto',
-                  aiProvider: 'deepseek',
-                  deepseekModel: targetModel,
-                  deepseekApiKey: deepseekKey
-                }),
-                ...(edgeCtrl ? { signal: edgeCtrl.signal } : {})
-              });
-              const isJson = /application\/json/i.test(edgeRes.headers.get('content-type') || '');
-              const ej = isJson ? await edgeRes.json().catch(() => ({})) : {};
-              if (edgeRes.ok && ej && ej.success && ej.data) {
-                let edgeData = normalizeOcrKeyAliases(ej.data);
-                if (!edgeData.ocr_usage) edgeData.ocr_usage = computeScanUsageAndCost(targetModel, {});
-                if (needsEnglishCompletion(edgeData)) {
-                  edgeData = await completeBanglaOnlyOcrWithDeepSeek(deepseekKey, edgeData, targetModel);
+        let shouldBreakModel = false;
+        for (let retry429 = 0; retry429 < 3; retry429++) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+          try {
+            const payload = {
+              model: targetModel,
+              temperature: 0,
+              messages: [
+                {
+                  role: 'system',
+                  content: 'You are a deterministic Bangladeshi document OCR specialist for Smart NID cards (10 digits), Classic Laminated NID cards (13/17 digits), Old Manual Birth Certificates (ফরম-৩), and New Online Digital BDRIS Birth Certificates (17-digit BRN starting with YYYY). Output 100% document-verbatim Bangla (NFC, ড়/ঢ়/য়, আ never অা, strictly Visarga "মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ " — NEVER "মো:", "মোছা:", or "মোং", exact যুক্তবর্ণ) and English. Ignore stamps, seals, watermarks, signatures, dotted lines, and nationality labels ("বাংলাদেশী"/"BANGLADESHI"). Put "স্বামী:" strictly in "spouse_name_bn" (never father_name_bn), keep registration_date separate from dob (DD/MM/YYYY ASCII), and keep father_nid/mother_nid separate from doc_number. If blurry or unreadable, return "" with "confidence": "low" and "needs_review": true — NEVER guess. Output strictly one valid JSON object.'
+                },
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: promptText },
+                    { type: 'image_url', image_url: { url: `data:${detectedMime};base64,${rawBase64}` } }
+                  ]
                 }
-                return edgeData;
+              ],
+              max_tokens: cfg.maxTokens
+            };
+            if (cfg.disableThinking) payload.thinking = { type: 'disabled' };
+            if (cfg.useJsonMode) payload.response_format = { type: 'json_object' };
+            const res = await fetch('https://api.deepseek.com/chat/completions', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${deepseekKey}`
+              },
+              body: JSON.stringify(payload),
+              signal: controller.signal
+            });
+            clearTimeout(timer);
+
+            const jsonRes = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              const msg = jsonRes?.error?.message || jsonRes?.message || `HTTP ${res.status}`;
+              if (res.status === 401) throw new Error('DeepSeek API Key সঠিক নয়।');
+              if (res.status === 402) throw new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ (Insufficient Balance)।');
+              if (res.status === 429 && retry429 < 2) {
+                const { delayMs, rawMs } = calc429Backoff(res, retry429);
+                if (rawMs <= 8000) {
+                  await new Promise((r) => setTimeout(r, delayMs));
+                  continue;
+                }
               }
-              throw new Error(ej?.error || `Edge OCR HTTP ${edgeRes.status}`);
-            } catch (edgeErr) {
-              lastErr = edgeErr.message || e.message;
+              lastErr = `${targetModel}: DeepSeek API (${res.status}): ${msg}`;
+              if (/image_url|multimodal|vision|deserialize|unknown variant|model\s*(?:does\s*)?not\s*exist|unsupported\s*model/i.test(msg) && !/thinking|reasoning|response_format/i.test(msg)) {
+                shouldBreakModel = true;
+              }
               break;
-            } finally {
-              if (edgeTimer) clearTimeout(edgeTimer);
             }
+
+            const extractDsVisionText = (resObj) => {
+              const msg = resObj?.choices?.[0]?.message || {};
+              let c = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content.map(p => (typeof p === 'string' ? p : (p?.text || p?.content || ''))).join('\n') : '');
+              c = String(c || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+              if (c) return c;
+              const r = typeof msg.reasoning_content === 'string' ? msg.reasoning_content : (typeof msg.reasoning === 'string' ? msg.reasoning : '');
+              if (r) {
+                const hasKey = (o) => o && typeof o === 'object' && !Array.isArray(o) && ['doc_type', 'doc_number', 'nid_number', 'birth_reg_no', 'name_bn', 'name_en', 'dob', 'father_name_bn', 'mother_name_bn'].some(k => String(o[k] || '').trim() !== '');
+                const fences = [...r.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
+                for (let i = fences.length - 1; i >= 0; i--) {
+                  try { const cand = JSON.parse(fences[i][1].trim()); if (hasKey(cand)) return JSON.stringify(cand); } catch (_) {}
+                }
+                const endIdx = r.lastIndexOf('}');
+                for (let sFrom = endIdx, d = 0; endIdx !== -1 && d < 12 && sFrom >= 0; d++) {
+                  const st = r.lastIndexOf('{', sFrom);
+                  if (st === -1) break;
+                  try { const cand = JSON.parse(r.slice(st, endIdx + 1)); if (hasKey(cand)) return JSON.stringify(cand); } catch (_) {}
+                  sFrom = st - 1;
+                }
+              }
+              return '';
+            };
+            const content = extractDsVisionText(jsonRes);
+            if (!content) {
+              const finishReason = jsonRes?.choices?.[0]?.finish_reason || '';
+              lastErr = finishReason === 'length'
+                ? `${targetModel}: DeepSeek টোকেন সীমা পূর্ণ হওয়ায় উত্তর অসম্পূর্ণ (পুনঃচেষ্টা ব্যর্থ)।`
+                : `${targetModel}: DeepSeek থেকে কোনো উত্তর পাওয়া যায়নি।`;
+              break;
+            }
+            let parsed = parseOcrJsonText(content);
+            const hasAnyField = parsed && [
+              'name_bn', 'name_en', 'doc_number', 'nid_number', 'birth_reg_no', 'dob', 'father_name_bn', 'mother_name_bn'
+            ].some(k => String(parsed[k] || '').trim() !== '');
+            if (!parsed || (!hasAnyField && !/\{[\s\S]*\}/.test(content))) {
+              lastErr = `${targetModel}: DeepSeek থেকে বৈধ ডকুমেন্ট তথ্য পাওয়া যায়নি।`;
+              break;
+            }
+            parsed.ocr_model_used = `${targetModel} (api.deepseek.com)`;
+            parsed.ocr_usage = computeScanUsageAndCost(targetModel, jsonRes);
+            if (needsEnglishCompletion(parsed)) {
+              parsed = await completeBanglaOnlyOcrWithDeepSeek(deepseekKey, parsed, targetModel);
+            }
+            return parsed;
+          } catch (e) {
+            clearTimeout(timer);
+            if (e.name === 'TypeError') {
+              const edgeCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+              const edgeTimer = edgeCtrl ? setTimeout(() => edgeCtrl.abort(), 35000) : null;
+              try {
+                const edgeRes = await fetch('https://familycard-10n.pages.dev/api/ocr-nid', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    imageBase64: `data:${detectedMime};base64,${rawBase64}`,
+                    mimeType: detectedMime,
+                    docType: typeof selectedDocChoice !== 'undefined' ? selectedDocChoice : 'auto',
+                    aiProvider: 'deepseek',
+                    deepseekModel: targetModel,
+                    deepseekApiKey: deepseekKey
+                  }),
+                  ...(edgeCtrl ? { signal: edgeCtrl.signal } : {})
+                });
+                const isJson = /application\/json/i.test(edgeRes.headers.get('content-type') || '');
+                const ej = isJson ? await edgeRes.json().catch(() => ({})) : {};
+                if (edgeRes.ok && ej && ej.success && ej.data) {
+                  let edgeData = normalizeOcrKeyAliases(ej.data);
+                  if (!edgeData.ocr_usage) edgeData.ocr_usage = computeScanUsageAndCost(targetModel, {});
+                  if (needsEnglishCompletion(edgeData)) {
+                    edgeData = await completeBanglaOnlyOcrWithDeepSeek(deepseekKey, edgeData, targetModel);
+                  }
+                  return edgeData;
+                }
+                throw new Error(ej?.error || `Edge OCR HTTP ${edgeRes.status}`);
+              } catch (edgeErr) {
+                lastErr = edgeErr.message || e.message;
+                shouldBreakModel = true;
+                break;
+              } finally {
+                if (edgeTimer) clearTimeout(edgeTimer);
+              }
+            }
+            if (/Key সঠিক নয়|ব্যালেন্স শেষ/.test(e.message || '')) throw e;
+            lastErr = e.name === 'AbortError' ? `${targetModel}: DeepSeek OCR সময় শেষ হয়েছে (Timeout)` : `${targetModel}: ${e.message}`;
+            break;
           }
-          if (/Key সঠিক নয়|ব্যালেন্স শেষ/.test(e.message || '')) throw e;
-          lastErr = e.name === 'AbortError' ? `${targetModel}: DeepSeek OCR সময় শেষ হয়েছে (Timeout)` : `${targetModel}: ${e.message}`;
-          continue;
         }
+        if (shouldBreakModel) break;
       }
     }
     const finalErr = new Error(lastErr);
@@ -6742,6 +6907,98 @@ ${JSON.stringify(sourceOnly)}`;
     throw new Error(errors.length ? errors.join(' | ') : 'Gemini বা DeepSeek API Key দেওয়া হয়নি!');
   }
 
+  function calcMrzCheckDigit(fieldStr = '') {
+    const weights = [7, 3, 1];
+    let sum = 0;
+    for (let i = 0; i < fieldStr.length; i++) {
+      const ch = fieldStr[i];
+      let val = 0;
+      if (ch >= '0' && ch <= '9') val = ch.charCodeAt(0) - 48;
+      else if (ch >= 'A' && ch <= 'Z') val = ch.charCodeAt(0) - 55;
+      else val = 0;
+      sum += val * weights[i % 3];
+    }
+    return sum % 10;
+  }
+
+  function normMrzNumericSubstr(s = '') {
+    return String(s || '').toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/B/g, '8').replace(/S/g, '5').replace(/Z/g, '2').replace(/G/g, '6');
+  }
+
+  function parseBangladeshiTd1Mrz(rawMrzText = '', ocrData = {}) {
+    const cleanRaw = normalizeDigits(String(rawMrzText || '')).toUpperCase().replace(/[^A-Z0-9<\r\n]+/g, '');
+    if (!cleanRaw || cleanRaw.length < 25) return null;
+    let lines = cleanRaw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (lines.length === 1 && cleanRaw.length >= 60) {
+      lines = cleanRaw.match(/.{1,30}/g) || [];
+    }
+    const l1Idx = lines.findIndex(l => /^I[<A-Z0-9]BGD/.test(l));
+    const l1 = l1Idx !== -1 ? lines[l1Idx] : (lines[0] || '');
+    const l2 = l1Idx !== -1 ? (lines[l1Idx + 1] || '') : (lines[1] || '');
+    const l3 = l1Idx !== -1 ? (lines[l1Idx + 2] || '') : (lines[2] || '');
+    if (!/^I[<A-Z0-9]BGD/.test(l1) && !/^\d{6}[0-9OIBS][MFX<]/.test(normMrzNumericSubstr(l2))) return null;
+
+    let mrzNid = '';
+    let nidCheckValid = false;
+    if (/^I[<A-Z0-9]BGD/.test(l1) && l1.length >= 16) {
+      const rest10 = normMrzNumericSubstr(l1.slice(5, 15));
+      const chk10 = normMrzNumericSubstr(l1[15] || '');
+      if (/^\d{10}$/.test(rest10) && /^\d$/.test(chk10) && calcMrzCheckDigit(rest10) === Number(chk10)) {
+        mrzNid = rest10;
+        nidCheckValid = true;
+      } else {
+        const rest9 = normMrzNumericSubstr(l1.slice(5, 14));
+        const chk9 = normMrzNumericSubstr(l1[14] || '');
+        const tail1 = normMrzNumericSubstr(l1[15] || '');
+        if (/^\d{9}$/.test(rest9) && /^\d$/.test(chk9) && calcMrzCheckDigit(rest9) === Number(chk9)) {
+          mrzNid = /^\d$/.test(tail1) ? (rest9 + tail1) : rest9;
+          nidCheckValid = true;
+        }
+      }
+    }
+
+    let mrzDob = '';
+    let dobCheckValid = false;
+    let mrzGender = '';
+    const l2Norm = normMrzNumericSubstr(l2.slice(0, 7)) + l2.slice(7);
+    if (/^\d{7}[MFX<]/.test(l2Norm)) {
+      const dob6 = l2Norm.slice(0, 6);
+      const dobChk = Number(l2Norm[6]);
+      if (calcMrzCheckDigit(dob6) === dobChk) {
+        const yy = Number(dob6.slice(0, 2));
+        const mm = Number(dob6.slice(2, 4));
+        const dd = Number(dob6.slice(4, 6));
+        const ocrY = Number(getDobYear(ocrData?.dob || '') || 0);
+        const curYY = new Date().getFullYear() % 100;
+        const year = (ocrY && (ocrY % 100 === yy || Math.abs((ocrY % 100) - yy) <= 1))
+          ? Math.floor(ocrY / 100) * 100 + yy
+          : (yy > curYY ? 1900 + yy : 2000 + yy);
+        if (isValidCalendarDate(dd, mm, year)) {
+          mrzDob = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${year}`;
+          dobCheckValid = true;
+        }
+      }
+      const sx = l2Norm[7];
+      if (sx === 'M') mrzGender = 'পুরুষ';
+      else if (sx === 'F') mrzGender = 'নারী';
+    }
+
+    let mrzNameEn = '';
+    if (l3 && /[A-Z]{2,}<<[A-Z<]+/.test(l3)) {
+      mrzNameEn = l3.replace(/<+/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    return {
+      mrzNid,
+      nidCheckValid,
+      mrzDob,
+      dobCheckValid,
+      mrzGender,
+      mrzNameEn,
+      verified: Boolean(nidCheckValid || dobCheckValid)
+    };
+  }
+
   function validateAndNormalizeOcrData(data, docTypeChoice = 'auto') {
     const warnings = [];
     for (const k of ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en', 'spouse_name_bn', 'spouse_name_en', 'dob', 'gender', 'relation_suggestion', 'marital_status_suggestion', 'father_nid', 'mother_nid', 'registration_date', 'detected_language']) {
@@ -6800,6 +7057,37 @@ ${JSON.stringify(sourceOnly)}`;
 
     if (data.dob) data.dob = standardizeDate(data.dob);
     if (data.registration_date) data.registration_date = standardizeDate(data.registration_date) || data.registration_date;
+
+    const mrzInfo = typeof parseBangladeshiTd1Mrz === 'function' ? parseBangladeshiTd1Mrz(data.mrz_text || '', data) : null;
+    if (mrzInfo && mrzInfo.verified) {
+      data.mrz_verified = true;
+      if (mrzInfo.dobCheckValid && mrzInfo.mrzDob) {
+        if (!data.dob) {
+          data.dob = mrzInfo.mrzDob;
+        } else if (data.dob !== mrzInfo.mrzDob) {
+          const isDayMonthSwap = data.dob.slice(0, 2) === mrzInfo.mrzDob.slice(3, 5) && data.dob.slice(3, 5) === mrzInfo.mrzDob.slice(0, 2) && data.dob.slice(6) === mrzInfo.mrzDob.slice(6);
+          data.dob = mrzInfo.mrzDob;
+          if (!isDayMonthSwap) {
+            warnings.push(`স্মার্ট NID MRZ ও ফ্রন্টের জন্ম তারিখ অসামঞ্জস্য ছিল (${mrzInfo.mrzDob} ব্যবহার হয়েছে) — যাচাই করুন।`);
+            data.needs_review = true;
+          }
+        }
+      }
+      if (mrzInfo.nidCheckValid && mrzInfo.mrzNid) {
+        const curNidDigits = extractDigitCandidate(data.nid_number || data.doc_number);
+        if (!curNidDigits) {
+          data.nid_number = mrzInfo.mrzNid;
+          data.doc_number = mrzInfo.mrzNid;
+        } else if (curNidDigits !== mrzInfo.mrzNid) {
+          warnings.push(`স্মার্ট NID MRZ ও নম্বরে পার্থক্য পাওয়া গেছে (MRZ: ${mrzInfo.mrzNid}) — NID নম্বর যাচাই করুন।`);
+          data.nid_number = mrzInfo.mrzNid;
+          data.doc_number = mrzInfo.mrzNid;
+          data.needs_review = true;
+        }
+      }
+      if (mrzInfo.mrzGender && !data.gender) data.gender = mrzInfo.mrzGender;
+      if (mrzInfo.mrzNameEn && !data.name_en) data.name_en = mrzInfo.mrzNameEn;
+    }
 
     const birthYear = getDobYear(data.dob);
     const dobDigits = extractDigitCandidate(data.dob);
@@ -6880,7 +7168,13 @@ ${JSON.stringify(sourceOnly)}`;
       if (num.length !== 17) {
         warnings.push(`জন্ম নিবন্ধন নম্বরটি ${num.length || 0} সংখ্যার (অবশ্যই ১৭ সংখ্যা প্রয়োজন) — যাচাই করুন।`);
       } else if (birthYear && !num.startsWith(birthYear)) {
-        warnings.push(`জন্ম নিবন্ধনের প্রথম ৪ সংখ্যা জন্মসালের (${birthYear}) সাথে মিলছে না — বাবা/মায়ের নম্বর বা জন্মতারিখ যাচাই করুন।`);
+        const brcY = Number(num.slice(0, 4));
+        const dobY = Number(birthYear);
+        if (brcY > dobY && (dobY < 2012 || brcY <= 2012)) {
+          warnings.push(`পুরনো BRC-র প্রথম ৪ অঙ্ক (${num.slice(0, 4)}) নিবন্ধনের সাল হতে পারে (জন্মসাল ${birthYear}) — সনদ মিলিয়ে নিন।`);
+        } else {
+          warnings.push(`জন্ম নিবন্ধনের প্রথম ৪ সংখ্যা জন্মসালের (${birthYear}) সাথে মিলছে না — বাবা/মায়ের নম্বর বা জন্মতারিখ যাচাই করুন।`);
+        }
       }
       const dobParts = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(data.dob || ''));
       const regParts = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(data.registration_date || ''));
@@ -7103,7 +7397,7 @@ ${JSON.stringify(sourceOnly)}`;
 
       const docTypeChoice = selectedDocChoice || (selectMemberDocType ? selectMemberDocType.value : 'auto') || 'auto';
 
-      const rawData = await runMultiProviderOCR({
+      let rawData = await runMultiProviderOCR({
         aiProvider: savedAiProvider,
         defaultKeySlot: savedDefaultKeySlot,
         geminiModel: savedGeminiModel,
@@ -7118,7 +7412,38 @@ ${JSON.stringify(sourceOnly)}`;
       });
       updateBmLoadingProgress(93, 'তথ্য যাচাই ও ইংরেজি সমন্বয় হচ্ছে...', `${headline} (৯৩%)`);
       validateAndNormalizeOcrData(rawData, docTypeChoice);
-      const data = normalizeApplicantPayload(rawData);
+      let data = normalizeApplicantPayload(rawData);
+
+      const needsRotRetry = (!data || data.doc_type === 'unknown' || (data.confidence === 'low' && !data.name_bn && !data.name_en && !data.doc_number)) && /^image\//i.test(detectedMime);
+      if (needsRotRetry) {
+        const srcUrl = String(base64Image || '').startsWith('data:') ? base64Image : `data:${detectedMime};base64,${rawBase64}`;
+        for (const rotDeg of [90, 270, 180]) {
+          updateBmLoadingProgress(94, `🔄 রোটেশন পুনঃচেষ্টা (${toBnDigits(rotDeg)}°)...`, `ছবি ${toBnDigits(rotDeg)}° ঘুরিয়ে যাচাই চলছে...`);
+          const rotatedDataUrl = await rotateImageDataUrl(srcUrl, rotDeg);
+          const rotCheck = rotatedDataUrl ? validateOcrImageInput(rotatedDataUrl) : null;
+          if (!rotCheck || !rotCheck.ok) continue;
+          const rotRaw = await runMultiProviderOCR({
+            aiProvider: savedAiProvider,
+            defaultKeySlot: savedDefaultKeySlot,
+            geminiModel: savedGeminiModel,
+            deepseekModel: savedDeepSeekModel,
+            geminiKey: savedApiKey,
+            deepseekKey: savedDeepSeekKey,
+            rawBase64: rotCheck.rawBase64,
+            detectedMime: rotCheck.mime,
+            promptText: buildGeminiPrompt(docTypeChoice),
+            docType: docTypeChoice
+          }).catch(() => null);
+          if (!rotRaw) continue;
+          validateAndNormalizeOcrData(rotRaw, docTypeChoice);
+          const rotNorm = normalizeApplicantPayload(rotRaw);
+          if (rotNorm && rotNorm.doc_type !== 'unknown' && (rotNorm.name_bn || rotNorm.name_en || rotNorm.doc_number)) {
+            rotNorm.ocr_rotated_deg = rotDeg;
+            data = rotNorm;
+            break;
+          }
+        }
+      }
       stopBmLoadingProgress(100, 'ডকুমেন্ট বিশ্লেষণ সম্পন্ন!');
 
       if (!data || data.doc_type === 'unknown' || (!data.name_bn && !data.name_en && !data.doc_number)) {
@@ -11768,9 +12093,16 @@ ${JSON.stringify(sourceOnly)}`;
     return attrMatched || null;
   }
 
-  // Sequential Awaitable Vuetify Dropdown Selector scoped by aria-owns / active menu
+  // Sequential Awaitable Vuetify Dropdown Selector scoped by aria-owns / active menu & serialized menu lock
+  let _fcBmMenuQueue = Promise.resolve();
+  function withBookmarkletMenuLock(taskFn) {
+    const run = _fcBmMenuQueue.then(() => taskFn(), () => taskFn());
+    _fcBmMenuQueue = run.catch(() => {});
+    return run;
+  }
+
   function selectDropdown(labelKeywords, targetText, rootEl = null, opts = {}) {
-    return new Promise((resolve) => {
+    const _runTask = () => new Promise((resolve) => {
       if (!targetText) return resolve(false);
       const scope = rootEl || document;
       const normKeys = labelKeywords.map(k => normalizeBn(k));
@@ -11902,6 +12234,7 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }, 12);
     });
+    return typeof withBookmarkletMenuLock === 'function' ? withBookmarkletMenuLock(_runTask) : _runTask();
   }
 
   let isFillingPortalFields = false;
@@ -15537,8 +15870,8 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   const DEFAULT_BANK_BRANCH = 'মাছপাড়া শাখা';
-  let isSelectingBranch = false;
-  let isSelectingOwnership = false;
+  let _fcBmLegacyBranchLockDeprecated = false;
+  let _fcBmLegacyOwnershipLockDeprecated = false;
   let isFillingSection6 = false;
   let lastSec6FillTs = 0;
   let activeSec6Promise = null;
@@ -15724,8 +16057,9 @@ ${JSON.stringify(sourceOnly)}`;
     if (!container || !targetText) return false;
     const st0 = readSection6BranchState(container);
     if (isSelectedBranchMatch(st0, targetText)) return true;
-    if (isSelectingBranch) return false;
-    isSelectingBranch = true;
+    const _runTask = async () => {
+    const stCheck = readSection6BranchState(container);
+    if (isSelectedBranchMatch(stCheck, targetText)) return true;
     container.dataset.fcS6Searching = 'true';
     const waitMs = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -15831,24 +16165,24 @@ ${JSON.stringify(sourceOnly)}`;
       return false;
     } finally {
       delete container.dataset.fcS6Searching;
-      isSelectingBranch = false;
     }
+    };
+    return typeof withBookmarkletMenuLock === 'function' ? withBookmarkletMenuLock(_runTask) : _runTask();
   }
 
   function selectVuetifyDropdown(container, targetText, opts = {}) {
-    return new Promise((resolve) => {
-      if (!container || !targetText) return resolve(false);
-      if (container.classList?.contains('v-input--is-disabled') || container.querySelector('input[disabled]')) {
-        return resolve(false);
-      }
+    if (!container || !targetText) return Promise.resolve(false);
+    if (container.classList?.contains('v-input--is-disabled') || container.querySelector('input[disabled]')) {
+      return Promise.resolve(false);
+    }
+    const normTarget = normalizeBn(targetText);
+    const currentSel = container.querySelector('.v-select__selection');
+    if (currentSel && normalizeBn(currentSel.textContent) === normTarget) return Promise.resolve(true);
+    const fieldLabel = opts?.fieldLabel || 'ব্যাংক/মালিকানা ফিল্ড';
 
-      const normTarget = normalizeBn(targetText);
-      const currentSel = container.querySelector('.v-select__selection');
-      if (currentSel && normalizeBn(currentSel.textContent) === normTarget) return resolve(true);
-      const fieldLabel = opts?.fieldLabel || 'ব্যাংক/মালিকানা ফিল্ড';
-
-      if (isSelectingOwnership) return resolve(false);
-      isSelectingOwnership = true;
+    const _runTask = () => new Promise((resolve) => {
+      const selAfterWait = container.querySelector('.v-select__selection');
+      if (selAfterWait && normalizeBn(selAfterWait.textContent) === normTarget) return resolve(true);
 
       try {
         const instantMatched = typeof tryInstantVuetifySelect === 'function'
@@ -15858,17 +16192,14 @@ ${JSON.stringify(sourceOnly)}`;
           })
           : false;
         if (instantMatched) {
-          isSelectingOwnership = false;
           return resolve(true);
         }
         if (typeof hasVuetifyItemsLoaded === 'function' && hasVuetifyItemsLoaded(container)) {
-          isSelectingOwnership = false;
           return resolve(false);
         }
 
-      const clickTarget = container.querySelector('.v-input__slot') || container.querySelector('input');
+        const clickTarget = container.querySelector('.v-input__slot') || container.querySelector('input');
         if (!clickTarget) {
-          isSelectingOwnership = false;
           return resolve(false);
         }
 
@@ -15892,29 +16223,28 @@ ${JSON.stringify(sourceOnly)}`;
               clearInterval(interval);
               console.log(`[FamilyCard] Selected ${fieldLabel}:`, targetText);
               showToast(`✅ ${fieldLabel} "${targetText}" নির্বাচিত হয়েছে!`);
-              setTimeout(() => { isSelectingOwnership = false; resolve(true); }, 16);
+              setTimeout(() => resolve(true), 16);
               return;
             }
             if (items.length > 0 && !opts?.waitForOptionsMs) nonEmptyMisses++;
             if (attempts >= maxAttempts || (!opts?.waitForOptionsMs && nonEmptyMisses >= 2)) {
               clearInterval(interval);
               closeVuetifyMenuSafely(container);
-              setTimeout(() => { isSelectingOwnership = false; resolve(false); }, 16);
+              setTimeout(() => resolve(false), 16);
             }
           } catch (innerErr) {
             clearInterval(interval);
             console.warn('[FamilyCard] Interval error in selectVuetifyDropdown:', innerErr);
             closeVuetifyMenuSafely(container);
-            isSelectingOwnership = false;
             resolve(false);
           }
         }, 14);
       } catch (e) {
         console.warn('[FamilyCard] Error in selectVuetifyDropdown:', e);
-        isSelectingOwnership = false;
         resolve(false);
       }
     });
+    return typeof withBookmarkletMenuLock === 'function' ? withBookmarkletMenuLock(_runTask) : _runTask();
   }
 
   function updateSection6Status() {
@@ -16413,7 +16743,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function selectSingleVuetifyOption(col, candidates, opts = {}) {
-    return new Promise((resolve) => {
+    const _runTask = () => new Promise((resolve) => {
       if (!col || !candidates || candidates.length === 0) return resolve(false);
       if (col.classList?.contains('v-input--is-disabled') || col.querySelector('input[disabled]')) return resolve(false);
       const tagAttr = opts.tagAttr || 'fcS7DefaultApplied';
@@ -16563,6 +16893,7 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }, 12);
     });
+    return typeof withBookmarkletMenuLock === 'function' ? withBookmarkletMenuLock(_runTask) : _runTask();
   }
 
   function countMinorMembers(members = []) {
@@ -19568,7 +19899,6 @@ ${JSON.stringify(sourceOnly)}`;
   // --- SECTION 11: CROSS-DEVICE ROOM MESSENGER & DATA SHARING HUB ---
   const ROOM_FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels';
   const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/room-messages';
-  const ROOM_EDGE_MIRROR = 'https://familycard.afridi.app/api/room-messages';
   function normalizeRoomCode(r) {
     const clean = String(r || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
     return clean.length >= 2 ? clean : 'FC-101';
@@ -19641,7 +19971,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (dotEl) dotEl.style.display = 'none';
       if (stEl) {
         stEl.style.color = '#92400e';
-        stEl.textContent = `🟡 রুম "${targetRoom}": আপনি যুক্ত — অন্য ফোনে familycard.afridi.app খুলুন`;
+        stEl.textContent = `🟡 রুম "${targetRoom}": আপনি যুক্ত — অন্য ফোনে familycard-10n.pages.dev খুলুন`;
       }
     }
   }
@@ -19783,7 +20113,7 @@ ${JSON.stringify(sourceOnly)}`;
 
     cm.querySelector('#fc-bm-room-link-btn').onclick = async () => {
       const r = normalizeRoomCode(inpRoom.value);
-      const url = `https://familycard.afridi.app/?room=${encodeURIComponent(r)}`;
+      const url = `https://familycard-10n.pages.dev/?room=${encodeURIComponent(r)}`;
       try {
         await navigator.clipboard.writeText(url);
         showToast('🔗 ফোনের রুম লিংক কপি হয়েছে — অন্য ফোনে খুলুন!');
@@ -20125,8 +20455,8 @@ ${JSON.stringify(sourceOnly)}`;
 
     try {
 
-    // 1. Primary: Cloudflare Edge API with dual-host failover (zero 404s + atomic peer presence + 8s timeout)
-    for (const edgeBase of [ROOM_EDGE_API, ROOM_EDGE_MIRROR]) {
+    // 1. Primary: Cloudflare Edge API (zero 404s + atomic peer presence + 8s timeout)
+    for (const edgeBase of [ROOM_EDGE_API]) {
       try {
         const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=bookmarklet&t=${Date.now()}`;
         const er = await fetchRoomWithTimeout(edgeUrl, { cache: 'no-store' }, 8000);
@@ -20322,7 +20652,7 @@ ${JSON.stringify(sourceOnly)}`;
     renderChatFeed();
 
     let delivered = false;
-    for (const edgeBase of [ROOM_EDGE_API, ROOM_EDGE_MIRROR]) {
+    for (const edgeBase of [ROOM_EDGE_API]) {
       if (delivered) break;
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
@@ -20490,7 +20820,6 @@ ${JSON.stringify(sourceOnly)}`;
   const FIRESTORE_SURVEY_TIMERS_LOG_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/SURVEY_TIMERS/logs';
   const FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_timers';
   const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
-  const EDGE_SURVEY_TIMER_MIRROR = 'https://familycard.afridi.app/api/survey-timer';
   let isFlushingPortalTimers = false;
 
   let activePortalTimer = null;
@@ -20785,8 +21114,8 @@ ${JSON.stringify(sourceOnly)}`;
     } catch (_) {}
 
     let synced = false;
-    // 1. Primary: Edge API dual-host failover (eliminates 3x duplicate Firestore fan-out)
-    for (const apiUrl of [EDGE_SURVEY_TIMER_API, EDGE_SURVEY_TIMER_MIRROR]) {
+    // 1. Primary: Edge API (eliminates 3x duplicate Firestore fan-out)
+    for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
       try {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
@@ -21415,12 +21744,10 @@ ${JSON.stringify(sourceOnly)}`;
 
   // --- SECTION 12: TOP APPLICATION QUEUE BAR & ZERO-MISMATCH LOCK ENGINE ---
   const APPS_API_BASES = [
-    'https://familycard-10n.pages.dev/api/applications',
-    'https://familycard.afridi.app/api/applications'
+    'https://familycard-10n.pages.dev/api/applications'
   ];
   const COLLECTORS_API_BASES = [
-    'https://familycard-10n.pages.dev/api/collectors',
-    'https://familycard.afridi.app/api/collectors'
+    'https://familycard-10n.pages.dev/api/collectors'
   ];
   const FIRESTORE_APPS_DIRECT = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
   const ACTIVE_APP_SESSION_KEY = 'fc_bm_active_locked_app_v1';

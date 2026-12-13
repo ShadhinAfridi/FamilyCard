@@ -122,13 +122,31 @@
     }
     const dob = _dagParseDobParts(dobStr);
     const yearMatchesDob = dob ? (brcYear === dob.year) : true;
-    if (dob && !yearMatchesDob) {
+    const isLegacyRegYearPrefix = Boolean(dob && brcYear > dob.year && (dob.year < 2012 || brcYear <= 2012));
+    if (dob && !yearMatchesDob && !isLegacyRegYearPrefix) {
       return {
         valid: false,
         is17: true,
         brcYear,
         dobYear: dob.year,
         reason: `জন্ম নিবন্ধনের সাল (${_dagToBnDigits(brcYear)}) ও জন্ম তারিখের সাল (${_dagToBnDigits(dob.year)}) মিলছে না`
+      };
+    }
+    if (isLegacyRegYearPrefix) {
+      return {
+        valid: true,
+        warning: true,
+        legacyRegYear: true,
+        is17: true,
+        brcYear,
+        dobYear: dob.year,
+        yearMatchesDob: false,
+        isModernDateEncoded: false,
+        mmddMismatch: false,
+        rmoCode: '',
+        rmoLabel: '',
+        inferredResidenceLocation: '',
+        reason: `পুরনো/ম্যানুয়াল BRC-র প্রথম ৪ অঙ্ক (${_dagToBnDigits(brcYear)}) নিবন্ধনের সাল হতে পারে (জন্মসাল ${_dagToBnDigits(dob.year)}) — সনদ যাচাই করুন`
       };
     }
 

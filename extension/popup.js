@@ -103,7 +103,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (btnCopyRoomLink) {
     btnCopyRoomLink.addEventListener('click', async () => {
       const r = (elRoomCode.value.trim() || 'FC-101').toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'FC-101';
-      const link = `https://familycard.afridi.app/?room=${encodeURIComponent(r)}`;
+      const link = `https://familycard-10n.pages.dev/?room=${encodeURIComponent(r)}`;
       try {
         await navigator.clipboard.writeText(link);
         btnCopyRoomLink.textContent = '✅ রুম লিংক কপি হয়েছে!';

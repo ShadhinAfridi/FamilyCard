@@ -1,4 +1,4 @@
-// Cloudflare Worker for familycard.afridi.app & familycard.fourdevs-pro.workers.dev
+// Cloudflare Worker for familycard-10n.pages.dev & familycard.fourdevs-pro.workers.dev
 // Edge API (Gemini NID & Birth Certificate OCR) + Zero-Lag Edge CDN Proxy backed by binary-ict.web.app
 
 const ORIGIN_BASE = 'https://binary-ict.web.app';
@@ -11,6 +11,130 @@ const CORS_HEADERS = {
 
 const FIRESTORE_DOCS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents';
 const FIRESTORE_ROOMS_BASE = `${FIRESTORE_DOCS_BASE}/room_channels`;
+const FIRESTORE_COLLECTOR_ACCESS_BASE = `${FIRESTORE_DOCS_BASE}/collector_access`;
+
+const WORKER_FS_TOKEN_CACHE = { token: '', expMs: 0, credKey: '' };
+const WORKER_PAIRING_CACHE = new Map();
+const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+
+function parseRetryAfterMs(headersOrRes, retryIdx = 0, maxCapMs = 6000) {
+  const hdrs = headersOrRes && headersOrRes.headers ? headersOrRes.headers : headersOrRes;
+  let headerVal = '';
+  try {
+    if (hdrs && typeof hdrs.get === 'function') {
+      headerVal = String(hdrs.get('retry-after') || hdrs.get('Retry-After') || '').trim();
+    } else if (hdrs && typeof hdrs === 'object') {
+      headerVal = String(hdrs['retry-after'] || hdrs['Retry-After'] || '').trim();
+    }
+  } catch (_) {}
+  if (headerVal) {
+    const asNum = Number(headerVal);
+    if (Number.isFinite(asNum) && asNum >= 0) {
+      return { delayMs: Math.min(maxCapMs, Math.max(250, Math.round(asNum * 1000))), rawMs: Math.round(asNum * 1000), fromHeader: true };
+    }
+    const parsedDate = Date.parse(headerVal);
+    if (Number.isFinite(parsedDate)) {
+      const rawMs = Math.max(0, parsedDate - Date.now());
+      return { delayMs: Math.min(maxCapMs, Math.max(250, rawMs)), rawMs, fromHeader: true };
+    }
+  }
+  const baseMs = Math.min(maxCapMs, 600 * Math.pow(2, Math.max(0, retryIdx)));
+  const jitter = Math.floor(Math.random() * 250);
+  const delayMs = Math.min(maxCapMs, baseMs + jitter);
+  return { delayMs, rawMs: delayMs, fromHeader: false };
+}
+
+function generateWorkerPairingCode(len = 8) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(len);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < len; i++) out += alphabet[bytes[i] % alphabet.length];
+  } else {
+    for (let i = 0; i < len; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return out;
+}
+
+function base64UrlEncodeBytes(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function resolveWorkerServiceAccount(env = {}) {
+  try {
+    const rawJson = String(env.FIREBASE_SERVICE_ACCOUNT_JSON || env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim();
+    if (rawJson) {
+      const parsed = JSON.parse(rawJson);
+      if (parsed?.client_email && parsed?.private_key) {
+        return { clientEmail: String(parsed.client_email).trim(), privateKey: String(parsed.private_key).replace(/\\n/g, '\n') };
+      }
+    }
+    const clientEmail = String(env.FIREBASE_CLIENT_EMAIL || '').trim();
+    const privateKey = String(env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+    if (clientEmail && privateKey) return { clientEmail, privateKey };
+  } catch (e) {
+    console.error('[WorkerAuth] Invalid service account config:', e?.message || e);
+  }
+  return null;
+}
+
+async function getWorkerFirestoreAccessToken(env = {}) {
+  const sa = resolveWorkerServiceAccount(env);
+  if (!sa || !globalThis.crypto?.subtle) return '';
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (WORKER_FS_TOKEN_CACHE.token && WORKER_FS_TOKEN_CACHE.credKey === sa.clientEmail && Date.now() < WORKER_FS_TOKEN_CACHE.expMs - 60000) {
+    return WORKER_FS_TOKEN_CACHE.token;
+  }
+  try {
+    const pemBody = sa.privateKey.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+    const keyBytes = Uint8Array.from(atob(pemBody), (c) => c.charCodeAt(0));
+    const cryptoKey = await globalThis.crypto.subtle.importKey(
+      'pkcs8',
+      keyBytes.buffer,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const enc = new TextEncoder();
+    const hdrB64 = base64UrlEncodeBytes(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+    const claimB64 = base64UrlEncodeBytes(enc.encode(JSON.stringify({
+      iss: sa.clientEmail,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600
+    })));
+    const signingInput = `${hdrB64}.${claimB64}`;
+    const sigBuf = await globalThis.crypto.subtle.sign('RSASSA-PKCS1-v1_5', cryptoKey, enc.encode(signingInput));
+    const jwt = `${signingInput}.${base64UrlEncodeBytes(new Uint8Array(sigBuf))}`;
+    const tokRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${encodeURIComponent(jwt)}`
+    });
+    const tokJson = tokRes.ok ? await tokRes.json().catch(() => null) : null;
+    if (tokJson?.access_token) {
+      WORKER_FS_TOKEN_CACHE.token = tokJson.access_token;
+      WORKER_FS_TOKEN_CACHE.credKey = sa.clientEmail;
+      WORKER_FS_TOKEN_CACHE.expMs = Date.now() + (Number(tokJson.expires_in || 3600) * 1000);
+      return WORKER_FS_TOKEN_CACHE.token;
+    }
+  } catch (err) {
+    console.error('[WorkerAuth] OAuth token mint failed:', err?.message || err);
+  }
+  return '';
+}
+
+async function workerFirestoreFetch(env, url, init = {}) {
+  const tok = await getWorkerFirestoreAccessToken(env);
+  if (!tok) return fetch(url, init);
+  const headers = new Headers(init.headers || {});
+  if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${tok}`);
+  return fetch(url, { ...init, headers });
+}
 
 function normalizeWorkerRoomCode(room) {
   const clean = String(room || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
@@ -1254,6 +1378,7 @@ const OCR_RESPONSE_SCHEMA = {
     mother_name_en: { type: 'string' },
     spouse_name_bn: { type: 'string' },
     spouse_name_en: { type: 'string' },
+    mrz_text: { type: 'string' },
     relation_suggestion: { type: 'string' },
     marital_status_suggestion: { type: 'string' },
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
@@ -1293,7 +1418,7 @@ ${hintLine}
      * Disambiguate visually similar Bangla/English optical traps using Bangladeshi context: মোঃ vs মোং (use মোঃ / মোছাঃ / মোসাঃ with Visarga ঃ + space, never মোং), ক্ষ vs হ্ম (ব্রাহ্মণবাড়িয়া), জ্ঞ vs ঞ্জ vs ঙ্গ (গঞ্জ, ময়মনসিংহ), ত্ত vs ত্থ vs ঙ (উত্তর, সাত্তার), ব vs র vs ক (রহমান, করিম), ঘ vs ধ, ণ vs ন, খ vs থ, Khanda Ta (ৎ) vs ত্, Bangla ৪ vs English 8, ও vs ০ vs 0 vs O, 1 vs I/l, 5 vs S, 8 vs B.
    - STRICT SCRIPT ISOLATION: Keep Bangla digits (০–৯) ONLY inside Bangla fields (*_bn) and ASCII digits (0–9) ONLY inside English (*_en), ID, and Date fields. Never mix ০/0 or ৪/8. NEVER put Bengali characters in *_en or Latin letters in *_bn.
 2. PRESERVE EXISTING VALUES, DOCUMENT LAYOUTS & CONDITIONAL BILINGUAL EXTRACTION:
-   - NEW SMART NID (10-digit Plastic Chip Card): Prints "নাম:" + "Name:" (bilingual applicant), "পিতা:" (Bangla only), "মাতা:" (Bangla only), "Date of Birth:" (e.g., "15 Aug 1985" -> "15/08/1985"), and 10-digit "NID No" (strip internal spaces like "123 456 7890" -> "1234567890").
+   - NEW SMART NID (10-digit Plastic Chip Card): Prints "নাম:" + "Name:" (bilingual applicant), "পিতা:" (Bangla only), "মাতা:" (Bangla only), "Date of Birth:" (e.g., "15 Aug 1985" -> "15/08/1985"), and 10-digit "NID No" (strip internal spaces like "123 456 7890" -> "1234567890"). If the Smart NID back side shows 3-line ICAO MRZ ("I<BGD..."), transcribe those 3 lines verbatim separated by "\n" into "mrz_text".
    - OLD CLASSIC LAMINATED NID (13- or 17-digit Paper Card): Prints "নাম:", "Name:", "পিতা:" OR "স্বামী:" (put স্বামী ONLY into "spouse_name_bn", NEVER into "father_name_*"), "মাতা:", "Date of Birth:", and 13- or 17-digit "ID NO:".
    - OLD MANUAL / HANDWRITTEN BIRTH CERTIFICATE (ফরম-৩): Handwritten/typed Bangla-only form on ruled/dotted lines. Convert 17-digit "জন্ম নিবন্ধন নম্বর" (Bangla or ASCII digits) to 17 ASCII digits starting with birth year YYYY. Father/Mother NIDs are often absent -> return "" (NEVER fabricate). Read handwritten "জন্ম তারিখ" into "dob" and "নিবন্ধনের/প্রদানের তারিখ" into "registration_date".
    - NEW DIGITAL ONLINE BRC (BDRIS 2-Column Bilingual Sheet with QR/Barcode): Left column = Bangla, Right column = English. Top header has "নিবন্ধনের তারিখ / Date of Registration" & "সনদ প্রদানের তারিখ / Date of Issuance" -> put into "registration_date". Table has "Birth Registration Number / জন্ম নিবন্ধন নম্বর" (17 digits starting with YYYY), "জন্ম তারিখ / Date of Birth" -> "dob", "Sex / লিঙ্গ" -> "gender", Father/Mother Name & "Father's/Mother's NID" -> "father_nid"/"mother_nid". NEVER copy nationality ("বাংলাদেশী"/"BANGLADESHI") as a person's name!
@@ -1314,7 +1439,7 @@ ${hintLine}
      * Digital BRC (2-column bilingual): {"doc_type":"birth_certificate","detected_language":"bilingual","birth_reg_no":"20122694501098765","dob":"15/03/2012","registration_date":"10/08/2014","father_nid":"19822694501123456","name_bn":"আঃ কাদের","name_en":"ABDUL KADER"}
 
 Return strictly ONE valid minified JSON object with ONLY these keys (use "" for any absent or unreadable field):
-doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, relation_suggestion, marital_status_suggestion, confidence, needs_review.
+doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, mrz_text, relation_suggestion, marital_status_suggestion, confidence, needs_review.
 `;
 }
 
@@ -1448,6 +1573,98 @@ function inferBangladeshiGender(data = {}) {
   return '';
 }
 
+function calcMrzCheckDigit(fieldStr = '') {
+  const weights = [7, 3, 1];
+  let sum = 0;
+  for (let i = 0; i < fieldStr.length; i++) {
+    const ch = fieldStr[i];
+    let val = 0;
+    if (ch >= '0' && ch <= '9') val = ch.charCodeAt(0) - 48;
+    else if (ch >= 'A' && ch <= 'Z') val = ch.charCodeAt(0) - 55;
+    else val = 0;
+    sum += val * weights[i % 3];
+  }
+  return sum % 10;
+}
+
+function normMrzNumericSubstr(s = '') {
+  return String(s || '').toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/B/g, '8').replace(/S/g, '5').replace(/Z/g, '2').replace(/G/g, '6');
+}
+
+function parseBangladeshiTd1Mrz(rawMrzText = '', ocrData = {}) {
+  const cleanRaw = normalizeDigits(String(rawMrzText || '')).toUpperCase().replace(/[^A-Z0-9<\r\n]+/g, '');
+  if (!cleanRaw || cleanRaw.length < 25) return null;
+  let lines = cleanRaw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 1 && cleanRaw.length >= 60) {
+    lines = cleanRaw.match(/.{1,30}/g) || [];
+  }
+  const l1Idx = lines.findIndex(l => /^I[<A-Z0-9]BGD/.test(l));
+  const l1 = l1Idx !== -1 ? lines[l1Idx] : (lines[0] || '');
+  const l2 = l1Idx !== -1 ? (lines[l1Idx + 1] || '') : (lines[1] || '');
+  const l3 = l1Idx !== -1 ? (lines[l1Idx + 2] || '') : (lines[2] || '');
+  if (!/^I[<A-Z0-9]BGD/.test(l1) && !/^\d{6}[0-9OIBS][MFX<]/.test(normMrzNumericSubstr(l2))) return null;
+
+  let mrzNid = '';
+  let nidCheckValid = false;
+  if (/^I[<A-Z0-9]BGD/.test(l1) && l1.length >= 16) {
+    const rest10 = normMrzNumericSubstr(l1.slice(5, 15));
+    const chk10 = normMrzNumericSubstr(l1[15] || '');
+    if (/^\d{10}$/.test(rest10) && /^\d$/.test(chk10) && calcMrzCheckDigit(rest10) === Number(chk10)) {
+      mrzNid = rest10;
+      nidCheckValid = true;
+    } else {
+      const rest9 = normMrzNumericSubstr(l1.slice(5, 14));
+      const chk9 = normMrzNumericSubstr(l1[14] || '');
+      const tail1 = normMrzNumericSubstr(l1[15] || '');
+      if (/^\d{9}$/.test(rest9) && /^\d$/.test(chk9) && calcMrzCheckDigit(rest9) === Number(chk9)) {
+        mrzNid = /^\d$/.test(tail1) ? (rest9 + tail1) : rest9;
+        nidCheckValid = true;
+      }
+    }
+  }
+
+  let mrzDob = '';
+  let dobCheckValid = false;
+  let mrzGender = '';
+  const l2Norm = normMrzNumericSubstr(l2.slice(0, 7)) + l2.slice(7);
+  if (/^\d{7}[MFX<]/.test(l2Norm)) {
+    const dob6 = l2Norm.slice(0, 6);
+    const dobChk = Number(l2Norm[6]);
+    if (calcMrzCheckDigit(dob6) === dobChk) {
+      const yy = Number(dob6.slice(0, 2));
+      const mm = Number(dob6.slice(2, 4));
+      const dd = Number(dob6.slice(4, 6));
+      const ocrY = Number(getDobYear(ocrData?.dob || '') || 0);
+      const curYY = new Date().getFullYear() % 100;
+      const year = (ocrY && (ocrY % 100 === yy || Math.abs((ocrY % 100) - yy) <= 1))
+        ? Math.floor(ocrY / 100) * 100 + yy
+        : (yy > curYY ? 1900 + yy : 2000 + yy);
+      if (isValidCalendarDate(dd, mm, year)) {
+        mrzDob = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${year}`;
+        dobCheckValid = true;
+      }
+    }
+    const sx = l2Norm[7];
+    if (sx === 'M') mrzGender = 'পুরুষ';
+    else if (sx === 'F') mrzGender = 'নারী';
+  }
+
+  let mrzNameEn = '';
+  if (l3 && /[A-Z]{2,}<<[A-Z<]+/.test(l3)) {
+    mrzNameEn = l3.replace(/<+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  return {
+    mrzNid,
+    nidCheckValid,
+    mrzDob,
+    dobCheckValid,
+    mrzGender,
+    mrzNameEn,
+    verified: Boolean(nidCheckValid || dobCheckValid)
+  };
+}
+
 function validateAndNormalizeOcrData(parsed, body = {}) {
   const warnings = [];
   for (const k of ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en', 'spouse_name_bn', 'spouse_name_en', 'dob', 'gender', 'relation_suggestion', 'marital_status_suggestion', 'father_nid', 'mother_nid', 'registration_date', 'detected_language']) {
@@ -1484,6 +1701,36 @@ function validateAndNormalizeOcrData(parsed, body = {}) {
   }
 
   if (parsed.dob) parsed.dob = standardizeDate(parsed.dob);
+  const mrzInfo = typeof parseBangladeshiTd1Mrz === 'function' ? parseBangladeshiTd1Mrz(parsed.mrz_text || '', parsed) : null;
+  if (mrzInfo && mrzInfo.verified) {
+    parsed.mrz_verified = true;
+    if (mrzInfo.dobCheckValid && mrzInfo.mrzDob) {
+      if (!parsed.dob) {
+        parsed.dob = mrzInfo.mrzDob;
+      } else if (parsed.dob !== mrzInfo.mrzDob) {
+        const isDayMonthSwap = parsed.dob.slice(0, 2) === mrzInfo.mrzDob.slice(3, 5) && parsed.dob.slice(3, 5) === mrzInfo.mrzDob.slice(0, 2) && parsed.dob.slice(6) === mrzInfo.mrzDob.slice(6);
+        parsed.dob = mrzInfo.mrzDob;
+        if (!isDayMonthSwap) {
+          warnings.push(`স্মার্ট NID MRZ ও ফ্রন্টের জন্ম তারিখ অসামঞ্জস্য ছিল (${mrzInfo.mrzDob} ব্যবহার হয়েছে) — যাচাই করুন।`);
+          parsed.needs_review = true;
+        }
+      }
+    }
+    if (mrzInfo.nidCheckValid && mrzInfo.mrzNid) {
+      const curNidDigits = extractDigitCandidate(parsed.nid_number || parsed.doc_number);
+      if (!curNidDigits) {
+        parsed.nid_number = mrzInfo.mrzNid;
+        parsed.doc_number = mrzInfo.mrzNid;
+      } else if (curNidDigits !== mrzInfo.mrzNid) {
+        warnings.push(`স্মার্ট NID MRZ ও নম্বরে পার্থক্য পাওয়া গেছে (MRZ: ${mrzInfo.mrzNid}) — NID নম্বর যাচাই করুন।`);
+        parsed.nid_number = mrzInfo.mrzNid;
+        parsed.doc_number = mrzInfo.mrzNid;
+        parsed.needs_review = true;
+      }
+    }
+    if (mrzInfo.mrzGender && !parsed.gender) parsed.gender = mrzInfo.mrzGender;
+    if (mrzInfo.mrzNameEn && !parsed.name_en) parsed.name_en = mrzInfo.mrzNameEn;
+  }
   const birthYear = getDobYear(parsed.dob);
   const regDigits = extractDigitCandidate(parsed.registration_date);
   const dobDigits = extractDigitCandidate(parsed.dob);
@@ -1568,7 +1815,13 @@ function validateAndNormalizeOcrData(parsed, body = {}) {
       warnings.push('জন্ম নিবন্ধন নম্বর থেকে পিতা/মাতার NID নম্বর বাদ দিয়ে সঠিক নম্বর বাছাই করা হয়েছে।');
     }
     if (cleanDoc.length === 17 && birthYear && !cleanDoc.startsWith(birthYear)) {
-      warnings.push(`জন্ম নিবন্ধনের প্রথম ৪ অঙ্ক (${cleanDoc.slice(0, 4)}) জন্মসাল (${birthYear})-এর সাথে মিলছে না — ১৭ ডিজিট নম্বর যাচাই করুন।`);
+      const brcY = Number(cleanDoc.slice(0, 4));
+      const dobY = Number(birthYear);
+      if (brcY > dobY && (dobY < 2012 || brcY <= 2012)) {
+        warnings.push(`পুরনো BRC-র প্রথম ৪ অঙ্ক (${cleanDoc.slice(0, 4)}) নিবন্ধনের সাল হতে পারে (জন্মসাল ${birthYear}) — সনদ মিলিয়ে নিন।`);
+      } else {
+        warnings.push(`জন্ম নিবন্ধনের প্রথম ৪ অঙ্ক (${cleanDoc.slice(0, 4)}) জন্মসাল (${birthYear})-এর সাথে মিলছে না — ১৭ ডিজিট নম্বর যাচাই করুন।`);
+      }
     }
     if (cleanDoc.length !== 17) warnings.push(`জন্ম নিবন্ধন নম্বরটি ${cleanDoc.length || 0} সংখ্যার (১৭ সংখ্যা প্রয়োজন) — যাচাই করুন।`);
     const dobP = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(parsed.dob || ''));
@@ -1724,7 +1977,7 @@ function validateAndNormalizeOcrData(parsed, body = {}) {
 
 const FIRESTORE_CARDS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards';
 
-async function syncWorkerToFirestore(data = {}, body = {}) {
+async function syncWorkerToFirestore(data = {}, body = {}, env = {}) {
   try {
     const rawId = normalizeDigits(body.familyId || data.family_id || data.nid_number || data.birth_reg_no || data.doc_number || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (!rawId || (!data.name_bn && !data.name_en)) return;
@@ -1759,12 +2012,17 @@ async function syncWorkerToFirestore(data = {}, body = {}) {
     const famId = normalizeDigits(body.familyId || data.family_id || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (famId) fields.family_id = { stringValue: famId };
     const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-    await fetch(`${FIRESTORE_CARDS_BASE}/${encodeURIComponent(rawId)}?${mask}`, {
+    const syncRes = await workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(rawId)}?${mask}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fields })
-    }).catch(() => {});
-  } catch (_) {}
+    });
+    if (!syncRes.ok) {
+      console.warn('[WorkerFirestore] family_cards sync HTTP', syncRes.status);
+    }
+  } catch (err) {
+    console.error('[WorkerFirestore] family_cards sync error:', err?.message || err);
+  }
 }
 
 const FIRESTORE_APPLICATIONS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
@@ -1938,22 +2196,32 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    // Collector access control helpers (room_channels blocked_collectors)
+    // Collector access control helpers (server-side collector_access collection; fallback read legacy room_channels)
+    const parseBlockedField = (docJson) => {
+      const rawList = docJson?.fields?.blocked_collectors?.stringValue || '';
+      if (!rawList) return [];
+      try {
+        const arr = JSON.parse(rawList);
+        return Array.isArray(arr) ? arr.map(x => String(x || '').trim()).filter(Boolean) : [];
+      } catch (_) {
+        return rawList.split(',').map(x => x.trim()).filter(Boolean);
+      }
+    };
+
     async function getRoomBlockedCollectors(roomCode) {
       const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
       try {
-        const rRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(cleanRoom)}?t=${Date.now()}`).catch(() => null);
+        const accRes = await workerFirestoreFetch(env, `${FIRESTORE_COLLECTOR_ACCESS_BASE}/${encodeURIComponent(cleanRoom)}?t=${Date.now()}`);
+        if (accRes && accRes.ok) {
+          const accJson = await accRes.json().catch(() => ({}));
+          if (accJson?.fields?.blocked_collectors) return parseBlockedField(accJson);
+        }
+        const rRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(cleanRoom)}?t=${Date.now()}`);
         if (!rRes || !rRes.ok) return [];
         const rJson = await rRes.json().catch(() => ({}));
-        const rawList = rJson?.fields?.blocked_collectors?.stringValue || '';
-        if (!rawList) return [];
-        try {
-          const arr = JSON.parse(rawList);
-          return Array.isArray(arr) ? arr.map(x => String(x || '').trim()).filter(Boolean) : [];
-        } catch (_) {
-          return rawList.split(',').map(x => x.trim()).filter(Boolean);
-        }
-      } catch (_) {
+        return parseBlockedField(rJson);
+      } catch (err) {
+        console.warn('[CollectorAccess] read warning:', err?.message || err);
         return [];
       }
     }
@@ -1967,12 +2235,20 @@ export default {
         updated_at_ms: { integerValue: String(Date.now()) }
       };
       const mask = Object.keys(patchFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-      const pRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(cleanRoom)}?${mask}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields: patchFields })
-      }).catch(() => null);
-      return { ok: Boolean(pRes && pRes.ok), blocked: unique };
+      try {
+        const pRes = await workerFirestoreFetch(env, `${FIRESTORE_COLLECTOR_ACCESS_BASE}/${encodeURIComponent(cleanRoom)}?${mask}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: patchFields })
+        });
+        if (!pRes.ok) {
+          const errTxt = await pRes.text().catch(() => '');
+          return { ok: false, blocked: unique, error: `collector_access HTTP ${pRes.status}: ${errTxt.slice(0, 120)}` };
+        }
+        return { ok: true, blocked: unique };
+      } catch (err) {
+        return { ok: false, blocked: unique, error: err?.message || 'collector_access network failure' };
+      }
     }
 
     // API: OCR Endpoint (supports both /api/extract-nid and /api/ocr-nid; Gemini + DeepSeek)
@@ -2070,7 +2346,10 @@ export default {
           if (effectiveType === 'birth_certificate') {
             const by = getDobYear(p.dob);
             const brc = pickBestDocDigits([p.birth_reg_no, p.doc_number, p.nid_number], [17], { excludeSet: exc, birthYear: by });
-            if (by && brc.length === 17 && !brc.startsWith(by)) return true;
+            const brcY = Number(brc.slice(0, 4));
+            const dobY = Number(by || 0);
+            const legacyRegOk = Boolean(by && brc.length === 17 && brcY > dobY && (dobY < 2012 || brcY <= 2012));
+            if (by && brc.length === 17 && !brc.startsWith(by) && !legacyRegOk) return true;
           }
           if (!String(p.mother_name_bn || '').trim() && !String(p.mother_name_en || '').trim()) return true;
           const hasFatherOrSpouse =
@@ -2203,50 +2482,65 @@ export default {
             });
           }
 
+          const calc429Backoff = (res, retryIdx) => typeof parseRetryAfterMs === 'function'
+            ? parseRetryAfterMs(res, retryIdx, 6000)
+            : { delayMs: Math.min(6000, 600 * Math.pow(2, retryIdx) + Math.floor(Math.random() * 250)), rawMs: 600 * Math.pow(2, retryIdx), fromHeader: false };
           let lastErr = 'Gemini OCR থেকে উত্তর পাওয়া যায়নি।';
           for (const attempt of attempts) {
-            const remainingMs = ocrDeadlineMs - Date.now();
-            if (remainingMs <= 1500) {
-              lastErr = `${attempt.label}: OCR সময়সীমা অতিক্রম করেছে`;
-              break;
-            }
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), Math.min(attempt.timeoutMs || 28000, remainingMs));
-            try {
-              const geminiRes = await fetch(attempt.url, {
-                method: 'POST',
-                headers: attempt.headers,
-                body: JSON.stringify(attempt.body),
-                signal: controller.signal
-              });
-              clearTimeout(timer);
-              const gJson = await geminiRes.json().catch(() => ({}));
-              if (!geminiRes.ok) {
-                const msg = gJson?.error?.message || gJson?.message || `HTTP ${geminiRes.status}`;
-                if (
-                  (geminiRes.status === 400 && /API[_\s]?key/i.test(msg)) ||
-                  geminiRes.status === 401 ||
-                  (geminiRes.status === 403 && /API[_\s]?key|permission|unregistered|invalid|denied|forbidden/i.test(msg))
-                ) {
-                  const err = new Error('Gemini API Key সঠিক নয় বা অনুমতি নেই।');
-                  err.statusCode = geminiRes.status === 400 ? 400 : geminiRes.status;
-                  err.isAuthError = true;
-                  throw err;
-                }
-                lastErr = `${attempt.label}: ${msg}`;
-                continue;
+            for (let retry429 = 0; retry429 < 3; retry429++) {
+              const remainingMs = ocrDeadlineMs - Date.now();
+              if (remainingMs <= 1500) {
+                lastErr = `${attempt.label}: OCR সময়সীমা অতিক্রম করেছে`;
+                break;
               }
-              const outText = extractTextFromGemini(gJson);
-              if (!outText) { lastErr = `${attempt.label}: খালি উত্তর`; continue; }
-              const p = parseOcrJsonText(outText);
-              p.ocr_model_used = attempt.label;
-              p.ocr_usage = computeScanUsageAndCost(attempt.model, gJson);
-              return p;
-            } catch (e) {
-              clearTimeout(timer);
-              if (e.isAuthError || e.statusCode === 400 || e.statusCode === 401 || e.statusCode === 403) throw e;
-              lastErr = e.name === 'AbortError' ? `${attempt.label}: Timeout` : `${attempt.label}: ${e.message}`;
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), Math.min(attempt.timeoutMs || 28000, remainingMs));
+              try {
+                const geminiRes = await fetch(attempt.url, {
+                  method: 'POST',
+                  headers: attempt.headers,
+                  body: JSON.stringify(attempt.body),
+                  signal: controller.signal
+                });
+                clearTimeout(timer);
+                const gJson = await geminiRes.json().catch(() => ({}));
+                if (!geminiRes.ok) {
+                  const msg = gJson?.error?.message || gJson?.message || `HTTP ${geminiRes.status}`;
+                  if (
+                    (geminiRes.status === 400 && /API[_\s]?key/i.test(msg)) ||
+                    geminiRes.status === 401 ||
+                    (geminiRes.status === 403 && /API[_\s]?key|permission|unregistered|invalid|denied|forbidden/i.test(msg))
+                  ) {
+                    const err = new Error('Gemini API Key সঠিক নয় বা অনুমতি নেই।');
+                    err.statusCode = geminiRes.status === 400 ? 400 : geminiRes.status;
+                    err.isAuthError = true;
+                    throw err;
+                  }
+                  if (geminiRes.status === 429 && retry429 < 2) {
+                    const { delayMs, rawMs } = calc429Backoff(geminiRes, retry429);
+                    const remBudget = ocrDeadlineMs - Date.now();
+                    if (rawMs <= 8000 && delayMs + 1500 <= remBudget) {
+                      await new Promise((r) => setTimeout(r, delayMs));
+                      continue;
+                    }
+                  }
+                  lastErr = `${attempt.label}: ${msg}`;
+                  break;
+                }
+                const outText = extractTextFromGemini(gJson);
+                if (!outText) { lastErr = `${attempt.label}: খালি উত্তর`; break; }
+                const p = parseOcrJsonText(outText);
+                p.ocr_model_used = attempt.label;
+                p.ocr_usage = computeScanUsageAndCost(attempt.model, gJson);
+                return p;
+              } catch (e) {
+                clearTimeout(timer);
+                if (e.isAuthError || e.statusCode === 400 || e.statusCode === 401 || e.statusCode === 403) throw e;
+                lastErr = e.name === 'AbortError' ? `${attempt.label}: Timeout` : `${attempt.label}: ${e.message}`;
+                break;
+              }
             }
+            if (ocrDeadlineMs - Date.now() <= 1500) break;
           }
           throw new Error(`Gemini Error: ${lastErr}`);
         }
@@ -2495,88 +2789,104 @@ ${JSON.stringify(sourceOnly)}`;
             { disableThinking: true, useJsonMode: false, maxTokens: 4096, timeoutMs: 35000 },
             { disableThinking: false, useJsonMode: false, maxTokens: 8192, timeoutMs: 45000 }
           ];
+          const calc429Backoff = (res, retryIdx) => typeof parseRetryAfterMs === 'function'
+            ? parseRetryAfterMs(res, retryIdx, 6000)
+            : { delayMs: Math.min(6000, 600 * Math.pow(2, retryIdx) + Math.floor(Math.random() * 250)), rawMs: 600 * Math.pow(2, retryIdx), fromHeader: false };
           for (const model of modelsToTry) {
             for (const cfg of attemptConfigs) {
-              const remainingMs = ocrDeadlineMs - Date.now();
-              if (remainingMs <= 1500) {
-                lastErr = `${model}: DeepSeek OCR সময়সীমা অতিক্রম করেছে`;
-                break;
-              }
-              const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), Math.min(cfg.timeoutMs, remainingMs));
-              try {
-                const payload = {
-                  model,
-                  messages: [
-                    {
-                      role: 'system',
-                      content: 'You are a deterministic Bangladeshi document OCR specialist for Smart NID cards (10 digits), Classic Laminated NID cards (13/17 digits), Old Manual Birth Certificates (ফরম-৩), and New Online Digital BDRIS Birth Certificates (17-digit BRN starting with YYYY). Output 100% document-verbatim Bangla (NFC, ড়/ঢ়/য়, আ never অা, strictly Visarga "মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ " — NEVER "মো:", "মোছা:", or "মোং", exact যুক্তবর্ণ) and English. Ignore stamps, seals, watermarks, signatures, dotted lines, and nationality labels ("বাংলাদেশী"/"BANGLADESHI"). Put "স্বামী:" strictly in "spouse_name_bn" (never father_name_bn), keep registration_date separate from dob (DD/MM/YYYY ASCII), and keep father_nid/mother_nid separate from doc_number. If blurry or unreadable, return "" with "confidence": "low" and "needs_review": true — NEVER guess. Output strictly one valid JSON object.'
+              let shouldBreakModel = false;
+              for (let retry429 = 0; retry429 < 3; retry429++) {
+                const remainingMs = ocrDeadlineMs - Date.now();
+                if (remainingMs <= 1500) {
+                  lastErr = `${model}: DeepSeek OCR সময়সীমা অতিক্রম করেছে`;
+                  shouldBreakModel = true;
+                  break;
+                }
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), Math.min(cfg.timeoutMs, remainingMs));
+                try {
+                  const payload = {
+                    model,
+                    messages: [
+                      {
+                        role: 'system',
+                        content: 'You are a deterministic Bangladeshi document OCR specialist for Smart NID cards (10 digits), Classic Laminated NID cards (13/17 digits), Old Manual Birth Certificates (ফরম-৩), and New Online Digital BDRIS Birth Certificates (17-digit BRN starting with YYYY). Output 100% document-verbatim Bangla (NFC, ড়/ঢ়/য়, আ never অা, strictly Visarga "মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ " — NEVER "মো:", "মোছা:", or "মোং", exact যুক্তবর্ণ) and English. Ignore stamps, seals, watermarks, signatures, dotted lines, and nationality labels ("বাংলাদেশী"/"BANGLADESHI"). Put "স্বামী:" strictly in "spouse_name_bn" (never father_name_bn), keep registration_date separate from dob (DD/MM/YYYY ASCII), and keep father_nid/mother_nid separate from doc_number. If blurry or unreadable, return "" with "confidence": "low" and "needs_review": true — NEVER guess. Output strictly one valid JSON object.'
+                      },
+                      {
+                        role: 'user',
+                        content: [
+                          { type: 'text', text: promptText },
+                          { type: 'image_url', image_url: { url: `data:${mimeType};base64,${rawBase64}` } }
+                        ]
+                      }
+                    ],
+                    temperature: 0,
+                    max_tokens: cfg.maxTokens
+                  };
+                  if (cfg.disableThinking) payload.thinking = { type: 'disabled' };
+                  if (cfg.useJsonMode) payload.response_format = { type: 'json_object' };
+                  const dsRes = await fetch(`${dsBase}/chat/completions`, {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'Authorization': `Bearer ${dKey}`
                     },
-                    {
-                      role: 'user',
-                      content: [
-                        { type: 'text', text: promptText },
-                        { type: 'image_url', image_url: { url: `data:${mimeType};base64,${rawBase64}` } }
-                      ]
+                    body: JSON.stringify(payload),
+                    signal: controller.signal
+                  });
+                  clearTimeout(timer);
+                  const dsJson = await dsRes.json().catch(() => ({}));
+                  if (!dsRes.ok) {
+                    const msg = dsJson?.error?.message || dsJson?.message || `HTTP ${dsRes.status}`;
+                    if (dsRes.status === 401 || dsRes.status === 403) {
+                      const err = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই।');
+                      err.statusCode = dsRes.status === 401 ? 400 : 403;
+                      err.isAuthError = true;
+                      throw err;
                     }
-                  ],
-                  temperature: 0,
-                  max_tokens: cfg.maxTokens
-                };
-                if (cfg.disableThinking) payload.thinking = { type: 'disabled' };
-                if (cfg.useJsonMode) payload.response_format = { type: 'json_object' };
-                const dsRes = await fetch(`${dsBase}/chat/completions`, {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${dKey}`
-                  },
-                  body: JSON.stringify(payload),
-                  signal: controller.signal
-                });
-                clearTimeout(timer);
-                const dsJson = await dsRes.json().catch(() => ({}));
-                if (!dsRes.ok) {
-                  const msg = dsJson?.error?.message || dsJson?.message || `HTTP ${dsRes.status}`;
-                  if (dsRes.status === 401 || dsRes.status === 403) {
-                    const err = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই।');
-                    err.statusCode = dsRes.status === 401 ? 400 : 403;
-                    err.isAuthError = true;
-                    throw err;
-                  }
-                  if (dsRes.status === 402) {
-                    const err = new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ।');
-                    err.statusCode = 402;
-                    throw err;
-                  }
-                  lastErr = `${model}: DeepSeek Error (${dsRes.status}): ${msg}`;
-                  if (/image_url|multimodal|vision|deserialize|unknown variant|model\s*(?:does\s*)?not\s*exist|unsupported\s*model/i.test(msg) && !/thinking|reasoning|response_format/i.test(msg)) {
+                    if (dsRes.status === 402) {
+                      const err = new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ।');
+                      err.statusCode = 402;
+                      throw err;
+                    }
+                    if (dsRes.status === 429 && retry429 < 2) {
+                      const { delayMs, rawMs } = calc429Backoff(dsRes, retry429);
+                      const remBudget = ocrDeadlineMs - Date.now();
+                      if (rawMs <= 8000 && delayMs + 1500 <= remBudget) {
+                        await new Promise((r) => setTimeout(r, delayMs));
+                        continue;
+                      }
+                    }
+                    lastErr = `${model}: DeepSeek Error (${dsRes.status}): ${msg}`;
+                    if (/image_url|multimodal|vision|deserialize|unknown variant|model\s*(?:does\s*)?not\s*exist|unsupported\s*model/i.test(msg) && !/thinking|reasoning|response_format/i.test(msg)) {
+                      shouldBreakModel = true;
+                    }
                     break;
                   }
-                  continue;
+                  const outText = extractWorkerDeepSeekText(dsJson);
+                  if (!outText) {
+                    lastErr = `${model}: DeepSeek থেকে কোনো উত্তর পাওয়া যায়নি।`;
+                    break;
+                  }
+                  let p = parseOcrJsonText(outText);
+                  const hasAnyField = p && [
+                    'name_bn', 'name_en', 'doc_number', 'nid_number', 'birth_reg_no', 'dob', 'father_name_bn', 'mother_name_bn'
+                  ].some(k => String(p[k] || '').trim() !== '');
+                  if (!p || (!hasAnyField && !/\{[\s\S]*\}/.test(outText))) {
+                    lastErr = `${model}: DeepSeek থেকে বৈধ ডকুমেন্ট তথ্য পাওয়া যায়নি।`;
+                    break;
+                  }
+                  p.ocr_model_used = `${model} (api.deepseek.com)`;
+                  p.ocr_usage = computeScanUsageAndCost(model, dsJson);
+                  return p;
+                } catch (e) {
+                  clearTimeout(timer);
+                  if (e.isAuthError || e.statusCode === 400 || e.statusCode === 401 || e.statusCode === 402 || e.statusCode === 403) throw e;
+                  lastErr = e.name === 'AbortError' ? `${model}: DeepSeek Timeout` : `${model}: ${e.message}`;
+                  break;
                 }
-                const outText = extractWorkerDeepSeekText(dsJson);
-                if (!outText) {
-                  lastErr = `${model}: DeepSeek থেকে কোনো উত্তর পাওয়া যায়নি।`;
-                  continue;
-                }
-                let p = parseOcrJsonText(outText);
-                const hasAnyField = p && [
-                  'name_bn', 'name_en', 'doc_number', 'nid_number', 'birth_reg_no', 'dob', 'father_name_bn', 'mother_name_bn'
-                ].some(k => String(p[k] || '').trim() !== '');
-                if (!p || (!hasAnyField && !/\{[\s\S]*\}/.test(outText))) {
-                  lastErr = `${model}: DeepSeek থেকে বৈধ ডকুমেন্ট তথ্য পাওয়া যায়নি।`;
-                  continue;
-                }
-                p.ocr_model_used = `${model} (api.deepseek.com)`;
-                p.ocr_usage = computeScanUsageAndCost(model, dsJson);
-                return p;
-              } catch (e) {
-                clearTimeout(timer);
-                if (e.isAuthError || e.statusCode === 400 || e.statusCode === 401 || e.statusCode === 402 || e.statusCode === 403) throw e;
-                lastErr = e.name === 'AbortError' ? `${model}: DeepSeek Timeout` : `${model}: ${e.message}`;
-                continue;
               }
+              if (shouldBreakModel || ocrDeadlineMs - Date.now() <= 1500) break;
             }
           }
           const finalErr = new Error(lastErr);
@@ -2600,7 +2910,7 @@ ${JSON.stringify(sourceOnly)}`;
           try {
             parsed = await runWorkerDeepSeek();
           } catch (dsErr) {
-            const isAuthOrBal = dsErr.isAuthError || dsErr.statusCode === 400 || dsErr.statusCode === 401 || dsErr.statusCode === 402 || dsErr.statusCode === 403 || /Key সঠিক নয়|ব্যালেন্স শেষ/i.test(dsErr.message || '');
+            const isAuthOrBal = dsErr.isAuthError || (!dsErr.isVisionUnsupported && dsErr.statusCode === 400) || dsErr.statusCode === 401 || dsErr.statusCode === 402 || dsErr.statusCode === 403 || /Key সঠিক নয়|ব্যালেন্স শেষ/i.test(dsErr.message || '');
             if (gKey && !isAuthOrBal) {
               const gRes = await runWorkerGemini('preferred', docType === 'birth_certificate');
               parsed = gRes;
@@ -2729,7 +3039,7 @@ ${JSON.stringify(sourceOnly)}`;
         }
         if (parsed && '_dsCompletionDone' in parsed) delete parsed._dsCompletionDone;
         validateAndNormalizeOcrData(parsed, body);
-        const syncPromise = syncWorkerToFirestore(parsed, body);
+        const syncPromise = syncWorkerToFirestore(parsed, body, env);
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(syncPromise);
         return Response.json({ success: true, data: parsed }, { headers: CORS_HEADERS });
       } catch (err) {
@@ -3287,7 +3597,7 @@ ${JSON.stringify(sourceOnly)}`;
           const includeMedia = url.searchParams.get('includeMedia') === '1';
 
           if (singleId) {
-            const docRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(singleId)}?t=${Date.now()}`).catch(() => null);
+            const docRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(singleId)}?t=${Date.now()}`).catch(() => null);
             if (!docRes || !docRes.ok) {
               return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
             }
@@ -3295,7 +3605,7 @@ ${JSON.stringify(sourceOnly)}`;
             const application = parseSurveyApplicationDoc(docJson);
             let media = null;
             if (includeMedia) {
-              const mRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(singleId)}/media/bundle?t=${Date.now()}`).catch(() => null);
+              const mRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(singleId)}/media/bundle?t=${Date.now()}`).catch(() => null);
               if (mRes && mRes.ok) {
                 const mDoc = await mRes.json().catch(() => null);
                 const mf = mDoc?.fields || {};
@@ -3317,7 +3627,7 @@ ${JSON.stringify(sourceOnly)}`;
               const directIds = [`APP_${nidCheck}`];
               if (nidCheck.length === 17) directIds.push(`APP_${nidCheck.slice(4)}`);
               for (const candId of directIds) {
-                const docRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(candId)}?t=${Date.now()}`).catch(() => null);
+                const docRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(candId)}?t=${Date.now()}`).catch(() => null);
                 if (docRes && docRes.ok) {
                   const docJson = await docRes.json().catch(() => null);
                   if (docJson && docJson.fields) {
@@ -3327,7 +3637,7 @@ ${JSON.stringify(sourceOnly)}`;
                 }
               }
               if (!foundApp) {
-                const qRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+                const qRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}:runQuery`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
@@ -3354,7 +3664,7 @@ ${JSON.stringify(sourceOnly)}`;
                 let pageToken = '';
                 for (let page = 0; page < 8 && !foundApp; page++) {
                   const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-                  const fsRes = await fetch(pageUrl).catch(() => null);
+                  const fsRes = await workerFirestoreFetch(env, pageUrl).catch(() => null);
                   if (!fsRes || !fsRes.ok) break;
                   const j = await fsRes.json().catch(() => ({}));
                   const docs = Array.isArray(j.documents) ? j.documents : [];
@@ -3572,7 +3882,7 @@ ${JSON.stringify(sourceOnly)}`;
             if (!targetId) {
               return Response.json({ success: false, error: 'appId প্রয়োজন।' }, { status: 400, headers: APP_HEADERS });
             }
-            const curRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?t=${now}`).catch(() => null);
+            const curRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?t=${now}`).catch(() => null);
             if (!curRes || !curRes.ok) {
               return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
             }
@@ -3631,20 +3941,20 @@ ${JSON.stringify(sourceOnly)}`;
             }
 
             const mask = Object.keys(patchFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-            const precondition = (action === 'claim' && !raw.force && expectedUpdateTime)
+            const precondition = (!raw.force && expectedUpdateTime)
               ? `&currentDocument.updateTime=${encodeURIComponent(expectedUpdateTime)}`
               : '';
-            const pRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?${mask}${precondition}`, {
+            const pRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?${mask}${precondition}`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ fields: patchFields })
             });
             if (!pRes.ok) {
-              if (action === 'claim' && [400, 409, 412].includes(pRes.status)) {
+              if ([400, 409, 412].includes(pRes.status)) {
                 return Response.json({
                   success: false,
                   conflict: true,
-                  locked: true,
+                  locked: action === 'claim',
                   error: 'এই আবেদনটি একই সময়ে অন্য ডিভাইসে ক্লেইম বা আপডেট হয়েছে — রিফ্রেশ করে আবার চেষ্টা করুন।'
                 }, { status: 409, headers: APP_HEADERS });
               }
@@ -3679,7 +3989,7 @@ ${JSON.stringify(sourceOnly)}`;
           }
 
           const appId = makeApplicationId(canonicalDoc, raw.appId || raw.app_id);
-          const existingRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?t=${now}`).catch(() => null);
+          const existingRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?t=${now}`).catch(() => null);
           let existingApp = null;
           if (existingRes && existingRes.ok) {
             existingApp = parseSurveyApplicationDoc(await existingRes.json().catch(() => ({})));
@@ -3726,11 +4036,20 @@ ${JSON.stringify(sourceOnly)}`;
           const media = raw.media && typeof raw.media === 'object' ? raw.media : null;
           const existingFlagsSet = new Set(String(existingApp?.photoFlags || '').split(',').map(s => s.trim()).filter(Boolean));
           let mediaSavedOk = false;
+          let mediaError = '';
+          const mediaErrors = [];
           const uploadedMediaFlags = [];
           const omittedMediaFields = [];
           if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
             const MEDIA_BUDGET_BYTES = 900000;
-            const mediaItems = [
+            const PER_FIELD_CAP_BYTES = {
+              photo_data: 380 * 1024,
+              signature_data: 230 * 1024,
+              house_data: 380 * 1024,
+              nid_front_data: 380 * 1024,
+              nid_back_data: 380 * 1024
+            };
+            const rawMediaItems = [
               { key: 'photo_data', flag: 'photo', val: media.photoData ? String(media.photoData) : '' },
               { key: 'signature_data', flag: 'signature', val: media.signatureData ? String(media.signatureData) : '' },
               { key: 'house_data', flag: 'house', val: media.houseData ? String(media.houseData) : '' },
@@ -3739,15 +4058,26 @@ ${JSON.stringify(sourceOnly)}`;
             ].filter((it) => Boolean(it.val));
 
             const byteLen = (s) => new TextEncoder().encode(s).length;
-            let totalMediaBytes = mediaItems.reduce((sum, it) => sum + byteLen(it.val), 0);
+            const keptItems = [];
+            for (const it of rawMediaItems) {
+              const sz = byteLen(it.val);
+              const cap = PER_FIELD_CAP_BYTES[it.key] || 380 * 1024;
+              if (sz > cap) {
+                omittedMediaFields.push(it.flag);
+                mediaErrors.push(`${it.flag} (${Math.round(sz / 1024)}KB > ${Math.round(cap / 1024)}KB limit)`);
+              } else {
+                keptItems.push(it);
+              }
+            }
+            let totalMediaBytes = keptItems.reduce((sum, it) => sum + byteLen(it.val), 0);
             const dropOrder = ['nid_back_data', 'nid_front_data', 'house_data', 'signature_data', 'photo_data'];
-            const keptItems = [...mediaItems];
             for (const dropKey of dropOrder) {
               if (totalMediaBytes <= MEDIA_BUDGET_BYTES) break;
               const idx = keptItems.findIndex((it) => it.key === dropKey);
               if (idx !== -1) {
                 totalMediaBytes -= byteLen(keptItems[idx].val);
                 omittedMediaFields.push(keptItems[idx].flag);
+                mediaErrors.push(`${keptItems[idx].flag} (total > 900KB budget)`);
                 keptItems.splice(idx, 1);
               }
             }
@@ -3760,15 +4090,26 @@ ${JSON.stringify(sourceOnly)}`;
                 mediaFields[it.key] = { stringValue: it.val };
               }
               const mMask = Object.keys(mediaFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-              const mRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}/media/bundle?${mMask}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ fields: mediaFields })
-              }).catch(() => null);
-              if (mRes && mRes.ok) {
-                mediaSavedOk = true;
-                for (const it of keptItems) uploadedMediaFlags.push(it.flag);
+              try {
+                const mRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}/media/bundle?${mMask}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ fields: mediaFields })
+                });
+                if (mRes && mRes.ok) {
+                  mediaSavedOk = true;
+                  for (const it of keptItems) uploadedMediaFlags.push(it.flag);
+                } else {
+                  const errTxt = mRes ? await mRes.text().catch(() => '') : '';
+                  mediaError = `Firestore media PATCH HTTP ${mRes ? mRes.status : 'unknown'}${errTxt ? `: ${errTxt.slice(0, 120)}` : ''}`;
+                  console.error('[WorkerApplications] Media bundle save failed:', mediaError);
+                }
+              } catch (mErr) {
+                mediaError = `Firestore media PATCH network error: ${mErr?.message || mErr}`;
+                console.error('[WorkerApplications] Media bundle save error:', mediaError);
               }
+            } else if (mediaErrors.length) {
+              mediaError = mediaErrors.join('; ');
             }
           }
 
@@ -3836,7 +4177,7 @@ ${JSON.stringify(sourceOnly)}`;
 
           const fields = buildSurveyApplicationFields(appRecord);
           const mask = Object.keys(fields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          const saveRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?${mask}`, {
+          const saveRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?${mask}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields })
@@ -3874,11 +4215,12 @@ ${JSON.stringify(sourceOnly)}`;
             }
             const hMask = Object.keys(houseFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
             const mirrorTask = (async () => {
-              await fetch(`${FIRESTORE_DOCS_BASE}/surveyed_houses/${encodeURIComponent(houseDocId)}?${hMask}`, {
+              const hRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}/surveyed_houses/${encodeURIComponent(houseDocId)}?${hMask}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ fields: houseFields })
-              }).catch(() => null);
+              }).catch((err) => { console.error('[WorkerMirror] surveyed_houses error:', err?.message || err); return null; });
+              if (hRes && !hRes.ok) console.warn('[WorkerMirror] surveyed_houses HTTP', hRes.status);
               if (queueStatus === 'queued') {
                 const msgId = makeWorkerRoomMsgId(now);
                 const sigPayload = {
@@ -3908,13 +4250,13 @@ ${JSON.stringify(sourceOnly)}`;
                   ts: { integerValue: String(now) },
                   createdAt: { stringValue: new Date(now).toISOString() }
                 };
-                await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(savedParsed.roomCode || 'FC-101')}/messages/${encodeURIComponent(msgId)}`, {
+                await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(savedParsed.roomCode || 'FC-101')}/messages/${encodeURIComponent(msgId)}`, {
                   method: 'PATCH',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ fields: msgFields })
-                }).catch(() => null);
+                }).catch((err) => console.warn('[WorkerMirror] room msg error:', err?.message || err));
                 const metaMask = ['room', 'last_msg_id', 'last_sender', 'last_preview', 'updated_at'].map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-                await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(savedParsed.roomCode || 'FC-101')}?${metaMask}`, {
+                await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(savedParsed.roomCode || 'FC-101')}?${metaMask}`, {
                   method: 'PATCH',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
@@ -3926,7 +4268,7 @@ ${JSON.stringify(sourceOnly)}`;
                       updated_at: { timestampValue: new Date(now).toISOString() }
                     }
                   })
-                }).catch(() => null);
+                }).catch((err) => console.warn('[WorkerMirror] room meta error:', err?.message || err));
               }
             })();
             if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(mirrorTask);
@@ -3936,6 +4278,8 @@ ${JSON.stringify(sourceOnly)}`;
             success: true,
             updatedExisting: Boolean(existingApp),
             mediaSaved: mediaSavedOk,
+            ...(mediaError ? { mediaError } : {}),
+            ...(mediaErrors.length ? { mediaErrors } : {}),
             omittedMediaFields,
             application: savedParsed
           }, { headers: APP_HEADERS });
@@ -3982,7 +4326,110 @@ ${JSON.stringify(sourceOnly)}`;
           ? [...cur.filter(x => x.toLowerCase() !== collector.toLowerCase()), collector]
           : cur.filter(x => x.toLowerCase() !== collector.toLowerCase());
         const saved = await saveRoomBlockedCollectors(room, next);
-        return Response.json({ success: saved.ok, room, blocked: saved.blocked }, { headers: CORS_HEADERS });
+        return Response.json({
+          success: saved.ok,
+          room,
+          blocked: saved.blocked,
+          ...(saved.error ? { error: saved.error } : {})
+        }, { status: saved.ok ? 200 : 502, headers: CORS_HEADERS });
+      }
+    }
+
+    if (path === '/api/pairing-code') {
+      const PAIR_HEADERS = { ...CORS_HEADERS, 'Cache-Control': 'no-store, no-cache, must-revalidate' };
+      const now = Date.now();
+      for (const [k, v] of WORKER_PAIRING_CACHE.entries()) {
+        if (!v || now > Number(v.expiresAtMs || 0)) WORKER_PAIRING_CACHE.delete(k);
+      }
+
+      if (request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const pairing = {
+          room: normalizeWorkerRoomCode(body.room || 'FC-101'),
+          collectorName: String(body.collectorName || '').trim().slice(0, 64),
+          gkey: String(body.gkey || '').trim().slice(0, 256),
+          dkey: String(body.dkey || '').trim().slice(0, 256),
+          provider: String(body.provider || '').trim().slice(0, 40),
+          gmodel: String(body.gmodel || '').trim().slice(0, 64),
+          token: String(body.token || '').trim().slice(0, 128),
+          createdAtMs: now,
+          expiresAtMs: now + PAIRING_CODE_TTL_MS
+        };
+        if (!pairing.gkey && !pairing.dkey && !pairing.token && !pairing.collectorName) {
+          return Response.json({ success: false, error: 'পেয়ারিং তথ্য খালি।' }, { status: 400, headers: PAIR_HEADERS });
+        }
+        const code = generateWorkerPairingCode(8);
+        WORKER_PAIRING_CACHE.set(code, pairing);
+
+        const fsDocUrl = `${FIRESTORE_COLLECTOR_ACCESS_BASE}/pair_${encodeURIComponent(code)}`;
+        const fsRes = await workerFirestoreFetch(env, fsDocUrl, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fields: {
+              room: { stringValue: pairing.room },
+              collector_name: { stringValue: pairing.collectorName },
+              gkey: { stringValue: pairing.gkey },
+              dkey: { stringValue: pairing.dkey },
+              provider: { stringValue: pairing.provider },
+              gmodel: { stringValue: pairing.gmodel },
+              token: { stringValue: pairing.token },
+              created_at_ms: { integerValue: String(pairing.createdAtMs) },
+              expires_at_ms: { integerValue: String(pairing.expiresAtMs) }
+            }
+          })
+        }).catch(() => null);
+        return Response.json({
+          success: true,
+          code,
+          expiresAtMs: pairing.expiresAtMs,
+          ttlSeconds: Math.round(PAIRING_CODE_TTL_MS / 1000),
+          persisted: Boolean(fsRes && fsRes.ok)
+        }, { headers: PAIR_HEADERS });
+      }
+
+      if (request.method === 'GET') {
+        const code = String(url.searchParams.get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!code || code.length < 4 || code.length > 16) {
+          return Response.json({ success: false, error: 'সঠিক পেয়ারিং কোড দিন।' }, { status: 400, headers: PAIR_HEADERS });
+        }
+        let rec = WORKER_PAIRING_CACHE.get(code) || null;
+        if (rec) WORKER_PAIRING_CACHE.delete(code);
+
+        const fsDocUrl = `${FIRESTORE_COLLECTOR_ACCESS_BASE}/pair_${encodeURIComponent(code)}`;
+        const fsRead = await workerFirestoreFetch(env, fsDocUrl, { cache: 'no-store' }).catch(() => null);
+        if (fsRead && fsRead.ok) {
+          const doc = await fsRead.json().catch(() => null);
+          const f = doc?.fields;
+          if (f) {
+            const expMs = Number(f.expires_at_ms?.integerValue || 0);
+            const delUrl = doc.updateTime
+              ? `${fsDocUrl}?currentDocument.updateTime=${encodeURIComponent(doc.updateTime)}`
+              : fsDocUrl;
+            const delRes = await workerFirestoreFetch(env, delUrl, { method: 'DELETE' }).catch(() => null);
+            if (delRes && (delRes.status === 404 || delRes.status === 409 || delRes.status === 412)) {
+              return Response.json({ success: false, error: 'পেয়ারিং কোড ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 409, headers: PAIR_HEADERS });
+            }
+            rec = {
+              room: f.room?.stringValue || 'FC-101',
+              collectorName: f.collector_name?.stringValue || '',
+              gkey: f.gkey?.stringValue || '',
+              dkey: f.dkey?.stringValue || '',
+              provider: f.provider?.stringValue || '',
+              gmodel: f.gmodel?.stringValue || '',
+              token: f.token?.stringValue || '',
+              createdAtMs: Number(f.created_at_ms?.integerValue || 0),
+              expiresAtMs: expMs
+            };
+          }
+        }
+        if (!rec) {
+          return Response.json({ success: false, error: 'পেয়ারিং কোড পাওয়া যায়নি বা ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 404, headers: PAIR_HEADERS });
+        }
+        if (Date.now() > Number(rec.expiresAtMs || 0)) {
+          return Response.json({ success: false, error: 'পেয়ারিং কোডের মেয়াদ (৫ মিনিট) শেষ হয়েছে।' }, { status: 410, headers: PAIR_HEADERS });
+        }
+        return Response.json({ success: true, pairing: rec }, { headers: PAIR_HEADERS });
       }
     }
 

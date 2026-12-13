@@ -264,6 +264,89 @@
     }
   });
 
+  function findDatepickerVue(el) {
+    if (!el) return null;
+    const dpWrap = el.closest ? el.closest('.keyboard-datepicker') : null;
+    if (dpWrap && dpWrap.__vue__) return { wrap: dpWrap, vm: dpWrap.__vue__ };
+    const vi = el.closest ? el.closest('.v-input') : null;
+    let cur = (vi && vi.__vue__) || el.__vue__ || null;
+    for (let depth = 0; cur && depth < 4; depth++) {
+      const cel = cur.$el;
+      const tag = String(cur.$options?._componentTag || cur.$options?.name || '').toLowerCase();
+      if ((cel && cel.classList && cel.classList.contains('keyboard-datepicker')) || /datepicker|date-picker|keyboarddate/.test(tag)) {
+        return { wrap: cel || dpWrap || vi, vm: cur };
+      }
+      cur = cur.$parent;
+    }
+    return dpWrap ? { wrap: dpWrap, vm: null } : null;
+  }
+
+  function syncVueValidationProviders(startVm, modelVal, domAnchor) {
+    try {
+      const visited = new Set();
+      const candidates = [];
+      let cur = startVm;
+      for (let depth = 0; cur && depth < 5; depth++) {
+        candidates.push(cur);
+        cur = cur.$parent;
+      }
+      if (domAnchor) {
+        let el = domAnchor;
+        for (let depth = 0; el && depth < 5; depth++) {
+          if (el.__vue__) candidates.push(el.__vue__);
+          el = el.parentElement;
+        }
+      }
+      for (const vm of candidates) {
+        if (!vm || visited.has(vm)) continue;
+        visited.add(vm);
+        const isProvider = Boolean(
+          typeof vm.syncValue === 'function' ||
+          (typeof vm.validate === 'function' && ('errors' in vm || 'flags' in vm || 'invalid' in vm || 'failedRules' in vm))
+        );
+        if (!isProvider) continue;
+        try { if (typeof vm.syncValue === 'function') vm.syncValue(modelVal); } catch (_) {}
+        try { if (typeof vm.setFlags === 'function') vm.setFlags({ dirty: true, touched: true, changed: true, pristine: false }); } catch (_) {}
+        try {
+          if (typeof vm.validate === 'function') {
+            const res = vm.validate(modelVal);
+            if (res && typeof res.catch === 'function') res.catch(() => {});
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener('fc-ext-vue-datepicker-check', (ev) => {
+    const req = parseDetail(ev);
+    if (!req || !req.reqId) return;
+    const el = document.querySelector(`[data-fc-vue-req="${req.reqId}"]`);
+    if (!el) return;
+    const writeRes = (obj) => {
+      try { el.setAttribute('data-fc-vue-res', JSON.stringify(obj)); } catch (_) {}
+    };
+    try {
+      const dpInfo = findDatepickerVue(el);
+      if (!dpInfo) {
+        writeRes({ ok: true, inSync: true });
+        return;
+      }
+      const outerSpanVal = dpInfo.wrap?.parentElement?.getAttribute?.('value');
+      if (outerSpanVal !== null && outerSpanVal !== undefined) {
+        writeRes({ ok: true, inSync: outerSpanVal === req.isoVal || outerSpanVal === req.displayVal });
+        return;
+      }
+      if (dpInfo.vm) {
+        const vmVal = dpInfo.vm.value ?? dpInfo.vm.$props?.value ?? dpInfo.vm.internalValue ?? dpInfo.vm.date ?? '';
+        writeRes({ ok: true, inSync: vmVal === req.isoVal || vmVal === req.displayVal });
+        return;
+      }
+      writeRes({ ok: true, inSync: true });
+    } catch (_) {
+      writeRes({ ok: true, inSync: true });
+    }
+  });
+
   window.addEventListener('fc-ext-vue-emit', (ev) => {
     const req = parseDetail(ev);
     if (!req || !req.reqId) return;
@@ -275,6 +358,60 @@
     };
 
     try {
+      if (req.isDatepicker && req.displayVal && req.isoVal) {
+        const vi = el.closest ? (el.closest('.v-input') || el) : el;
+        const tfVm = vi && vi.__vue__;
+        const dpInfo = findDatepickerVue(el);
+        const dpWrap = dpInfo?.wrap || (el.closest ? el.closest('.keyboard-datepicker') : null);
+        const dpVm = dpInfo?.vm || null;
+
+        if (tfVm) {
+          try {
+            if ('lazyValue' in tfVm) tfVm.lazyValue = req.displayVal;
+            if ('internalValue' in tfVm && typeof tfVm.internalValue !== 'object') {
+              try { tfVm.internalValue = req.displayVal; } catch (_) {}
+            }
+            if (typeof tfVm.$emit === 'function') {
+              tfVm.$emit('input', req.displayVal);
+              tfVm.$emit('change', req.displayVal);
+              tfVm.$emit('blur', { target: el });
+            }
+          } catch (_) {}
+        }
+
+        let modelVal = req.isoVal;
+        if (dpVm) {
+          const existingModel = String(dpVm.value ?? dpVm.$props?.value ?? '').trim();
+          const fmtHint = String(dpVm.valueFormat ?? dpVm.outputFormat ?? dpVm.modelFormat ?? '').trim();
+          if (/^\d{2}\/\d{2}\/\d{4}$/.test(existingModel) || /^DD\/MM\/YYYY$/i.test(fmtHint)) {
+            modelVal = req.displayVal;
+          }
+          for (const k of ['displayDate', 'formattedDate', 'displayValue', 'inputValue', 'textValue', 'typedDate', 'dateFormatted', 'rawValue', 'maskedValue']) {
+            if (k in dpVm) { try { dpVm[k] = req.displayVal; } catch (_) {} }
+          }
+          for (const k of ['internalDate', 'selectedDate', 'localDate', 'dateValue', 'modelValue', 'innerValue', 'date', 'internalValue']) {
+            if (k in dpVm && dpVm[k] !== modelVal) { try { dpVm[k] = modelVal; } catch (_) {} }
+          }
+          for (const k of ['menu', 'menuOpen', 'isMenuOpen', 'showMenu', 'isActive']) {
+            if (k in dpVm) { try { dpVm[k] = false; } catch (_) {} }
+          }
+          if (typeof dpVm.$emit === 'function') {
+            dpVm.$emit('input', modelVal);
+            dpVm.$emit('change', modelVal);
+            dpVm.$emit('update:value', modelVal);
+            dpVm.$emit('blur');
+          }
+          if (Array.isArray(dpVm.$children)) {
+            for (const ch of dpVm.$children) {
+              if (ch && 'isActive' in ch) { try { ch.isActive = false; } catch (_) {} }
+            }
+          }
+        }
+        syncVueValidationProviders(dpVm || tfVm, modelVal, dpWrap || vi || el);
+        writeRes({ ok: true, modelVal });
+        return;
+      }
+
       const vm = findVueComponent(el, false);
       if (!isVmInteractive(vm) || typeof vm.$emit !== 'function') {
         writeRes({ ok: false });
@@ -282,6 +419,9 @@
       }
       if (vm.internalValue !== req.value) {
         vm.$emit('input', req.value);
+      }
+      if (el.classList && el.classList.contains('error--text')) {
+        syncVueValidationProviders(vm, req.value, el);
       }
       writeRes({ ok: true });
     } catch (_) {

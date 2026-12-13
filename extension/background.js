@@ -204,6 +204,7 @@ const OCR_RESPONSE_SCHEMA = {
     mother_name_en: { type: 'string' },
     spouse_name_bn: { type: 'string' },
     spouse_name_en: { type: 'string' },
+    mrz_text: { type: 'string' },
     relation_suggestion: { type: 'string' },
     marital_status_suggestion: { type: 'string' },
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
@@ -243,7 +244,7 @@ ${hintLine}
      * Disambiguate visually similar Bangla/English optical traps using Bangladeshi context: মোঃ vs মোং (use মোঃ / মোছাঃ / মোসাঃ with Visarga ঃ + space, never মোং), ক্ষ vs হ্ম (ব্রাহ্মণবাড়িয়া), জ্ঞ vs ঞ্জ vs ঙ্গ (গঞ্জ, ময়মনসিংহ), ত্ত vs ত্থ vs ঙ (উত্তর, সাত্তার), ব vs র vs ক (রহমান, করিম), ঘ vs ধ, ণ vs ন, খ vs থ, Khanda Ta (ৎ) vs ত্, Bangla ৪ vs English 8, ও vs ০ vs 0 vs O, 1 vs I/l, 5 vs S, 8 vs B.
    - STRICT SCRIPT ISOLATION: Keep Bangla digits (০–৯) ONLY inside Bangla fields (*_bn) and ASCII digits (0–9) ONLY inside English (*_en), ID, and Date fields. Never mix ০/0 or ৪/8. NEVER put Bengali Unicode inside "*_en" fields, and NEVER put English/Latin letters inside "*_bn" fields.
 2. PRESERVE EXISTING VALUES, DOCUMENT LAYOUTS & CONDITIONAL BILINGUAL EXTRACTION:
-   - NEW SMART NID (10-digit Plastic Chip Card): Prints "নাম:" + "Name:" (bilingual applicant), "পিতা:" (Bangla only), "মাতা:" (Bangla only), "Date of Birth:" (e.g., "15 Aug 1985" -> "15/08/1985"), and 10-digit "NID No" (strip internal spaces like "123 456 7890" -> "1234567890").
+   - NEW SMART NID (10-digit Plastic Chip Card): Prints "নাম:" + "Name:" (bilingual applicant), "পিতা:" (Bangla only), "মাতা:" (Bangla only), "Date of Birth:" (e.g., "15 Aug 1985" -> "15/08/1985"), and 10-digit "NID No" (strip internal spaces like "123 456 7890" -> "1234567890"). If the Smart NID back side shows 3-line ICAO MRZ ("I<BGD..."), transcribe those 3 lines verbatim separated by "\n" into "mrz_text".
    - OLD CLASSIC LAMINATED NID (13- or 17-digit Paper Card): Prints "নাম:", "Name:", "পিতা:" OR "স্বামী:" (put স্বামী ONLY into "spouse_name_bn", NEVER into "father_name_*"), "মাতা:", "Date of Birth:", and 13- or 17-digit "ID NO:".
    - OLD MANUAL / HANDWRITTEN BIRTH CERTIFICATE (ফরম-৩): Handwritten/typed Bangla-only form on ruled/dotted lines. Convert 17-digit "জন্ম নিবন্ধন নম্বর" (Bangla or ASCII digits) to 17 ASCII digits starting with birth year YYYY. Father/Mother NIDs are often absent -> return "" (NEVER fabricate). Read handwritten "জন্ম তারিখ" into "dob" and "নিবন্ধনের/প্রদানের তারিখ" into "registration_date".
    - NEW DIGITAL ONLINE BRC (BDRIS 2-Column Bilingual Sheet with QR/Barcode): Left column = Bangla, Right column = English. Top header has "নিবন্ধনের তারিখ / Date of Registration" & "সনদ প্রদানের তারিখ / Date of Issuance" -> put into "registration_date". Table has "Birth Registration Number / জন্ম নিবন্ধন নম্বর" (17 digits starting with YYYY), "জন্ম তারিখ / Date of Birth" -> "dob", "Sex / লিঙ্গ" -> "gender", Father/Mother Name & "Father's/Mother's NID" -> "father_nid"/"mother_nid". NEVER copy nationality ("বাংলাদেশী"/"BANGLADESHI") as a person's name!
@@ -263,7 +264,7 @@ ${hintLine}
      * Classic NID ("স্বামী:" present): {"doc_type":"nid","detected_language":"bn_only","nid_number":"19852694501234567","name_bn":"মোছাঃ নুরজাহান","name_en":"MST. NURJAHAN","spouse_name_bn":"মোঃ খালেক","father_name_bn":"","marital_status_suggestion":"বিবাহিত"}
      * Digital BRC (2-column bilingual): {"doc_type":"birth_certificate","detected_language":"bilingual","birth_reg_no":"20122694501098765","dob":"15/03/2012","registration_date":"10/08/2014","father_nid":"19822694501123456","name_bn":"আঃ কাদের","name_en":"ABDUL KADER"}
 
-Return ONLY a single valid JSON object with keys: doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, relation_suggestion, marital_status_suggestion, confidence, needs_review.
+Return ONLY a single valid JSON object with keys: doc_type, detected_language, doc_number, nid_number, birth_reg_no, father_nid, mother_nid, registration_date, name_bn, name_en, dob, gender, father_name_bn, father_name_en, mother_name_bn, mother_name_en, spouse_name_bn, spouse_name_en, mrz_text, relation_suggestion, marital_status_suggestion, confidence, needs_review.
 `;
 }
 
@@ -1244,6 +1245,98 @@ function isDocDigitsValidForType(docType, parsed) {
   return d.length === 10 || d.length === 13 || d.length === 17;
 }
 
+function calcMrzCheckDigit(fieldStr = '') {
+  const weights = [7, 3, 1];
+  let sum = 0;
+  for (let i = 0; i < fieldStr.length; i++) {
+    const ch = fieldStr[i];
+    let val = 0;
+    if (ch >= '0' && ch <= '9') val = ch.charCodeAt(0) - 48;
+    else if (ch >= 'A' && ch <= 'Z') val = ch.charCodeAt(0) - 55;
+    else val = 0;
+    sum += val * weights[i % 3];
+  }
+  return sum % 10;
+}
+
+function normMrzNumericSubstr(s = '') {
+  return String(s || '').toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/B/g, '8').replace(/S/g, '5').replace(/Z/g, '2').replace(/G/g, '6');
+}
+
+function parseBangladeshiTd1Mrz(rawMrzText = '', ocrData = {}) {
+  const cleanRaw = normalizeDigits(String(rawMrzText || '')).toUpperCase().replace(/[^A-Z0-9<\r\n]+/g, '');
+  if (!cleanRaw || cleanRaw.length < 25) return null;
+  let lines = cleanRaw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 1 && cleanRaw.length >= 60) {
+    lines = cleanRaw.match(/.{1,30}/g) || [];
+  }
+  const l1Idx = lines.findIndex(l => /^I[<A-Z0-9]BGD/.test(l));
+  const l1 = l1Idx !== -1 ? lines[l1Idx] : (lines[0] || '');
+  const l2 = l1Idx !== -1 ? (lines[l1Idx + 1] || '') : (lines[1] || '');
+  const l3 = l1Idx !== -1 ? (lines[l1Idx + 2] || '') : (lines[2] || '');
+  if (!/^I[<A-Z0-9]BGD/.test(l1) && !/^\d{6}[0-9OIBS][MFX<]/.test(normMrzNumericSubstr(l2))) return null;
+
+  let mrzNid = '';
+  let nidCheckValid = false;
+  if (/^I[<A-Z0-9]BGD/.test(l1) && l1.length >= 16) {
+    const rest10 = normMrzNumericSubstr(l1.slice(5, 15));
+    const chk10 = normMrzNumericSubstr(l1[15] || '');
+    if (/^\d{10}$/.test(rest10) && /^\d$/.test(chk10) && calcMrzCheckDigit(rest10) === Number(chk10)) {
+      mrzNid = rest10;
+      nidCheckValid = true;
+    } else {
+      const rest9 = normMrzNumericSubstr(l1.slice(5, 14));
+      const chk9 = normMrzNumericSubstr(l1[14] || '');
+      const tail1 = normMrzNumericSubstr(l1[15] || '');
+      if (/^\d{9}$/.test(rest9) && /^\d$/.test(chk9) && calcMrzCheckDigit(rest9) === Number(chk9)) {
+        mrzNid = /^\d$/.test(tail1) ? (rest9 + tail1) : rest9;
+        nidCheckValid = true;
+      }
+    }
+  }
+
+  let mrzDob = '';
+  let dobCheckValid = false;
+  let mrzGender = '';
+  const l2Norm = normMrzNumericSubstr(l2.slice(0, 7)) + l2.slice(7);
+  if (/^\d{7}[MFX<]/.test(l2Norm)) {
+    const dob6 = l2Norm.slice(0, 6);
+    const dobChk = Number(l2Norm[6]);
+    if (calcMrzCheckDigit(dob6) === dobChk) {
+      const yy = Number(dob6.slice(0, 2));
+      const mm = Number(dob6.slice(2, 4));
+      const dd = Number(dob6.slice(4, 6));
+      const ocrY = Number(getDobYear(ocrData?.dob || '') || 0);
+      const curYY = new Date().getFullYear() % 100;
+      const year = (ocrY && (ocrY % 100 === yy || Math.abs((ocrY % 100) - yy) <= 1))
+        ? Math.floor(ocrY / 100) * 100 + yy
+        : (yy > curYY ? 1900 + yy : 2000 + yy);
+      if (isValidCalendarDate(dd, mm, year)) {
+        mrzDob = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${year}`;
+        dobCheckValid = true;
+      }
+    }
+    const sx = l2Norm[7];
+    if (sx === 'M') mrzGender = 'পুরুষ';
+    else if (sx === 'F') mrzGender = 'নারী';
+  }
+
+  let mrzNameEn = '';
+  if (l3 && /[A-Z]{2,}<<[A-Z<]+/.test(l3)) {
+    mrzNameEn = l3.replace(/<+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  return {
+    mrzNid,
+    nidCheckValid,
+    mrzDob,
+    dobCheckValid,
+    mrzGender,
+    mrzNameEn,
+    verified: Boolean(nidCheckValid || dobCheckValid)
+  };
+}
+
 function validateAndNormalizeOcrData(parsedData, opts = {}) {
   const { docType = 'auto', maritalStatus = '', religion = '', mobileNumber = '' } = opts;
   const warnings = [];
@@ -1288,6 +1381,37 @@ function validateAndNormalizeOcrData(parsedData, opts = {}) {
 
   if (parsedData.dob) {
     parsedData.dob = standardizeDate(parsedData.dob);
+  }
+
+  const mrzInfo = typeof parseBangladeshiTd1Mrz === 'function' ? parseBangladeshiTd1Mrz(parsedData.mrz_text || '', parsedData) : null;
+  if (mrzInfo && mrzInfo.verified) {
+    parsedData.mrz_verified = true;
+    if (mrzInfo.dobCheckValid && mrzInfo.mrzDob) {
+      if (!parsedData.dob) {
+        parsedData.dob = mrzInfo.mrzDob;
+      } else if (parsedData.dob !== mrzInfo.mrzDob) {
+        const isDayMonthSwap = parsedData.dob.slice(0, 2) === mrzInfo.mrzDob.slice(3, 5) && parsedData.dob.slice(3, 5) === mrzInfo.mrzDob.slice(0, 2) && parsedData.dob.slice(6) === mrzInfo.mrzDob.slice(6);
+        parsedData.dob = mrzInfo.mrzDob;
+        if (!isDayMonthSwap) {
+          warnings.push(`স্মার্ট NID MRZ ও ফ্রন্টের জন্ম তারিখ অসামঞ্জস্য ছিল (${mrzInfo.mrzDob} ব্যবহার হয়েছে) — যাচাই করুন।`);
+          parsedData.needs_review = true;
+        }
+      }
+    }
+    if (mrzInfo.nidCheckValid && mrzInfo.mrzNid) {
+      const curNidDigits = extractDigitCandidate(parsedData.nid_number || parsedData.doc_number);
+      if (!curNidDigits) {
+        parsedData.nid_number = mrzInfo.mrzNid;
+        parsedData.doc_number = mrzInfo.mrzNid;
+      } else if (curNidDigits !== mrzInfo.mrzNid) {
+        warnings.push(`স্মার্ট NID MRZ ও নম্বরে পার্থক্য পাওয়া গেছে (MRZ: ${mrzInfo.mrzNid}) — NID নম্বর যাচাই করুন।`);
+        parsedData.nid_number = mrzInfo.mrzNid;
+        parsedData.doc_number = mrzInfo.mrzNid;
+        parsedData.needs_review = true;
+      }
+    }
+    if (mrzInfo.mrzGender && !parsedData.gender) parsedData.gender = mrzInfo.mrzGender;
+    if (mrzInfo.mrzNameEn && !parsedData.name_en) parsedData.name_en = mrzInfo.mrzNameEn;
   }
 
   const birthYear = getDobYear(parsedData.dob);
@@ -1386,7 +1510,13 @@ function validateAndNormalizeOcrData(parsedData, opts = {}) {
     if (cleanDocNum.length !== 17) {
       warnings.push(`জন্ম নিবন্ধন নম্বরটি ${cleanDocNum.length || 0} সংখ্যার (অবশ্যই ১৭ সংখ্যার হতে হবে) — নম্বরটি যাচাই করুন।`);
     } else if (birthYear && !cleanDocNum.startsWith(birthYear)) {
-      warnings.push(`জন্ম নিবন্ধনের প্রথম ৪ সংখ্যা জন্মসালের (${birthYear}) সাথে মিলছে না — বাবা/মায়ের নম্বর বা জন্মতারিখ যাচাই করুন।`);
+      const brcY = Number(cleanDocNum.slice(0, 4));
+      const dobY = Number(birthYear);
+      if (brcY > dobY && (dobY < 2012 || brcY <= 2012)) {
+        warnings.push(`পুরনো BRC-র প্রথম ৪ অঙ্ক (${cleanDocNum.slice(0, 4)}) নিবন্ধনের সাল হতে পারে (জন্মসাল ${birthYear}) — সনদ মিলিয়ে নিন।`);
+      } else {
+        warnings.push(`জন্ম নিবন্ধনের প্রথম ৪ সংখ্যা জন্মসালের (${birthYear}) সাথে মিলছে না — বাবা/মায়ের নম্বর বা জন্মতারিখ যাচাই করুন।`);
+      }
     }
     const dobP = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(parsedData.dob || ''));
     const stdReg = parsedData.registration_date ? (standardizeDate(parsedData.registration_date) || parsedData.registration_date) : '';
@@ -1751,68 +1881,115 @@ function buildGeminiAttemptsForModels(models, apiKey, rawBase64, detectedMime, p
   return attempts;
 }
 
+function parseRetryAfterMs(headersOrRes, retryIdx = 0, maxCapMs = 6000) {
+  const hdrs = headersOrRes && headersOrRes.headers ? headersOrRes.headers : headersOrRes;
+  let headerVal = '';
+  try {
+    if (hdrs && typeof hdrs.get === 'function') {
+      headerVal = String(hdrs.get('retry-after') || hdrs.get('Retry-After') || '').trim();
+    } else if (hdrs && typeof hdrs === 'object') {
+      headerVal = String(hdrs['retry-after'] || hdrs['Retry-After'] || '').trim();
+    }
+  } catch (_) {}
+  if (headerVal) {
+    const asNum = Number(headerVal);
+    if (Number.isFinite(asNum) && asNum >= 0) {
+      return { delayMs: Math.min(maxCapMs, Math.max(250, Math.round(asNum * 1000))), rawMs: Math.round(asNum * 1000), fromHeader: true };
+    }
+    const parsedDate = Date.parse(headerVal);
+    if (Number.isFinite(parsedDate)) {
+      const rawMs = Math.max(0, parsedDate - Date.now());
+      return { delayMs: Math.min(maxCapMs, Math.max(250, rawMs)), rawMs, fromHeader: true };
+    }
+  }
+  const baseMs = Math.min(maxCapMs, 600 * Math.pow(2, Math.max(0, retryIdx)));
+  const jitter = Math.floor(Math.random() * 250);
+  const delayMs = Math.min(maxCapMs, baseMs + jitter);
+  return { delayMs, rawMs: delayMs, fromHeader: false };
+}
+
 async function callGeminiResilientOCR(apiKey, rawBase64, detectedMime, promptText, profile = 'accurate', preferredGeminiModel = DEFAULT_GEMINI_MODEL, attemptOpts = {}) {
   const modelsOrder = getOrderedGeminiModels(profile, preferredGeminiModel);
   const attempts = buildGeminiAttemptsForModels(modelsOrder, apiKey, rawBase64, detectedMime, promptText, attemptOpts);
   const deadlineMs = Number(attemptOpts?.deadlineMs || 0);
+  const calc429Backoff = (res, retryIdx) => typeof parseRetryAfterMs === 'function'
+    ? parseRetryAfterMs(res, retryIdx, 6000)
+    : { delayMs: Math.min(6000, 600 * Math.pow(2, retryIdx) + Math.floor(Math.random() * 250)), rawMs: 600 * Math.pow(2, retryIdx), fromHeader: false };
 
   let lastErrorMsg = 'Gemini API থেকে কোনো ফলাফল পাওয়া যায়নি।';
 
   for (const attempt of attempts) {
-    if (deadlineMs) {
-      const rem = deadlineMs - Date.now();
-      if (rem < 2500) {
-        lastErrorMsg = `${attempt.label}: সামগ্রিক OCR সময়সীমা শেষ হয়েছে (Deadline)`;
+    for (let retry429 = 0; retry429 < 3; retry429++) {
+      if (deadlineMs) {
+        const rem = deadlineMs - Date.now();
+        if (rem < 2500) {
+          lastErrorMsg = `${attempt.label}: সামগ্রিক OCR সময়সীমা শেষ হয়েছে (Deadline)`;
+          break;
+        }
+      }
+      const controller = new AbortController();
+      const baseTimeout = attempt.timeoutMs || 28000;
+      const effectiveTimeout = deadlineMs ? Math.min(baseTimeout, Math.max(2500, deadlineMs - Date.now())) : baseTimeout;
+      const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+      let shouldRetry429 = false;
+      try {
+        const response = await fetch(attempt.url, {
+          method: 'POST',
+          headers: attempt.headers,
+          body: JSON.stringify(attempt.body),
+          signal: controller.signal
+        });
+
+        const resData = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const msg = resData?.error?.message || resData?.message || `HTTP ${response.status}`;
+          if (response.status === 401 || (response.status === 400 && /API[_\s]?key/i.test(msg))) {
+            const authErr = new Error('Gemini API Key সঠিক নয়। অনুগ্রহ করে সঠিক API Key দিন।');
+            authErr.isAuthError = true;
+            throw authErr;
+          }
+          if (response.status === 403 && /permission|key|disabled|denied|unauthenticated/i.test(msg)) {
+            const authErr = new Error(`Gemini API অনুমতি ত্রুটি: ${msg}`);
+            authErr.isAuthError = true;
+            throw authErr;
+          }
+          if (response.status === 429 && retry429 < 2) {
+            const { delayMs, rawMs } = calc429Backoff(response, retry429);
+            const remBudget = deadlineMs ? (deadlineMs - Date.now()) : 60000;
+            if (rawMs <= 8000 && delayMs + 2500 <= remBudget) {
+              await new Promise((r) => setTimeout(r, delayMs));
+              shouldRetry429 = true;
+            } else {
+              lastErrorMsg = `${attempt.label}: ${msg}`;
+            }
+          } else {
+            lastErrorMsg = `${attempt.label}: ${msg}`;
+          }
+          if (shouldRetry429) continue;
+          break;
+        }
+
+        const textOutput = extractTextFromGeminiResponse(resData);
+        if (!textOutput) {
+          lastErrorMsg = `${attempt.label}: খালি উত্তর পাওয়া গেছে`;
+          break;
+        }
+
+        const parsed = parseOcrJsonText(textOutput);
+        parsed.ocr_model_used = attempt.label;
+        parsed.ocr_usage = computeScanUsageAndCost(attempt.model, resData);
+        return parsed;
+      } catch (err) {
+        if (err?.isAuthError || /API Key সঠিক নয়|অনুমতি ত্রুটি/.test(err.message || '')) throw err;
+        lastErrorMsg = err.name === 'AbortError'
+          ? `${attempt.label}: সময় শেষ হয়েছে (Timeout)`
+          : `${attempt.label}: ${err.message}`;
         break;
+      } finally {
+        clearTimeout(timer);
       }
     }
-    const controller = new AbortController();
-    const baseTimeout = attempt.timeoutMs || 28000;
-    const effectiveTimeout = deadlineMs ? Math.min(baseTimeout, Math.max(2500, deadlineMs - Date.now())) : baseTimeout;
-    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
-    try {
-      const response = await fetch(attempt.url, {
-        method: 'POST',
-        headers: attempt.headers,
-        body: JSON.stringify(attempt.body),
-        signal: controller.signal
-      });
-
-      const resData = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const msg = resData?.error?.message || resData?.message || `HTTP ${response.status}`;
-        if (response.status === 401 || (response.status === 400 && /API[_\s]?key/i.test(msg))) {
-          const authErr = new Error('Gemini API Key সঠিক নয়। অনুগ্রহ করে সঠিক API Key দিন।');
-          authErr.isAuthError = true;
-          throw authErr;
-        }
-        if (response.status === 403 && /permission|key|disabled|denied|unauthenticated/i.test(msg)) {
-          const authErr = new Error(`Gemini API অনুমতি ত্রুটি: ${msg}`);
-          authErr.isAuthError = true;
-          throw authErr;
-        }
-        lastErrorMsg = `${attempt.label}: ${msg}`;
-        continue;
-      }
-
-      const textOutput = extractTextFromGeminiResponse(resData);
-      if (!textOutput) {
-        lastErrorMsg = `${attempt.label}: খালি উত্তর পাওয়া গেছে`;
-        continue;
-      }
-
-      const parsed = parseOcrJsonText(textOutput);
-      parsed.ocr_model_used = attempt.label;
-      parsed.ocr_usage = computeScanUsageAndCost(attempt.model, resData);
-      return parsed;
-    } catch (err) {
-      if (err?.isAuthError || /API Key সঠিক নয়|অনুমতি ত্রুটি/.test(err.message || '')) throw err;
-      lastErrorMsg = err.name === 'AbortError'
-        ? `${attempt.label}: সময় শেষ হয়েছে (Timeout)`
-        : `${attempt.label}: ${err.message}`;
-    } finally {
-      clearTimeout(timer);
-    }
+    if (deadlineMs && deadlineMs - Date.now() < 2500) break;
   }
 
   throw new Error(`OCR ব্যর্থ: ${lastErrorMsg}`);
@@ -2046,122 +2223,147 @@ async function callDeepSeekVisionOCR(deepseekKey, rawBase64, detectedMime, promp
     { disableThinking: false, useJsonMode: false, maxTokens: 8192, timeoutMs: 45000 }
   ];
 
+  const calc429Backoff = (res, retryIdx) => typeof parseRetryAfterMs === 'function'
+    ? parseRetryAfterMs(res, retryIdx, 6000)
+    : { delayMs: Math.min(6000, 600 * Math.pow(2, retryIdx) + Math.floor(Math.random() * 250)), rawMs: 600 * Math.pow(2, retryIdx), fromHeader: false };
+
   for (const targetModel of modelCandidates) {
     for (const cfg of attemptConfigs) {
-      if (deadlineMs && deadlineMs - Date.now() < 2500) {
-        lastErr = `${targetModel}: সামগ্রিক OCR সময়সীমা শেষ হয়েছে (Deadline)`;
-        break;
-      }
-      const controller = new AbortController();
-      const effectiveTimeout = deadlineMs ? Math.min(cfg.timeoutMs, Math.max(2500, deadlineMs - Date.now())) : cfg.timeoutMs;
-      const timer = setTimeout(() => controller.abort(), effectiveTimeout);
-      try {
-        const payload = {
-          model: targetModel,
-          temperature: 0,
-          messages: [
-            {
-              role: 'system',
-              content: 'You are a deterministic Bangladeshi document OCR specialist for Smart NID cards (10 digits), Classic Laminated NID cards (13/17 digits), Old Manual Birth Certificates (ফরম-৩), and New Online Digital BDRIS Birth Certificates (17-digit BRN starting with YYYY). Output 100% document-verbatim Bangla (NFC, ড়/ঢ়/য়, আ never অা, strictly Visarga "মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ " — NEVER "মো:", "মোছা:", or "মোং", exact যুক্তবর্ণ) and English. Ignore stamps, seals, watermarks, signatures, dotted lines, and nationality labels ("বাংলাদেশী"/"BANGLADESHI"). Put "স্বামী:" strictly in "spouse_name_bn" (never father_name_bn), keep registration_date separate from dob (DD/MM/YYYY ASCII), and keep father_nid/mother_nid separate from doc_number. If blurry or unreadable, return "" with "confidence": "low" and "needs_review": true — NEVER guess. Output strictly one valid JSON object.'
+      for (let retry429 = 0; retry429 < 3; retry429++) {
+        if (deadlineMs && deadlineMs - Date.now() < 2500) {
+          lastErr = `${targetModel}: সামগ্রিক OCR সময়সীমা শেষ হয়েছে (Deadline)`;
+          break;
+        }
+        const controller = new AbortController();
+        const effectiveTimeout = deadlineMs ? Math.min(cfg.timeoutMs, Math.max(2500, deadlineMs - Date.now())) : cfg.timeoutMs;
+        const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+        let shouldRetry429 = false;
+        let shouldBreakModel = false;
+        try {
+          const payload = {
+            model: targetModel,
+            temperature: 0,
+            messages: [
+              {
+                role: 'system',
+                content: 'You are a deterministic Bangladeshi document OCR specialist for Smart NID cards (10 digits), Classic Laminated NID cards (13/17 digits), Old Manual Birth Certificates (ফরম-৩), and New Online Digital BDRIS Birth Certificates (17-digit BRN starting with YYYY). Output 100% document-verbatim Bangla (NFC, ড়/ঢ়/য়, আ never অা, strictly Visarga "মোঃ ", "মোছাঃ ", "মোসাঃ ", "আঃ " — NEVER "মো:", "মোছা:", or "মোং", exact যুক্তবর্ণ) and English. Ignore stamps, seals, watermarks, signatures, dotted lines, and nationality labels ("বাংলাদেশী"/"BANGLADESHI"). Put "স্বামী:" strictly in "spouse_name_bn" (never father_name_bn), keep registration_date separate from dob (DD/MM/YYYY ASCII), and keep father_nid/mother_nid separate from doc_number. If blurry or unreadable, return "" with "confidence": "low" and "needs_review": true — NEVER guess. Output strictly one valid JSON object.'
+              },
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: promptText },
+                  {
+                    type: 'image_url',
+                    image_url: { url: `data:${detectedMime};base64,${rawBase64}` }
+                  }
+                ]
+              }
+            ],
+            max_tokens: cfg.maxTokens
+          };
+          if (cfg.disableThinking) payload.thinking = { type: 'disabled' };
+          if (cfg.useJsonMode) payload.response_format = { type: 'json_object' };
+
+          const response = await fetch('https://api.deepseek.com/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${deepseekKey}`
             },
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: promptText },
-                {
-                  type: 'image_url',
-                  image_url: { url: `data:${detectedMime};base64,${rawBase64}` }
-                }
-              ]
+            body: JSON.stringify(payload),
+            signal: controller.signal
+          });
+
+          const resData = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            const msg = resData?.error?.message || resData?.message || `HTTP ${response.status}`;
+            if (response.status === 401 || response.status === 403) {
+              const authErr = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই। অনুগ্রহ করে সঠিক Key দিন।');
+              authErr.isAuthError = true;
+              throw authErr;
             }
-          ],
-          max_tokens: cfg.maxTokens
-        };
-        if (cfg.disableThinking) payload.thinking = { type: 'disabled' };
-        if (cfg.useJsonMode) payload.response_format = { type: 'json_object' };
-
-        const response = await fetch('https://api.deepseek.com/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${deepseekKey}`
-          },
-          body: JSON.stringify(payload),
-          signal: controller.signal
-        });
-
-        const resData = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          const msg = resData?.error?.message || resData?.message || `HTTP ${response.status}`;
-          if (response.status === 401 || response.status === 403) {
-            const authErr = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই। অনুগ্রহ করে সঠিক Key দিন।');
-            authErr.isAuthError = true;
-            throw authErr;
-          }
-          if (response.status === 402) {
-            const balErr = new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ (Insufficient Balance)।');
-            balErr.isAuthError = true;
-            throw balErr;
-          }
-          lastErr = `${targetModel}: DeepSeek API (${response.status}): ${msg}`;
-          if (/image_url|multimodal|vision|deserialize|unknown variant|model\s*(?:does\s*)?not\s*exist|unsupported\s*model/i.test(msg) && !/thinking|reasoning|response_format/i.test(msg)) {
+            if (response.status === 402) {
+              const balErr = new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ (Insufficient Balance)।');
+              balErr.isAuthError = true;
+              throw balErr;
+            }
+            if (response.status === 429 && retry429 < 2) {
+              const { delayMs, rawMs } = calc429Backoff(response, retry429);
+              const remBudget = deadlineMs ? (deadlineMs - Date.now()) : 60000;
+              if (rawMs <= 8000 && delayMs + 2500 <= remBudget) {
+                await new Promise((r) => setTimeout(r, delayMs));
+                shouldRetry429 = true;
+              } else {
+                lastErr = `${targetModel}: DeepSeek API (${response.status}): ${msg}`;
+              }
+            } else {
+              lastErr = `${targetModel}: DeepSeek API (${response.status}): ${msg}`;
+              if (/image_url|multimodal|vision|deserialize|unknown variant|model\s*(?:does\s*)?not\s*exist|unsupported\s*model/i.test(msg) && !/thinking|reasoning|response_format/i.test(msg)) {
+                shouldBreakModel = true;
+              }
+            }
+            if (shouldRetry429) continue;
+            if (shouldBreakModel) break;
             break;
           }
-          continue;
-        }
 
-        const extractDsVisionText = (resObj) => {
-          const msg = resObj?.choices?.[0]?.message || {};
-          let c = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content.map(p => (typeof p === 'string' ? p : (p?.text || p?.content || ''))).join('\n') : '');
-          c = String(c || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-          if (c) return c;
-          const r = typeof msg.reasoning_content === 'string' ? msg.reasoning_content : (typeof msg.reasoning === 'string' ? msg.reasoning : '');
-          if (r) {
-            const hasKey = (o) => o && typeof o === 'object' && !Array.isArray(o) && ['doc_type', 'doc_number', 'nid_number', 'birth_reg_no', 'name_bn', 'name_en', 'dob', 'father_name_bn', 'mother_name_bn'].some(k => String(o[k] || '').trim() !== '');
-            const fences = [...r.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
-            for (let i = fences.length - 1; i >= 0; i--) {
-              try { const cand = JSON.parse(fences[i][1].trim()); if (hasKey(cand)) return JSON.stringify(cand); } catch (_) {}
+          const extractDsVisionText = (resObj) => {
+            const msg = resObj?.choices?.[0]?.message || {};
+            let c = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content.map(p => (typeof p === 'string' ? p : (p?.text || p?.content || ''))).join('\n') : '');
+            c = String(c || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+            if (c) return c;
+            const r = typeof msg.reasoning_content === 'string' ? msg.reasoning_content : (typeof msg.reasoning === 'string' ? msg.reasoning : '');
+            if (r) {
+              const hasKey = (o) => o && typeof o === 'object' && !Array.isArray(o) && ['doc_type', 'doc_number', 'nid_number', 'birth_reg_no', 'name_bn', 'name_en', 'dob', 'father_name_bn', 'mother_name_bn'].some(k => String(o[k] || '').trim() !== '');
+              const fences = [...r.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
+              for (let i = fences.length - 1; i >= 0; i--) {
+                try { const cand = JSON.parse(fences[i][1].trim()); if (hasKey(cand)) return JSON.stringify(cand); } catch (_) {}
+              }
+              const endIdx = r.lastIndexOf('}');
+              for (let sFrom = endIdx, d = 0; endIdx !== -1 && d < 12 && sFrom >= 0; d++) {
+                const st = r.lastIndexOf('{', sFrom);
+                if (st === -1) break;
+                try { const cand = JSON.parse(r.slice(st, endIdx + 1)); if (hasKey(cand)) return JSON.stringify(cand); } catch (_) {}
+                sFrom = st - 1;
+              }
             }
-            const endIdx = r.lastIndexOf('}');
-            for (let sFrom = endIdx, d = 0; endIdx !== -1 && d < 12 && sFrom >= 0; d++) {
-              const st = r.lastIndexOf('{', sFrom);
-              if (st === -1) break;
-              try { const cand = JSON.parse(r.slice(st, endIdx + 1)); if (hasKey(cand)) return JSON.stringify(cand); } catch (_) {}
-              sFrom = st - 1;
-            }
+            return '';
+          };
+          const content = extractDsVisionText(resData);
+          if (!content) {
+            const finishReason = resData?.choices?.[0]?.finish_reason || '';
+            lastErr = finishReason === 'length'
+              ? `${targetModel}: DeepSeek টোকেন সীমা পূর্ণ হওয়ায় উত্তর অসম্পূর্ণ।`
+              : `${targetModel}: DeepSeek থেকে কোনো উত্তর পাওয়া যায়নি।`;
+            break;
           }
-          return '';
-        };
-        const content = extractDsVisionText(resData);
-        if (!content) {
-          const finishReason = resData?.choices?.[0]?.finish_reason || '';
-          lastErr = finishReason === 'length'
-            ? `${targetModel}: DeepSeek টোকেন সীমা পূর্ণ হওয়ায় উত্তর অসম্পূর্ণ।`
-            : `${targetModel}: DeepSeek থেকে কোনো উত্তর পাওয়া যায়নি।`;
-          continue;
-        }
 
-        let parsed = parseOcrJsonText(content);
-        const hasAnyField = parsed && [
-          'name_bn', 'name_en', 'doc_number', 'nid_number', 'birth_reg_no', 'dob', 'father_name_bn', 'mother_name_bn'
-        ].some(k => String(parsed[k] || '').trim() !== '');
-        if (!parsed || (!hasAnyField && !/\{[\s\S]*\}/.test(content))) {
-          lastErr = `${targetModel}: DeepSeek থেকে বৈধ ডকুমেন্ট তথ্য পাওয়া যায়নি।`;
-          continue;
+          let parsed = parseOcrJsonText(content);
+          const hasAnyField = parsed && [
+            'name_bn', 'name_en', 'doc_number', 'nid_number', 'birth_reg_no', 'dob', 'father_name_bn', 'mother_name_bn'
+          ].some(k => String(parsed[k] || '').trim() !== '');
+          if (!parsed || (!hasAnyField && !/\{[\s\S]*\}/.test(content))) {
+            lastErr = `${targetModel}: DeepSeek থেকে বৈধ ডকুমেন্ট তথ্য পাওয়া যায়নি।`;
+            break;
+          }
+          parsed.ocr_model_used = `${targetModel} (api.deepseek.com)`;
+          parsed.ocr_usage = computeScanUsageAndCost(targetModel, resData);
+          if (needsEnglishCompletion(parsed)) {
+            parsed = await completeBanglaOnlyOcrWithDeepSeek(deepseekKey, parsed, targetModel, deadlineMs);
+          }
+          return parsed;
+        } catch (err) {
+          if (err?.isAuthError || /Key সঠিক নয়|ব্যালেন্স শেষ/.test(err.message || '')) throw err;
+          lastErr = err.name === 'AbortError' ? `${targetModel}: DeepSeek OCR সময় শেষ হয়েছে (Timeout)` : `${targetModel}: ${err.message}`;
+          break;
+        } finally {
+          clearTimeout(timer);
         }
-        parsed.ocr_model_used = `${targetModel} (api.deepseek.com)`;
-        parsed.ocr_usage = computeScanUsageAndCost(targetModel, resData);
-        if (needsEnglishCompletion(parsed)) {
-          parsed = await completeBanglaOnlyOcrWithDeepSeek(deepseekKey, parsed, targetModel, deadlineMs);
-        }
-        return parsed;
-      } catch (err) {
-        if (err?.isAuthError || /Key সঠিক নয়|ব্যালেন্স শেষ/.test(err.message || '')) throw err;
-        lastErr = err.name === 'AbortError' ? `${targetModel}: DeepSeek OCR সময় শেষ হয়েছে (Timeout)` : `${targetModel}: ${err.message}`;
-        continue;
-      } finally {
-        clearTimeout(timer);
       }
+      if (/model\s*(?:does\s*)?not\s*exist|unsupported\s*model|image_url|multimodal|vision|deserialize|unknown variant/i.test(lastErr) && !/thinking|reasoning|response_format/i.test(lastErr)) {
+        break;
+      }
+      if (deadlineMs && deadlineMs - Date.now() < 2500) break;
     }
   }
 

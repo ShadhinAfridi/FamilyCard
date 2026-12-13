@@ -1118,7 +1118,7 @@ test('extension/content.js & bookmarklet/bookmarklet.js: portal survey timer aut
     ['extension/content.js', [
       'normalizeBn', 'toBnDigits', 'normalizeDigits', 'PORTAL_TIMER_STORAGE_KEY', 'PORTAL_TIMER_PENDING_KEY',
       'PORTAL_TIMER_HISTORY_KEY', 'FIRESTORE_SURVEY_TIMERS_LOG_BASE', 'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
-      'EDGE_SURVEY_TIMER_API', 'EDGE_SURVEY_TIMER_MIRROR', 'isFlushingPortalTimers', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
+      'EDGE_SURVEY_TIMER_API', 'isFlushingPortalTimers', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
       'pendingPortalSubmitAt', 'formatPortalTimerClock', 'formatPortalTimerDurationLabel', 'getPortalTimerElapsedSec',
       'getPortalSurveyTimerState', 'savePortalSurveyTimerState', 'pushPortalTimerLocalHistory',
       'updateExtTimerBadgeUI', 'startPortalTimerTicker', 'startPortalSurveyTimer', 'adoptOrStartPortalTimerForScan',
@@ -1129,7 +1129,7 @@ test('extension/content.js & bookmarklet/bookmarklet.js: portal survey timer aut
       'normalizeBn', 'toBnDigits', 'normalizeDigits', 'PORTAL_TIMER_STORAGE_KEY', 'PORTAL_TIMER_PENDING_KEY',
       'PORTAL_TIMER_HISTORY_KEY', 'MAX_PORTAL_TIMER_AGE_MS', 'MAX_ENDED_TIMER_BADGE_AGE_MS',
       'FIRESTORE_SURVEY_TIMERS_LOG_BASE', 'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
-      'EDGE_SURVEY_TIMER_API', 'EDGE_SURVEY_TIMER_MIRROR', 'isFlushingPortalTimers', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
+      'EDGE_SURVEY_TIMER_API', 'isFlushingPortalTimers', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
       'pendingPortalSubmitAt', 'formatPortalTimerClock', 'formatPortalTimerDurationLabel', 'getPortalTimerElapsedSec',
       'getPortalSurveyTimerState', 'savePortalSurveyTimerState', 'pushPortalTimerLocalHistory', 'removePortalTimerLocalHistory',
       'updateBmTimerBadgeUI', 'startPortalTimerTicker', 'startPortalSurveyTimer', 'adoptOrStartPortalTimerForScan',
@@ -2113,6 +2113,10 @@ test('Bilingual preserve-existing rules, missing-only API completion & Bangla ju
   const workerFetchLog = [];
   let workerScenario = 'nid_missing_parents';
   const wCtx = createSandbox({
+    Response,
+    Request,
+    Headers,
+    AbortController,
     fetch: async (url, init = {}) => {
       const u = String(url);
       if (u.includes('firestore.googleapis.com')) {
@@ -2561,6 +2565,10 @@ test('Adversarial OCR audit: 5-file BN_NAME_WORD_MAP parity, Juktoborno reversal
   const modBody = workerSrc.replace(/export\s+default\s+\{/, 'var __workerExport = {');
   const dsCalls = [];
   const wCtx = createSandbox({
+    Response,
+    Request,
+    Headers,
+    AbortController,
     fetch: async (url, init = {}) => {
       const u = String(url);
       if (u.includes('firestore.googleapis.com')) return new Response('{}', { status: 200 });
@@ -2661,6 +2669,10 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
   const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
   const fsStore = new Map();
   const wCtx = createSandbox({
+    Response,
+    Request,
+    Headers,
+    AbortController,
     fetch: async (url, init = {}) => {
       const u = String(url);
       const method = (init.method || 'GET').toUpperCase();
@@ -7212,4 +7224,440 @@ test('Live Portal Bugfix Regression: keyboard-datepicker Vue/VeeValidate DOB syn
   const ok2 = helperFns.setReactiveValue(dobInput, '03/02/1937');
   assert.equal(ok2, true, 'must re-sync Vue model when input text matches but Vue model is out of sync');
   assert.ok(emittedDp.some(([e, v]) => e === 'input' && v === '1937-02-03'), 'must re-emit ISO date to keyboard-datepicker');
+});
+
+test('P0 Fixes: Firestore lockdown, collector_access server move, per-field media caps, IDB draft media & DeepSeek+PDF fallback', async () => {
+  // 1. firestore.rules PII & collector_access lockdown
+  const rules = readRepoFile('firestore.rules');
+  assert.ok(!/allow\s+read\s*:\s*if\s+true\s*;/.test(rules), 'firestore.rules must not allow unauthenticated public PII reads');
+  assert.match(rules, /match\s+\/collector_access\/\{roomCode\}[\s\S]*allow read, write: if false;/, 'collector_access must be strictly locked from clients');
+  assert.match(rules, /!\('blocked_collectors' in request\.resource\.data\)/, 'room_channels must block client writes to blocked_collectors');
+
+  // 2. Worker PDF + aiProvider='deepseek' falls back to Gemini when gKey exists, plus per-field media caps & mediaError propagation
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const fsStore = new Map();
+  let forceMediaFail = false;
+  let geminiCalled = false;
+  const wCtx = createSandbox({
+    Response,
+    Request,
+    Headers,
+    AbortController,
+    fetch: async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('generativelanguage.googleapis.com')) {
+        geminiCalled = true;
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ doc_type: 'nid', nid_number: '1234567890', name_bn: 'মোছাঃ রাহেলা', name_en: 'MST. RAHELA', dob: '01/01/1980', father_name_bn: 'মোঃ করিম', mother_name_bn: 'সালমা বেগম', gender: 'নারী', confidence: 'high' }) }] } }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.includes('/documents/collector_access/')) {
+        const cleanUrl = u.split('?')[0];
+        const room = cleanUrl.split('/documents/collector_access/')[1];
+        if ((init.method || 'GET').toUpperCase() === 'PATCH') {
+          const parsed = JSON.parse(init.body || '{}');
+          fsStore.set(`collector_access/${room}`, { name: `projects/p/databases/(default)/documents/collector_access/${room}`, fields: parsed.fields });
+          return new Response(JSON.stringify(fsStore.get(`collector_access/${room}`)), { status: 200 });
+        }
+        const doc = fsStore.get(`collector_access/${room}`);
+        return doc ? new Response(JSON.stringify(doc), { status: 200 }) : new Response('{}', { status: 404 });
+      }
+      if (u.includes('/documents/survey_applications')) {
+        const cleanUrl = u.split('?')[0];
+        const docPath = `survey_applications${cleanUrl.split('/documents/survey_applications')[1] || ''}`;
+        if ((init.method || 'GET').toUpperCase() === 'PATCH') {
+          if (docPath.includes('/media/') && forceMediaFail) {
+            return new Response('PERMISSION_DENIED', { status: 403 });
+          }
+          const parsed = JSON.parse(init.body || '{}');
+          const doc = { name: `projects/p/databases/(default)/documents/${docPath}`, fields: parsed.fields, updateTime: new Date().toISOString() };
+          fsStore.set(docPath, doc);
+          return new Response(JSON.stringify(doc), { status: 200 });
+        }
+        const doc = fsStore.get(docPath);
+        return doc ? new Response(JSON.stringify(doc), { status: 200 }) : new Response('{}', { status: 404 });
+      }
+      return new Response('{}', { status: 200 });
+    }
+  });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+
+  // PDF with aiProvider='deepseek' + gKey must fallback to Gemini
+  const pdfOcrRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/ocr-nid', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      aiProvider: 'deepseek',
+      apiKey: 'AIzaDummyGeminiKey',
+      deepseekApiKey: 'sk-DummyDsKey',
+      mimeType: 'application/pdf',
+      image: 'data:application/pdf;base64,JVBERi0xLjQK'
+    })
+  }), {}, {});
+  const pdfJson = await pdfOcrRes.json();
+  assert.equal(pdfOcrRes.status, 200, 'DeepSeek + PDF with Gemini key must fallback to Gemini successfully');
+  assert.equal(geminiCalled, true);
+  assert.equal(pdfJson.success, true);
+
+  // Collector block uses collector_access instead of room_channels
+  const colRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/collectors', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ room: 'FC-900', collector: 'BadActor', action: 'block' })
+  }), {}, {});
+  assert.equal(colRes.status, 200);
+  assert.ok(fsStore.has('collector_access/FC-900'), 'blocked_collectors must be stored in collector_access collection');
+
+  // Oversized signature (>230KB) omitted independently without killing photo; HTTP 403 media error surfaced
+  const oversizedSig = 'data:image/jpeg;base64,' + 'A'.repeat(240 * 1024);
+  const validPhoto = 'data:image/jpeg;base64,' + 'B'.repeat(40 * 1024);
+  const appSaveRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      canonical_doc_number: '1234567890',
+      doc_type: 'nid',
+      dob: '1980-01-01',
+      name_bn: 'মোছাঃ রাহেলা',
+      mobile_number: '01711111111',
+      media: { photoData: validPhoto, signatureData: oversizedSig }
+    })
+  }), {}, {});
+  const appSaveJson = await appSaveRes.json();
+  assert.equal(appSaveJson.success, true);
+  assert.equal(appSaveJson.mediaSaved, true, 'valid photo must still save when oversized signature is omitted');
+  assert.ok(appSaveJson.omittedMediaFields.includes('signature'));
+
+  forceMediaFail = true;
+  const mediaErrRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      canonical_doc_number: '1234567891',
+      doc_type: 'nid',
+      dob: '1981-02-02',
+      name_bn: 'মোছাঃ জরিনা',
+      mobile_number: '01722222222',
+      media: { photoData: validPhoto }
+    })
+  }), {}, {});
+  const mediaErrJson = await mediaErrRes.json();
+  assert.equal(mediaErrJson.mediaSaved, false);
+  assert.match(mediaErrJson.mediaError || '', /HTTP 403/);
+
+  // 3. Server & Clone App P0 invariants
+  const srvSrc = readRepoFile('server/server.js');
+  assert.match(srvSrc, /FIRESTORE_COLLECTOR_ACCESS_BASE/);
+  assert.match(srvSrc, /signature_data:\s*230\s*\*\s*1024/);
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.match(cloneSrc, /async function saveOutboxLocal\(/);
+  assert.match(cloneSrc, /await saveOutboxLocal\(body\)/);
+  assert.match(cloneSrc, /saveDraftIdb\(/);
+  assert.match(cloneSrc, /lastOut\.length <= hardCap/);
+});
+
+test('P1 Fixes: Extension keyboard-datepicker ISO sync, interaction cooldown, scroll lock, Bookmarklet mutex & updateTime transitions', async () => {
+  const extContent = readRepoFile('extension/content.js');
+  const extBridge = readRepoFile('extension/main_bridge.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const srvSrc = readRepoFile('server/server.js');
+
+  // 1. Extension parity checks
+  assert.match(extBridge, /fc-ext-vue-datepicker-check/);
+  assert.match(extBridge, /req\.isDatepicker && req\.displayVal && req\.isoVal/);
+  assert.match(extBridge, /syncVueValidationProviders\(/);
+  assert.match(extContent, /parseDatePartsForPortal\(/);
+  assert.match(extContent, /isVueDatepickerModelInSync\(/);
+  assert.match(extContent, /syncExtModalBodyLock\(/);
+  assert.match(extContent, /isUserActivelyInteracting\(/);
+
+  // Runtime test on extension MAIN bridge keyboard-datepicker handling
+  const dispatchedBridgeEvents = {};
+  const bridgeCtx = createSandbox({
+    document: { querySelector: () => null },
+    window: {
+      addEventListener: (name, fn) => { dispatchedBridgeEvents[name] = fn; }
+    }
+  });
+  let providerSyncVal = '';
+  let dpEmitted = [];
+  const providerVm = { syncValue: (v) => { providerSyncVal = v; }, setFlags: () => {}, validate: () => Promise.resolve({ valid: true }) };
+  const outerSpan = { _attrs: { value: '' }, getAttribute: (k) => outerSpan._attrs[k], __vue__: providerVm, parentElement: null };
+  const dpVm = {
+    $parent: providerVm,
+    $options: { _componentTag: 'keyboard-datepicker' },
+    $el: { classList: { contains: (c) => c === 'keyboard-datepicker' }, parentElement: outerSpan },
+    value: '',
+    menu: true,
+    $children: [{ isActive: true }],
+    $emit: (evt, val) => { dpEmitted.push([evt, val]); if (evt === 'input') { dpVm.value = val; outerSpan._attrs.value = val; } }
+  };
+  dpVm.$el.__vue__ = dpVm;
+  const tfVm = { $parent: dpVm, lazyValue: '', internalValue: '', $emit: () => {} };
+  const attrs = new Map();
+  const targetEl = {
+    setAttribute: (k, v) => attrs.set(k, v),
+    getAttribute: (k) => attrs.get(k) || null,
+    classList: { contains: (c) => c === 'v-input' },
+    __vue__: tfVm,
+    parentElement: dpVm.$el,
+    closest: (sel) => (sel === '.keyboard-datepicker' ? dpVm.$el : (sel === '.v-input' ? targetEl : null))
+  };
+  bridgeCtx.document.querySelector = (sel) => (sel.includes('req_dp_1') ? targetEl : null);
+  vm.runInContext(extBridge, bridgeCtx, { filename: 'extension/main_bridge.js' });
+  dispatchedBridgeEvents['fc-ext-vue-emit']({
+    detail: JSON.stringify({ reqId: 'req_dp_1', isDatepicker: true, value: '15/08/1988', displayVal: '15/08/1988', isoVal: '1988-08-15' })
+  });
+  const resEmit = JSON.parse(attrs.get('data-fc-vue-res') || '{}');
+  assert.equal(resEmit.ok, true);
+  assert.equal(resEmit.modelVal, '1988-08-15', 'Extension MAIN bridge must emit ISO YYYY-MM-DD to keyboard-datepicker');
+  assert.equal(providerSyncVal, '1988-08-15', 'Extension MAIN bridge must sync ValidationProvider');
+  assert.equal(dpVm.menu, false);
+
+  // 2. Bookmarklet serialized menu mutex executes concurrent tasks sequentially without dropping either
+  const mutexCode = extractDeclCode(bmSrc, ['_fcBmMenuQueue', 'withBookmarkletMenuLock'], 'script');
+  const mCtx = createSandbox({ Promise });
+  vm.runInContext(mutexCode, mCtx, { filename: 'bookmarklet/bookmarklet.js' });
+  const events = [];
+  await Promise.all([
+    mCtx.withBookmarkletMenuLock(async () => { events.push('start1'); await new Promise(r => setTimeout(r, 25)); events.push('end1'); }),
+    mCtx.withBookmarkletMenuLock(async () => { events.push('start2'); events.push('end2'); })
+  ]);
+  assert.deepEqual(events, ['start1', 'end1', 'start2', 'end2'], 'withBookmarkletMenuLock must serialize overlapping dropdown calls');
+  assert.ok(!/if \(isSelectingOwnership\) return resolve\(false\)/.test(bmSrc), 'selectVuetifyDropdown must not drop calls with bare boolean');
+
+  // 3. /api/applications optimistic updateTime conflict enforcement on submitted/release transitions
+  assert.match(workerSrc, /const precondition = \(!raw\.force && expectedUpdateTime\)/);
+  assert.match(srvSrc, /const precond = \(!raw\.force && curRawDoc\?\.updateTime\)/);
+
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  let patchCount = 0;
+  const wCtx = createSandbox({
+    Response, Request, Headers, AbortController,
+    fetch: async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('/documents/survey_applications/APP_999')) {
+        if ((init.method || 'GET').toUpperCase() === 'GET') {
+          return new Response(JSON.stringify({
+            name: 'projects/p/databases/(default)/documents/survey_applications/APP_999',
+            updateTime: '2026-12-13T10:00:00.000Z',
+            fields: { app_id: { stringValue: 'APP_999' }, canonical_doc_number: { stringValue: '9999999999' }, queue_status: { stringValue: 'queued' } }
+          }), { status: 200 });
+        }
+        patchCount++;
+        assert.ok(u.includes('currentDocument.updateTime='), 'submitted transition PATCH must include currentDocument.updateTime');
+        return new Response('FAILED_PRECONDITION', { status: 412 });
+      }
+      return new Response('{}', { status: 404 });
+    }
+  });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const conflictRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'submitted', appId: 'APP_999', govFamilyId: '555555' })
+  }), {}, {});
+  assert.equal(conflictRes.status, 409, 'stale updateTime on submitted action must return 409 conflict');
+  assert.equal(patchCount, 1);
+});
+
+test('P2 Fixes: TD1 MRZ check-digit verification, legacy pre-2012 BRC warning relaxation, syllable translit & EXIF/rotation retry', () => {
+  // 1. Legacy BRC registration-year relaxation in shared/household_dag.js (+ parity across all 3 copies)
+  const hShared = sha256File('shared/household_dag.js');
+  assert.equal(sha256File('public/online-application-family-card/household_dag.js'), hShared, 'Clone DAG must match shared DAG');
+  assert.equal(sha256File('extension/household_dag.js'), hShared, 'Extension DAG must match shared DAG');
+
+  const dagSrc = readRepoFile('shared/household_dag.js');
+  const dagCtx = createSandbox({ window: {}, module: { exports: {} } });
+  vm.runInContext(dagSrc, dagCtx, { filename: 'shared/household_dag.js' });
+  const dag = dagCtx.window.FC_HOUSEHOLD_DAG;
+
+  const legacyBrc = dag.validateBdrisAgainstDob('20092694501012345', '15/06/1992');
+  assert.equal(legacyBrc.valid, true, 'Pre-2012 registration-year BRC (2009 reg for 1992 birth) must warn instead of hard block');
+  assert.equal(legacyBrc.warning, true);
+  assert.equal(legacyBrc.legacyRegYear, true);
+
+  const impossibleBrc = dag.validateBdrisAgainstDob('20120412101234567', '12/04/2015');
+  assert.equal(impossibleBrc.valid, false, 'BRC year earlier than DOB year must remain rejected');
+
+  // 2. TD1 3-line MRZ check-digit verification across Worker, Server, Background & Bookmarklet
+  const checkDigit = (s) => {
+    const w = [7, 3, 1];
+    return [...s].reduce((acc, ch, i) => acc + ((ch >= '0' && ch <= '9') ? (ch.charCodeAt(0) - 48) : (ch === '<' ? 0 : ch.charCodeAt(0) - 55)) * w[i % 3], 0) % 10;
+  };
+  const nid10 = '7762907660';
+  const dob6 = '770103';
+  const l1 = `I<BGD${nid10}${checkDigit(nid10)}<<<<<<<<<<<<<<`.slice(0, 30);
+  const l2 = `${dob6}${checkDigit(dob6)}F3001010BGD<<<<<<<<<<<0`.slice(0, 30);
+  const l3 = 'KHATUN<<NURJAHAN<<<<<<<<<<<<<<'.slice(0, 30);
+  const sampleMrz = `${l1}\n${l2}\n${l3}`;
+
+  for (const rel of ['cloudflare/worker.js', 'server/server.js', 'extension/background.js']) {
+    const src = readRepoFile(rel);
+    assert.match(src, /mrz_text:\s*\{\s*type:\s*'string'\s*\}/, `${rel} OCR_RESPONSE_SCHEMA must include mrz_text`);
+    const code = extractDeclCode(src, [
+      ...OCR_PIPELINE_SYMBOLS,
+      'calcMrzCheckDigit', 'normMrzNumericSubstr', 'parseBangladeshiTd1Mrz'
+    ].filter((fn) => src.includes(`function ${fn}`) || src.includes(`const ${fn}`)), rel === 'extension/background.js' ? 'script' : 'module');
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+    const res = ctx.parseBangladeshiTd1Mrz(sampleMrz, { dob: '01/03/1977' });
+    assert.equal(res.verified, true, `${rel}: MRZ must verify check digits`);
+    assert.equal(res.mrzNid, '7762907660');
+    assert.equal(res.mrzDob, '03/01/1977');
+    assert.equal(res.mrzGender, 'নারী');
+    assert.equal(res.mrzNameEn, 'KHATUN NURJAHAN');
+
+    const normOut = ctx.validateAndNormalizeOcrData({
+      doc_type: 'nid',
+      nid_number: '',
+      dob: '01/03/1977',
+      name_bn: 'নুরজাহান খাতুন',
+      name_en: '',
+      father_name_bn: 'মোঃ করিম',
+      mother_name_bn: 'মোছাঃ সালমা',
+      mrz_text: sampleMrz
+    });
+    assert.equal(normOut.mrz_verified, true);
+    assert.equal(normOut.nid_number, '7762907660', `${rel}: verified MRZ must populate missing NID`);
+    assert.equal(normOut.dob, '03/01/1977', `${rel}: verified MRZ must fix MM/DD vs DD/MM swap`);
+    assert.equal(normOut.name_en, 'KHATUN NURJAHAN', `${rel}: MRZ name_en fallback`);
+  }
+
+  // 3. Upgraded Clone App syllable-aware phonetic transliteration & EXIF + rotation retry
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  const trCode = extractDeclCode(cloneSrc, ['normalizeDigits', 'normalizeBn', 'simpleBnToEnUpper', 'parseJpegExifOrientation'], 'script');
+  const trCtx = createSandbox();
+  vm.runInContext(trCode, trCtx, { filename: 'public/online-application-family-card/app.js' });
+  assert.equal(trCtx.simpleBnToEnUpper('সুমন'), 'SUMON');
+  assert.equal(trCtx.simpleBnToEnUpper('রফিক'), 'RAFIQ');
+  assert.equal(trCtx.simpleBnToEnUpper('কবিতা'), 'KABITA');
+  assert.equal(trCtx.simpleBnToEnUpper('তাপস'), 'TAPOS');
+  assert.equal(trCtx.simpleBnToEnUpper('মোঃ আব্দুল রহমান'), 'MD. ABDUL RAHMAN');
+
+  // Verify EXIF parser parses Motorola TIFF (big-endian) Orientation=6
+  const exifBuf = new Uint8Array([
+    0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x1E,
+    0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+    0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+    0x00, 0x01,
+    0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00
+  ]).buffer;
+  assert.equal(trCtx.parseJpegExifOrientation(exifBuf), 6, 'EXIF orientation tag 6 must be detected');
+
+  assert.match(cloneSrc, /rotateImageDataUrl\(/);
+  assert.match(cloneSrc, /\[90,\s*270,\s*180\]/);
+  assert.match(readRepoFile('bookmarklet/bookmarklet.js'), /parseBangladeshiTd1Mrz\(/);
+  assert.match(readRepoFile('bookmarklet/bookmarklet.js'), /\[90,\s*270,\s*180\]/);
+  assert.match(readRepoFile('extension/content.js'), /rotateImageDataUrl\(/);
+  assert.match(readRepoFile('extension/content.js'), /\[90,\s*270,\s*180\]/);
+});
+
+test('P3: 429 Retry-After backoff, dead mirror removal, gitignore cleanup & short-lived pairing codes', async () => {
+  // 1. parseRetryAfterMs header & exponential jitter verification across OCR engines
+  for (const rel of ['cloudflare/worker.js', 'server/server.js', 'extension/background.js']) {
+    const src = readRepoFile(rel);
+    const code = extractDeclCode(src, ['parseRetryAfterMs'], rel === 'extension/background.js' ? 'script' : 'module');
+    const ctx = createSandbox();
+    vm.runInContext(code, ctx, { filename: rel });
+
+    const rNum = ctx.parseRetryAfterMs({ headers: new Headers({ 'Retry-After': '2' }) }, 0, 6000);
+    assert.equal(rNum.fromHeader, true);
+    assert.equal(rNum.delayMs, 2000, `${rel}: numeric Retry-After must parse to ms`);
+
+    const rCap = ctx.parseRetryAfterMs({ headers: { 'retry-after': '12' } }, 0, 6000);
+    assert.equal(rCap.delayMs, 6000, `${rel}: Retry-After delay must cap at 6000ms`);
+    assert.equal(rCap.rawMs, 12000);
+
+    const rExp0 = ctx.parseRetryAfterMs({}, 0, 6000);
+    const rExp1 = ctx.parseRetryAfterMs({}, 1, 6000);
+    assert.equal(rExp0.fromHeader, false);
+    assert.ok(rExp0.delayMs >= 600 && rExp0.delayMs < 850, `${rel}: retry 0 exponential jitter should be 600..849ms`);
+    assert.ok(rExp1.delayMs >= 1200 && rExp1.delayMs < 1450, `${rel}: retry 1 exponential jitter should be 1200..1449ms`);
+
+    assert.match(src, /429[\s\S]{0,400}calc429Backoff/, `${rel}: OCR loops must use 429 backoff before cascading`);
+  }
+
+  // Verify extension callGeminiResilientOCR retries 429 on SAME attempt before cascading to next model
+  const bgSrc = readRepoFile('extension/background.js');
+  const gemCode = extractDeclCode(bgSrc, [
+    'DEFAULT_GEMINI_MODEL', 'INTERACTIONS_API_MODELS', 'normalizeModelId', 'getOrderedGeminiModels', 'OCR_RESPONSE_SCHEMA',
+    'buildGeminiAttemptsForModels', 'extractTextFromGeminiResponse', 'parseOcrJsonText', 'AI_MODEL_CATALOG', 'BDT_PER_USD',
+    'isDeepSeekPeakUtc', 'computeScanUsageAndCost', 'parseRetryAfterMs', 'callGeminiResilientOCR'
+  ], 'script');
+  const bgCtx = createSandbox();
+  bgCtx.normalizeOcrKeyAliases = (o) => o;
+  const seenUrls = [];
+  bgCtx.fetch = async (url) => {
+    seenUrls.push(url);
+    if (seenUrls.length === 1) {
+      return new Response(JSON.stringify({ error: { message: 'Resource exhausted' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '0' }
+      });
+    }
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: '{"doc_type":"nid","nid_number":"1234567890","name_bn":"মোঃ করিম"}' }] } }],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, totalTokenCount: 150 }
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  vm.runInContext(gemCode, bgCtx, { filename: 'extension/background.js' });
+  const retryOut = await bgCtx.callGeminiResilientOCR('AIzaTestKey123', 'AAAA', 'image/jpeg', 'extract', 'fast', 'gemini-3.5-flash-lite', {});
+  assert.equal(retryOut.nid_number, '1234567890');
+  assert.equal(seenUrls.length, 2, '429 Retry-After must retry once and succeed on second try');
+  assert.equal(seenUrls[0], seenUrls[1], '429 retry must hit the SAME model attempt before cascading');
+
+  // 2. Dead familycard.afridi.app mirror removed from active clients & scripts
+  for (const rel of [
+    'cloudflare/worker.js',
+    'scripts/build_bookmarklet.js',
+    'bookmarklet/index.html',
+    'bookmarklet/bookmarklet.js',
+    'extension/content.js',
+    'extension/popup.js',
+    'app.js',
+    'public/app.js',
+    'public/online-application-family-card/app.js'
+  ]) {
+    const txt = readRepoFile(rel);
+    assert.doesNotMatch(txt, /familycard\.afridi\.app/i, `${rel} must not contain dead familycard.afridi.app mirror`);
+  }
+
+  // 3. .gitignore covers build/deploy artifacts
+  const gitignore = readRepoFile('.gitignore');
+  assert.match(gitignore, /^scripts\/tool_args\.json$/m);
+  assert.match(gitignore, /^scripts\/upload_code\.js$/m);
+  const trackedSensitive = execFileSync('git', ['ls-files', 'scripts/tool_args.json', 'scripts/upload_code.js'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  assert.equal(trackedSensitive, '', 'scripts/tool_args.json and scripts/upload_code.js must be untracked in git');
+
+  // 4. Short-lived pairing codes in Worker, Server & Clone App
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  assert.match(workerSrc, /if \(path === '\/api\/pairing-code'\)/);
+  assert.match(workerSrc, /PAIRING_CODE_TTL_MS = 5 \* 60 \* 1000/);
+
+  const serverSrc = readRepoFile('server/server.js');
+  assert.match(serverSrc, /app\.post\('\/api\/pairing-code'/);
+  assert.match(serverSrc, /app\.get\('\/api\/pairing-code'/);
+
+  // Simulate Worker /api/pairing-code POST -> GET (ok) -> second GET (404 single-use)
+  const workerCtx = createSandbox();
+  workerCtx.env = {};
+  workerCtx.crypto = crypto.webcrypto;
+  const routeCode = extractDeclCode(workerSrc, [
+    'CORS_HEADERS', 'FIRESTORE_DOCS_BASE', 'FIRESTORE_COLLECTOR_ACCESS_BASE', 'WORKER_FS_TOKEN_CACHE',
+    'WORKER_PAIRING_CACHE', 'PAIRING_CODE_TTL_MS', 'generateWorkerPairingCode', 'normalizeWorkerRoomCode',
+    'workerFirestoreFetch'
+  ], 'module');
+  vm.runInContext(routeCode, workerCtx, { filename: 'cloudflare/worker.js' });
+  const c1 = workerCtx.generateWorkerPairingCode(8);
+  const c2 = workerCtx.generateWorkerPairingCode(8);
+  assert.match(c1, /^[A-Z2-9]{8}$/);
+  assert.notEqual(c1, c2);
+
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.match(cloneSrc, /async function createShortLivedPairingUrl\(/);
+  assert.match(cloneSrc, /#pair=\$\{encodeURIComponent\(json\.code\)\}/);
+  assert.match(cloneSrc, /const pcode = hParams\.get\('pair'\)/);
 });

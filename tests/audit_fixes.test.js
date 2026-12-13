@@ -128,7 +128,11 @@ test('All JavaScript source files pass node --check', () => {
     'public/_worker.js',
     'extension/background.js',
     'extension/content.js',
+    'extension/household_dag.js',
+    'extension/main_bridge.js',
     'extension/popup.js',
+    'shared/household_dag.js',
+    'public/online-application-family-card/household_dag.js',
     'bookmarklet/bookmarklet.js',
     'scripts/build_worker.js',
     'scripts/build_bookmarklet.js',
@@ -148,6 +152,8 @@ test('Build & deploy parity: root/public web assets, worker, bookmarklet, and al
     ['bookmarklet/index.html', 'public/bookmarklet/index.html'],
     ['bookmarklet/bookmarklet.js', 'public/bookmarklet/bookmarklet.js'],
     ['bookmarklet/bookmarklet.min.js', 'public/bookmarklet/bookmarklet.min.js'],
+    ['shared/household_dag.js', 'public/online-application-family-card/household_dag.js'],
+    ['shared/household_dag.js', 'extension/household_dag.js'],
   ];
   for (const [src, dst] of pairs) {
     assert.equal(sha256File(src), sha256File(dst), `${src} and ${dst} must be byte-identical`);
@@ -675,6 +681,9 @@ test('server/server.js room sync: retains survey_house_saved and loadCloudRoomMe
   const src = readRepoFile('server/server.js');
   const code = extractDeclCode(src, [
     'normalizeDigits',
+    'utf8ByteLength',
+    'clampUtf8String',
+    'FIRESTORE_DOCS_BASE',
     'FIRESTORE_ROOMS_BASE',
     'MAX_ROOM_MESSAGES',
     'normalizeRoomCode',
@@ -734,6 +743,7 @@ test('app.js: toBnDigits, normalizeDirectWebPrefix, standardizeWebDate, map badg
     'escapeHtml',
     'normalizeDirectWebPrefix',
     'standardizeWebDate',
+    'isValidLatLng',
     'TAG_CONFIG',
     'buildHousePopupHtml',
     'renderMapHouses',
@@ -849,7 +859,7 @@ test('firestore.rules & HTML/CSS expose survey timer controls cleanly', () => {
   const rules = readRepoFile('firestore.rules');
   assert.match(rules, /match\s+\/survey_timers\/\{timerId\}/);
   assert.match(rules, /function\s+isReasonableFamilyCardDoc\(\)/);
-  assert.match(rules, /keys\(\)\.size\(\)\s*<=\s*85/);
+  assert.match(rules, /keys\(\)\.size\(\)\s*<=\s*120/);
 
   const indexHtml = readRepoFile('index.html');
   assert.match(indexHtml, /id="surveyTimerBar"/);
@@ -866,9 +876,12 @@ test('server/server.js & cloudflare/worker.js: /api/survey-timer POST/GET & Fire
   const srvSrc = readRepoFile('server/server.js');
   const srvCode = extractDeclCode(srvSrc, [
     'normalizeDigits',
+    'utf8ByteLength',
+    'clampUtf8String',
     'normalizeRoomCode',
     'makeRoomMsgId',
     'normalizeRoomMessage',
+    'FIRESTORE_DOCS_BASE',
     'FIRESTORE_CARDS_BASE',
     'FIRESTORE_SURVEY_TIMERS_LOG_BASE',
     'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
@@ -1017,6 +1030,7 @@ test('app.js: Mobile survey timer starts, stops on survey end, stores to Firesto
     'getWebSurveyElapsedSec',
     'recordLocalSurveyTimerHistory',
     'renderWebSurveyTimerUI',
+    'stopWebSurveyTicker',
     'startWebSurveyTicker',
     'startNewWebSurveyTimer',
     'ensureWebSurveyTimerStarted',
@@ -1064,13 +1078,12 @@ test('app.js: Mobile survey timer starts, stops on survey end, stores to Firesto
   assert.equal(t1Again.sessionId, t1.sessionId);
   assert.equal(t1Again.startedAtMs, 1000000);
 
-  // 2) End survey and store in DB
+  // 2) End survey and store in DB (primary route: Edge /api/survey-timer)
   const ended1 = await ctx.endWebSurveyTimer('house_saved', { endedAtMs: 1125000, docId: '555999', applicantName: 'রহিমা' });
   assert.equal(ended1.status, 'ended');
   assert.equal(ended1.durationSec, 125);
   assert.equal(ended1.syncedToDb, true);
-  assert.ok(calls.some((c) => c.url.includes('/SURVEY_TIMERS/logs/' + t1.sessionId)));
-  assert.ok(calls.some((c) => c.url.includes('/family_cards/555999?')));
+  assert.ok(calls.some((c) => c.url.includes('/api/survey-timer') && c.body?.sessionId === t1.sessionId && c.body?.docId === '555999'));
 
   // 3) Starting next new survey after previous ended creates a fresh sessionId
   const t2 = ctx.ensureWebSurveyTimerStarted({ startReason: 'ocr_scan', docNumber: '777888' });
@@ -1105,22 +1118,22 @@ test('extension/content.js & bookmarklet/bookmarklet.js: portal survey timer aut
     ['extension/content.js', [
       'normalizeBn', 'toBnDigits', 'normalizeDigits', 'PORTAL_TIMER_STORAGE_KEY', 'PORTAL_TIMER_PENDING_KEY',
       'PORTAL_TIMER_HISTORY_KEY', 'FIRESTORE_SURVEY_TIMERS_LOG_BASE', 'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
-      'EDGE_SURVEY_TIMER_API', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
+      'EDGE_SURVEY_TIMER_API', 'EDGE_SURVEY_TIMER_MIRROR', 'isFlushingPortalTimers', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
       'pendingPortalSubmitAt', 'formatPortalTimerClock', 'formatPortalTimerDurationLabel', 'getPortalTimerElapsedSec',
       'getPortalSurveyTimerState', 'savePortalSurveyTimerState', 'pushPortalTimerLocalHistory',
       'updateExtTimerBadgeUI', 'startPortalTimerTicker', 'startPortalSurveyTimer', 'adoptOrStartPortalTimerForScan',
-      'persistPortalSurveyTimerToDb', 'flushPendingPortalTimers', 'endPortalSurveyTimer', 'isPortalSurveyFormVisible',
+      'persistPortalSurveyTimerToDb', 'beaconPendingPortalTimers', 'flushPendingPortalTimers', 'endPortalSurveyTimer', 'isPortalSurveyFormVisible',
       'isStep0BlankForNewSurvey', 'syncPortalSurveyLifecycle', 'attachPortalSubmitTimerHooks',
     ]],
     ['bookmarklet/bookmarklet.js', [
       'normalizeBn', 'toBnDigits', 'normalizeDigits', 'PORTAL_TIMER_STORAGE_KEY', 'PORTAL_TIMER_PENDING_KEY',
       'PORTAL_TIMER_HISTORY_KEY', 'MAX_PORTAL_TIMER_AGE_MS', 'MAX_ENDED_TIMER_BADGE_AGE_MS',
       'FIRESTORE_SURVEY_TIMERS_LOG_BASE', 'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
-      'EDGE_SURVEY_TIMER_API', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
+      'EDGE_SURVEY_TIMER_API', 'EDGE_SURVEY_TIMER_MIRROR', 'isFlushingPortalTimers', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
       'pendingPortalSubmitAt', 'formatPortalTimerClock', 'formatPortalTimerDurationLabel', 'getPortalTimerElapsedSec',
       'getPortalSurveyTimerState', 'savePortalSurveyTimerState', 'pushPortalTimerLocalHistory', 'removePortalTimerLocalHistory',
       'updateBmTimerBadgeUI', 'startPortalTimerTicker', 'startPortalSurveyTimer', 'adoptOrStartPortalTimerForScan',
-      'persistPortalSurveyTimerToDb', 'flushPendingPortalTimers', 'endPortalSurveyTimer', 'isPortalSurveyFormVisible',
+      'persistPortalSurveyTimerToDb', 'beaconPendingPortalTimers', 'flushPendingPortalTimers', 'endPortalSurveyTimer', 'isPortalSurveyFormVisible',
       'isStep0BlankForNewSurvey', 'syncPortalSurveyLifecycle', 'attachPortalSubmitTimerHooks',
     ]],
   ];
@@ -1208,9 +1221,11 @@ test('extension/content.js & bookmarklet/bookmarklet.js: portal survey timer aut
     const ended = ctx.getPortalSurveyTimerState();
     assert.equal(ended.status, 'ended', `${relPath}: timer must stop on portal submit click`);
     assert.ok(ended.durationSec >= 44, `${relPath}: durationSec preserves total elapsed time`);
-    assert.ok(fetchCalls.some((c) => c.url.includes('/SURVEY_TIMERS/logs/mob_1')), `${relPath}: persists timer log to Firestore`);
-    assert.ok(fetchCalls.some((c) => c.url.includes('/family_cards/987654?')), `${relPath}: persists survey_duration_sec on family_card 987654`);
-    assert.ok(fetchCalls.some((c) => c.url.includes('/family_cards/5551234567?')), `${relPath}: persists survey_duration_sec on NID card 5551234567`);
+    assert.ok(
+      fetchCalls.some((c) => c.url.includes('/api/survey-timer') && c.body?.sessionId === 'mob_1' && c.body?.familyId === '987654')
+      || fetchCalls.some((c) => c.url.includes('/SURVEY_TIMERS/logs/mob_1')),
+      `${relPath}: persists timer log to Edge API or Firestore`
+    );
     assert.ok(roomMsgs.some((m) => m.type === 'survey_timer_ended'), `${relPath}: broadcasts survey_timer_ended`);
 
     // 5) Confirmation modal Cancel ("না") resumes active timer; Confirm ("হ্যাঁ") re-ends cleanly
@@ -2768,6 +2783,8 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
     'normalizeBn',
     'normOptionText',
     'FC_FIELD_SPECS',
+    'getCanonicalDocVariants',
+    'docVariantsOverlap',
     'verifyPortalMatchesActiveApp',
     'setPortalMultiCheckboxes',
   ]);
@@ -3442,7 +3459,7 @@ test('Step 7 (যোগ্যতার অন্যান্য তথ্য / t
     { totalCount: 5, abroadMale: 1, abroadFemale: 0, abroadTrans: 0 },
     { maritalStatus: 'বিধবা', minorCount: 2 }
   );
-  assert.equal(rules.length, 22);
+  assert.equal(rules.length, 23);
 
   const byKey = Object.fromEntries(rules.map((r) => [r.key, r]));
   assert.equal(byKey.household_members.candidates[0], '৫');
@@ -3977,8 +3994,10 @@ test('Clone App (/online-application-family-card): cross-device pairing (?room &
   const cloneCode = extractDeclCode(appSrc, [
     'STORAGE_KEYS',
     'EDGE_API_FALLBACK',
+    'normalizeRoomCode',
     'normalizeDigits',
     'normalizeBn',
+    'isValidCalendarDate',
     'standardizeDate',
     'canonicalizeDocNumber',
     'computeAgeFromDob',
@@ -4165,6 +4184,7 @@ test('Speed, Accuracy, Unified Theme & Batch OCR upgrades: prefix-safe dropdowns
   const selCode = extractDeclCode(bmSrc, [
     'normalizeBn',
     'normOptionText',
+    'closeVuetifyMenuSafely',
     'setReactiveValue',
     'selectSingleVuetifyOption',
   ]);
@@ -4722,9 +4742,9 @@ test('Full Step 1-11 Audit Fixes: Configurable defaults, speedups, loop guard, M
   assert.match(bmSrc, /TAB_STEP_FALLBACK_IDX\s*=\s*\{[^}]*'7':\s*10,\s*'11':\s*11/);
   assert.match(bmSrc, /__fcPreOptimized/);
   assert.match(bmSrc, /fcMemberDefaultsSig/);
-  assert.match(bmSrc, /missCap\s*=\s*opts\.waitForOptionsMs\s*\?\s*3\s*:\s*2/);
-  assert.match(bmSrc, /setTimeout\(runPortalAutomations,\s*120\)/);
-  assert.match(extSrc, /setTimeout\(runExtensionAutomations,\s*120\)/);
+  assert.match(bmSrc, /!opts\.waitForOptionsMs\s*&&\s*nonEmptyMisses\s*>=\s*2/);
+  assert.match(bmSrc, /setTimeout\(runPortalAutomations,\s*250\)/);
+  assert.match(extSrc, /setTimeout\(runExtensionAutomations,\s*250\)/);
   assert.match(extSrc, /explicitMfs/);
 
   // Clone App: no duplicate <section class="oa-step-card" data-step="2">, has customizer & manualOnlyMode
@@ -4888,7 +4908,7 @@ test('Cross-Step Similar & Dependent Field Synchronization across Bookmarklet, E
   assert.match(appSrc, /\/\^\(\?:\\d\{10\}\|\\d\{13\}\|\\d\{17\}\)\$\//);
   assert.match(appSrc, /\/\^01\[3-9\]\\d\{8\}\$\//);
   assert.match(bmSrc, /#fc-bm-top-queue-bar\s*\{\s*position:\s*fixed;\s*top:\s*64px;\s*right:\s*12px;\s*left:\s*auto;/);
-  assert.match(bmSrc, /localStorage\.removeItem\('fc_dock_collapsed'\)/);
+  assert.match(bmSrc, /localStorage\.getItem\('fc_dock_collapsed'\)/);
 
   // 5. NID-based backup/restore + expanded Step 1-11 cross-step dependencies
   const depCode = extractDeclCode(bmSrc, [
@@ -5441,6 +5461,8 @@ test('Step 4 (tab="2"): inspectSection4Address flags empty permanent dropdowns e
     activeLockedApp: null,
     lastAddressToolbarTab,
     isSyncingSection4Dropdowns,
+    isHandlingSection4: false,
+    pendingSection4Force: false,
     updateBmQuickChips: () => {},
     injectSection4AddressToolbar: () => {},
     updateSummaryBadge: () => {},
@@ -5521,6 +5543,7 @@ test('Step 2 Preloaded Family Members (Bookmarklet & Clone App): no upfront coun
     'normalizeDigits',
     'normalizeBn',
     'safeJsonParse',
+    'safeSetLocalStorage',
     'isValidCalendarDate',
     'standardizeDate',
     'computeExactAgeFromDob',
@@ -5745,7 +5768,7 @@ test('OCR cleanup, English->Bangla geminate transliteration, numeric confidence,
 
   // 6. Verify Clone App (/online-application-family-card/app.js) standardizeDate, simpleBnToEnUpper & needsAccurateEscalation numeric confidence
   const oaSrc = readRepoFile('public/online-application-family-card/app.js');
-  const oaCode = extractDeclCode(oaSrc, ['normalizeDigits', 'normalizeBn', 'standardizeDate', 'simpleBnToEnUpper'], 'script');
+  const oaCode = extractDeclCode(oaSrc, ['normalizeDigits', 'normalizeBn', 'isValidCalendarDate', 'standardizeDate', 'simpleBnToEnUpper'], 'script');
   const oaCtx = createSandbox();
   vm.runInContext(oaCode, oaCtx, { filename: 'public/online-application-family-card/app.js' });
   assert.equal(oaCtx.standardizeDate('15 Aug 1985'), '1985-08-15', 'Clone App standardizeDate parses English month name');
@@ -5780,7 +5803,7 @@ test('Multi-assistant system: collector tokens, block/unblock API, 15m lock expi
   assert.ok(oaSrc.includes('nidFrontData'), 'Clone app must store compact nidFrontData ref on applicant scan');
   assert.ok(oaSrc.includes('pendingOcrReviewGate'), 'Clone app must enforce OCR review gate before queuing blurry scans');
 
-  const invCode = extractDeclCode(oaSrc, ['STORAGE_KEYS', 'EDGE_API_FALLBACK', 'buildDevicePairingUrl'], 'script');
+  const invCode = extractDeclCode(oaSrc, ['STORAGE_KEYS', 'EDGE_API_FALLBACK', 'normalizeRoomCode', 'buildDevicePairingUrl'], 'script');
   const oaStore = {
     fc_gemini_api_key: 'AIzaSecretTestKey',
     fc_deepseek_api_key: 'sk-SecretDsTestKey',
@@ -5823,6 +5846,7 @@ test('Member 1 Auto-Load Ignore & Member 2+ Start across Bookmarklet, Extension 
       'ensureMainApplicantInPreloadedMembers',
       'normalizePreloadedMemberRecord',
       'getPreloadedFamilyMembers',
+      'safeSetLocalStorage',
       'savePreloadedFamilyMembers',
       'upsertPreloadedFamilyMember',
       'removePreloadedFamilyMember',
@@ -6005,6 +6029,8 @@ test('Step 4 Permanent Address autofill handles flexible headers, positional fal
       activeLockedApp: null,
       lastAddressToolbarTab: null,
       isSyncingSection4Dropdowns: false,
+      isHandlingSection4: false,
+      pendingSection4Force: false,
       lastClickedS4DropdownSection: '',
       injectSection4AddressToolbar: () => {},
       updateSummaryBadge: () => {},
@@ -6084,7 +6110,7 @@ test('Member Relation Auto-Detection: Mother name matching Main Applicant detect
       'inferSmartMemberRelation',
     ];
     if (relPath.includes('online-application-family-card')) {
-      decls.push('standardizeDate', 'computeAgeFromDob');
+      decls.push('isValidCalendarDate', 'standardizeDate', 'computeAgeFromDob');
     } else {
       decls.push('isValidCalendarDate', 'standardizeDate', 'computeExactAgeFromDob');
     }
@@ -6175,6 +6201,7 @@ test('Auto-Route Subsequent Scans to Member Tab, Rescan Warning, Strict Member D
       'normalizePreloadedMemberRecord',
       'isSelfPreloadedRecord',
       'getPreloadedFamilyMembers',
+      'safeSetLocalStorage',
       'savePreloadedFamilyMembers',
       'upsertPreloadedFamilyMember',
       'getCanonicalDocVariants',
@@ -6733,4 +6760,320 @@ test('Full Audit Upgrades: deepseek-flash main model, lite=1 docHashes, learned 
   assert.match(readRepoFile('app.js'), /temperature:\s*0/);
   const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
   assert.ok(cloneSrc.includes('fc_clone_doc_hashes_v1') && cloneSrc.includes('playCloneFeedbackTone') && cloneSrc.includes('&lite=1'));
+});
+
+test('Deep Line-by-Line Audit Regression Suite: Hang/Scroll, Dropdown Lock, Post-Submit Cleanup, Extension MAIN Bridge & Backend Parity', () => {
+  // 1. Bookmarklet: hang/scroll guards, Step 4 lock & no double-toggle, Step 8 .col fix, post-submit cache cleanup, Smart Backup throttle
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /function resetPortalSessionCaches\(/, 'bookmarklet must define resetPortalSessionCaches()');
+  assert.match(bmSrc, /function closeVuetifyMenuSafely\(/, 'bookmarklet must close Vuetify menus safely without blind Escape');
+  assert.match(bmSrc, /let isHandlingSection4 = false;/, 'bookmarklet must serialize handleSection4Address');
+  assert.match(bmSrc, /setS4CheckboxState\(curEls\.permSameCheckbox, false\)/, 'bookmarklet toggle-perm-same OFF must use setS4CheckboxState without double-toggle');
+  assert.match(bmSrc, /if \(isRunningPortalAutomations \|\| isBmUiModalVisible\(\) \|\| document\.hidden\) return;/, 'bookmarklet MutationObserver must skip self-triggered/modal/hidden runs');
+  assert.match(bmSrc, /if \(backupKeyId && !smartBackupThrottleTimer\)/, 'bookmarklet Smart Backup must use non-starving throttle');
+  assert.ok(!bmSrc.includes('backdrop-filter: blur'), 'bookmarklet CSS must avoid expensive backdrop-filter blur during scroll');
+  assert.match(bmSrc, /if \(s11Toolbar && typeof s11Toolbar\.contains === 'function' && s11Toolbar\.contains\(cb\)\) return false;/, 'bookmarklet Step 11 must exclude own toolbar checkbox');
+
+  // 2. Chrome Extension: MAIN-world bridge wired in manifest & content.js, isTrusted click guard, resetActiveSurveyState, local API keys
+  const extManifest = JSON.parse(readRepoFile('extension/manifest.json'));
+  const hasMainBridge = Array.isArray(extManifest.content_scripts)
+    && extManifest.content_scripts.some((cs) => cs.world === 'MAIN' && Array.isArray(cs.js) && cs.js.includes('main_bridge.js'));
+  assert.ok(hasMainBridge, 'extension/manifest.json must register main_bridge.js in world: "MAIN"');
+
+  const extSrc = readRepoFile('extension/content.js');
+  assert.match(extSrc, /function tryBridgeVuetifySelect\(/, 'extension/content.js must use MAIN-world Vuetify select bridge');
+  assert.match(extSrc, /function tryBridgeVueEmit\(/, 'extension/content.js must use MAIN-world Vue emit bridge');
+  assert.match(extSrc, /function withVuetifyMenuLock\(/, 'extension/content.js must serialize Vuetify menu operations');
+  assert.match(extSrc, /function resetActiveSurveyState\(/, 'extension/content.js must reset state after submit/new survey');
+  assert.match(extSrc, /if \(!e\.isTrusted\) return;/, 'extension/content.js document click listener must ignore synthetic automation clicks');
+  assert.match(extSrc, /chrome\.storage\.local\.get\(\['geminiApiKey', 'deepseekApiKey'\]/, 'extension/content.js must read API keys from chrome.storage.local');
+  assert.match(extSrc, /chrome\.storage\.onChanged\.addListener/, 'extension/content.js must live-sync storage changes across tabs');
+  assert.ok(!extSrc.includes("setModalTarget('member'"), 'extension/content.js must not call undefined setModalTarget()');
+  assert.ok(!extSrc.includes('c11.box'), 'extension/content.js restore must use c11.checkbox, not c11.box');
+
+  // 3. Clone App: unknown doc_type rejection, member count includes applicant + dependents, GPS cleanup
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.match(cloneSrc, /d\.doc_type === 'unknown'/, 'clone app must reject unknown doc_type OCR responses');
+  assert.match(cloneSrc, /const expectedTotal = 1 \+ membersList\.length;/, 'clone app submit must count applicant (1) + dependents');
+  assert.match(cloneSrc, /let activeGpsWatchId = null;/, 'clone app must track and clear active GPS watcher');
+  assert.match(cloneSrc, /let isHydratingForm = false;/, 'clone app must guard draft autosave during form hydration');
+
+  // 4. Main Web App: Team Observer room input guard + &lite=1
+  const webAppSrc = readRepoFile('app.js');
+  assert.match(webAppSrc, /elRoomCode\?\.value/, 'app.js must safely read elRoomCode?.value');
+  assert.match(webAppSrc, /&lite=1/, 'app.js Team Observer must use &lite=1');
+
+  // 5. Backend parity (cloudflare/worker.js & server/server.js): ?doc= lookup, 413 payload_json guard, unknown schema enum, :runQuery Room Chat
+  for (const rel of ['cloudflare/worker.js', 'server/server.js']) {
+    const bSrc = readRepoFile(rel);
+    assert.match(bSrc, /'unknown'/, `${rel} OCR schema/guards must support 'unknown' doc_type`);
+    assert.match(bSrc, /:runQuery/, `${rel} Room Chat must use Firestore :runQuery descending`);
+    assert.match(bSrc, /status(?:\s*:\s*|\()413/, `${rel} must return HTTP 413 instead of slicing payload_json`);
+    assert.match(bSrc, /currentDocument\.updateTime/, `${rel} claim action must enforce optimistic concurrency via updateTime`);
+    assert.ok(!/collector_name[\s\S]{0,80}'সজীব'/.test(bSrc), `${rel} must not hardcode collector_name fallback to সজীব`);
+  }
+});
+
+test('Shared Reactive Household DAG, 10-Edge Kinship Graph, BDRIS Validation, D1-D17 Fixes & 10 Household Stress Scenarios', () => {
+  const dagSrc = readRepoFile('shared/household_dag.js');
+  const dagSandbox = createSandbox({ window: {}, module: { exports: {} } });
+  vm.runInContext(dagSrc, dagSandbox, { filename: 'shared/household_dag.js' });
+  const dag = dagSandbox.window.FC_HOUSEHOLD_DAG;
+  assert.ok(dag && dag.VERSION === '2.0.0', 'shared/household_dag.js must export FC_HOUSEHOLD_DAG v2.0.0');
+
+  // 1. BDRIS 17-digit DOB + RMO validation
+  const okBrc = dag.validateBdrisAgainstDob('20150412101234567', '12/04/2015');
+  assert.equal(okBrc.valid, true);
+  assert.equal(okBrc.rmoCode, '1');
+  assert.equal(okBrc.inferredResidenceLocation, 'ইউনিয়ন/পল্লী এলাকায়');
+  const badBrc = dag.validateBdrisAgainstDob('20120412101234567', '12/04/2015');
+  assert.equal(badBrc.valid, false, 'Mismatched BDRIS birth year vs DOB must be rejected');
+
+  // 2. 10-Edge Deterministic Kinship Graph (Joint Family Scenario #3)
+  const appHead = {
+    nameBn: 'মোছাঃ আমেনা বেগম',
+    nameEn: 'MST. AMENA BEGUM',
+    gender: 'নারী',
+    maritalStatus: 'বিবাহিত',
+    dob: '10/03/1980',
+    fatherBn: 'মোঃ কাদের শেখ',
+    motherBn: 'মোছাঃ সখিনা বেগম',
+    spouseBn: 'মোঃ জসিম উদ্দিন'
+  };
+  const husband = { nameBn: 'মোঃ জসিম উদ্দিন', gender: 'পুরুষ', dob: '01/01/1975', fatherBn: 'মোঃ রহিম উদ্দিন', motherBn: 'মোছাঃ সালেহা খাতুন', relation: 'স্বামী' };
+  const son = { nameBn: 'মোঃ রাকিব হাসান', gender: 'পুরুষ', dob: '15/06/2000', fatherBn: 'মোঃ জসিম উদ্দিন', motherBn: 'মোছাঃ আমেনা বেগম', relation: 'পুত্র' };
+  const dil = { nameBn: 'মোছাঃ তানিয়া আক্তার', gender: 'নারী', dob: '05/08/2003', spouseBn: 'মোঃ রাকিব হাসান' };
+  const grandson = { nameBn: 'আরিফ হাসান', gender: 'পুরুষ', dob: '10/02/2023', fatherBn: 'মোঃ রাকিব হাসান', motherBn: 'মোছাঃ তানিয়া আক্তার' };
+  const mil = { nameBn: 'মোছাঃ সালেহা খাতুন', gender: 'নারী', dob: '01/01/1952' };
+  const brother = { nameBn: 'মোঃ সাইফুল শেখ', gender: 'পুরুষ', dob: '02/05/1984', fatherBn: 'মোঃ কাদের শেখ', motherBn: 'মোছাঃ সখিনা বেগম' };
+
+  assert.equal(dag.inferKinshipRelationGraph(dil, appHead, [husband, son]), 'ছেলের বউ', 'Spouse == Son -> ছেলের বউ');
+  assert.equal(dag.inferKinshipRelationGraph(grandson, appHead, [husband, son, { ...dil, relation: 'ছেলের বউ' }]), 'নাতি', 'Father == Son -> নাতি');
+  assert.equal(dag.inferKinshipRelationGraph(mil, appHead, [husband, son]), 'শ্বাশুড়ি', 'Name == Husband Mother -> শ্বাশুড়ি');
+  assert.equal(dag.inferKinshipRelationGraph(brother, appHead, [husband, son]), 'ভাই', 'Shared parents -> ভাই');
+
+  // 3. Scenario #1: Widowed mother + 2 school kids + widow allowance -> locks ownership=নিজ & spouse_education=স্বামী নেই
+  const widowProj = dag.deriveHouseholdProjections({
+    step1: { docType: 'nid', docNumber: '5551234567', dob: '10/05/1988', gender: 'নারী' },
+    step2: { nameBn: 'মোছাঃ রহিমা খাতুন', maritalStatus: 'বিধবা', mobile: '01712345678' },
+    step6: { ownership: 'স্বামী' },
+    selfMember: { safetyNet: 'হ্যাঁ', govCardType: 'বিধবা ভাতা', socialTraining: 'হ্যাঁ' },
+    members: [
+      { nameBn: 'রিফাত', relation: 'পুত্র', gender: 'পুরুষ', dob: '01/01/2013', isStudent: 'হ্যাঁ', occupation: 'ছাত্র/ছাত্রী' },
+      { nameBn: 'মীম', relation: 'কন্যা', gender: 'নারী', dob: '01/01/2017', isStudent: 'হ্যাঁ', occupation: 'ছাত্র/ছাত্রী' }
+    ]
+  });
+  assert.equal(widowProj.step5.totalMembers, 3);
+  assert.equal(widowProj.step5.maleCount, 1);
+  assert.equal(widowProj.step5.femaleCount, 2);
+  assert.equal(widowProj.step5.socialTraining, 'হ্যাঁ');
+  assert.equal(widowProj.step6.ownership, 'নিজ', 'Widow ownership must never stay স্বামী');
+  assert.equal(widowProj.step8_eligibility.spouse_education, 'স্বামী নেই/ প্রযোজ্য নয়');
+  assert.equal(widowProj.step8_eligibility.children_count, '২');
+  assert.equal(widowProj.step8_eligibility.safety_net, 'হ্যাঁ');
+  assert.ok(widowProj.step8_eligibility.assets_owned.includes('মোবাইল ফোন'), 'Valid mobile must auto-check মোবাইল ফোন asset');
+
+  // 4. Scenario #2 & #4: Abroad Husband skipped in favor of in-country Adult Son; auto-copied mobile never blocks Nominee derivation (Fix D13)
+  const abroadNom = dag.selectBestNominee({
+    step1: { docNumber: '7771112223', gender: 'নারী' },
+    step2: { nameBn: 'মোছাঃ ফাতেমা', maritalStatus: 'বিবাহিত', mobile: '01711223344' },
+    step7_nominee: { nameBn: '', docNumber: '', mobile: '01711223344' },
+    members: [
+      { nameBn: 'মোঃ কামাল', relation: 'স্বামী', docNum: '4441112223', dob: '01/01/1984', livingAbroad: 'হ্যাঁ' },
+      { nameBn: 'মোঃ তানভীর', relation: 'পুত্র', docNum: '8881112223', dob: '01/01/2004', livingAbroad: 'না' }
+    ]
+  });
+  assert.equal(abroadNom.nameBn, 'মোঃ তানভীর', 'Nominee must skip abroad husband & auto-copied mobile to pick in-country adult son');
+  assert.equal(abroadNom.docNumber, '8881112223');
+
+  // 5. Scenario #6: Rented house gets 400 BDT housing allocation & exact 2500 BDT sum (Fix D15)
+  const rentPlan = dag.computeWeighted2500Plan({ totalMembers: 4, studentCount: 1, landOwnership: 'ভাড়া', isAgriLabor: false });
+  assert.equal(rentPlan.housing, 400);
+  assert.equal(rentPlan.total, 2500);
+
+  // 6. Scenario #7: Hindu/Sanatan religion inference prevents silent 'ইসলাম' leakage (Fix D16)
+  const hinduRel = dag.inferReligionFromNames({ name_bn: 'শ্রীমতী রানী দাস', father_name_bn: 'শ্রী সুবল দাস' });
+  assert.equal(hinduRel.religion, 'হিন্দু');
+  assert.equal(hinduRel.confidence, 'high');
+  assert.deepEqual(Array.from(dag.expandOptionAliases('religion', 'হিন্দু')), ['হিন্দু', 'সনাতন']);
+
+  // 7. Scenario #10: Policy Disqualifiers (DQ-1 govtJob, DQ-2 land >=0.50, DQ-3 car) & PMT Contradictions (PMT-1 LPG, PMT-2 roof/wall, BLK-5 self nominee)
+  const badGate = dag.validateHouseholdGate({
+    step1: { docType: 'nid', docNumber: '5551234567', gender: 'নারী' },
+    step2: { nameBn: 'শ্রীমতী রানী দাস', religion: 'ইসলাম', maritalStatus: 'বিধবা' },
+    step5: { maleCount: 1, femaleCount: 1, transCount: 0, abroadMale: 1 },
+    step6: { ownership: 'স্বামী' },
+    step7_nominee: { docNumber: '5551234567' },
+    step8_eligibility: {
+      total_land: '১.০১ একর বা তদূর্ধ্ব',
+      cooking_fuel: 'এলপিজি গ্যাস',
+      lpg_usage: '০ কেজি',
+      roof_material: 'পাকা/ছাদ',
+      wall_material: 'মাটি/বাঁশ/বেড়া',
+      foreign_remittance: 'না',
+      assets_owned: ['গাড়ী']
+    },
+    step10_money: { food: 1000, health: 500, income: 500 },
+    members: [{ nameBn: 'সুবল দাস', relation: 'পুত্র', govtJob: 'হ্যাঁ', safetyNet: 'হ্যাঁ', govCardType: '' }]
+  });
+  assert.equal(badGate.ok, false);
+  assert.ok(badGate.disqualifiers.some((d) => d.id === 'DQ-1'), 'Flags govtJob disqualifier');
+  assert.ok(badGate.disqualifiers.some((d) => d.id === 'DQ-2'), 'Flags >=0.50 acre land disqualifier');
+  assert.ok(badGate.disqualifiers.some((d) => d.id === 'DQ-3'), 'Flags car BRTA disqualifier');
+  assert.ok(badGate.blockers.some((b) => b.id === 'BLK-4'), 'Flags != 2500 BDT sum');
+  assert.ok(badGate.blockers.some((b) => b.id === 'BLK-5'), 'Flags self-nomination');
+  assert.ok(badGate.blockers.some((b) => b.id === 'BLK-6'), 'Flags safetyNet=হ্যাঁ with empty govCardType');
+  assert.ok(badGate.pmtWarnings.some((w) => w.id === 'PMT-1'), 'Flags LPG fuel with 0 kg');
+  assert.ok(badGate.pmtWarnings.some((w) => w.id === 'PMT-2'), 'Flags concrete roof on mud wall');
+  assert.ok(badGate.pmtWarnings.some((w) => w.id === 'PMT-5'), 'Flags abroad > 0 with remittance=না');
+  assert.ok(badGate.pmtWarnings.some((w) => w.id === 'PMT-11'), 'Flags Hindu name with ইসলাম religion');
+
+  // 8. Codebase wiring verification across Clone App, Bookmarklet & Chrome Extension (D1-D17 + full parity)
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+  assert.match(cloneHtml, /<select id="s8LpgKg">/);
+  assert.match(cloneHtml, /<select id="s8Diesel">/);
+  assert.match(cloneHtml, /id="oaPmtGateBox"/);
+  assert.match(cloneHtml, /household_dag\.js/);
+
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  assert.match(cloneJs, /data-self-field="occupation"/);
+  assert.match(cloneJs, /data-m-field="occupation"/);
+  assert.match(cloneJs, /function renderClonePmtGate\(/);
+
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /FC_HOUSEHOLD_DAG_START/);
+  assert.match(bmSrc, /preloadedForNom/);
+  assert.match(bmSrc, /1 \+ p\.step9_members\.length/);
+  assert.match(bmSrc, /govt_job:\s*m\.govtJob/);
+  assert.match(bmSrc, /social_training:\s*m\.socialTraining/);
+  assert.match(bmSrc, /function capturePortalVuetifyOptionCatalog\(/);
+
+  const extSrc = readRepoFile('extension/content.js');
+  const extManifest = JSON.parse(readRepoFile('extension/manifest.json'));
+  assert.ok(extManifest.content_scripts.some((cs) => Array.isArray(cs.js) && cs.js.includes('household_dag.js')), 'Extension manifest must load household_dag.js');
+  assert.match(extSrc, /async function handleSectionNominee\(/, 'Extension must have Step 7 Nominee handler');
+  assert.match(extSrc, /async function handleSection10EntryUser\(/, 'Extension must have Step 11 Entry User handler');
+  assert.match(extSrc, /key:\s*'children_count'/, 'Extension Step 8 must include children_count');
+  assert.match(extSrc, /key:\s*'head_age_band'/, 'Extension Step 8 must include head_age_band');
+  assert.match(extSrc, /key:\s*'spouse_education'/, 'Extension Step 8 must include spouse_education');
+  assert.match(extSrc, /key:\s*'safety_net'/, 'Extension Step 8 must include safety_net');
+  assert.match(extSrc, /function captureExtPortalOptionCatalog\(/, 'Extension must support MAIN-world option catalog discovery');
+});
+
+// ============================================================================
+// Wave 1-3 Audit Regression Suite: Data Sync, Room Messaging, Queue, Map & Backup
+// ============================================================================
+
+test('Wave 1-3 Sync, Room, Queue, Map & Smart Backup invariants across all surfaces', async () => {
+  // 1. firestore.rules: expanded family_cards key cap & UTF-8-safe byte caps
+  const rules = readRepoFile('firestore.rules');
+  assert.match(rules, /keys\(\)\.size\(\)\s*<=\s*120/, 'family_cards key cap raised to 120');
+  assert.match(rules, /text\.size\(\)\s*<=\s*12000/, 'room message text UTF-8 byte cap');
+  assert.match(rules, /payloadJson\.size\(\)\s*<=\s*130000/, 'room message payloadJson UTF-8 byte cap');
+  assert.match(rules, /payload_json\.size\(\)\s*<=\s*450000/, 'survey_applications payload_json UTF-8 byte cap');
+
+  // 2. app.js: isValidLatLng rejects null/empty strings & no fake Rajbari fallback in saveHouseSurveyRecord
+  const appSrc = readRepoFile('app.js');
+  const latLngCode = extractDeclCode(appSrc, ['isValidLatLng'], 'script');
+  const llCtx = createSandbox();
+  vm.runInContext(latLngCode, llCtx, { filename: 'app.js' });
+  assert.equal(llCtx.isValidLatLng(null, 89.64), false, 'null lat must be rejected');
+  assert.equal(llCtx.isValidLatLng('', 89.64), false, 'empty string lat must be rejected');
+  assert.equal(llCtx.isValidLatLng(23.75, null), false, 'null lng must be rejected');
+  assert.equal(llCtx.isValidLatLng(0, 0), false, '0,0 Null Island must be rejected');
+  assert.equal(llCtx.isValidLatLng(23.757, 89.644), true, 'valid coordinates accepted');
+  assert.ok(appSrc.indexOf('const MY_CLIENT_ID') < appSrc.indexOf("window.addEventListener('error'"), 'MY_CLIENT_ID declared before error listener (no TDZ)');
+  assert.match(appSrc, /function mergeCloneApplicationsIntoMap\(/, 'Main App merges Clone App GPS applications into Survey Map');
+
+  // 3. Worker: stripMediaForLite strips step9_members & room POST uses authoritative server ts + serverTime
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  assert.match(workerSrc, /'application_queued'/, 'Worker allows application_queued room signal');
+  assert.match(workerSrc, /'step9_members',\s*'step8_members',\s*'members'/, 'Worker stripMediaForLite strips step9_members, step8_members & members');
+  assert.match(workerSrc, /serverTime:\s*nowMs/, 'Worker returns authoritative serverTime');
+  assert.match(workerSrc, /surveyed_houses/, 'Worker mirrors Clone App GPS to surveyed_houses');
+
+  // 4. Node server.js: Socket.IO room leave, UTF-8 helpers, blocked collector guard, surveyed_houses GPS mirror
+  const srvSrc = readRepoFile('server/server.js');
+  assert.match(srvSrc, /socket\.leave\(prevRoom\)/, 'Node Socket.IO leaves previous room on join-room');
+  assert.match(srvSrc, /roomClearedAtStore/, 'Node tracks authoritative room cleared_at_ms');
+  assert.match(srvSrc, /FC_ADMIN_TOKEN/, 'Node protects /api/collectors mutations when configured');
+
+  // 5. Clone App: collectFormPayload fix, safe QR URL (no raw API keys to 3rd party), IndexedDB outbox, apiFetchJson 404 fix
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.ok(!cloneSrc.includes('buildApplicationPayload('), 'Clone App must not call undefined buildApplicationPayload');
+  assert.match(cloneSrc, /safeQrLink/, 'Clone App strips raw API keys before calling external QR generator');
+  assert.match(cloneSrc, /saveOutboxItemIdb/, 'Clone App stores offline application outbox in IndexedDB');
+  assert.match(cloneSrc, /i === urls\.length - 1/, 'Clone App apiFetchJson retries mirror on 404');
+
+  // 6. Bookmarklet: pending submitted retry queue, silent machine events, rollover order, direct-submit navigation fix
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /fc_bm_pending_submitted_apps_v1/, 'Bookmarklet queues failed submitted marks for retry');
+  assert.match(bmSrc, /SILENT_ROOM_MSG_TYPES/, 'Bookmarklet silences machine room events in chat feed');
+  assert.match(bmSrc, /beaconPendingPortalTimers/, 'Bookmarklet uses sendBeacon on pagehide for timer flush');
+
+  // 7. Chrome Extension: popup saves before permissions.request, background 6s timeout, content.js Top Queue Bar parity
+  const popSrc = readRepoFile('extension/popup.js');
+  assert.ok(popSrc.indexOf('chrome.storage.local.set') < popSrc.indexOf('chrome.permissions.request'), 'Extension popup queues storage save before chrome.permissions.request');
+  const bgSrc = readRepoFile('extension/background.js');
+  assert.match(bgSrc, /fetchWithTimeout/, 'Extension background error logger enforces timeout');
+  const extSrc2 = readRepoFile('extension/content.js');
+  assert.match(extSrc2, /fc-ext-top-queue-bar/, 'Extension has Top Queue Bar parity');
+  assert.match(extSrc2, /async function selectAndClaimExtApplication\(/, 'Extension can claim & lock queue applications');
+  assert.match(extSrc2, /async function completeExtActiveLockedApp\(/, 'Extension completes & clears locked applications on submit');
+  assert.match(extSrc2, /'fc-ext-house-modal'/, 'Extension isExtModalVisible includes fc-ext-house-modal');
+});
+
+test('Wave 1-3 UI/UX Redesign invariants (Clone Site, Bookmarklet Installer, Main Web App, Bookmarklet Live UI)', () => {
+  // 1. Wave 1A — Clone Site: unified OCR camera modal, checkbox CSS fix, visible PMT gate, aligned step pills
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+  const cloneCss = readRepoFile('public/online-application-family-card/style.css');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+
+  const camBoxMatch = cloneHtml.match(/<div[^>]*id="oaCamBox"[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/);
+  assert.ok(camBoxMatch, 'Clone Site must have #oaCamBox modal');
+  assert.ok(camBoxMatch[0].includes('id="btnSnapCam"'), 'Clone Site #btnSnapCam must live inside #oaCamBox thumb footer');
+  assert.ok(!cloneHtml.includes('id="oaStep9CamActionBar"'), 'Clone Site must remove mispositioned duplicate #oaStep9CamActionBar');
+  assert.match(cloneCss, /\.oa-field\s+input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\)/, 'Clone Site CSS must not stretch checkboxes to 100% width');
+  assert.ok(cloneHtml.includes('id="oaPmtGateSection"'), 'Clone Site PMT gate must live in always-visible #oaPmtGateSection');
+  assert.ok(cloneHtml.includes('id="oaPmtGateBox"'), 'Clone Site must preserve #oaPmtGateBox ID');
+  const step11Idx = cloneHtml.indexOf('id="step11"');
+  const pmtSecIdx = cloneHtml.indexOf('id="oaPmtGateSection"');
+  assert.ok(pmtSecIdx > step11Idx, 'Clone Site #oaPmtGateSection must be outside hidden Step 11');
+  const pillOrder = [...cloneHtml.matchAll(/class="oa-step-pill(?:\s+active)?"\s+data-jump-step="(\d+)"/g)].map(m => m[1]);
+  assert.deepEqual(pillOrder, ['1', '2', '9', '5', '8'], 'Clone Site visible step pills must match actual DOM step order');
+  assert.match(cloneJs, /oa-cam-open/, 'Clone Site JS must toggle body.oa-cam-open scroll lock');
+
+  // 2. Wave 1B — Bookmarklet Installer: intact textarea code, no 180-char truncation, click guard on drag link
+  const instHtml = readRepoFile('bookmarklet/index.html');
+  assert.match(instHtml, /<textarea[^>]*id="codePreview"/, 'Installer #codePreview must be a readonly textarea');
+  assert.ok(!instHtml.includes('substring(0, 180)'), 'Installer must NOT truncate #codePreview to 180 chars');
+  assert.match(instHtml, /dragLink\.addEventListener\('click'[\s\S]{0,160}preventDefault\(\)/, 'Installer drag link must prevent self-injection on click');
+  assert.match(instHtml, /role="tablist"/, 'Installer must use proper ARIA tabs');
+
+  // 3. Wave 2 — Main Web App: scalable viewport, scanner first, capture above options, modal dialog & scroll lock, guarded map pin mode
+  const mainHtml = readRepoFile('index.html');
+  const mainCss = readRepoFile('style.css');
+  const mainJs = readRepoFile('app.js');
+
+  assert.ok(!/user-scalable=no|maximum-scale=1/.test(mainHtml), 'Main Web App viewport must allow pinch-to-zoom');
+  assert.ok(!/<section[^>]*id="surveyTimerBar"[^>]*aria-live="polite"/.test(mainHtml), 'Main Web App #surveyTimerBar must not spam aria-live every second');
+  assert.ok(mainHtml.indexOf('class="card scanner-card"') < mainHtml.indexOf('class="card pair-card"'), 'Main Web App must place scanner-card above pair-card');
+  assert.ok(mainHtml.indexOf('id="btnCapture"') < mainHtml.indexOf('class="options-bar"'), 'Main Web App #btnCapture must precede .options-bar');
+  assert.ok(!mainHtml.includes('class="check-box-custom"'), 'Main Web App #quickHouseModal must remove dead check-box-custom spans');
+  assert.match(mainHtml, /id="quickHouseModal"[^>]*role="dialog"/, 'Main Web App #quickHouseModal must have role="dialog"');
+  assert.match(mainCss, /\.map-toast\s*\{[\s\S]*?z-index:\s*10050/, 'Main Web App .map-toast must sit above .fc-modal-overlay (9999)');
+  assert.match(mainJs, /function clearChatUnreadBadge\(/, 'Main Web App must define clearChatUnreadBadge()');
+  assert.match(mainJs, /let isMapPinMode\s*=\s*false/, 'Main Web App must guard map clicks behind isMapPinMode');
+  assert.match(mainJs, /function closeQuickHouseModal\(/, 'Main Web App must centralize modal close & scroll unlock');
+
+  // 4. Wave 3 — Bookmarklet Live Portal UI: persisted dock collapse, sane z-index, Escape close, native select arrows
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.ok(!bmSrc.includes("localStorage.removeItem('fc_dock_collapsed')"), 'Bookmarklet must NOT wipe fc_dock_collapsed on boot');
+  assert.match(bmSrc, /#fc-bm-dock\s*\{[\s\S]*?z-index:\s*190;/, 'Bookmarklet non-modal dock must sit at z-index 190 below Vuetify/Swal dialogs');
+  assert.match(bmSrc, /\.fc-bm-overlay\s*\{[\s\S]*?z-index:\s*10050;/, 'Bookmarklet modals must sit at z-index 10050');
+  assert.match(bmSrc, /\.fc-bm-toast\s*\{[\s\S]*?z-index:\s*10070;[\s\S]*?pointer-events:\s*none;/, 'Bookmarklet toast must sit at 10070 with pointer-events: none');
+  assert.match(bmSrc, /appearance:\s*auto\s*!important/, 'Bookmarklet must restore native <select> arrows against Vuetify reset');
+  assert.match(bmSrc, /'fc-bm-house-modal'/, 'Bookmarklet isBmUiModalVisible must include fc-bm-house-modal');
+  assert.match(bmSrc, /'fc-bm-nidref-lightbox'/, 'Bookmarklet isBmUiModalVisible must include fc-bm-nidref-lightbox');
+  assert.match(bmSrc, /if\s*\(e\.key\s*!==\s*'Escape'\)\s*return;/, 'Bookmarklet must have a global Escape key handler for modals');
 });

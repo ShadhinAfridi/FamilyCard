@@ -186,7 +186,7 @@ function computeScanUsageAndCost(modelId, rawApiRes = {}, nowMs = Date.now()) {
 const OCR_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
-    doc_type: { type: 'string', enum: ['nid', 'birth_certificate'] },
+    doc_type: { type: 'string', enum: ['nid', 'birth_certificate', 'unknown'] },
     detected_language: { type: 'string', enum: ['bilingual', 'bn_only', 'en_only', 'unknown'] },
     doc_number: { type: 'string' },
     nid_number: { type: 'string' },
@@ -1004,29 +1004,51 @@ function needsEnglishCompletion(data = {}) {
   return needsIntelligentCompletion(data);
 }
 
+function sanitizeOcrSecretText(msg) {
+  return String(msg || '')
+    .replace(/AIza[0-9A-Za-z_-]{12,}/g, 'AIza***REDACTED***')
+    .replace(/sk-[0-9A-Za-z_-]{10,}/g, 'sk-***REDACTED***')
+    .replace(/(Bearer\s+)[0-9A-Za-z._-]{10,}/gi, '$1***REDACTED***')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1***REDACTED***');
+}
+
 async function logBackendErrorToFirebase(entry = {}) {
   try {
     if (typeof fetch !== 'function') return;
     const nowMs = Date.now();
     const id = `extbg_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+    const safeMsg = sanitizeOcrSecretText(entry.message || '').slice(0, 800);
+    const safeDetail = sanitizeOcrSecretText(entry.detail || '').slice(0, 1500);
+    const safeEntry = { ...entry, message: safeMsg, detail: safeDetail, id, ts: nowMs };
     const fields = {
       id: { stringValue: id },
       source: { stringValue: String(entry.source || 'extension-background').slice(0, 60) },
       level: { stringValue: String(entry.level || 'error').slice(0, 20) },
       stage: { stringValue: String(entry.stage || 'ocr').slice(0, 80) },
-      message: { stringValue: String(entry.message || '').slice(0, 800) },
-      detail: { stringValue: String(entry.detail || '').slice(0, 1500) },
+      message: { stringValue: safeMsg },
+      detail: { stringValue: safeDetail },
       model: { stringValue: String(entry.model || '').slice(0, 80) },
       ts: { integerValue: String(nowMs) },
       createdAt: { stringValue: new Date(nowMs).toISOString() }
     };
-    const res = await fetch(`${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(id)}`, {
+    const fetchWithTimeout = async (url, init, ms = 6000) => {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tm = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+      try {
+        return await fetch(url, { ...init, ...(ctrl ? { signal: ctrl.signal } : {}) });
+      } catch (_) {
+        return null;
+      } finally {
+        if (tm) clearTimeout(tm);
+      }
+    };
+    const res = await fetchWithTimeout(`${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fields })
-    }).catch(() => null);
+    }, 6000);
     if (!res || res.status === 403 || !res.ok) {
-      await fetch(`${FIRESTORE_ROOMS_FALLBACK_BASE}/FC_SYSTEM_LOGS/messages/${encodeURIComponent(id)}`, {
+      await fetchWithTimeout(`${FIRESTORE_ROOMS_FALLBACK_BASE}/FC_SYSTEM_LOGS/messages/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1034,8 +1056,8 @@ async function logBackendErrorToFirebase(entry = {}) {
             id: { stringValue: id },
             room: { stringValue: 'FC_SYSTEM_LOGS' },
             type: { stringValue: 'system' },
-            text: { stringValue: `[${entry.level || 'error'}][${entry.source || 'extension-bg'}] ${entry.message || ''}`.slice(0, 800) },
-            payloadJson: { stringValue: JSON.stringify({ ...entry, id, ts: nowMs }) },
+            text: { stringValue: `[${entry.level || 'error'}][${entry.source || 'extension-bg'}] ${safeMsg}`.slice(0, 800) },
+            payloadJson: { stringValue: sanitizeOcrSecretText(JSON.stringify(safeEntry)) },
             senderName: { stringValue: String(entry.source || 'extension-background') },
             senderClient: { stringValue: 'extension' },
             senderId: { stringValue: 'ext_bg' },
@@ -1044,7 +1066,7 @@ async function logBackendErrorToFirebase(entry = {}) {
             createdAt: { stringValue: new Date(nowMs).toISOString() }
           }
         })
-      }).catch(() => {});
+      }, 6000);
     }
   } catch (_) {}
 }
@@ -1732,12 +1754,22 @@ function buildGeminiAttemptsForModels(models, apiKey, rawBase64, detectedMime, p
 async function callGeminiResilientOCR(apiKey, rawBase64, detectedMime, promptText, profile = 'accurate', preferredGeminiModel = DEFAULT_GEMINI_MODEL, attemptOpts = {}) {
   const modelsOrder = getOrderedGeminiModels(profile, preferredGeminiModel);
   const attempts = buildGeminiAttemptsForModels(modelsOrder, apiKey, rawBase64, detectedMime, promptText, attemptOpts);
+  const deadlineMs = Number(attemptOpts?.deadlineMs || 0);
 
   let lastErrorMsg = 'Gemini API থেকে কোনো ফলাফল পাওয়া যায়নি।';
 
   for (const attempt of attempts) {
+    if (deadlineMs) {
+      const rem = deadlineMs - Date.now();
+      if (rem < 2500) {
+        lastErrorMsg = `${attempt.label}: সামগ্রিক OCR সময়সীমা শেষ হয়েছে (Deadline)`;
+        break;
+      }
+    }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), attempt.timeoutMs || 28000);
+    const baseTimeout = attempt.timeoutMs || 28000;
+    const effectiveTimeout = deadlineMs ? Math.min(baseTimeout, Math.max(2500, deadlineMs - Date.now())) : baseTimeout;
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
     try {
       const response = await fetch(attempt.url, {
         method: 'POST',
@@ -1745,16 +1777,19 @@ async function callGeminiResilientOCR(apiKey, rawBase64, detectedMime, promptTex
         body: JSON.stringify(attempt.body),
         signal: controller.signal
       });
-      clearTimeout(timer);
 
       const resData = await response.json().catch(() => ({}));
       if (!response.ok) {
         const msg = resData?.error?.message || resData?.message || `HTTP ${response.status}`;
-        if (response.status === 400 && /API[_\s]?key/i.test(msg)) {
-          throw new Error('Gemini API Key সঠিক নয়। অনুগ্রহ করে সঠিক API Key দিন।');
+        if (response.status === 401 || (response.status === 400 && /API[_\s]?key/i.test(msg))) {
+          const authErr = new Error('Gemini API Key সঠিক নয়। অনুগ্রহ করে সঠিক API Key দিন।');
+          authErr.isAuthError = true;
+          throw authErr;
         }
-        if (response.status === 403 && /permission|key|disabled/i.test(msg)) {
-          throw new Error(`Gemini API অনুমতি ত্রুটি: ${msg}`);
+        if (response.status === 403 && /permission|key|disabled|denied|unauthenticated/i.test(msg)) {
+          const authErr = new Error(`Gemini API অনুমতি ত্রুটি: ${msg}`);
+          authErr.isAuthError = true;
+          throw authErr;
         }
         lastErrorMsg = `${attempt.label}: ${msg}`;
         continue;
@@ -1771,11 +1806,12 @@ async function callGeminiResilientOCR(apiKey, rawBase64, detectedMime, promptTex
       parsed.ocr_usage = computeScanUsageAndCost(attempt.model, resData);
       return parsed;
     } catch (err) {
-      clearTimeout(timer);
-      if (/API Key সঠিক নয়|অনুমতি ত্রুটি/.test(err.message || '')) throw err;
+      if (err?.isAuthError || /API Key সঠিক নয়|অনুমতি ত্রুটি/.test(err.message || '')) throw err;
       lastErrorMsg = err.name === 'AbortError'
         ? `${attempt.label}: সময় শেষ হয়েছে (Timeout)`
         : `${attempt.label}: ${err.message}`;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -1869,7 +1905,7 @@ Source fields (READ-ONLY):
 ${JSON.stringify(sourceOnly)}`;
 }
 
-async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, preferredModel = 'deepseek-chat') {
+async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, preferredModel = 'deepseek-chat', deadlineMs = 0) {
   if (!deepseekKey || !partialData || partialData._dsCompletionDone || !needsIntelligentCompletion(partialData)) return partialData;
   Object.defineProperty(partialData, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
   const extractDsMsg = (resObj) => {
@@ -1904,8 +1940,10 @@ async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, prefe
 
   for (const model of models) {
     for (const cfg of attemptModes) {
+      if (deadlineMs && deadlineMs - Date.now() < 2500) return partialData;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 22000);
+      const timeoutMs = deadlineMs ? Math.min(22000, Math.max(2500, deadlineMs - Date.now())) : 22000;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const payload = {
           model,
@@ -1927,7 +1965,7 @@ async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, prefe
           body: JSON.stringify(payload),
           signal: controller.signal
         });
-        clearTimeout(timer);
+        if (response.status === 401 || response.status === 402 || response.status === 403) return partialData;
         if (!response.ok) continue;
         const resData = await response.json().catch(() => ({}));
         const content = extractDsMsg(resData);
@@ -1938,6 +1976,7 @@ async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, prefe
         Object.defineProperty(out, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
         return out;
       } catch (_) {
+      } finally {
         clearTimeout(timer);
       }
     }
@@ -1945,15 +1984,17 @@ async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, prefe
   return partialData;
 }
 
-async function completeBilingualWithGemini(geminiKey, partialData, preferredModel = DEFAULT_GEMINI_MODEL) {
+async function completeBilingualWithGemini(geminiKey, partialData, preferredModel = DEFAULT_GEMINI_MODEL, deadlineMs = 0) {
   if (!geminiKey || !partialData || !needsIntelligentCompletion(partialData)) return partialData;
   const models = [normalizeModelId(preferredModel || DEFAULT_GEMINI_MODEL), 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter((v, i, a) => v && v.startsWith('gemini-') && a.indexOf(v) === i);
   const compPrompt = buildBilingualCompletionPrompt(partialData);
   if (!compPrompt) return partialData;
 
   for (const model of models) {
+    if (deadlineMs && deadlineMs - Date.now() < 2500) return partialData;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 16000);
+    const timeoutMs = deadlineMs ? Math.min(16000, Math.max(2500, deadlineMs - Date.now())) : 16000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
@@ -1969,7 +2010,7 @@ async function completeBilingualWithGemini(geminiKey, partialData, preferredMode
         }),
         signal: controller.signal
       });
-      clearTimeout(timer);
+      if (response.status === 401 || response.status === 403) return partialData;
       if (!response.ok) continue;
       const resData = await response.json().catch(() => ({}));
       const txt = extractTextFromGeminiResponse(resData);
@@ -1978,13 +2019,14 @@ async function completeBilingualWithGemini(geminiKey, partialData, preferredMode
       const addCost = resData?.usageMetadata ? computeScanUsageAndCost(model, resData) : null;
       return applyBilingualCompletionResult(partialData, completed, addCost, 'gemini');
     } catch (_) {
+    } finally {
       clearTimeout(timer);
     }
   }
   return partialData;
 }
 
-async function callDeepSeekVisionOCR(deepseekKey, rawBase64, detectedMime, promptText, deepseekModel = 'deepseek-flash') {
+async function callDeepSeekVisionOCR(deepseekKey, rawBase64, detectedMime, promptText, deepseekModel = 'deepseek-flash', deadlineMs = 0) {
   if (/pdf/i.test(String(detectedMime || ''))) {
     const err = new Error('DeepSeek Vision সরাসরি PDF ফাইল সাপোর্ট করে না (JPEG/PNG প্রয়োজন)।');
     err.isVisionUnsupported = true;
@@ -2006,8 +2048,13 @@ async function callDeepSeekVisionOCR(deepseekKey, rawBase64, detectedMime, promp
 
   for (const targetModel of modelCandidates) {
     for (const cfg of attemptConfigs) {
+      if (deadlineMs && deadlineMs - Date.now() < 2500) {
+        lastErr = `${targetModel}: সামগ্রিক OCR সময়সীমা শেষ হয়েছে (Deadline)`;
+        break;
+      }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+      const effectiveTimeout = deadlineMs ? Math.min(cfg.timeoutMs, Math.max(2500, deadlineMs - Date.now())) : cfg.timeoutMs;
+      const timer = setTimeout(() => controller.abort(), effectiveTimeout);
       try {
         const payload = {
           model: targetModel,
@@ -2042,16 +2089,19 @@ async function callDeepSeekVisionOCR(deepseekKey, rawBase64, detectedMime, promp
           body: JSON.stringify(payload),
           signal: controller.signal
         });
-        clearTimeout(timer);
 
         const resData = await response.json().catch(() => ({}));
         if (!response.ok) {
           const msg = resData?.error?.message || resData?.message || `HTTP ${response.status}`;
-          if (response.status === 401) {
-            throw new Error('DeepSeek API Key সঠিক নয়। অনুগ্রহ করে সঠিক Key দিন।');
+          if (response.status === 401 || response.status === 403) {
+            const authErr = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই। অনুগ্রহ করে সঠিক Key দিন।');
+            authErr.isAuthError = true;
+            throw authErr;
           }
           if (response.status === 402) {
-            throw new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ (Insufficient Balance)।');
+            const balErr = new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ (Insufficient Balance)।');
+            balErr.isAuthError = true;
+            throw balErr;
           }
           lastErr = `${targetModel}: DeepSeek API (${response.status}): ${msg}`;
           if (/image_url|multimodal|vision|deserialize|unknown variant|model\s*(?:does\s*)?not\s*exist|unsupported\s*model/i.test(msg) && !/thinking|reasoning|response_format/i.test(msg)) {
@@ -2102,14 +2152,15 @@ async function callDeepSeekVisionOCR(deepseekKey, rawBase64, detectedMime, promp
         parsed.ocr_model_used = `${targetModel} (api.deepseek.com)`;
         parsed.ocr_usage = computeScanUsageAndCost(targetModel, resData);
         if (needsEnglishCompletion(parsed)) {
-          parsed = await completeBanglaOnlyOcrWithDeepSeek(deepseekKey, parsed, targetModel);
+          parsed = await completeBanglaOnlyOcrWithDeepSeek(deepseekKey, parsed, targetModel, deadlineMs);
         }
         return parsed;
       } catch (err) {
-        clearTimeout(timer);
-        if (/Key সঠিক নয়|ব্যালেন্স শেষ/.test(err.message || '')) throw err;
+        if (err?.isAuthError || /Key সঠিক নয়|ব্যালেন্স শেষ/.test(err.message || '')) throw err;
         lastErr = err.name === 'AbortError' ? `${targetModel}: DeepSeek OCR সময় শেষ হয়েছে (Timeout)` : `${targetModel}: ${err.message}`;
         continue;
+      } finally {
+        clearTimeout(timer);
       }
     }
   }
@@ -2134,6 +2185,8 @@ async function runMultiProviderOCR({
   docType = 'auto',
   onProgress = null
 }) {
+  const deadlineMs = Date.now() + 65000;
+  const hasBudget = (minMs = 3000) => (deadlineMs - Date.now()) >= minMs;
   const emit = (pct, stage) => {
     try { if (typeof onProgress === 'function') onProgress(pct, stage); } catch (_) {}
   };
@@ -2151,13 +2204,13 @@ async function runMultiProviderOCR({
 
   const finalizeWithDeepSeekIfNeeded = async (resObj) => {
     let cur = resObj;
-    if (dKey && needsEnglishCompletion(cur)) {
+    if (dKey && needsEnglishCompletion(cur) && hasBudget(3500)) {
       emit(82, 'বাংলা/ইংরেজি নাম সম্পূর্ণ রূপান্তর হচ্ছে (DeepSeek)...');
-      cur = await completeBanglaOnlyOcrWithDeepSeek(dKey, cur, deepseekModel);
+      cur = await completeBanglaOnlyOcrWithDeepSeek(dKey, cur, deepseekModel, deadlineMs);
     }
-    if (gKey && needsIntelligentCompletion(cur)) {
+    if (gKey && needsIntelligentCompletion(cur) && hasBudget(3500)) {
       emit(86, 'বাংলা ↔ ইংরেজি নাম যাচাই ও রূপান্তর হচ্ছে (Gemini)...');
-      cur = await completeBilingualWithGemini(gKey, cur, prefGemModel);
+      cur = await completeBilingualWithGemini(gKey, cur, prefGemModel, deadlineMs);
     }
     return cur;
   };
@@ -2166,16 +2219,16 @@ async function runMultiProviderOCR({
     if (!dKey) throw new Error('DeepSeek API Key সেট করা নেই। সেটিংসে গিয়ে sk-... Key দিন।');
     emit(35, 'DeepSeek Vision দিয়ে ডকুমেন্ট বিশ্লেষণ চলছে...');
     try {
-      const dsRes = await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel);
+      const dsRes = await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel, deadlineMs);
       return await finalizeWithDeepSeekIfNeeded(dsRes);
     } catch (dsErr) {
-      const isAuthOrBalanceErr = /Key সঠিক নয়|ব্যালেন্স শেষ/i.test(dsErr.message || '');
-      if (gKey && !isAuthOrBalanceErr) {
+      const isAuthOrBalanceErr = Boolean(dsErr?.isAuthError) || /Key সঠিক নয়|ব্যালেন্স শেষ/i.test(dsErr.message || '');
+      if (gKey && !isAuthOrBalanceErr && hasBudget(4000)) {
         emit(55, dsErr.isVisionUnsupported
           ? 'DeepSeek ইমেজ সাপোর্ট সীমিত — Gemini Vision + DeepSeek JSON-এ রূপান্তর চলছে...'
           : 'DeepSeek সাড়া দেয়নি — Gemini ব্যাকআপ দিয়ে বিশ্লেষণ চলছে...');
-        const gRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'preferred', prefGemModel, { docType });
-        const mergedRes = await completeBanglaOnlyOcrWithDeepSeek(dKey, gRes, deepseekModel);
+        const gRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'preferred', prefGemModel, { docType, deadlineMs });
+        const mergedRes = await completeBanglaOnlyOcrWithDeepSeek(dKey, gRes, deepseekModel, deadlineMs);
         mergedRes.ocr_model_used = `${gRes.ocr_model_used || 'gemini'} + DeepSeek`;
         return mergedRes;
       }
@@ -2189,13 +2242,13 @@ async function runMultiProviderOCR({
   if (mode === 'gemini_lite') {
     if (!gKey) throw new Error('Gemini API Key সেট করা নেই।');
     emit(35, 'Gemini Lite মডেল দিয়ে ডকুমেন্ট বিশ্লেষণ চলছে...');
-    return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'lite_only', prefGemModel, { docType }));
+    return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'lite_only', prefGemModel, { docType, deadlineMs }));
   }
 
   if (mode === 'gemini') {
     if (!gKey) throw new Error('Gemini API Key সেট করা নেই।');
     emit(35, `${prefGemModel} দিয়ে ডকুমেন্ট বিশ্লেষণ চলছে...`);
-    return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'preferred', prefGemModel, { docType }));
+    return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'preferred', prefGemModel, { docType, deadlineMs }));
   }
 
   const errors = [];
@@ -2204,23 +2257,24 @@ async function runMultiProviderOCR({
   if (preferDeepSeekFirst) {
     emit(35, 'DeepSeek দিয়ে ডকুমেন্ট বিশ্লেষণ চলছে...');
     try {
-      const dsRes = await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel);
-      if (mode === 'auto' || !needsAccurateEscalation(dsRes, docType) || !gKey) return await finalizeWithDeepSeekIfNeeded(dsRes);
+      const dsRes = await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel, deadlineMs);
+      if (mode === 'auto' || !needsAccurateEscalation(dsRes, docType) || !gKey || !hasBudget(5000)) return await finalizeWithDeepSeekIfNeeded(dsRes);
       try {
         emit(72, 'নিখুঁত ফলাফলের জন্য Gemini দিয়ে ক্রস-চেক হচ্ছে...');
-        const escRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'preferred', prefGemModel, { docType, isEscalation: true });
+        const escRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'preferred', prefGemModel, { docType, isEscalation: true, deadlineMs });
         return await finalizeWithDeepSeekIfNeeded(mergeOcrResults(dsRes, escRes, docType));
       } catch (_) {
         return await finalizeWithDeepSeekIfNeeded(dsRes);
       }
     } catch (err) {
+      if (err?.isAuthError && !gKey) throw err;
       errors.push(`DeepSeek: ${err.message}`);
     }
-    if (gKey) {
+    if (gKey && hasBudget(3500)) {
       try {
         emit(65, 'Gemini ব্যাকআপ মডেলে ডকুমেন্ট বিশ্লেষণ চলছে...');
         const gProfile = mode === 'economy' ? 'preferred' : 'accurate';
-        return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, gProfile, prefGemModel, { docType }));
+        return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, gProfile, prefGemModel, { docType, deadlineMs }));
       } catch (err) {
         errors.push(`Gemini: ${err.message}`);
       }
@@ -2235,30 +2289,31 @@ async function runMultiProviderOCR({
       try {
         const isFlagship = prefGemModel === 'gemini-3.8-flash' || prefGemModel === 'gemini-4-argon';
         const firstProfile = isFlagship ? 'preferred' : 'lite_only';
-        const primaryRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, firstProfile, prefGemModel, { docType });
-        if (!needsAccurateEscalation(primaryRes, docType) || isFlagship) return await finalizeWithDeepSeekIfNeeded(primaryRes);
+        const primaryRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, firstProfile, prefGemModel, { docType, deadlineMs });
+        if (!needsAccurateEscalation(primaryRes, docType) || isFlagship || !hasBudget(5000)) return await finalizeWithDeepSeekIfNeeded(primaryRes);
         try {
           emit(70, 'তথ্য আরও নিখুঁত করতে Gemini 3.8 Flash দিয়ে যাচাই চলছে...');
-          const escRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'flash38_only', prefGemModel, { docType, isEscalation: true });
+          const escRes = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'flash38_only', prefGemModel, { docType, isEscalation: true, deadlineMs });
           return await finalizeWithDeepSeekIfNeeded(mergeOcrResults(primaryRes, escRes, docType));
         } catch (escErr) {
-          if (dKey) {
+          if (dKey && hasBudget(4000)) {
             try {
               emit(80, 'DeepSeek দিয়ে অতিরিক্ত তথ্য সংগ্রহ চলছে...');
-              const dsEsc = await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel);
+              const dsEsc = await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel, deadlineMs);
               return await finalizeWithDeepSeekIfNeeded(mergeOcrResults(primaryRes, dsEsc, docType));
             } catch (_) {}
           }
           return await finalizeWithDeepSeekIfNeeded(primaryRes);
         }
       } catch (err) {
+        if (err?.isAuthError && !dKey) throw err;
         errors.push(`Gemini: ${err.message}`);
       }
     }
-    if (dKey) {
+    if (dKey && hasBudget(3500)) {
       try {
         emit(72, 'DeepSeek ব্যাকআপ OCR চলছে...');
-        return await finalizeWithDeepSeekIfNeeded(await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel));
+        return await finalizeWithDeepSeekIfNeeded(await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel, deadlineMs));
       } catch (err) {
         errors.push(`DeepSeek: ${err.message}`);
       }
@@ -2270,15 +2325,16 @@ async function runMultiProviderOCR({
   if (gKey) {
     emit(40, 'সর্বোচ্চ মানের Gemini OCR চলছে...');
     try {
-      return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'accurate', prefGemModel, { docType, isEscalation: docType === 'birth_certificate' }));
+      return await finalizeWithDeepSeekIfNeeded(await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'accurate', prefGemModel, { docType, isEscalation: docType === 'birth_certificate', deadlineMs }));
     } catch (err) {
+      if (err?.isAuthError && !dKey) throw err;
       errors.push(`Gemini: ${err.message}`);
     }
   }
-  if (dKey) {
+  if (dKey && hasBudget(3500)) {
     try {
       emit(75, 'DeepSeek ব্যাকআপ OCR চলছে...');
-      return await finalizeWithDeepSeekIfNeeded(await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel));
+      return await finalizeWithDeepSeekIfNeeded(await callDeepSeekVisionOCR(dKey, rawBase64, detectedMime, promptText, deepseekModel, deadlineMs));
     } catch (err) {
       errors.push(`DeepSeek: ${err.message}`);
     }
@@ -2315,17 +2371,22 @@ async function handleDirectOCR(req, sender = null) {
 
   try {
     notifyProgress(15, 'AI কনফিগারেশন ও ছবি প্রস্তুত হচ্ছে...');
-    const stored = await chrome.storage.sync.get(['aiProvider', 'geminiModel', 'deepseekModel', 'defaultKeySlot', 'geminiApiKey', 'deepseekApiKey', 'serverUrl']);
+    const [stored, localSecrets] = await Promise.all([
+      chrome.storage.sync.get(['aiProvider', 'geminiModel', 'deepseekModel', 'defaultKeySlot', 'geminiApiKey', 'deepseekApiKey', 'serverUrl']),
+      chrome.storage.local ? chrome.storage.local.get(['geminiApiKey', 'deepseekApiKey']) : Promise.resolve({})
+    ]);
     const aiProvider = req.aiProvider || stored.aiProvider || 'economy';
     const geminiModel = req.geminiModel || stored.geminiModel || DEFAULT_GEMINI_MODEL;
     const deepseekModel = req.deepseekModel || stored.deepseekModel || 'deepseek-flash';
     const defaultKeySlot = req.defaultKeySlot || stored.defaultKeySlot || 'deepseek';
-    const apiKey = req.apiKey || stored.geminiApiKey || '';
-    const deepseekApiKey = req.deepseekApiKey || stored.deepseekApiKey || '';
+    const apiKey = req.apiKey || localSecrets?.geminiApiKey || stored.geminiApiKey || '';
+    const deepseekApiKey = req.deepseekApiKey || localSecrets?.deepseekApiKey || stored.deepseekApiKey || '';
+    const effectiveServerUrl = String(req.serverUrl || stored.serverUrl || '').trim();
+    const isDefaultLocalServer = !effectiveServerUrl || /^https?:\/\/(localhost|127\.0\.0\.1)(:3000)?\/?$/i.test(effectiveServerUrl);
 
-    if (!apiKey && !deepseekApiKey && stored.serverUrl) {
+    if (!apiKey && !deepseekApiKey && !isDefaultLocalServer) {
       notifyProgress(45, 'সার্ভারে ডকুমেন্ট পাঠানো হচ্ছে...');
-      const srvRes = await forwardToServer(stored.serverUrl, imageBase64, mimeType, maritalStatus, religion, mobileNumber, docType, aiProvider, apiKey, deepseekApiKey, geminiModel, deepseekModel, defaultKeySlot);
+      const srvRes = await forwardToServer(effectiveServerUrl, imageBase64, mimeType, maritalStatus, religion, mobileNumber, docType, aiProvider, apiKey, deepseekApiKey, geminiModel, deepseekModel, defaultKeySlot);
       notifyProgress(100, 'স্ক্যান সম্পন্ন!');
       return srvRes;
     }
@@ -2369,11 +2430,12 @@ async function handleDirectOCR(req, sender = null) {
       data: parsedData
     };
   } catch (err) {
+    const safeMsg = sanitizeOcrSecretText(err.message || 'Unknown OCR error');
     logBackendErrorToFirebase({
       source: 'extension-background',
       level: 'error',
       stage: 'handleDirectOCR',
-      message: err.message || 'Unknown OCR error',
+      message: safeMsg,
       detail: `docType=${docType}`
     });
     throw err;
@@ -2383,29 +2445,41 @@ async function handleDirectOCR(req, sender = null) {
 // Forward to backend server if user has a server configured
 async function forwardToServer(serverUrl, imageBase64, mimeType, maritalStatus, religion, mobileNumber, docType = 'auto', aiProvider = 'economy', apiKey = '', deepseekApiKey = '', geminiModel = DEFAULT_GEMINI_MODEL, deepseekModel = 'deepseek-flash', defaultKeySlot = 'auto') {
   const url = `${serverUrl.replace(/\/+$/, '')}/api/extract-nid`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      imageBase64,
-      mimeType,
-      maritalStatus,
-      religion,
-      mobileNumber,
-      docType,
-      aiProvider,
-      defaultKeySlot,
-      geminiModel,
-      deepseekModel,
-      apiKey,
-      deepseekApiKey
-    })
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64,
+        mimeType,
+        maritalStatus,
+        religion,
+        mobileNumber,
+        docType,
+        aiProvider,
+        defaultKeySlot,
+        geminiModel,
+        deepseekModel,
+        apiKey,
+        deepseekApiKey
+      }),
+      signal: controller.signal
+    });
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`সার্ভার এরর (${response.status}): ${errorText}`);
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      throw new Error(`সার্ভার এরর (${response.status}): ${errorText}`);
+    }
+
+    return await response.json();
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('সার্ভার রেসপন্স সময়সীমা (25s) শেষ হয়েছে (Timeout)।');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-
-  return await response.json();
 }

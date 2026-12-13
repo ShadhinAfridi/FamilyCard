@@ -34,7 +34,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnCopyRoomLink = document.getElementById('btnCopyRoomLink');
   const btnSave = document.getElementById('btnSave');
 
-  function updateCostPreview(stats = null) {
+  let loadedCostStats = null;
+
+  function updateCostPreview(stats = loadedCostStats) {
     if (!elCostCard) return;
     const strategy = elProvider ? elProvider.value : 'economy';
     const keySlot = elDefaultKeySlot ? elDefaultKeySlot.value : 'deepseek';
@@ -73,8 +75,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (elGeminiModel) elGeminiModel.value = MODEL_RATES[resolvedGemModel] ? resolvedGemModel : DEFAULT_GEMINI_MODEL;
     if (res.deepseekModel && elDeepSeekModel) elDeepSeekModel.value = res.deepseekModel;
-    if (res.geminiApiKey) elApiKey.value = res.geminiApiKey;
-    if (res.deepseekApiKey && elDeepSeekKey) elDeepSeekKey.value = res.deepseekApiKey;
     if (res.serverUrl) elServerUrl.value = res.serverUrl;
     if (res.roomCode) elRoomCode.value = res.roomCode;
     if (res.deviceName && elDeviceName) elDeviceName.value = res.deviceName;
@@ -83,13 +83,21 @@ document.addEventListener('DOMContentLoaded', () => {
     if (res.s5TransCount && elS5Trans) elS5Trans.value = res.s5TransCount;
     if (res.s5AbroadDefault && elS5Abroad) elS5Abroad.value = res.s5AbroadDefault;
     if (res.s5AutoFill !== undefined && elS5AutoFill) elS5AutoFill.checked = Boolean(res.s5AutoFill);
-    chrome.storage.local.get(['fcOcrCostStats'], (loc) => {
-      updateCostPreview(loc?.fcOcrCostStats || null);
+    chrome.storage.local.get(['geminiApiKey', 'deepseekApiKey', 'fcOcrCostStats'], (loc) => {
+      const resolvedGemKey = (loc && loc.geminiApiKey) || res.geminiApiKey || '';
+      const resolvedDsKey = (loc && loc.deepseekApiKey) || res.deepseekApiKey || '';
+      if (resolvedGemKey && elApiKey) elApiKey.value = resolvedGemKey;
+      if (resolvedDsKey && elDeepSeekKey) elDeepSeekKey.value = resolvedDsKey;
+      if ((!loc?.geminiApiKey && res.geminiApiKey) || (!loc?.deepseekApiKey && res.deepseekApiKey)) {
+        chrome.storage.local.set({ geminiApiKey: resolvedGemKey, deepseekApiKey: resolvedDsKey });
+      }
+      loadedCostStats = loc?.fcOcrCostStats || null;
+      updateCostPreview(loadedCostStats);
     });
   });
 
   [elProvider, elDefaultKeySlot, elGeminiModel, elDeepSeekModel].forEach((el) => {
-    if (el) el.addEventListener('change', () => updateCostPreview());
+    if (el) el.addEventListener('change', () => updateCostPreview(loadedCostStats));
   });
 
   if (btnCopyRoomLink) {
@@ -122,46 +130,71 @@ document.addEventListener('DOMContentLoaded', () => {
     const s5AbroadDefault = elS5Abroad ? elS5Abroad.value : '০';
     const s5AutoFill = elS5AutoFill ? elS5AutoFill.checked : true;
 
-    chrome.storage.sync.set({
-      aiProvider, defaultKeySlot, geminiModel, deepseekModel, geminiApiKey, deepseekApiKey,
-      serverUrl, roomCode, deviceName,
-      s5MfsAccount, s5Training, s5TransCount, s5AbroadDefault, s5AutoFill
-    }, () => {
-      try {
-        const parsedSrv = new URL(serverUrl);
-        if (!['localhost', '127.0.0.1'].includes(parsedSrv.hostname) && chrome.permissions && chrome.permissions.request) {
-          chrome.permissions.request({ origins: [`${parsedSrv.origin}/*`] }, () => {
-            if (chrome.runtime.lastError) {}
-          });
-        }
-      } catch (_) {}
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0]) {
-          chrome.tabs.sendMessage(tabs[0].id, {
-            action: 'config_updated',
-            aiProvider,
-            defaultKeySlot,
-            geminiModel,
-            deepseekModel,
-            geminiApiKey,
-            deepseekApiKey,
-            serverUrl,
-            roomCode,
-            deviceName,
-            s5MfsAccount,
-            s5Training,
-            s5TransCount,
-            s5AbroadDefault,
-            s5AutoFill
-          }, () => {
+    const payload = {
+      action: 'config_updated',
+      aiProvider,
+      defaultKeySlot,
+      geminiModel,
+      deepseekModel,
+      geminiApiKey,
+      deepseekApiKey,
+      serverUrl,
+      roomCode,
+      deviceName,
+      s5MfsAccount,
+      s5Training,
+      s5TransCount,
+      s5AbroadDefault,
+      s5AutoFill
+    };
+
+    const broadcastToTabs = (tabs) => {
+      (Array.isArray(tabs) ? tabs : []).forEach((t) => {
+        if (t && typeof t.id === 'number') {
+          chrome.tabs.sendMessage(t.id, payload, () => {
             if (chrome.runtime.lastError) {}
           });
         }
       });
+    };
+
+    // Persist storage & broadcast config_updated BEFORE chrome.permissions.request()
+    // so an optional-permission dialog closing the popup can never drop saved settings.
+    chrome.storage.local.set({ geminiApiKey, deepseekApiKey }, () => {
+      if (chrome.runtime.lastError) {}
+    });
+    chrome.storage.sync.set({
+      aiProvider, defaultKeySlot, geminiModel, deepseekModel,
+      serverUrl, roomCode, deviceName,
+      s5MfsAccount, s5Training, s5TransCount, s5AbroadDefault, s5AutoFill
+    }, () => {
+      if (chrome.runtime.lastError) {}
+      if (chrome.storage.sync.remove) {
+        chrome.storage.sync.remove(['geminiApiKey', 'deepseekApiKey'], () => {
+          if (chrome.runtime.lastError) {}
+        });
+      }
       btnSave.textContent = 'ডিফল্ট সংরক্ষিত হয়েছে! ✓';
       setTimeout(() => {
         btnSave.textContent = 'সেটিংস সংরক্ষণ করুন';
       }, 1500);
     });
+    chrome.tabs.query({ url: 'https://fc.bhata.gov.bd/*' }, (portalTabs) => {
+      if (portalTabs && portalTabs.length > 0) {
+        broadcastToTabs(portalTabs);
+      } else {
+        chrome.tabs.query({ active: true, currentWindow: true }, broadcastToTabs);
+      }
+    });
+
+    // Request optional host permission synchronously inside the user gesture after queueing saves
+    try {
+      const parsedSrv = new URL(serverUrl);
+      if (!['localhost', '127.0.0.1'].includes(parsedSrv.hostname) && chrome.permissions && chrome.permissions.request) {
+        chrome.permissions.request({ origins: [`${parsedSrv.origin}/*`] }, () => {
+          if (chrome.runtime.lastError) {}
+        });
+      }
+    } catch (_) {}
   });
 });

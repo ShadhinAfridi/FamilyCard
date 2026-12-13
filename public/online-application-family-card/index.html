@@ -2,23 +2,23 @@
 <html lang="bn">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>নতুন ফ্যামিলি কার্ড আবেদন (১২ ধাপ) - FamilyCard</title>
-  <link rel="stylesheet" href="/online-application-family-card/style.css?v=2.2.0">
+  <link rel="stylesheet" href="/online-application-family-card/style.css?v=3.0.0">
 </head>
 <body>
   <header class="oa-topbar">
     <div class="oa-brand">
-      <span style="font-size:1.5rem;">🪪</span>
+      <span style="font-size:1.4rem;">🪪</span>
       <div>
-        <h1>ফ্যামিলি কার্ড পূর্ণাঙ্গ আবেদন ফর্ম</h1>
-        <p>সজীব / টিম সার্ভে → বুকমার্কলেট অটো-ফিল কিউ</p>
+        <h1>ফ্যামিলি কার্ড আবেদন ফর্ম</h1>
+        <p>ফিল্ড সার্ভে → বুকমার্কলেট অটো-ফিল কিউ</p>
       </div>
     </div>
     <div class="oa-top-actions">
       <span id="oaNetStatus" class="oa-pill online">🟢 অনলাইন</span>
-      <button type="button" id="btnOpenDeviceConfig" class="oa-pill">⚙️ সেটিংস / শেয়ার</button>
-      <a href="/" class="oa-pill">📊 মূল ড্যাশবোর্ড</a>
+      <button type="button" id="btnOpenDeviceConfig" class="oa-pill">⚙️ সেটিংস</button>
+      <a href="/" class="oa-pill">📊 ড্যাশবোর্ড</a>
       <a href="/bookmarklet/" class="oa-pill">🧩 বুকমার্কলেট</a>
     </div>
   </header>
@@ -36,7 +36,7 @@
           <input type="text" id="oaRoomCode" value="FC-101" placeholder="FC-101" maxlength="24">
         </div>
         <div class="oa-field">
-          <label for="oaFormMode">⚡ দ্রুত অ্যাকশন</label>
+          <label>⚡ দ্রুত অ্যাকশন</label>
           <div style="display:flex; gap:6px;">
             <button type="button" id="btnNewBlankForm" class="oa-btn oa-btn-outline oa-btn-sm" style="flex:1;">🆕 নতুন ফর্ম</button>
             <button type="button" id="btnToggleQueueList" class="oa-btn oa-btn-accent oa-btn-sm" style="flex:1;">📋 কিউ (<span id="oaQueueCountBadge">0</span>)</button>
@@ -117,6 +117,7 @@
       <div class="oa-chips" id="oaQueueFilters" style="margin-bottom:8px;">
         <button type="button" class="oa-btn oa-btn-primary oa-btn-sm" data-q-filter="all">সব</button>
         <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="queued">⏳ কিউ</button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="in_progress">✍️ এন্ট্রি চলছে</button>
         <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="needs_fix">⚠️ সংশোধন</button>
         <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="submitted">✅ শেষ</button>
         <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="draft">📝 ড্রাফট</button>
@@ -124,17 +125,17 @@
       <div id="oaQueueList" style="display:flex; flex-direction:column; gap:7px; max-height:300px; overflow-y:auto;"></div>
     </section>
 
-    <!-- Step Navigation Pills (Assistant Manual-Only Steps: 1, 2, 5, 8, 9) -->
-    <div class="oa-step-pills" id="oaStepPills">
+    <!-- Step Navigation Pills (Matches exact DOM section order: 1 -> 2 -> 2A/Members -> 5 -> 8) -->
+    <div class="oa-step-pills" id="oaStepPills" role="tablist" aria-label="আবেদনের ধাপসমূহ">
       <button type="button" class="oa-step-pill active" data-jump-step="1">১. যাচাই/NID</button>
       <button type="button" class="oa-step-pill" data-jump-step="2">২. বৈবাহিক ও মোবাইল</button>
+      <button type="button" class="oa-step-pill" data-jump-step="9">২ক. সদস্য তালিকা</button>
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="3">৩. ছবি</button>
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="4">৪. ঠিকানা</button>
       <button type="button" class="oa-step-pill" data-jump-step="5">৫. কার্ড ও MFS</button>
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="6">৬. ব্যাংক/MFS</button>
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="7">৭. নমিনী</button>
       <button type="button" class="oa-step-pill" data-jump-step="8">৮. যোগ্যতা (১১টি)</button>
-      <button type="button" class="oa-step-pill" data-jump-step="9">৯. সদস্য তালিকা</button>
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="10">১০. ২,৫০০৳</button>
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="11">১১. GPS/নোট</button>
     </div>
@@ -155,16 +156,11 @@
       </div>
       <div class="oa-step-body">
         <div class="oa-chips">
-          <button type="button" id="btnScanApplicantCam" class="oa-btn oa-btn-primary oa-btn-sm">📸 ক্যামেরা দিয়ে NID স্ক্যান</button>
-          <button type="button" id="btnScanApplicantFile" class="oa-btn oa-btn-accent oa-btn-sm">📁 গ্যালারি / PDF স্ক্যান</button>
-          <button type="button" id="btnSnapCam" class="oa-btn oa-btn-warn oa-btn-sm" style="display:none;">⚡ ছবি তুলুন</button>
-          <button type="button" id="btnCloseCam" class="oa-btn oa-btn-outline oa-btn-sm" style="display:none;">✕ ক্যামেরা বন্ধ</button>
+          <button type="button" id="btnScanApplicantCam" class="oa-btn oa-btn-primary">📸 ক্যামেরা দিয়ে NID স্ক্যান</button>
+          <button type="button" id="btnScanApplicantFile" class="oa-btn oa-btn-accent oa-btn-sm">📁 গ্যালারি / PDF</button>
+          <button type="button" id="btnQuickCaptureGps" class="oa-btn oa-btn-outline oa-btn-sm" title="বাড়ির লাইভ GPS লোকেশন ধরুন">📍 GPS নিন</button>
         </div>
         <input type="file" id="oaOcrFileInput" accept="image/*,application/pdf" style="display:none;">
-        <div id="oaCamBox" class="oa-cam-box">
-          <video id="oaVideo" playsinline autoplay muted></video>
-          <div class="oa-cam-guide"><span>NID / জন্ম সনদ ফ্রেমের ভেতর রাখুন</span></div>
-        </div>
         <div id="oaOcrStatus" class="oa-alert warn"></div>
         <div id="oaOcrVerifyGate" style="display:none; background:#fffbeb; border:1.5px solid #f59e0b; border-radius:10px; padding:8px 10px; margin-bottom:8px;">
           <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:0.8rem; font-weight:700; color:#92400e;">
@@ -197,7 +193,7 @@
             <select id="s1Gender">
               <option value="নারী">নারী (প্রধান আবেদনকারী)</option>
               <option value="পুরুষ">পুরুষ</option>
-              <option value="হিজড়া">হিজড়া</option>
+              <option value="হিজড়া">হিজড়া</option>
             </select>
           </div>
           <div class="oa-field" style="justify-content:flex-end;">
@@ -299,9 +295,10 @@
             </div>
           </div>
         </div>
-        <div class="oa-chips" style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1;">
-          <button type="button" id="btnStep2ScanMember" class="oa-btn oa-btn-primary oa-btn-sm">📷 সদস্য ২+ স্ক্যান / যোগ (Add Family Member)</button>
-          <button type="button" id="btnStep2AddMember" class="oa-btn oa-btn-outline oa-btn-sm">➕ নতুন সদস্য যোগ (সদস্য ২+)</button>
+        <div class="oa-chips" style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1; align-items:center;">
+          <span style="font-size:0.76rem; font-weight:700; color:#475569;">পরবর্তী ধাপ (সদস্য ২+):</span>
+          <button type="button" id="btnStep2ScanMember" class="oa-btn oa-btn-primary oa-btn-sm">📷 সদস্য স্ক্যান</button>
+          <button type="button" id="btnStep2AddMember" class="oa-btn oa-btn-outline oa-btn-sm">➕ ম্যানুয়াল যোগ</button>
         </div>
       </div>
     </section>
@@ -621,6 +618,7 @@
             <label for="s7NomRelation">আবেদনকারীর সাথে সম্পর্ক</label>
             <select id="s7NomRelation">
               <option value="স্বামী">স্বামী</option>
+              <option value="স্ত্রী">স্ত্রী</option>
               <option value="পুত্র">পুত্র</option>
               <option value="কন্যা">কন্যা</option>
               <option value="মাতা">মাতা</option>
@@ -681,22 +679,18 @@
             <label for="s8HeadEdu">খানা প্রধানের শিক্ষা (সর্বোচ্চ ডিগ্রি)*</label>
             <select id="s8HeadEdu">
               <option value="নিরক্ষর">নিরক্ষর</option>
-              <option value="প্রাথমিক">প্রাথমিক</option>
-              <option value="মাধ্যমিক">মাধ্যমিক</option>
-              <option value="এসএসসি / সমমান">এসএসসি / সমমান</option>
-              <option value="এইচএসসি / সমমান">এইচএসসি / সমমান</option>
-              <option value="স্নাতক / তদূর্ধ্ব">স্নাতক / তদূর্ধ্ব</option>
+              <option value="ক্লাস ১-৫ এর মধ্যে">ক্লাস ১-৫ এর মধ্যে</option>
+              <option value="ক্লাস ৬-১২ এর মধ্যে">ক্লাস ৬-১২ এর মধ্যে</option>
+              <option value="ক্লাস ১৩ এর উপরে">ক্লাস ১৩ এর উপরে</option>
             </select>
           </div>
           <div class="oa-field">
             <label for="s8SpouseEdu">স্বামীর শিক্ষা (সর্বোচ্চ ডিগ্রি)*</label>
             <select id="s8SpouseEdu">
               <option value="নিরক্ষর">নিরক্ষর</option>
-              <option value="প্রাথমিক">প্রাথমিক</option>
-              <option value="মাধ্যমিক">মাধ্যমিক</option>
-              <option value="এসএসসি / সমমান">এসএসসি / সমমান</option>
-              <option value="এইচএসসি / সমমান">এইচএসসি / সমমান</option>
-              <option value="স্নাতক / তদূর্ধ্ব">স্নাতক / তদূর্ধ্ব</option>
+              <option value="ক্লাস ১-৫ এর মধ্যে">ক্লাস ১-৫ এর মধ্যে</option>
+              <option value="ক্লাস ৬-১২ এর মধ্যে">ক্লাস ৬-১২ এর মধ্যে</option>
+              <option value="ক্লাস ১৩ এর উপরে">ক্লাস ১৩ এর উপরে</option>
               <option value="স্বামী নেই/ প্রযোজ্য নয়">স্বামী নেই/ প্রযোজ্য নয়</option>
             </select>
           </div>
@@ -749,7 +743,7 @@
           <div class="oa-field">
             <label for="s8Location">বাসস্থান এলাকা</label>
             <select id="s8Location">
-              <option value="ইউনিয়ন/পল্লী এলাকায়">ইউনিয়ন/পল্লী এলাকায়</option>
+              <option value="ইউনিয়ন/পল্লী এলাকায়">ইউনিয়ন/পল্লী এলাকায়</option>
               <option value="পৌরসভা এলাকায়">পৌরসভা এলাকায়</option>
               <option value="সিটি কর্পোরেশন এলাকায়">সিটি কর্পোরেশন এলাকায়</option>
             </select>
@@ -790,7 +784,13 @@
           </div>
           <div class="oa-field">
             <label for="s8LpgKg">এলপিজি গ্যাস (কেজি)</label>
-            <input type="text" id="s8LpgKg" value="০ কেজি">
+            <select id="s8LpgKg">
+              <option value="০ কেজি">০ কেজি</option>
+              <option value="১২ কেজি">১২ কেজি</option>
+              <option value="২৪ কেজি">২৪ কেজি</option>
+              <option value="৩৬ কেজি">৩৬ কেজি</option>
+              <option value="৪৮ কেজি+">৪৮ কেজি+</option>
+            </select>
           </div>
           <div class="oa-field">
             <label for="s8Electricity">বিদ্যুৎ লাইনের উৎস</label>
@@ -810,7 +810,14 @@
           </div>
           <div class="oa-field">
             <label for="s8Diesel">কৃষি কাজে ডিজেল (মাসিক)</label>
-            <input type="text" id="s8Diesel" value="০ কেজি">
+            <select id="s8Diesel">
+              <option value="০ কেজি">০ কেজি</option>
+              <option value="৫ কেজি">৫ কেজি</option>
+              <option value="১০ কেজি">১০ কেজি</option>
+              <option value="১৫ কেজি">১৫ কেজি</option>
+              <option value="২০ কেজি">২০ কেজি</option>
+              <option value="৩০ কেজি+">৩০ কেজি+</option>
+            </select>
           </div>
           <div class="oa-field">
             <label for="s8SafetyNet">অন্য কোনো ভাতা পান?</label>
@@ -916,20 +923,52 @@
         </label>
       </div>
     </section>
+
+    <!-- Always-Visible PMT & Cross-Step Quality Gate (moved out of hidden Step 11!) -->
+    <section id="oaPmtGateSection" class="oa-card" style="padding:10px 12px;">
+      <div id="oaPmtGateBox"></div>
+    </section>
   </main>
+
+  <!-- Unified Full-Focus Thumb-First Live OCR Camera Modal -->
+  <div id="oaCamBox" class="oa-cam-box" role="dialog" aria-modal="true" aria-label="NID ও জন্ম সনদ ক্যামেরা স্ক্যানার">
+    <div class="oa-cam-topbar">
+      <span id="oaCamTargetLabel" class="oa-cam-target-pill">🪪 মূল আবেদনকারীর NID/BRC স্ক্যান</span>
+      <button type="button" id="btnCloseCamTop" class="oa-cam-tool-btn" aria-label="ক্যামেরা বন্ধ করুন">✕ বন্ধ</button>
+    </div>
+    <div class="oa-cam-stage">
+      <video id="oaVideo" playsinline autoplay muted></video>
+      <div class="oa-cam-guide"><span>NID / জন্ম সনদ নীল ফ্রেমের ভেতর স্থির রাখুন</span></div>
+      <div id="oaCamFlash" class="oa-cam-flash"></div>
+    </div>
+    <div class="oa-cam-controls">
+      <div class="oa-cam-side-group">
+        <button type="button" id="btnToggleCamTorch" class="oa-cam-tool-btn" style="display:none;" aria-pressed="false">🔦 ফ্ল্যাশ</button>
+        <button type="button" id="btnCamFallbackFile" class="oa-cam-tool-btn">📁 গ্যালারি</button>
+      </div>
+      <button type="button" id="btnSnapCam" class="oa-cam-shutter-btn">📸 ছবি তুলুন</button>
+      <div class="oa-cam-side-group right">
+        <button type="button" id="btnCloseCam" class="oa-cam-tool-btn">✕ বাতিল</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="oaToast" class="oa-toast" role="status" aria-live="polite"></div>
 
   <footer class="oa-sticky-footer">
     <div class="oa-footer-inner">
+      <div class="oa-footer-progress"><div id="oaFooterProgressFill" class="oa-footer-progress-fill"></div></div>
       <div style="font-size:0.78rem; font-weight:700; color:#334155;">
         প্রস্তুতি: <span id="oaReadinessText" style="color:#0f766e;">০%</span> • <span id="oaFooterAppId">নতুন আবেদন</span>
       </div>
-      <div style="display:flex; gap:8px;">
+      <div class="oa-chips" style="display:flex; gap:8px;">
         <button type="button" id="btnSaveDraft" class="oa-btn oa-btn-outline">💾 ড্রাফট সেভ</button>
         <button type="button" id="btnSendToQueue" class="oa-btn oa-btn-primary">🚀 বুকমার্কলেটে পাঠান</button>
       </div>
     </div>
   </footer>
 
-  <script src="/online-application-family-card/app.js?v=2.2.0"></script>
+  <script src="/online-application-family-card/household_dag.js?v=2.0.0"></script>
+  <script src="/online-application-family-card/app.js?v=3.0.0"></script>
 </body>
 </html>

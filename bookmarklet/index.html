@@ -2,28 +2,33 @@
 <html lang="bn">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Family Card AI সহকারী v2.0.0 — বুকমার্কলেট ও সেটআপ গাইড</title>
   <style>
     :root {
       --primary: #1c3b68;
       --primary-dark: #0b1e3b;
       --accent: #0f766e;
-      --success: #10b981;
+      --success: #15803d;
       --bg: #f1f5f9;
       --surface: #ffffff;
       --text: #0f172a;
       --muted: #475569;
-      --border: #e2e8f0;
+      --border: #cbd5e1;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 16px 14px 48px;
+      padding: 16px 14px calc(48px + env(safe-area-inset-bottom));
       background: linear-gradient(180deg, #e0f2fe 0%, var(--bg) 280px);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", Arial, sans-serif;
+      font-family: "Hind Siliguri", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
       line-height: 1.55;
+    }
+    :is(button, a, summary, textarea, [tabindex]):focus-visible {
+      outline: 2.5px solid #0369a1;
+      outline-offset: 2px;
+      box-shadow: 0 0 0 4px rgba(3, 105, 161, 0.22);
     }
     .container { max-width: 680px; margin: 0 auto; }
 
@@ -94,9 +99,11 @@
     .mode-tab {
       border: none;
       background: transparent;
-      color: #334155;
+      color: #1e293b;
+      min-height: 42px;
       font-size: 12.5px;
       font-weight: 800;
+      font-family: inherit;
       padding: 9px 8px;
       border-radius: 9px;
       cursor: pointer;
@@ -144,10 +151,12 @@
       justify-content: center;
       gap: 8px;
       width: 100%;
-      padding: 13px 16px;
+      min-height: 46px;
+      padding: 12px 16px;
       border-radius: 11px;
       font-size: 14.5px;
       font-weight: 800;
+      font-family: inherit;
       border: none;
       cursor: pointer;
       text-decoration: none;
@@ -155,11 +164,33 @@
       transition: transform 0.1s ease, filter 0.15s ease;
     }
     .btn:active { transform: scale(0.985); }
-    .btn-primary { background: linear-gradient(135deg, #0f766e, #059669); box-shadow: 0 4px 12px rgba(15, 118, 110, 0.3); }
-    .btn-blue { background: linear-gradient(135deg, #1c3b68, #0284c7); }
+    .btn:disabled { opacity: 0.52; cursor: not-allowed; pointer-events: none; filter: grayscale(0.2); }
+    .btn-primary { background: linear-gradient(135deg, #0f766e, #15803d); box-shadow: 0 4px 12px rgba(15, 118, 110, 0.3); }
+    .btn-blue { background: linear-gradient(135deg, #1c3b68, #0369a1); }
     .btn-purple { background: linear-gradient(135deg, #4f46e5, #4338ca); }
     .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-    .btn-row .btn { flex: 1; min-width: 160px; font-size: 12.5px; padding: 10px 12px; }
+    .btn-row .btn { flex: 1; min-width: 160px; font-size: 13px; padding: 10px 12px; min-height: 44px; }
+
+    .adv-details {
+      margin-top: 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      background: #f8fafc;
+      padding: 8px 10px;
+    }
+    .adv-details summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 800;
+      color: #334155;
+      min-height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      list-style: none;
+    }
+    .adv-details summary::-webkit-details-marker { display: none; }
+    .adv-details[open] summary .chev { transform: rotate(180deg); }
 
     .drag-bar {
       display: flex;
@@ -174,22 +205,36 @@
       border: 1.5px dashed #94a3b8;
       font-size: 12.5px;
     }
+    @media (pointer: coarse) {
+      .drag-bar { display: none; }
+    }
     .drag-link {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       background: linear-gradient(135deg, #1c3b68, #0f766e);
       color: #ffffff;
-      padding: 7px 12px;
+      padding: 8px 14px;
+      min-height: 38px;
       border-radius: 999px;
       text-decoration: none;
       font-weight: 800;
-      font-size: 12px;
+      font-size: 12.5px;
       cursor: grab;
       box-shadow: 0 2px 8px rgba(28, 59, 104, 0.28);
     }
 
+    .code-meta {
+      margin-top: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #475569;
+    }
     .code-box {
+      width: 100%;
       background: #0f172a;
       color: #38bdf8;
       padding: 10px 12px;
@@ -197,11 +242,11 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 11px;
       word-break: break-all;
-      max-height: 76px;
-      overflow-y: auto;
-      margin-top: 10px;
+      height: 78px;
+      resize: none;
+      margin-top: 4px;
       border: 1px solid #334155;
-      user-select: all;
+      display: block;
     }
     #copyMsg {
       display: none;
@@ -298,6 +343,8 @@
       color: #0f172a;
     }
     .acc-item summary::-webkit-details-marker { display: none; }
+    .acc-item summary .chev { transition: transform 0.18s ease; flex-shrink: 0; }
+    .acc-item[open] summary .chev { transform: rotate(180deg); }
     .acc-item[open] summary {
       background: #eff6ff;
       color: #1e3a8a;
@@ -332,7 +379,7 @@
         <span class="ver-pill">🚀 v2.0.0 • Auto-Update Ready</span>
         <span class="ver-pill" style="background: rgba(16, 185, 129, 0.25);">⚡ স্টেপ ১–১১ ট্রেস + বাংলা BRC + DeepSeek Fix</span>
       </div>
-      <h1>Family Card AI সহকারী বুকলেট</h1>
+      <h1>Family Card AI সহকারী বুকমার্কলেট</h1>
       <p>অ্যান্ড্রয়েড মোবাইল Chrome, Kiwi/Lemur এবং পিসি ব্রাউজারের জন্য দ্রুতগতির অটো-ফিল, ৪-ট্যাব ট্রেস ড্রয়ার, DeepSeek বাংলা সনদ ও রুম মেসেঞ্জার।</p>
       <div class="hero-chips">
         <span class="hero-chip">🗺️ স্টেপ ১–১১ ফিল্ড ট্রেস ও লিঙ্ক</span>
@@ -343,40 +390,47 @@
     </header>
 
     <!-- Mode Switcher -->
-    <div class="mode-tabs" role="tablist">
-      <button type="button" class="mode-tab active" data-mode="mobile">📱 মোবাইল বুকমার্ক</button>
-      <button type="button" class="mode-tab" data-mode="extension">🧩 পিসি / Kiwi</button>
-      <button type="button" class="mode-tab" data-mode="companion">📲 ফোন স্ক্যানার</button>
+    <div class="mode-tabs" role="tablist" aria-label="ইনস্টল পদ্ধতি নির্বাচন">
+      <button type="button" class="mode-tab active" role="tab" aria-selected="true" aria-controls="pane-mobile" data-mode="mobile">📱 মোবাইল বুকমার্ক</button>
+      <button type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="pane-extension" data-mode="extension">🧩 পিসি / Kiwi</button>
+      <button type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="pane-companion" data-mode="companion">📲 ফোন স্ক্যানার</button>
     </div>
 
     <!-- Mode 1: Mobile Bookmarklet + Desktop Drag -->
-    <section class="mode-pane active" id="pane-mobile">
+    <section class="mode-pane active" id="pane-mobile" role="tabpanel">
       <div class="card featured">
         <h2>📋 ধাপ ১: ১-লাইনের স্মার্ট লোডার কপি করুন</h2>
         <p style="font-size: 13px; color: var(--muted); margin: 0 0 12px;">
-          মোবাইল ক্রোম বড় কোড বুকমার্কে কেটে ফেলে, তাই নিচের <b>১-লাইনের ক্লাউড লোডার</b> ব্যবহার করুন। এটি প্রতিবার চালানোয় স্বয়ংক্রিয়ভাবে লেটেস্ট <b>v2.0.0</b> লোড করে (আগের পুরোনো বুকমার্ক থাকলেও আজই একবার আপডেট করে নিন)।
+          মোবাইল ক্রোম বড় কোড বুকমার্কে কেটে ফেলে, তাই নিচের <b>১-লাইনের ক্লাউড লোডার</b> ব্যবহার করুন। এটি প্রতিবার চালানোয় স্বয়ংক্রিয়ভাবে লেটেস্ট <b>v2.0.0</b> লোড করে।
         </p>
 
-        <button id="btnCopyShort" class="btn btn-primary">
-          <span>📱 ১-লাইনের মোবাইল শর্ট কোড কপি করুন (Recommended)</span>
+        <button type="button" id="btnCopyShort" class="btn btn-primary">
+          <span>📱 ১-লাইনের স্মার্ট লোডার কপি করুন (Recommended)</span>
         </button>
-
-        <div class="btn-row">
-          <button id="btnCopyOfflineLoader" class="btn btn-blue" style="background: #0284c7;">
-            <span>⚡ অফলাইন ক্যাশ লোডার</span>
-          </button>
-          <button id="btnCopyFull" class="btn" style="background: #475569;">
-            <span>💻 পিসি ফুল কোড (Full JS)</span>
-          </button>
-        </div>
 
         <div class="drag-bar">
           <span><b>💻 পিসি/ল্যাপটপ শর্টকাট:</b> বুকমার্ক বারে ড্র্যাগ করে ছেড়ে দিন ➔</span>
           <a id="dragBmLink" class="drag-link" href="#">⭐ Family Card v2.0</a>
         </div>
 
-        <div id="copyMsg">✅ কপি সম্পন্ন! এবার নিচের ধাপ ২ দেখে বুকমার্কে পেস্ট করুন।</div>
-        <div class="code-box" id="codePreview">লোড হচ্ছে...</div>
+        <details class="adv-details">
+          <summary><span>⚙️ অ্যাডভান্সড অপশন (অফলাইন ক্যাশ লোডার / পিসি ফুল কোড)</span><span class="chev">▾</span></summary>
+          <div class="btn-row">
+            <button type="button" id="btnCopyOfflineLoader" class="btn btn-blue">
+              <span>⚡ অফলাইন ক্যাশ লোডার</span>
+            </button>
+            <button type="button" id="btnCopyFull" class="btn" style="background: #475569;">
+              <span>💻 পিসি ফুল কোড (Full JS)</span>
+            </button>
+          </div>
+        </details>
+
+        <div id="copyMsg" role="status" aria-live="polite">✅ কপি সম্পন্ন! এবার নিচের ধাপ ২ দেখে বুকমার্কে পেস্ট করুন।</div>
+        <div class="code-meta">
+          <span>📋 ম্যানুয়াল কপি বক্স (সম্পূর্ণ কার্যকরী কোড)</span>
+          <span id="codeMetaInfo">লোড হচ্ছে...</span>
+        </div>
+        <textarea class="code-box" id="codePreview" readonly aria-label="বুকমার্কলেট লোডার কোড">লোড হচ্ছে...</textarea>
       </div>
 
       <div class="card">
@@ -404,7 +458,7 @@
             <div class="step-num">১</div>
             <div class="step-txt">
               সরকারি আবেদন পোর্টালে প্রবেশ করুন: <br>
-              <a class="portal-btn" href="https://fc.bhata.gov.bd/online-application-family-card" target="_blank">🏛️ fc.bhata.gov.bd পোর্টাল খুলুন ↗</a>
+              <a class="portal-btn" href="https://fc.bhata.gov.bd/online-application-family-card" target="_blank" rel="noopener noreferrer">🏛️ fc.bhata.gov.bd পোর্টাল খুলুন ↗</a>
             </div>
           </div>
           <div class="step-box">
@@ -413,14 +467,14 @@
           </div>
           <div class="step-box">
             <div class="step-num">৩</div>
-            <div class="step-txt">নিচের ডানদিকে নতুন কলাপসিবল ডক বার ভেসে উঠবে: <b>📸 স্ক্যান</b>, <b>💬 রুম</b> ও <b>📊 সারসংক্ষেপ</b> — সাথে স্টেপ ২ থেকে ৯ সব অটোমেশন!</div>
+            <div class="step-txt">স্ক্রিনের ডানদিকে কলাপসিবল সহকারী ডক ও আবেদন কিউ ভেসে উঠবে: <b>📸 স্ক্যান</b>, <b>📥 কিউ</b>, <b>💬 রুম</b> ও <b>📊 সারসংক্ষেপ</b> — সাথে স্টেপ ১ থেকে ১১ সব অটোমেশন!</div>
           </div>
         </div>
       </div>
     </section>
 
     <!-- Mode 2: Zero-Click Extensions & Userscript -->
-    <section class="mode-pane" id="pane-extension">
+    <section class="mode-pane" id="pane-extension" role="tabpanel">
       <div class="card highlight-v2">
         <h2>🧩 পদ্ধতি ২: সরাসরি Chrome Extension (Kiwi / Lemur / PC)</h2>
         <p style="font-size: 13px; color: var(--muted); margin: 0 0 10px;">
@@ -446,14 +500,14 @@
         <p style="font-size: 13px; color: var(--muted); margin: 0 0 10px;">
           ব্রাউজারে Tampermonkey বা Stay এক্সটেনশন থাকলে নিচের বাটনে ১-ক্লিকেই স্ক্রিপ্টটি ইনস্টল হবে এবং অটো-আপডেট পাবে।
         </p>
-        <a href="/bookmarklet/familycard.user.js" target="_blank" class="btn btn-purple">
+        <a href="/bookmarklet/familycard.user.js" target="_blank" rel="noopener noreferrer" class="btn btn-purple">
           ⚡ ১-ক্লিকে Userscript ইনস্টল (v2.0.0)
         </a>
       </div>
     </section>
 
     <!-- Mode 3: Phone Companion -->
-    <section class="mode-pane" id="pane-companion">
+    <section class="mode-pane" id="pane-companion" role="tabpanel">
       <div class="card highlight-v2">
         <h2>📲 দুই ডিভাইসে কাজ করার নিয়ম (ফোনে স্ক্যান ➔ পিসিতে অটো-ফিল)</h2>
         <p style="font-size: 13px; color: var(--muted); margin: 0 0 12px;">
@@ -486,37 +540,37 @@
         </div>
         <div class="feat-item">
           <b>🎛️ স্টেপ ২ ইনলাইন টুলবার + ডক UI</b>
-          ফর্মের ভেতরেই ১-ক্লিক রিলোড, বিবাহিত+ইসলাম, ক্লাউড লোড এবং মিনিমাইজযোগ্য ফ্লোটিং ডক ও ৩-ট্যাব বুকলেট প্যানেল।
+          ফর্মের ভেতরেই ১-ক্লিক রিলোড, বিবাহিত+ইসলাম, ক্লাউড লোড এবং মিনিমাইজযোগ্য ফ্লোটিং ডক ও ৪-ট্যাব বুকমার্কলেট প্যানেল।
         </div>
       </div>
     </div>
 
-    <!-- Collapsible Guide for Sections 3-9 -->
+    <!-- Collapsible Guide for Sections 1-11 -->
     <div class="card">
-      <h2>📖 সেকশন ৩–৯ অটোমেশন ও গাইড (ট্যাপ করে বিস্তারিত দেখুন)</h2>
+      <h2>📖 সেকশন ১–১১ অটোমেশন ও গাইড (ট্যাপ করে বিস্তারিত দেখুন)</h2>
 
       <details class="acc-item" open>
-        <summary><span>📸 সেকশন ৩: ছবি, স্বাক্ষর ও বাড়ির ছবি (ইমেজ গার্ডিয়ান ফিক্সড)</span><span>▾</span></summary>
+        <summary><span>📸 সেকশন ৩: ছবি, স্বাক্ষর ও বাড়ির ছবি (ইমেজ গার্ডিয়ান ফিক্সড)</span><span class="chev">▾</span></summary>
         <div class="acc-body">
           <ul>
             <li>ক্যানভাস কম্প্রেশন বাগ সংশোধন করে ছবির সাইজ স্বয়ংক্রিয়ভাবে ২০০ KB-এর নিচে এবং বাড়ির ছবি ৬০০×৪০০-তে ফিট করে।</li>
-            <li>শুধুমাত্র সেকশন ৩ (<code>tab="9"</code>) দৃশ্যমান হলেই স্ক্রিনে লাইভ ০/৩ থেকে ৩/৩ HUD দেখায়।</li>
+            <li>শুধুমাত্র সেকশন ৩ (<code>tab="9"</code>) দৃশ্যমান হলেই ফর্মের ভেতরেই লাইভ ০/৩ থেকে ৩/৩ স্ট্যাটাস দেখায়।</li>
           </ul>
         </div>
       </details>
 
       <details class="acc-item">
-        <summary><span>📍 সেকশন ৪: তথ্য সংগ্রহের ঠিকানা (পোস্ট কোড ৭৭২১ ও গ্রাম মেমোরি)</span><span>▾</span></summary>
+        <summary><span>📍 সেকশন ৪: তথ্য সংগ্রহের ঠিকানা (পোস্ট কোড ও গ্রাম মেমোরি)</span><span class="chev">▾</span></summary>
         <div class="acc-body">
           <ul>
-            <li>তথ্য সংগ্রহের ঠিকানায় পোস্ট কোড (৭৭২১) ও আপনার পছন্দের গ্রাম (যেমন: বসাকুষ্টিয়া / চর কলিমহর) বসে যাবে।</li>
+            <li>তথ্য সংগ্রহের ঠিকানায় আপনার নির্ধারিত পোস্ট কোড ও গ্রাম (উদাহরণ: <code>৭৭২১</code>, <code>বসাকুষ্টিয়া</code>) স্বয়ংক্রিয়ভাবে বসে যাবে।</li>
             <li><b>স্থায়ী ঠিকানা</b> সম্পূর্ণ অক্ষুণ্ণ ও নিরাপদ থাকে।</li>
           </ul>
         </div>
       </details>
 
       <details class="acc-item">
-        <summary><span>👥 সেকশন ৫ ও ৮: সদস্য ক্রস-ম্যাচ ও ডুপ্লিকেট আইডি প্রতিরোধক</span><span>▾</span></summary>
+        <summary><span>👥 সেকশন ৫ ও ৮: সদস্য ক্রস-ম্যাচ ও ডুপ্লিকেট আইডি প্রতিরোধক</span><span class="chev">▾</span></summary>
         <div class="acc-body">
           <ul>
             <li>সেকশন ৫-এ ঘোষিত পুরুষ/নারী/হিজড়া সংখ্যার সাথে সেকশন ৮-এর সদস্য কার্ড লাইভ মিলিয়ে দেখে।</li>
@@ -526,17 +580,17 @@
       </details>
 
       <details class="acc-item">
-        <summary><span>🏦 সেকশন ৬ ও ৭: ব্যাংক শাখা ও ১৪টি যোগ্যতা ফিল্ড</span><span>▾</span></summary>
+        <summary><span>🏦 সেকশন ৬ ও ৭: ব্যাংক শাখা ও যোগ্যতা ফিল্ড</span><span class="chev">▾</span></summary>
         <div class="acc-body">
           <ul>
-            <li>ব্যাংক মালিকানা (<b>নিজ</b>) ও শাখা (<b>মাছপাড়া শাখা</b>) শুধুমাত্র ট্যাবটি ওপেন থাকলেই অটো-সিলেক্ট হয়।</li>
-            <li>সেকশন ৭-এর ১৪টি নির্ধারিত ফিল্ড + সেকশন ৫ অনুযায়ী সদস্য সংখ্যা ও রেমিট্যান্স লজিক দ্রুত সেট হয়।</li>
+            <li>ব্যাংক মালিকানা (<b>নিজ</b>) ও আপনার সেভ করা শাখা (উদাহরণ: <code>মাছপাড়া শাখা</code>) শুধুমাত্র ট্যাবটি ওপেন থাকলেই অটো-সিলেক্ট হয়।</li>
+            <li>সেকশন ৭-এর যোগ্যতা ফিল্ড + সেকশন ৫ অনুযায়ী সদস্য সংখ্যা ও রেমিট্যান্স লজিক দ্রুত সেট হয়।</li>
           </ul>
         </div>
       </details>
 
       <details class="acc-item">
-        <summary><span>💰 সেকশন ৯ (ট্যাব ১০): ২৫০০ টাকা এআই চাহিদাভিত্তিক বণ্টন</span><span>▾</span></summary>
+        <summary><span>💰 সেকশন ৯ (ট্যাব ১০): ২৫০০ টাকা এআই চাহিদাভিত্তিক বণ্টন</span><span class="chev">▾</span></summary>
         <div class="acc-body">
           <ul>
             <li>৫টি প্রিসেটসহ সরকারি ২৫০০ টাকার সীমার মধ্যে খাদ্য, চিকিৎসা, শিক্ষা ও আয়বর্ধক খাতে অটো বণ্টন ও লাইভ ব্যালেন্সিং।</li>
@@ -548,61 +602,119 @@
 
   <script>
     // Preserves fc_app_v19 cache key so all existing device bookmarks auto-update cleanly to v2.0.0
-    const shortLoaderCode = "javascript:!function(){if(window.__fcOpenModal)return void window.__fcOpenModal();var k='fc_app_v19',u='https://binary-ict.web.app/bookmarklet/app.min.js',b='https://familycard.afridi.app/bookmarklet/app.min.js',c=localStorage.getItem(k),ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},2600):0,op=ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'};fetch(u+'?t='+Date.now(),op).then(function(r){if(!r.ok)throw 0;return r.text()}).catch(function(){return fetch(b+'?t='+Date.now(),{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.text()})}).then(function(t){clearTimeout(tm);if(t&&t.length>999){try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t)}catch(e){}(0,eval)(t)}}).catch(function(){clearTimeout(tm);if(c)try{(0,eval)(c)}catch(e){c=0}if(!c){var s=document.createElement('script');s.src=u+'?t='+Date.now();(document.head||document.documentElement).appendChild(s)}})}();";
-    const offlineCacheLoaderCode = shortLoaderCode;
+    const shortLoaderCode = "javascript:!function(){if(window.__fcOpenModal)return void window.__fcOpenModal();var k='fc_app_v19',u='https://binary-ict.web.app/bookmarklet/app.min.js',b='https://familycard.afridi.app/bookmarklet/app.min.js',c=null;try{c=localStorage.getItem(k)}catch(e){}function ft(x,ms){var ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},ms):0;return fetch(x+'?t='+Date.now(),ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'}).then(function(r){clearTimeout(tm);if(!r.ok)throw 0;return r.text()},function(e){clearTimeout(tm);throw e})}ft(u,6000).catch(function(){return ft(b,4500)}).then(function(t){if(!t||t.length<=999||/^\\s*</.test(t))throw 0;try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t)}catch(e){}(0,eval)(t)}).catch(function(){if(c&&c.length>999&&!/^\\s*</.test(c))try{(0,eval)(c);return}catch(e){}var s=document.createElement('script');s.src=u+'?t='+Date.now();(document.head||document.documentElement).appendChild(s)})}();";
+    const offlineCacheLoaderCode = "javascript:!function(){if(window.__fcOpenModal)return void window.__fcOpenModal();var k='fc_app_v19',u='https://binary-ict.web.app/bookmarklet/app.min.js',b='https://familycard.afridi.app/bookmarklet/app.min.js',c=null;try{c=localStorage.getItem(k)}catch(e){}function ft(x,ms){var ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},ms):0;return fetch(x+'?t='+Date.now(),ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'}).then(function(r){clearTimeout(tm);if(!r.ok)throw 0;return r.text()},function(e){clearTimeout(tm);throw e})}function sv(t){if(!t||t.length<=999||/^\\s*</.test(t))throw 0;try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t)}catch(e){}return t}if(c&&c.length>999&&!/^\\s*</.test(c)){try{(0,eval)(c);ft(u,6000).catch(function(){return ft(b,4500)}).then(sv).catch(function(){});return}catch(e){}}ft(u,6000).catch(function(){return ft(b,4500)}).then(function(t){(0,eval)(sv(t))}).catch(function(){var s=document.createElement('script');s.src=u+'?t='+Date.now();(document.head||document.documentElement).appendChild(s)})}();";
     let fullBookmarkletCode = '';
 
-    // Mode tab switcher
+    // Mode tab switcher with full ARIA state
     document.querySelectorAll('.mode-tab').forEach(tab => {
       tab.addEventListener('click', () => {
         const mode = tab.getAttribute('data-mode');
-        document.querySelectorAll('.mode-tab').forEach(t => t.classList.toggle('active', t === tab));
+        document.querySelectorAll('.mode-tab').forEach(t => {
+          const isAct = t === tab;
+          t.classList.toggle('active', isAct);
+          t.setAttribute('aria-selected', isAct ? 'true' : 'false');
+        });
         document.querySelectorAll('.mode-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + mode));
       });
     });
 
     const dragLink = document.getElementById('dragBmLink');
-    if (dragLink) dragLink.href = shortLoaderCode;
-    document.getElementById('codePreview').textContent = shortLoaderCode + ' (' + shortLoaderCode.length + ' chars - v2.0.0 Cloud Loader Ready)';
+    if (dragLink) {
+      dragLink.href = shortLoaderCode;
+      dragLink.addEventListener('click', (e) => {
+        e.preventDefault();
+        copyToClipboard(shortLoaderCode, '১-লাইনের স্মার্ট লোডার (ড্র্যাগ শর্টকাট)');
+      });
+    }
+    const previewBox = document.getElementById('codePreview');
+    const codeMetaInfo = document.getElementById('codeMetaInfo');
+    function setCodePreviewVerbatim(codeStr, metaText) {
+      if (previewBox) previewBox.value = codeStr;
+      if (codeMetaInfo) codeMetaInfo.textContent = metaText || `${codeStr.length} chars • v2.0.0 Ready`;
+    }
+    setCodePreviewVerbatim(shortLoaderCode, `${shortLoaderCode.length} chars • v2.0.0 Cloud Loader`);
+    if (previewBox) {
+      previewBox.addEventListener('click', () => { previewBox.select(); });
+    }
 
-    fetch('bookmarklet.min.js')
-      .then(r => r.text())
-      .then(code => { fullBookmarkletCode = code; })
-      .catch(() => {});
-
-    async function copyToClipboard(text, label) {
+    async function copyToClipboard(text, label, triggerBtn = null) {
       if (!text) return;
       const msg = document.getElementById('copyMsg');
-      document.getElementById('codePreview').textContent = text.length > 500
-        ? text.substring(0, 180) + '... (' + text.length + ' chars)'
-        : text;
+      setCodePreviewVerbatim(text, `${text.length} chars • ${label}`);
+      let copied = false;
       try {
-        await navigator.clipboard.writeText(text);
-      } catch (err) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
+      } catch (_) {}
+      if (!copied) {
         const ta = document.createElement('textarea');
         ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
         document.body.appendChild(ta);
+        ta.focus();
         ta.select();
-        document.execCommand('copy');
+        try { ta.setSelectionRange(0, text.length); } catch (_) {}
+        try { copied = document.execCommand('copy') === true; } catch (_) { copied = false; }
         document.body.removeChild(ta);
       }
       msg.style.display = 'block';
-      msg.textContent = '✅ ' + label + ' কপি হয়েছে! (' + text.length + ' ক্যারেক্টার)';
+      if (copied) {
+        msg.style.color = '#166534';
+        msg.style.background = '#dcfce7';
+        msg.style.borderColor = '#86efac';
+        msg.textContent = '✅ ' + label + ' কপি হয়েছে! (' + text.length + ' ক্যারেক্টার)';
+        if (triggerBtn) {
+          const origHtml = triggerBtn.dataset.origHtml || triggerBtn.innerHTML;
+          triggerBtn.dataset.origHtml = origHtml;
+          triggerBtn.innerHTML = '<span>✅ কপি সম্পন্ন!</span>';
+          setTimeout(() => { triggerBtn.innerHTML = origHtml; }, 1800);
+        }
+      } else {
+        msg.style.color = '#991b1b';
+        msg.style.background = '#fee2e2';
+        msg.style.borderColor = '#fecaca';
+        msg.textContent = '⚠️ স্বয়ংক্রিয় কপি ব্যর্থ হয়েছে — নিচের কোড বক্সে ট্যাপ করে সব সিলেক্ট করে কপি করুন।';
+        if (previewBox) { previewBox.focus(); previewBox.select(); }
+      }
     }
 
-    document.getElementById('btnCopyShort').addEventListener('click', () => {
-      copyToClipboard(shortLoaderCode, '১-লাইনের মোবাইল ক্রোম শর্ট কোড');
+    document.getElementById('btnCopyShort').addEventListener('click', (e) => {
+      copyToClipboard(shortLoaderCode, '১-লাইনের মোবাইল ক্রোম শর্ট কোড', e.currentTarget);
     });
-    document.getElementById('btnCopyOfflineLoader').addEventListener('click', () => {
-      copyToClipboard(offlineCacheLoaderCode, 'অফলাইন ক্যাশড মোবাইল লোডার কোড');
+    document.getElementById('btnCopyOfflineLoader').addEventListener('click', (e) => {
+      copyToClipboard(offlineCacheLoaderCode, 'অফলাইন ক্যাশড মোবাইল লোডার কোড', e.currentTarget);
     });
-    document.getElementById('btnCopyFull').addEventListener('click', () => {
+    document.getElementById('btnCopyFull').addEventListener('click', async () => {
+      const btn = document.getElementById('btnCopyFull');
+      const msg = document.getElementById('copyMsg');
       if (!fullBookmarkletCode) {
-        alert('ফুল কোড এখনো লোড হচ্ছে, অনুগ্রহ করে ১ সেকেন্ড পর আবার চাপুন।');
-        return;
+        if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳ ডাউনলোড হচ্ছে...</span>'; }
+        try {
+          const r = await fetch('/bookmarklet/bookmarklet.min.js', { cache: 'no-store' });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          const code = (await r.text()).trim();
+          if (!code.startsWith('javascript:')) throw new Error('Invalid bookmarklet payload');
+          fullBookmarkletCode = code;
+        } catch (err) {
+          if (msg) {
+            msg.style.display = 'block';
+            msg.style.color = '#991b1b';
+            msg.style.background = '#fee2e2';
+            msg.style.borderColor = '#fecaca';
+            msg.textContent = '❌ ফুল বুকমার্কলেট লোড ব্যর্থ (' + (err?.message || 'Network error') + ')। ১-লাইনের স্মার্ট লোডার ব্যবহার করুন।';
+          }
+          if (btn) { btn.disabled = false; btn.innerHTML = '<span>💻 পিসি ফুল কোড (Full JS)</span>'; }
+          return;
+        }
+        if (btn) { btn.disabled = false; btn.innerHTML = '<span>💻 পিসি ফুল কোড (Full JS)</span>'; }
       }
       const kb = Math.round(fullBookmarkletCode.length / 1024);
-      copyToClipboard(fullBookmarkletCode, `পিসি ফুল বুকমার্কলেট কোড (${kb} KB)`);
+      copyToClipboard(fullBookmarkletCode, `পিসি ফুল বুকমার্কলেট কোড (${kb} KB)`, btn);
     });
   </script>
 </body>

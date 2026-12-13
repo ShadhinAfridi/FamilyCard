@@ -16,3 +16,7 @@ npm-debug.log*
 # System
 .DS_Store
 Thumbs.db
+
+# Local applicant PDFs & generated Cloudflare upload manifest
+applications/
+scripts/manifest.json

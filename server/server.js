@@ -212,6 +212,12 @@ function computeScanUsageAndCost(modelId, rawApiRes = {}, nowMs = Date.now()) {
 app.use(cors());
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+app.use((req, res, next) => {
+  if (/^\/_worker\.js(?:$|\?)/i.test(req.path || '')) {
+    return res.status(404).send('Not Found');
+  }
+  next();
+});
 app.use(express.static(path.join(__dirname, '../public')));
 app.use('/bookmarklet', express.static(path.join(__dirname, '../public/bookmarklet')));
 app.use('/bookmarklet', express.static(path.join(__dirname, '../bookmarklet')));
@@ -922,7 +928,7 @@ function standardizeDate(dobStr) {
 const OCR_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
-    doc_type: { type: 'string', enum: ['nid', 'birth_certificate'] },
+    doc_type: { type: 'string', enum: ['nid', 'birth_certificate', 'unknown'] },
     detected_language: { type: 'string', enum: ['bilingual', 'bn_only', 'en_only', 'unknown'] },
     doc_number: { type: 'string' },
     nid_number: { type: 'string' },
@@ -1510,35 +1516,46 @@ function validateAndNormalizeOcrData(data, options = {}) {
 }
 
 // Direct Firebase Firestore sync (rajbari-city-app-16601)
-async function syncToFirestore(data) {
+async function syncToFirestore(data = {}, extra = {}) {
   try {
-    const rawId = normalizeDigits(data.family_id || data.nid_number || data.birth_reg_no || data.doc_number || '').replace(/[^0-9A-Za-z_-]/g, '');
+    const rawId = normalizeDigits(extra.familyId || data.family_id || data.nid_number || data.birth_reg_no || data.doc_number || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (!rawId || (!data.name_bn && !data.name_en)) {
       console.warn('[Firestore] Skipped sync: no valid document ID or extracted name');
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const fields = {
-      name_bn: { stringValue: data.name_bn || '' },
-      name_en: { stringValue: data.name_en || '' },
-      dob: { stringValue: data.dob || '' },
-      gender: { stringValue: data.gender || '' },
-      father_name_bn: { stringValue: data.father_name_bn || '' },
-      father_name_en: { stringValue: data.father_name_en || '' },
-      mother_name_bn: { stringValue: data.mother_name_bn || '' },
-      mother_name_en: { stringValue: data.mother_name_en || '' },
-      spouse_name_bn: { stringValue: data.spouse_name_bn || '' },
-      spouse_name_en: { stringValue: data.spouse_name_en || '' },
-      marital_status: { stringValue: data.marital_status || '' },
-      religion: { stringValue: data.religion || '' },
-      mobile_number: { stringValue: data.mobile_number || '' },
       doc_type: { stringValue: data.doc_type || 'nid' },
-      ocr_model_used: { stringValue: data.ocr_model_used || '' },
-      synced_at: { timestampValue: new Date().toISOString() }
+      updated_at: { timestampValue: nowIso },
+      synced_at: { timestampValue: nowIso }
     };
-    if (data.family_id) fields.family_id = { stringValue: normalizeDigits(data.family_id) };
-    if (data.nid_number) fields.nid_number = { stringValue: data.nid_number };
-    if (data.birth_reg_no) fields.birth_reg_no = { stringValue: data.birth_reg_no };
+    const optionalStrings = [
+      ['name_bn', data.name_bn],
+      ['name_en', data.name_en],
+      ['dob', data.dob],
+      ['gender', data.gender],
+      ['father_name_bn', data.father_name_bn],
+      ['father_name_en', data.father_name_en],
+      ['mother_name_bn', data.mother_name_bn],
+      ['mother_name_en', data.mother_name_en],
+      ['spouse_name_bn', data.spouse_name_bn],
+      ['spouse_name_en', data.spouse_name_en],
+      ['marital_status', data.marital_status],
+      ['religion', data.religion],
+      ['mobile_number', data.mobile_number],
+      ['father_nid', data.father_nid],
+      ['mother_nid', data.mother_nid],
+      ['ocr_model_used', data.ocr_model_used],
+      ['nid_number', data.nid_number],
+      ['birth_reg_no', data.birth_reg_no]
+    ];
+    for (const [k, v] of optionalStrings) {
+      const clean = String(v || '').trim();
+      if (clean) fields[k] = { stringValue: clean };
+    }
+    const famId = normalizeDigits(extra.familyId || data.family_id || '').replace(/[^0-9A-Za-z_-]/g, '');
+    if (famId) fields.family_id = { stringValue: famId };
 
     const updateMask = Object.keys(fields)
       .map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`)
@@ -1644,8 +1661,7 @@ ${JSON.stringify(sourceOnly)}`;
 }
 
 async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, preferredModel = 'deepseek-flash') {
-  if (!deepseekKey || !partialData || partialData._dsCompletionDone || !needsIntelligentCompletion(partialData)) return partialData;
-  Object.defineProperty(partialData, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
+  if (!deepseekKey || !partialData || partialData._dsCompletionSucceeded || !needsIntelligentCompletion(partialData)) return partialData;
   const extractDsMsg = (resObj) => {
     const msg = resObj?.choices?.[0]?.message || {};
     let c = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content.map(p => (typeof p === 'string' ? p : (p?.text || p?.content || ''))).join('\n') : '');
@@ -1710,7 +1726,7 @@ async function completeBanglaOnlyOcrWithDeepSeek(deepseekKey, partialData, prefe
         const completed = parseOcrJsonText(content);
         const addCost = resData?.usage ? computeScanUsageAndCost(model, resData) : null;
         const out = applyBilingualCompletionResult(partialData, completed, addCost, model);
-        Object.defineProperty(out, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
+        Object.defineProperty(out, '_dsCompletionSucceeded', { value: true, enumerable: false, configurable: true });
         return out;
       } catch (_) {
         clearTimeout(timer);
@@ -1893,9 +1909,11 @@ async function callDeepSeekVisionOCR(deepseekKey, cleanBase64, mimeType, promptT
 
 function needsAccurateEscalation(parsed, docTypeHint = 'auto') {
   if (!parsed || typeof parsed !== 'object') return true;
+  if (String(parsed.doc_type || '').toLowerCase() === 'unknown') return true;
+  if (parsed.needs_review === true) return true;
   const confRaw = parsed.confidence;
   const confNum = typeof confRaw === 'number' ? confRaw : (/^\d+(?:\.\d+)?$/.test(String(confRaw || '').trim()) ? Number(confRaw) : NaN);
-  if (confRaw === 'low' || /^(?:low|very_low|poor)$/i.test(String(confRaw || '').trim()) || (Number.isFinite(confNum) && confNum > 0 && confNum < 0.6)) return true;
+  if (confRaw === 'low' || /^(?:low|very_low|poor)$/i.test(String(confRaw || '').trim()) || (Number.isFinite(confNum) && confNum < 0.6)) return true;
   const nb = String(parsed.name_bn || '').trim();
   const ne = normalizeDigits(String(parsed.name_en || '').trim());
   const lang = String(parsed.detected_language || '').toLowerCase();
@@ -1927,7 +1945,11 @@ function mergeOcrResults(primary, escalated, docTypeHint = 'auto') {
   if (!primary) return escalated;
   if (!escalated) return primary;
 
-  const escType = escalated.doc_type && escalated.doc_type !== 'auto' ? escalated.doc_type : (primary.doc_type || 'nid');
+  const rawEscType = String(escalated.doc_type || '').toLowerCase().trim();
+  const rawPriType = String(primary.doc_type || '').toLowerCase().trim();
+  const escType = (rawEscType && rawEscType !== 'auto' && rawEscType !== 'unknown')
+    ? rawEscType
+    : ((rawPriType && rawPriType !== 'auto' && rawPriType !== 'unknown') ? rawPriType : (rawEscType || rawPriType || 'nid'));
   const effectiveType = (docTypeHint && docTypeHint !== 'auto' && !(docTypeHint === 'nid' && escType === 'birth_certificate' && extractDigitCandidate(escalated.birth_reg_no).length === 17 && !extractDigitCandidate(escalated.nid_number)))
     ? docTypeHint
     : escType;
@@ -2189,11 +2211,11 @@ async function extractNidWithAI(base64Image, customApiKey, options = {}) {
     } else {
       try {
         const dsRes = await callDeepSeekVisionOCR(dKey, cleanBase64, mimeType, promptText, prefDsModel);
-        if (mode === 'auto' || !needsAccurateEscalation(dsRes, docType) || !gKey) {
+        if (!needsAccurateEscalation(dsRes, docType) || !gKey) {
           rawParsed = dsRes;
         } else {
           try {
-            const escProfile = docType === 'birth_certificate' ? 'flash38_only' : 'preferred';
+            const escProfile = (docType === 'birth_certificate' || mode === 'auto') ? 'flash38_only' : 'preferred';
             const escRes = await runGeminiCascade(gKey, cleanBase64, mimeType, promptText, escProfile, validPrefGemModel, { docType, isEscalation: true });
             rawParsed = mergeOcrResults(dsRes, escRes, docType);
           } catch (_) {
@@ -2267,8 +2289,10 @@ async function extractNidWithAI(base64Image, customApiKey, options = {}) {
     if (!rawParsed) throw new Error(errors.join(' | '));
   }
 
-  if (dKey && needsIntelligentCompletion(rawParsed)) {
+  let dsCompletionAlreadyRan = Boolean(rawParsed && rawParsed._dsCompletionSucceeded);
+  if (dKey && !dsCompletionAlreadyRan && needsIntelligentCompletion(rawParsed)) {
     rawParsed = await completeBanglaOnlyOcrWithDeepSeek(dKey, rawParsed, prefDsModel);
+    dsCompletionAlreadyRan = Boolean(rawParsed && rawParsed._dsCompletionSucceeded);
   }
   if (gKey && needsIntelligentCompletion(rawParsed)) {
     rawParsed = await completeBilingualWithGemini(gKey, rawParsed, validPrefGemModel);
@@ -2356,7 +2380,7 @@ async function handleExtractNidRoute(req, res) {
     });
 
     // Async sync to Firestore
-    syncToFirestore(extracted);
+    syncToFirestore(extracted, { familyId: req.body.familyId });
 
     // If a room is specified, broadcast to that room
     if (room) {
@@ -2439,14 +2463,78 @@ app.post('/api/error-logs', async (req, res) => {
   }
 });
 
-app.get('/api/error-logs', (req, res) => {
-  res.json({ success: true, logs: SERVER_ERROR_LOGS });
+app.get('/api/error-logs', async (req, res) => {
+  try {
+    const mergedMap = new Map();
+    for (const item of SERVER_ERROR_LOGS) {
+      if (item && item.id) mergedMap.set(item.id, item);
+    }
+    const qRes = await fetch('https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents:runQuery', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'fc_error_logs' }],
+          orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
+          limit: 50
+        }
+      })
+    }).catch(() => null);
+    if (qRes && qRes.ok) {
+      const rows = await qRes.json().catch(() => null);
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          const d = r && r.document;
+          if (!d || !d.fields) continue;
+          const f = d.fields;
+          const id = f.id?.stringValue || d.name?.split('/').pop();
+          if (!id || mergedMap.has(id)) continue;
+          mergedMap.set(id, {
+            id,
+            source: f.source?.stringValue || '',
+            level: f.level?.stringValue || 'error',
+            stage: f.stage?.stringValue || '',
+            message: f.message?.stringValue || '',
+            detail: f.detail?.stringValue || '',
+            model: f.model?.stringValue || '',
+            ts: Number(f.ts?.integerValue || f.ts?.doubleValue || 0),
+            createdAt: f.createdAt?.stringValue || ''
+          });
+        }
+      }
+    }
+    const logs = Array.from(mergedMap.values()).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 50);
+    res.json({ success: true, logs });
+  } catch (err) {
+    res.json({ success: true, logs: SERVER_ERROR_LOGS });
+  }
 });
 
 // --- Cross-Device Room Messaging & Data Sharing Store ---
-const FIRESTORE_ROOMS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels';
+const FIRESTORE_DOCS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents';
+const FIRESTORE_ROOMS_BASE = `${FIRESTORE_DOCS_BASE}/room_channels`;
 const roomMessagesStore = new Map();
+const roomClearedAtStore = new Map();
+const roomCloudSyncedAtStore = new Map();
 const MAX_ROOM_MESSAGES = 100;
+
+function utf8ByteLength(str) {
+  const s = String(str || '');
+  return typeof Buffer !== 'undefined' ? Buffer.byteLength(s, 'utf8') : new TextEncoder().encode(s).length;
+}
+
+function clampUtf8String(str, maxBytes) {
+  const s = String(str || '');
+  if (utf8ByteLength(s) <= maxBytes) return s;
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (utf8ByteLength(s.slice(0, mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return s.slice(0, lo);
+}
 
 function normalizeRoomCode(room) {
   const clean = String(room || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
@@ -2458,10 +2546,12 @@ function makeRoomMsgId(ts = Date.now()) {
   return `m_${String(ts).padStart(14, '0')}_${rand}`;
 }
 
-function normalizeRoomMessage(raw = {}, fallbackRoom = 'FC-101') {
-  const ts = Number(raw.ts) > 0 ? Number(raw.ts) : Date.now();
+function normalizeRoomMessage(raw = {}, fallbackRoom = 'FC-101', opts = {}) {
+  const nowMs = Number(opts.authoritativeTs) > 0 ? Number(opts.authoritativeTs) : Date.now();
+  const rawTs = Number(raw.ts) > 0 ? Number(raw.ts) : nowMs;
+  const ts = opts.useServerTs ? nowMs : rawTs;
   const room = normalizeRoomCode(raw.room || fallbackRoom);
-  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended'].includes(raw.type) ? raw.type : 'text';
+  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended', 'application_queued'].includes(raw.type) ? raw.type : 'text';
   const id = String(raw.id || makeRoomMsgId(ts)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || makeRoomMsgId(ts);
   let payload = raw.payload || null;
   if (!payload && raw.payloadJson && typeof raw.payloadJson === 'string') {
@@ -2475,9 +2565,9 @@ function normalizeRoomMessage(raw = {}, fallbackRoom = 'FC-101') {
     id,
     room,
     type,
-    text: String(raw.text || '').slice(0, 4000),
+    text: clampUtf8String(String(raw.text || '').slice(0, 4000), 11500),
     payload: payload && typeof payload === 'object' ? payload : null,
-    senderName: String(raw.senderName || 'অজানা ডিভাইস').slice(0, 60),
+    senderName: clampUtf8String(String(raw.senderName || 'অজানা ডিভাইস').slice(0, 60), 170),
     senderClient: String(raw.senderClient || 'web').slice(0, 30),
     senderId: String(raw.senderId || '').slice(0, 64),
     replyTo: replyTo && typeof replyTo === 'object' ? {
@@ -2486,6 +2576,7 @@ function normalizeRoomMessage(raw = {}, fallbackRoom = 'FC-101') {
       preview: String(replyTo.preview || '').slice(0, 120)
     } : null,
     ts,
+    clientTs: rawTs,
     createdAt: raw.createdAt || new Date(ts).toISOString()
   };
 }
@@ -2561,19 +2652,71 @@ async function syncRoomClearedAtToFirestore(room, clearedAt = Date.now()) {
   }).catch(() => {});
 }
 
+const roomPeersStore = new Map();
+
+function touchRoomPeer(room, peerId, peerName = '', peerClient = '') {
+  const cleanId = String(peerId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  if (!cleanId) return getActiveRoomPeers(room);
+  const now = Date.now();
+  let map = roomPeersStore.get(room);
+  if (!map) {
+    map = new Map();
+    roomPeersStore.set(room, map);
+  }
+  map.set(cleanId, {
+    id: cleanId,
+    name: String(peerName || 'ডিভাইস').slice(0, 50),
+    client: String(peerClient || 'web').slice(0, 24),
+    seenAt: now
+  });
+  return getActiveRoomPeers(room, now);
+}
+
+function getActiveRoomPeers(room, nowMs = Date.now()) {
+  const map = roomPeersStore.get(room);
+  if (!map) return [];
+  const out = [];
+  for (const [id, p] of map.entries()) {
+    if (nowMs - p.seenAt <= 45000) out.push(p);
+    else map.delete(id);
+  }
+  return out.sort((a, b) => b.seenAt - a.seenAt);
+}
+
 async function loadCloudRoomMessages(room) {
-  const [metaRes, listRes] = await Promise.all([
+  const queryUrl = `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}:runQuery`;
+  const [metaRes, queryRes] = await Promise.all([
     fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}`).catch(() => null),
-    fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages?pageSize=200`).catch(() => null)
+    fetch(queryUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'messages' }],
+          orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
+          limit: MAX_ROOM_MESSAGES
+        }
+      })
+    }).catch(() => null)
   ]);
   let clearedAtMs = 0;
   if (metaRes && metaRes.ok) {
     const metaJson = await metaRes.json().catch(() => ({}));
     clearedAtMs = Number(metaJson?.fields?.cleared_at_ms?.integerValue || metaJson?.fields?.cleared_at_ms?.doubleValue || 0);
   }
-  if (!listRes || !listRes.ok) return [];
-  const data = await listRes.json().catch(() => ({}));
-  const docs = Array.isArray(data.documents) ? data.documents : [];
+  let docs = [];
+  if (queryRes && queryRes.ok) {
+    const rows = await queryRes.json().catch(() => []);
+    if (Array.isArray(rows)) {
+      docs = rows.map((r) => r && r.document).filter(Boolean);
+    }
+  }
+  if (docs.length === 0) {
+    const listRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages?pageSize=200`).catch(() => null);
+    if (!listRes || !listRes.ok) return [];
+    const data = await listRes.json().catch(() => ({}));
+    docs = Array.isArray(data.documents) ? data.documents : [];
+  }
   return docs.map((d) => {
     const f = d.fields || {};
     return normalizeRoomMessage({
@@ -2597,14 +2740,49 @@ app.get(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res) =>
   try {
     const room = normalizeRoomCode(req.params.room || req.query.room);
     const since = Number(req.query.since || 0);
+    const metaOnly = req.query.metaOnly === '1';
+    const nowMs = Date.now();
+    const peers = req.query.peerId
+      ? touchRoomPeer(room, req.query.peerId, req.query.peerName, req.query.peerClient)
+      : getActiveRoomPeers(room);
     let memList = roomMessagesStore.get(room) || [];
-    if (memList.length === 0) {
-      const cloudList = await loadCloudRoomMessages(room).catch(() => []);
-      cloudList.forEach((m) => appendRoomMessageInMemory(m, room));
-      memList = roomMessagesStore.get(room) || [];
+    const lastSyncAt = roomCloudSyncedAtStore.get(room) || 0;
+    if (memList.length === 0 || nowMs - lastSyncAt > 2500) {
+      try {
+        const metaRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`).catch(() => null);
+        if (metaRes && metaRes.ok) {
+          const metaJson = await metaRes.json().catch(() => ({}));
+          const cloudCleared = Number(metaJson?.fields?.cleared_at_ms?.integerValue || metaJson?.fields?.cleared_at_ms?.doubleValue || 0);
+          const localCleared = roomClearedAtStore.get(room) || 0;
+          if (cloudCleared > localCleared) {
+            roomClearedAtStore.set(room, cloudCleared);
+            memList = memList.filter((m) => m.ts > cloudCleared);
+            roomMessagesStore.set(room, memList);
+          }
+        }
+        if (!metaOnly || memList.length === 0) {
+          const cloudList = await loadCloudRoomMessages(room).catch(() => []);
+          const effectiveCleared = roomClearedAtStore.get(room) || 0;
+          cloudList.filter((m) => m.ts > effectiveCleared).forEach((m) => appendRoomMessageInMemory(m, room));
+          memList = (roomMessagesStore.get(room) || []).filter((m) => m.ts > effectiveCleared);
+          roomMessagesStore.set(room, memList);
+        }
+        roomCloudSyncedAtStore.set(room, nowMs);
+      } catch (_) {}
+    }
+    const clearedAtMs = roomClearedAtStore.get(room) || 0;
+    memList = memList.filter((m) => m.ts > clearedAtMs);
+    const lastMsg = memList.length ? memList[memList.length - 1] : null;
+    const meta = {
+      room,
+      last_msg_id: lastMsg ? lastMsg.id : '',
+      cleared_at_ms: clearedAtMs
+    };
+    if (metaOnly) {
+      return res.json({ success: true, room, meta, peers, serverTime: nowMs });
     }
     const filtered = since > 0 ? memList.filter((m) => m.ts > since) : memList;
-    res.json({ success: true, room, messages: filtered, serverTime: Date.now() });
+    res.json({ success: true, room, meta, peers, messages: filtered, serverTime: nowMs });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -2613,10 +2791,26 @@ app.get(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res) =>
 app.post(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res) => {
   try {
     const room = normalizeRoomCode(req.params.room || req.body?.room);
-    const msg = appendRoomMessageInMemory(req.body || {}, room);
+    const nowMs = Date.now();
+    const peers = req.body?.peerId
+      ? touchRoomPeer(room, req.body.peerId, req.body.peerName || req.body.senderName, req.body.peerClient || req.body.senderClient)
+      : getActiveRoomPeers(room);
+    if (req.body?.type === 'presence' || req.body?.presenceOnly) {
+      const memList = (roomMessagesStore.get(room) || []).filter((m) => m.ts > (roomClearedAtStore.get(room) || 0));
+      const lastMsg = memList.length ? memList[memList.length - 1] : null;
+      return res.json({
+        success: true,
+        room,
+        presence: true,
+        meta: { room, last_msg_id: lastMsg ? lastMsg.id : '', cleared_at_ms: roomClearedAtStore.get(room) || 0 },
+        peers,
+        serverTime: nowMs
+      });
+    }
+    const msg = appendRoomMessageInMemory(normalizeRoomMessage(req.body || {}, room, { useServerTs: true, authoritativeTs: nowMs }), room);
     io.to(room).emit('room-message', msg);
-    syncRoomMessageToFirestore(msg);
-    res.json({ success: true, room, message: msg });
+    await syncRoomMessageToFirestore(msg);
+    res.json({ success: true, room, peers, message: msg, serverTime: nowMs });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
@@ -2626,10 +2820,12 @@ app.delete(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res)
   try {
     const room = normalizeRoomCode(req.params.room || req.query.room || req.body?.room);
     const clearedAt = Date.now();
+    roomClearedAtStore.set(room, clearedAt);
     roomMessagesStore.set(room, []);
+    roomCloudSyncedAtStore.set(room, clearedAt);
     io.to(room).emit('room-cleared', { room, ts: clearedAt });
-    syncRoomClearedAtToFirestore(room, clearedAt);
-    res.json({ success: true, room, clearedAt });
+    await syncRoomClearedAtToFirestore(room, clearedAt);
+    res.json({ success: true, room, clearedAt, serverTime: clearedAt });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -2661,9 +2857,9 @@ function normalizeSurveyTimerPayload(raw = {}) {
   const durationMs = Math.max(0, endedAtMs - startedAtMs);
   const computedSec = Math.round(durationMs / 1000);
   const rawDurationSec = Number(raw.durationSec ?? raw.duration_sec);
-  const durationSec = Number.isFinite(rawDurationSec) && rawDurationSec >= 0 && Math.abs(rawDurationSec - computedSec) <= 2
+  const durationSec = Math.min(86400, Math.max(0, Number.isFinite(rawDurationSec) && rawDurationSec >= 0 && Math.abs(rawDurationSec - computedSec) <= 2
     ? Math.round(rawDurationSec)
-    : computedSec;
+    : computedSec));
 
   const cleanId = (val, maxLen = 100) => String(val || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, maxLen);
   const sessionId = cleanId(raw.sessionId || raw.session_id || `srv_${startedAtMs}_${Math.random().toString(36).slice(2, 7)}`, 96);
@@ -2721,7 +2917,7 @@ function buildSurveyTimerFirestoreFields(entry) {
   };
 }
 
-async function syncSurveyTimerToFirestore(entry) {
+async function syncSurveyTimerToFirestore(entry, opts = {}) {
   try {
     const fields = buildSurveyTimerFirestoreFields(entry);
     const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
@@ -2738,7 +2934,7 @@ async function syncSurveyTimerToFirestore(entry) {
       }).catch(() => null)
     ];
 
-    const targetDocIds = Array.from(new Set([entry.familyId, entry.docId].filter((id) => id && id !== 'SURVEY_TIMERS')));
+    const targetDocIds = opts.skipDocPatch ? [] : Array.from(new Set([entry.familyId, entry.docId].filter((id) => id && id !== 'SURVEY_TIMERS')));
     if (targetDocIds.length > 0) {
       const docFields = {
         survey_session_id: { stringValue: entry.sessionId },
@@ -2776,7 +2972,7 @@ async function syncSurveyTimerToFirestore(entry) {
   }
 }
 
-async function fetchSurveyTimersFromFirestore(limit = 50) {
+async function fetchSurveyTimersFromFirestore(limit = 50, roomFilter = '') {
   try {
     const allTimers = [];
     let pageToken = '';
@@ -2814,7 +3010,10 @@ async function fetchSurveyTimersFromFirestore(limit = 50) {
       if (!data.nextPageToken) break;
       pageToken = data.nextPageToken;
     }
-    return allTimers
+    const filtered = roomFilter
+      ? allTimers.filter((t) => !t.roomCode || normalizeRoomCode(t.roomCode) === roomFilter)
+      : allTimers;
+    return filtered
       .sort((a, b) => (b.endedAtMs || 0) - (a.endedAtMs || 0))
       .slice(0, Math.min(200, Math.max(1, limit)));
   } catch (_) {
@@ -2826,7 +3025,7 @@ app.get('/api/survey-timer', async (req, res) => {
   try {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 40));
     const roomFilter = req.query.room ? normalizeRoomCode(req.query.room) : '';
-    const remote = await fetchSurveyTimersFromFirestore(limit);
+    const remote = await fetchSurveyTimersFromFirestore(limit, roomFilter);
     const mergedMap = new Map();
     for (const item of [...remote, ...surveyTimerStore]) {
       if (!item || !item.sessionId) continue;
@@ -2859,7 +3058,7 @@ app.post('/api/survey-timer', async (req, res) => {
       surveyTimerStore.unshift(entry);
       if (surveyTimerStore.length > 200) surveyTimerStore.length = 200;
     }
-    await syncSurveyTimerToFirestore(entry);
+    await syncSurveyTimerToFirestore(entry, { skipDocPatch: Boolean(req.body?.skipDocPatch || req.body?.skip_doc_patch) });
     if (entry.roomCode) {
       io.to(entry.roomCode).emit('survey-timer-saved', entry);
     }
@@ -2962,14 +3161,14 @@ function buildSurveyApplicationFields(app) {
     dob: { stringValue: String(app.dob || '').slice(0, 24) },
     mobile_number: { stringValue: String(app.mobile_number || '').slice(0, 24) },
     queue_status: { stringValue: String(app.queue_status || 'queued').slice(0, 24) },
-    collector_name: { stringValue: String(app.collector_name || 'সজীব').slice(0, 64) },
+    collector_name: { stringValue: String(app.collector_name || 'অজানা').slice(0, 64) },
     collector_id: { stringValue: String(app.collector_id || '').slice(0, 64) },
     room_code: { stringValue: normalizeRoomCode(app.room_code || 'FC-101') },
     claimed_by: { stringValue: String(app.claimed_by || '').slice(0, 64) },
     claimed_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.claimed_at_ms) || 0))) },
     submitted_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.submitted_at_ms) || 0))) },
     gov_family_id: { stringValue: String(app.gov_family_id || '').slice(0, 64) },
-    fix_note: { stringValue: String(app.fix_note || '').slice(0, 400) },
+    fix_note: { stringValue: clampUtf8String(String(app.fix_note || '').slice(0, 400), 1400) },
     readiness_pct: { integerValue: String(Math.max(0, Math.min(100, Math.round(Number(app.readiness_pct) || 0)))) },
     member_count: { integerValue: String(Math.max(0, Math.round(Number(app.member_count) || 0))) },
     has_photos: { booleanValue: Boolean(app.has_photos) },
@@ -2978,11 +3177,17 @@ function buildSurveyApplicationFields(app) {
     plus_code: { stringValue: String(app.plus_code || '').slice(0, 32) },
     created_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.created_at_ms) || Date.now()))) },
     updated_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.updated_at_ms) || Date.now()))) },
-    payload_json: { stringValue: JSON.stringify(app.payload || {}).slice(0, 180000) }
+    payload_json: { stringValue: typeof app.payload_json_serialized === 'string' ? app.payload_json_serialized : JSON.stringify(app.payload || {}) }
   };
-  if (Number.isFinite(Number(app.lat)) && Number.isFinite(Number(app.lng)) && !(Number(app.lat) === 0 && Number(app.lng) === 0)) {
+  if (app.lat !== null && app.lat !== undefined && app.lat !== '' && app.lng !== null && app.lng !== undefined && app.lng !== '' && Number.isFinite(Number(app.lat)) && Number.isFinite(Number(app.lng)) && !(Number(app.lat) === 0 && Number(app.lng) === 0)) {
     fields.lat = { doubleValue: Number(app.lat) };
     fields.lng = { doubleValue: Number(app.lng) };
+  }
+  if (Number.isFinite(Number(app.accuracy)) && Number(app.accuracy) > 0) {
+    fields.accuracy = { doubleValue: Math.round(Number(app.accuracy)) };
+  }
+  if (app.geo_recorded_at) {
+    fields.geo_recorded_at = { stringValue: String(app.geo_recorded_at).slice(0, 40) };
   }
   return fields;
 }
@@ -2990,7 +3195,7 @@ function buildSurveyApplicationFields(app) {
 app.get('/api/applications', async (req, res) => {
   try {
     const singleId = String(req.query.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
-    const nidCheck = normalizeDigits(req.query.nid || '').replace(/[^0-9]/g, '');
+    const nidCheck = normalizeDigits(req.query.nid || req.query.doc || '').replace(/[^0-9]/g, '');
     const includeMedia = req.query.includeMedia === '1';
 
     if (singleId) {
@@ -3014,12 +3219,47 @@ app.get('/api/applications', async (req, res) => {
       return res.json({ success: true, application, media });
     }
 
-    if (nidCheck) {
-      const docRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(`APP_${nidCheck}`)}?t=${Date.now()}`).catch(() => null);
-      if (docRes && docRes.ok) {
-        return res.json({ success: true, exists: true, application: parseSurveyApplicationDoc(await docRes.json().catch(() => ({}))) });
+    if (nidCheck || String(req.query.doc || '').trim()) {
+      let foundApp = null;
+      if (nidCheck) {
+        const directIds = [`APP_${nidCheck}`];
+        if (nidCheck.length === 17) directIds.push(`APP_${nidCheck.slice(4)}`);
+        for (const candId of directIds) {
+          const docRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(candId)}?t=${Date.now()}`).catch(() => null);
+          if (docRes && docRes.ok) {
+            const docJson = await docRes.json().catch(() => null);
+            if (docJson && docJson.fields) {
+              foundApp = parseSurveyApplicationDoc(docJson);
+              break;
+            }
+          }
+        }
+        if (!foundApp) {
+          const qRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'survey_applications' }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'canonical_doc_number' },
+                    op: 'EQUAL',
+                    value: { stringValue: nidCheck }
+                  }
+                },
+                limit: 1
+              }
+            })
+          }).catch(() => null);
+          if (qRes && qRes.ok) {
+            const rows = await qRes.json().catch(() => null);
+            const hitDoc = Array.isArray(rows) ? rows.find((r) => r && r.document)?.document : null;
+            if (hitDoc) foundApp = parseSurveyApplicationDoc(hitDoc);
+          }
+        }
       }
-      return res.json({ success: true, exists: false, application: null });
+      return res.json({ success: true, exists: Boolean(foundApp), application: foundApp, applications: foundApp ? [foundApp] : [] });
     }
 
     const limit = Math.min(300, Math.max(1, parseInt(req.query.limit, 10) || 120));
@@ -3029,19 +3269,40 @@ app.get('/api/applications', async (req, res) => {
     const liteMode = req.query.lite === '1';
 
     let allApps = [];
-    let pageToken = '';
-    for (let page = 0; page < 8; page++) {
-      const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-      const fsRes = await fetch(pageUrl).catch(() => null);
-      if (!fsRes || !fsRes.ok) break;
-      const j = await fsRes.json().catch(() => ({}));
-      for (const d of (Array.isArray(j.documents) ? j.documents : [])) {
-        allApps.push(parseSurveyApplicationDoc(d));
+    const qAppsRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'survey_applications' }],
+          orderBy: [{ field: { fieldPath: 'updated_at_ms' }, direction: 'DESCENDING' }],
+          limit: 600
+        }
+      })
+    }).catch(() => null);
+    if (qAppsRes && qAppsRes.ok) {
+      const rows = await qAppsRes.json().catch(() => null);
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (r && r.document) allApps.push(parseSurveyApplicationDoc(r.document));
+        }
       }
-      if (!j.nextPageToken) break;
-      pageToken = j.nextPageToken;
     }
-    if (roomFilter) allApps = allApps.filter((a) => !a.roomCode || a.roomCode === roomFilter);
+    if (!allApps.length) {
+      let pageToken = '';
+      for (let page = 0; page < 8; page++) {
+        const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+        const fsRes = await fetch(pageUrl).catch(() => null);
+        if (!fsRes || !fsRes.ok) break;
+        const j = await fsRes.json().catch(() => ({}));
+        for (const d of (Array.isArray(j.documents) ? j.documents : [])) {
+          allApps.push(parseSurveyApplicationDoc(d));
+        }
+        if (!j.nextPageToken) break;
+        pageToken = j.nextPageToken;
+      }
+    }
+    if (roomFilter) allApps = allApps.filter((a) => a.roomCode === roomFilter);
 
     const todayDhakaKey = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
     const toDhakaDayKey = (ms) => new Date((Number(ms) || Date.now()) + 6 * 3600000).toISOString().slice(0, 10);
@@ -3135,11 +3396,27 @@ app.get('/api/applications', async (req, res) => {
       if (!liteMode || !app || typeof app !== 'object') return app;
       const copy = { ...app };
       if (copy.payload && typeof copy.payload === 'object') {
-        const pCopy = { ...copy.payload };
-        if (pCopy.media && typeof pCopy.media === 'object') {
-          pCopy.media = Object.fromEntries(Object.keys(pCopy.media).map((k) => [k, pCopy.media[k] ? '[cached]' : '']));
+        const p = { ...copy.payload };
+        if (p._ocrStats) copy.ocrStats = p._ocrStats;
+        if (p.media && typeof p.media === 'object') {
+          const liteMedia = {};
+          for (const [mk, mv] of Object.entries(p.media)) {
+            liteMedia[mk] = (typeof mv === 'string' && (mv.startsWith('data:') || mv.length > 64)) ? '[cached]' : mv;
+          }
+          p.media = liteMedia;
         }
-        copy.payload = pCopy;
+        for (const mKey of ['step9_members', 'step8_members', 'members']) {
+          if (Array.isArray(p[mKey])) {
+            p[mKey] = p[mKey].map((m) => {
+              if (!m || typeof m !== 'object') return m;
+              const mc = { ...m };
+              if (typeof mc.docPhotoData === 'string' && (mc.docPhotoData.startsWith('data:') || mc.docPhotoData.length > 64)) mc.docPhotoData = '[cached]';
+              if (typeof mc.photoData === 'string' && (mc.photoData.startsWith('data:') || mc.photoData.length > 64)) mc.photoData = '[cached]';
+              return mc;
+            });
+          }
+        }
+        copy.payload = p;
       }
       return copy;
     };
@@ -3160,7 +3437,16 @@ async function handleApplicationsWriteRoute(req, res) {
       if (!targetId) return res.status(400).json({ success: false, error: 'appId প্রয়োজন।' });
       const curRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?t=${now}`).catch(() => null);
       if (!curRes || !curRes.ok) return res.status(404).json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' });
-      const existing = parseSurveyApplicationDoc(await curRes.json().catch(() => ({})));
+      const curRawDoc = await curRes.json().catch(() => ({}));
+      const existing = parseSurveyApplicationDoc(curRawDoc);
+      const actionColName = String(raw.collector_name || raw.collectorName || '').trim();
+      if (actionColName) {
+        const actionRoom = normalizeRoomCode(raw.room_code || raw.roomCode || existing.roomCode || 'FC-101');
+        const blocked = await getRoomBlockedCollectors(actionRoom);
+        if (blocked.some(b => b.toLowerCase() === actionColName.toLowerCase())) {
+          return res.status(403).json({ success: false, error: `সহকারী "${actionColName}"-এর এক্সেস স্থগিত করা হয়েছে।` });
+        }
+      }
       const patchFields = { updated_at_ms: { integerValue: String(now) } };
 
       if (action === 'claim') {
@@ -3192,11 +3478,17 @@ async function handleApplicationsWriteRoute(req, res) {
       }
 
       const mask = Object.keys(patchFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-      const pRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?${mask}`, {
+      const precond = (action === 'claim' && !raw.force && curRawDoc?.updateTime)
+        ? `&currentDocument.updateTime=${encodeURIComponent(curRawDoc.updateTime)}`
+        : '';
+      const pRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?${mask}${precond}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields: patchFields })
       });
+      if (pRes.status === 400 || pRes.status === 412) {
+        return res.status(409).json({ success: false, locked: true, error: 'অন্য ডিভাইস ঠিক এই মুহূর্তেই আবেদনটি ক্লেইম করেছে — তালিকা রিফ্রেশ করুন।' });
+      }
       if (!pRes.ok) return res.status(502).json({ success: false, error: `Firestore HTTP ${pRes.status}` });
       const updated = parseSurveyApplicationDoc(await pRes.json().catch(() => ({})));
       if (updated.roomCode) io.to(updated.roomCode).emit('applications-updated', updated);
@@ -3229,10 +3521,26 @@ async function handleApplicationsWriteRoute(req, res) {
     if (existingApp && existingApp.queueStatus === 'submitted' && !raw.forceOverwrite) {
       return res.status(409).json({ success: false, duplicate: true, error: `এই NID/BRC (${canonicalDoc}) ইতিমধ্যেই সরকারি পোর্টালে সাবমিট করা হয়েছে।`, application: existingApp });
     }
+    const existingLockAgeMs = now - (existingApp?.claimedAtMs || 0);
+    if (
+      existingApp
+      && existingApp.queueStatus === 'in_progress'
+      && existingApp.claimedBy
+      && (queueStatus === 'queued' || queueStatus === 'draft')
+      && existingLockAgeMs < 15 * 60 * 1000
+      && !raw.forceOverwrite
+    ) {
+      return res.status(409).json({
+        success: false,
+        locked: true,
+        error: `এই আবেদনটি বর্তমানে অপারেটর (${existingApp.claimedBy}) পূরণ করছেন — এখন ওভাররাইট করা যাবে না।`,
+        application: existingApp
+      });
+    }
 
     const colNameForCheck = String(raw.collector_name || raw.collectorName || '').trim();
-    const roomForCheck = normalizeRoomCode(raw.room_code || raw.roomCode || 'FC-101');
-    if (colNameForCheck && roomForCheck && queueStatus !== 'draft') {
+    const roomForCheck = normalizeRoomCode(raw.room_code || raw.roomCode || existingApp?.roomCode || 'FC-101');
+    if (colNameForCheck && roomForCheck) {
       const blocked = await getRoomBlockedCollectors(roomForCheck);
       if (blocked.some(b => b.toLowerCase() === colNameForCheck.toLowerCase())) {
         return res.status(403).json({ success: false, error: `সহকারী "${colNameForCheck}"-এর এক্সেস স্থগিত করা হয়েছে।` });
@@ -3240,16 +3548,55 @@ async function handleApplicationsWriteRoute(req, res) {
     }
 
     const media = raw.media && typeof raw.media === 'object' ? raw.media : null;
-    const photoFlagsList = [];
-    if (media?.photoData || existingApp?.photoFlags?.includes('photo')) photoFlagsList.push('photo');
-    if (media?.signatureData || existingApp?.photoFlags?.includes('signature')) photoFlagsList.push('signature');
-    if (media?.houseData || existingApp?.photoFlags?.includes('house')) photoFlagsList.push('house');
-    if (media?.nidFrontData || existingApp?.photoFlags?.includes('nid_ref')) photoFlagsList.push('nid_ref');
+    const existingFlagsSet = new Set(String(existingApp?.photoFlags || '').split(',').map(s => s.trim()).filter(Boolean));
+    let mediaSavedOk = false;
+    const uploadedMediaFlags = [];
+    const omittedMediaFields = [];
+    if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
+      const MEDIA_BUDGET_BYTES = 900000;
+      const mediaItems = [
+        { key: 'photo_data', flag: 'photo', val: media.photoData ? String(media.photoData) : '' },
+        { key: 'signature_data', flag: 'signature', val: media.signatureData ? String(media.signatureData) : '' },
+        { key: 'house_data', flag: 'house', val: media.houseData ? String(media.houseData) : '' },
+        { key: 'nid_front_data', flag: 'nid_ref', val: media.nidFrontData ? String(media.nidFrontData) : '' },
+        { key: 'nid_back_data', flag: 'nid_back', val: media.nidBackData ? String(media.nidBackData) : '' }
+      ].filter((it) => Boolean(it.val));
+      let totalMediaBytes = mediaItems.reduce((sum, it) => sum + utf8ByteLength(it.val), 0);
+      const dropOrder = ['nid_back_data', 'nid_front_data', 'house_data', 'signature_data', 'photo_data'];
+      const keptItems = [...mediaItems];
+      for (const dropKey of dropOrder) {
+        if (totalMediaBytes <= MEDIA_BUDGET_BYTES) break;
+        const idx = keptItems.findIndex((it) => it.key === dropKey);
+        if (idx !== -1) {
+          totalMediaBytes -= utf8ByteLength(keptItems[idx].val);
+          omittedMediaFields.push(keptItems[idx].flag);
+          keptItems.splice(idx, 1);
+        }
+      }
+      if (keptItems.length > 0) {
+        const mediaFields = { app_id: { stringValue: appId }, updated_at_ms: { integerValue: String(now) } };
+        for (const it of keptItems) mediaFields[it.key] = { stringValue: it.val };
+        const mMask = Object.keys(mediaFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+        const mRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}/media/bundle?${mMask}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: mediaFields })
+        }).catch(() => null);
+        if (mRes && mRes.ok) {
+          mediaSavedOk = true;
+          for (const it of keptItems) uploadedMediaFlags.push(it.flag);
+        }
+      }
+    }
+    const photoFlagsSet = new Set([...existingFlagsSet, ...uploadedMediaFlags]);
+    const photoFlagsList = ['photo', 'signature', 'house', 'nid_ref', 'nid_back'].filter((f) => photoFlagsSet.has(f));
 
     const nameBn = String(step2.nameBn || raw.applicant_name_bn || raw.name_bn || payload.name_bn || '').trim();
     const nameEn = String(step2.nameEn || raw.applicant_name_en || raw.name_en || payload.name_en || '').trim().toUpperCase();
     const mobileNumber = normalizeDigits(step2.mobile || raw.mobile_number || payload.mobile_number || '').replace(/[^0-9]/g, '').slice(0, 15);
     const village = String(step4.village || raw.village || '').trim();
+    const declaredTotal = Number(raw.member_count ?? raw.memberCount ?? payload.step5?.totalMembers ?? 0) || 0;
+    const computedMemberCount = Math.max(declaredTotal, (nameBn || nameEn || canonicalDoc) ? (members.length + 1) : members.length);
 
     const appRecord = {
       app_id: appId,
@@ -3260,7 +3607,7 @@ async function handleApplicationsWriteRoute(req, res) {
       dob,
       mobile_number: mobileNumber,
       queue_status: queueStatus,
-      collector_name: String(raw.collector_name || raw.collectorName || existingApp?.collectorName || 'সজীব').trim().slice(0, 64),
+      collector_name: String(raw.collector_name || raw.collectorName || existingApp?.collectorName || 'অজানা').trim().slice(0, 64),
       collector_id: String(raw.collector_id || raw.collectorId || existingApp?.collectorId || '').trim().slice(0, 64),
       room_code: normalizeRoomCode(raw.room_code || raw.roomCode || existingApp?.roomCode || 'FC-101'),
       claimed_by: queueStatus === 'queued' ? '' : (existingApp?.claimedBy || ''),
@@ -3269,12 +3616,14 @@ async function handleApplicationsWriteRoute(req, res) {
       gov_family_id: String(raw.gov_family_id || raw.govFamilyId || existingApp?.govFamilyId || '').trim(),
       fix_note: queueStatus === 'queued' ? '' : (existingApp?.fixNote || ''),
       readiness_pct: Number(raw.readiness_pct ?? raw.readinessPct ?? existingApp?.readinessPct ?? 0) || 0,
-      member_count: members.length,
+      member_count: computedMemberCount,
       has_photos: photoFlagsList.length > 0,
       photo_flags: photoFlagsList.join(','),
       village,
       lat: raw.lat ?? existingApp?.lat ?? null,
       lng: raw.lng ?? existingApp?.lng ?? null,
+      accuracy: raw.accuracy ?? payload.step11_notes?.gps?.accuracy ?? null,
+      geo_recorded_at: String(raw.geo_recorded_at || raw.geoRecordedAt || (payload.step11_notes?.gps?.timestamp ? new Date(Number(payload.step11_notes.gps.timestamp)).toISOString() : '') || '').trim(),
       plus_code: String(raw.plus_code || raw.plusCode || existingApp?.plusCode || '').trim(),
       created_at_ms: existingApp?.createdAtMs || now,
       updated_at_ms: now,
@@ -3290,6 +3639,11 @@ async function handleApplicationsWriteRoute(req, res) {
       }
     };
 
+    const serializedPayload = JSON.stringify(appRecord.payload || {});
+    if (utf8ByteLength(serializedPayload) > 430000) {
+      return res.status(413).json({ success: false, error: `আবেদনের পেলোড সাইজ (${Math.round(utf8ByteLength(serializedPayload) / 1024)} KB) অনুমোদিত সীমার চেয়ে বড় — ছবির ডাটা আলাদাভাবে পাঠান।` });
+    }
+    appRecord.payload_json_serialized = serializedPayload;
     const fields = buildSurveyApplicationFields(appRecord);
     const mask = Object.keys(fields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
     const saveRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?${mask}`, {
@@ -3299,24 +3653,37 @@ async function handleApplicationsWriteRoute(req, res) {
     });
     if (!saveRes.ok) return res.status(502).json({ success: false, error: `ডাটাবেসে সেভ ব্যর্থ (HTTP ${saveRes.status})` });
 
-    if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
-      const mediaFields = { app_id: { stringValue: appId }, updated_at_ms: { integerValue: String(now) } };
-      if (media.photoData) mediaFields.photo_data = { stringValue: String(media.photoData).slice(0, 260000) };
-      if (media.signatureData) mediaFields.signature_data = { stringValue: String(media.signatureData).slice(0, 160000) };
-      if (media.houseData) mediaFields.house_data = { stringValue: String(media.houseData).slice(0, 260000) };
-      if (media.nidFrontData) mediaFields.nid_front_data = { stringValue: String(media.nidFrontData).slice(0, 240000) };
-      if (media.nidBackData) mediaFields.nid_back_data = { stringValue: String(media.nidBackData).slice(0, 240000) };
-      const mMask = Object.keys(mediaFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-      await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}/media/bundle?${mMask}`, {
+    const savedParsed = parseSurveyApplicationDoc(await saveRes.json().catch(() => ({})));
+    const validLat = savedParsed.lat !== null && Number.isFinite(Number(savedParsed.lat)) && Number(savedParsed.lat) >= -90 && Number(savedParsed.lat) <= 90;
+    const validLng = savedParsed.lng !== null && Number.isFinite(Number(savedParsed.lng)) && Number(savedParsed.lng) >= -180 && Number(savedParsed.lng) <= 180;
+    if (validLat && validLng && !(Number(savedParsed.lat) === 0 && Number(savedParsed.lng) === 0) && (nameBn || nameEn)) {
+      const houseDocId = canonicalDoc ? `nid_${canonicalDoc}` : appId;
+      const houseStatus = queueStatus === 'submitted' ? 'COMPLETED' : (queueStatus === 'needs_fix' ? 'INCOMPLETE_ACTIONABLE' : 'IN_PROGRESS');
+      const houseFields = {
+        lady_name: { stringValue: (nameBn || nameEn).slice(0, 120) },
+        primary_lady_name_bn: { stringValue: (nameBn || nameEn).slice(0, 120) },
+        nid_number: { stringValue: canonicalDoc },
+        contact_phone: { stringValue: mobileNumber },
+        village: { stringValue: village.slice(0, 120) },
+        lat: { doubleValue: Number(savedParsed.lat) },
+        lng: { doubleValue: Number(savedParsed.lng) },
+        plus_code: { stringValue: savedParsed.plusCode || '' },
+        survey_status: { stringValue: houseStatus },
+        room_code: { stringValue: savedParsed.roomCode || 'FC-101' },
+        collector_name: { stringValue: savedParsed.collectorName || '' },
+        source: { stringValue: 'clone_app' },
+        geo_recorded_at: { stringValue: appRecord.geo_recorded_at || new Date(now).toISOString() },
+        updated_at: { timestampValue: new Date(now).toISOString() }
+      };
+      const hMask = Object.keys(houseFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+      fetch(`${FIRESTORE_HOUSES_BASE}/${encodeURIComponent(houseDocId)}?${hMask}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields: mediaFields })
+        body: JSON.stringify({ fields: houseFields })
       }).catch(() => null);
     }
-
-    const savedParsed = parseSurveyApplicationDoc(await saveRes.json().catch(() => ({})));
     if (savedParsed.roomCode) io.to(savedParsed.roomCode).emit('applications-updated', savedParsed);
-    res.json({ success: true, updatedExisting: Boolean(existingApp), application: savedParsed });
+    res.json({ success: true, updatedExisting: Boolean(existingApp), mediaSaved: mediaSavedOk, omittedMediaFields, application: savedParsed });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
@@ -3338,6 +3705,23 @@ app.get('/api/collectors', async (req, res) => {
 app.post('/api/collectors', async (req, res) => {
   try {
     const body = req.body || {};
+    const expectedAdminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
+    const suppliedAdminToken = String(req.headers['x-admin-token'] || body.adminToken || body.admin_token || '').trim();
+    let isAuthorizedAdmin = false;
+    if (expectedAdminToken) {
+      if (!suppliedAdminToken || suppliedAdminToken !== expectedAdminToken) {
+        return res.status(403).json({ success: false, error: 'কোঅর্ডিনেটর অ্যাডমিন টোকেন সঠিক নয়।' });
+      }
+      isAuthorizedAdmin = true;
+    }
+    const allowedColTokensRaw = String(process.env.FC_COLLECTOR_TOKENS || '').trim();
+    if (!isAuthorizedAdmin && allowedColTokensRaw) {
+      const allowed = allowedColTokensRaw.split(',').map(s => s.trim()).filter(Boolean);
+      const suppliedCol = String(req.headers['x-collector-token'] || body.collectorToken || body.collector_token || '').trim();
+      if (allowed.length && (!suppliedCol || !allowed.includes(suppliedCol))) {
+        return res.status(403).json({ success: false, error: 'অ্যাসিস্ট্যান্ট/কোঅর্ডিনেটর টোকেন সঠিক নয়।' });
+      }
+    }
     const room = normalizeRoomCode(body.room || body.roomCode || 'FC-101');
     const action = String(body.action || '').trim().toLowerCase();
     const collector = String(body.collector || body.collectorName || '').trim().slice(0, 64);
@@ -3370,6 +3754,10 @@ app.get('/api/info', (req, res) => {
   });
 });
 
+app.use('/api', (req, res) => {
+  res.status(404).json({ success: false, error: `Unknown API route: ${req.method} ${req.originalUrl}` });
+});
+
 // Socket.io Real-time connection for cross-device sync & room messaging
 io.on('connection', (socket) => {
   console.log(`[Socket Connected] ID: ${socket.id}`);
@@ -3378,6 +3766,14 @@ io.on('connection', (socket) => {
   socket.on('join-room', async (roomOrInfo) => {
     const rawRoom = typeof roomOrInfo === 'object' && roomOrInfo ? roomOrInfo.room : roomOrInfo;
     const cleanRoom = normalizeRoomCode(rawRoom);
+    // Leave any previously joined rooms so switching rooms never causes cross-room bleed
+    for (const prevRoom of socket.rooms) {
+      if (prevRoom !== socket.id && prevRoom !== cleanRoom) {
+        socket.leave(prevRoom);
+        const rem = io.sockets.adapter.rooms.get(prevRoom)?.size || 0;
+        io.to(prevRoom).emit('room-presence', { room: prevRoom, peerCount: rem });
+      }
+    }
     socket.join(cleanRoom);
     console.log(`[Socket ${socket.id}] joined room: ${cleanRoom}`);
     const peerCount = io.sockets.adapter.rooms.get(cleanRoom)?.size || 1;
@@ -3414,14 +3810,36 @@ io.on('connection', (socket) => {
 
   // Mobile device sending image for processing and forwarding
   socket.on('scan-nid', async (payload) => {
+    if (!payload || typeof payload !== 'object') {
+      socket.emit('ocr-status', { status: 'error', error: 'Invalid OCR payload.' });
+      return;
+    }
     const { image, room, apiKey, deepseekApiKey, aiProvider, defaultKeySlot, geminiModel, deepseekModel } = payload;
     const targetRoom = normalizeRoomCode(room);
+    if (!image) {
+      socket.emit('ocr-status', { status: 'error', error: 'No image provided.' });
+      return;
+    }
+    const usingServerKey = !String(apiKey || '').trim() && !String(deepseekApiKey || '').trim();
+    if (!verifyCollectorTokenIfConfigured(payload, usingServerKey)) {
+      socket.emit('ocr-status', { status: 'error', error: 'অ্যাসিস্ট্যান্ট টোকেন সঠিক নয় বা বাতিল করা হয়েছে।' });
+      return;
+    }
+    const colName = String(payload.collectorName || payload.collector_name || payload.senderName || '').trim();
+    if (colName && targetRoom) {
+      const blocked = await getRoomBlockedCollectors(targetRoom).catch(() => []);
+      if (blocked.some(b => b.toLowerCase() === colName.toLowerCase())) {
+        socket.emit('ocr-status', { status: 'error', error: `সহকারী "${colName}"-এর এক্সেস কোঅর্ডিনেটর কর্তৃক স্থগিত করা হয়েছে।` });
+        return;
+      }
+    }
 
     console.log(`[OCR Request] Received image for room: ${targetRoom}`);
     socket.emit('ocr-status', { status: 'processing', message: 'AI ডকুমেন্ট বিশ্লেষণ করছে...' });
 
     try {
       const extracted = await extractNidWithAI(image, apiKey, {
+        mimeType: payload.mimeType,
         docType: payload.docType,
         aiProvider,
         defaultKeySlot,
@@ -3457,7 +3875,8 @@ io.on('connection', (socket) => {
         text: `🪪 স্ক্যান: ${enrichedExtracted.name_bn || enrichedExtracted.name_en || ''} (${enrichedExtracted.doc_number || enrichedExtracted.nid_number || enrichedExtracted.birth_reg_no || ''})`,
         payload: enrichedExtracted,
         senderName: payload.senderName || 'মোবাইল স্ক্যানার',
-        senderClient: 'companion'
+        senderClient: 'companion',
+        senderId: String(payload.senderId || socket.id || '').slice(0, 64)
       }, targetRoom);
       io.to(targetRoom).emit('room-message', scanMsg);
       syncRoomMessageToFirestore(scanMsg);
@@ -3470,6 +3889,14 @@ io.on('connection', (socket) => {
         success: false,
         error: err.message
       });
+    }
+  });
+
+  socket.on('disconnecting', () => {
+    for (const r of socket.rooms) {
+      if (r === socket.id) continue;
+      const remaining = Math.max(0, (io.sockets.adapter.rooms.get(r)?.size || 1) - 1);
+      socket.to(r).emit('room-presence', { room: r, peerCount: remaining });
     }
   });
 

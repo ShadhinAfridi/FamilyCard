@@ -7,7 +7,7 @@ service cloud.firestore {
     }
 
     function isReasonableFamilyCardDoc() {
-      return request.resource.data.keys().size() <= 85;
+      return request.resource.data.keys().size() <= 120;
     }
 
     // Allow read, create and update to family_cards collection, members, and smart step backups
@@ -60,16 +60,34 @@ service cloud.firestore {
     }
 
     // Cross-device room messaging & live NID/summary data sharing channels
+    // Note: Full Firebase Auth / Service Account lockdown on blocked_collectors and write endpoints
+    // requires configuring a server-side service account credential on the Worker/Node backend.
     match /room_channels/{roomCode} {
+      function isValidRoomChannelWrite() {
+        return isReasonableDoc()
+          && roomCode.matches('^[A-Za-z0-9_-]{2,40}$')
+          && roomCode != 'blocked_collectors'
+          && (!('blocked_collectors' in request.resource.data)
+              || (request.resource.data.blocked_collectors is string
+                  && request.resource.data.blocked_collectors.size() <= 4096))
+          && (!('cleared_at_ms' in request.resource.data)
+              || (request.resource.data.cleared_at_ms is int && request.resource.data.cleared_at_ms >= 0))
+          && (!('peers' in request.resource.data)
+              || (request.resource.data.peers is map && request.resource.data.peers.keys().size() <= 25));
+      }
       allow read: if true;
-      allow create, update: if isReasonableDoc() && roomCode.matches('^[A-Za-z0-9_-]{2,40}$');
+      allow create, update: if isValidRoomChannelWrite();
       allow delete: if false;
 
       match /messages/{messageId} {
         allow read: if true;
         allow create, update: if isReasonableDoc()
           && messageId.size() <= 80
-          && (!('text' in request.resource.data) || (request.resource.data.text is string && request.resource.data.text.size() <= 4000));
+          && !messageId.matches('.*[<>"\'\\\\].*')
+          && (!('text' in request.resource.data) || (request.resource.data.text is string && request.resource.data.text.size() <= 12000))
+          && (!('payloadJson' in request.resource.data) || (request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 130000))
+          && (!('senderName' in request.resource.data) || (request.resource.data.senderName is string && request.resource.data.senderName.size() <= 180))
+          && (!('ts' in request.resource.data) || (request.resource.data.ts is int && request.resource.data.ts >= 0));
         allow delete: if false;
       }
     }
@@ -77,7 +95,11 @@ service cloud.firestore {
     // Diagnostic telemetry, OCR/DeepSeek repair traces & error logs
     match /fc_error_logs/{logId} {
       allow read: if true;
-      allow create, update: if isReasonableDoc() && logId.size() <= 80;
+      allow create, update: if isReasonableDoc()
+        && logId.size() <= 80
+        && !logId.matches('.*[<>"\'\\\\].*')
+        && (!('message' in request.resource.data) || (request.resource.data.message is string && request.resource.data.message.size() <= 2000))
+        && (!('detail' in request.resource.data) || (request.resource.data.detail is string && request.resource.data.detail.size() <= 4000));
       allow delete: if false;
     }
 
@@ -86,22 +108,39 @@ service cloud.firestore {
       allow read: if true;
       allow create, update: if isReasonableDoc()
         && timerId.size() <= 128
-        && !timerId.matches('.*[<>"\'\\\\].*');
+        && !timerId.matches('.*[<>"\'\\\\].*')
+        && (!('duration_sec' in request.resource.data) || (request.resource.data.duration_sec is int && request.resource.data.duration_sec >= 0 && request.resource.data.duration_sec <= 86400));
       allow delete: if false;
     }
 
     // Multi-device full application queue (Web Clone -> Bookmarklet Top Queue Bar)
     match /survey_applications/{appId} {
+      function isValidSurveyApplication() {
+        return isReasonableDoc()
+          && appId.size() <= 128
+          && appId.matches('^[A-Za-z0-9_-]{2,128}$')
+          && ('app_id' in request.resource.data || 'canonical_doc_number' in request.resource.data)
+          && (!('queue_status' in request.resource.data)
+              || request.resource.data.queue_status in ['draft', 'queued', 'in_progress', 'needs_fix', 'submitted'])
+          && (!('payload_json' in request.resource.data)
+              || (request.resource.data.payload_json is string && request.resource.data.payload_json.size() <= 450000))
+          && (!('fix_note' in request.resource.data)
+              || (request.resource.data.fix_note is string && request.resource.data.fix_note.size() <= 1500));
+      }
       allow read: if true;
-      allow create, update: if isReasonableDoc()
-        && appId.size() <= 128
-        && !appId.matches('.*[<>"\'\\\\].*')
-        && ('app_id' in request.resource.data || 'canonical_doc_number' in request.resource.data);
+      allow create, update: if isValidSurveyApplication();
       allow delete: if false;
 
       match /media/{mediaId} {
         allow read: if true;
-        allow create, update: if isReasonableDoc() && mediaId.size() <= 64;
+        allow create, update: if isReasonableDoc()
+          && mediaId.size() <= 64
+          && mediaId.matches('^[A-Za-z0-9_-]{1,64}$')
+          && (!('photo_data' in request.resource.data) || (request.resource.data.photo_data is string && request.resource.data.photo_data.size() <= 400000))
+          && (!('signature_data' in request.resource.data) || (request.resource.data.signature_data is string && request.resource.data.signature_data.size() <= 250000))
+          && (!('house_data' in request.resource.data) || (request.resource.data.house_data is string && request.resource.data.house_data.size() <= 400000))
+          && (!('nid_front_data' in request.resource.data) || (request.resource.data.nid_front_data is string && request.resource.data.nid_front_data.size() <= 400000))
+          && (!('nid_back_data' in request.resource.data) || (request.resource.data.nid_back_data is string && request.resource.data.nid_back_data.size() <= 400000));
         allow delete: if false;
       }
     }

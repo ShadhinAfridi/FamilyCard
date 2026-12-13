@@ -2,9 +2,14 @@ import fs from 'fs';
 import path from 'path';
 import { createBLAKE3 } from 'hash-wasm';
 
-const JWT = process.argv[2] || process.env.CF_PAGES_UPLOAD_JWT;
+const envJwt = process.env.CF_PAGES_UPLOAD_JWT;
+const argvJwt = process.argv[2];
+if (!envJwt && argvJwt) {
+  console.warn('[Security Warning] Passing JWT via CLI argument can leak in process lists/shell history. Prefer setting CF_PAGES_UPLOAD_JWT environment variable.');
+}
+const JWT = envJwt || argvJwt;
 if (!JWT) {
-  console.error('Usage: node scripts/deploy_cloudflare_pages.js <JWT>');
+  console.error('Usage: CF_PAGES_UPLOAD_JWT=<JWT> node scripts/deploy_cloudflare_pages.js');
   process.exit(1);
 }
 
@@ -13,18 +18,18 @@ const PUBLIC_DIR = path.resolve('public');
 function getMimeType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   switch (ext) {
-    case '.html': return 'text/html';
-    case '.js': return 'application/javascript';
-    case '.css': return 'text/css';
-    case '.json': return 'application/json';
+    case '.html': return 'text/html; charset=utf-8';
+    case '.js': return 'application/javascript; charset=utf-8';
+    case '.css': return 'text/css; charset=utf-8';
+    case '.json': return 'application/json; charset=utf-8';
     case '.zip': return 'application/zip';
     case '.png': return 'image/png';
     case '.jpg':
     case '.jpeg': return 'image/jpeg';
-    case '.svg': return 'image/svg+xml';
-    case '.txt': return 'text/plain';
+    case '.svg': return 'image/svg+xml; charset=utf-8';
+    case '.txt': return 'text/plain; charset=utf-8';
     default:
-      if (path.basename(filePath) === 'CNAME') return 'text/plain';
+      if (path.basename(filePath) === 'CNAME') return 'text/plain; charset=utf-8';
       return 'application/octet-stream';
   }
 }
@@ -73,7 +78,7 @@ async function main() {
     console.log(`  ${f.rel} -> ${hash} (${f.size} bytes)`);
   }
 
-  const allHashes = fileEntries.map(f => f.hash);
+  const allHashes = Array.from(new Set(fileEntries.map(f => f.hash)));
   console.log('\n3. Checking missing hashes with Cloudflare Pages asset store...');
   const checkRes = await fetch('https://api.cloudflare.com/client/v4/pages/assets/check-missing', {
     method: 'POST',
@@ -95,7 +100,14 @@ async function main() {
 
   if (missingHashes.size > 0) {
     console.log('4. Uploading missing assets...');
-    const toUpload = fileEntries.filter(f => missingHashes.has(f.hash));
+    const seenUploadHashes = new Set();
+    const toUpload = [];
+    for (const f of fileEntries) {
+      if (missingHashes.has(f.hash) && !seenUploadHashes.has(f.hash)) {
+        seenUploadHashes.add(f.hash);
+        toUpload.push(f);
+      }
+    }
     
     // Batch upload in chunks if needed
     const batchSize = 5;

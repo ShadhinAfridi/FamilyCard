@@ -574,9 +574,17 @@
     }
   }
 
+  function scrubTelemetrySecrets(str) {
+    return String(str || '')
+      .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_GEMINI_KEY]')
+      .replace(/sk-[0-9A-Za-z_-]{16,}/g, '[REDACTED_API_KEY]')
+      .replace(/Bearer\s+[0-9A-Za-z._-]{16,}/gi, 'Bearer [REDACTED]')
+      .replace(/(api[_-]?key|token|secret)\s*[:=]\s*[^\s,;}"']+/gi, '$1=[REDACTED]');
+  }
+
   async function fcLogTelemetry(level = 'error', stage = 'general', message = '', detail = '', extra = {}) {
     try {
-      const msgStr = String(message || 'Unknown error').slice(0, 800);
+      const msgStr = scrubTelemetrySecrets(message || 'Unknown error').slice(0, 800);
       const stageStr = String(stage || 'general').slice(0, 80);
       const sig = `${level}|${stageStr}|${msgStr.slice(0, 140)}`;
       const nowMs = Date.now();
@@ -593,7 +601,7 @@
         level: String(level || 'error').slice(0, 20),
         stage: stageStr,
         message: msgStr,
-        detail: String(detail || '').slice(0, 1200),
+        detail: scrubTelemetrySecrets(detail || '').slice(0, 1200),
         model: String(extra.model || '').slice(0, 80),
         familyId: String(fid || '').slice(0, 40),
         ts: nowMs,
@@ -608,6 +616,13 @@
         try { renderExtLogList(); } catch (_) {}
       }
       if (typeof fetch === 'function') {
+        const fetchWithTimeout = (url, init) => {
+          const ac = new AbortController();
+          const tm = setTimeout(() => ac.abort(), 6000);
+          return fetch(url, { ...init, signal: ac.signal })
+            .finally(() => clearTimeout(tm))
+            .catch(() => null);
+        };
         const fields = {
           id: { stringValue: entry.id },
           source: { stringValue: entry.source },
@@ -622,16 +637,16 @@
         };
         let synced = false;
         if (!__fcExtLogChannelOnly) {
-          const res = await fetch(`${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(entry.id)}`, {
+          const res = await fetchWithTimeout(`${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(entry.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields })
-          }).catch(() => null);
+          });
           if (res && res.ok) synced = true;
           else if (res && res.status === 403) __fcExtLogChannelOnly = true;
         }
         if (!synced) {
-          const fbRes = await fetch(`${FIRESTORE_LOG_CHANNEL_BASE}/${encodeURIComponent(entry.id)}`, {
+          const fbRes = await fetchWithTimeout(`${FIRESTORE_LOG_CHANNEL_BASE}/${encodeURIComponent(entry.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -649,7 +664,7 @@
                 createdAt: { stringValue: entry.createdAt }
               }
             })
-          }).catch(() => null);
+          });
           if (fbRes && fbRes.ok) synced = true;
         }
         if (synced) {
@@ -792,8 +807,9 @@
       if (out[enK]) out[enK] = normalizeEnglishHonorificPrefix(out[enK], out[bnK]);
     }
 
-    const isBrc = out.doc_type === 'birth_certificate' || (!rawNid && rawBrc.length === 17);
-    out.doc_type = isBrc ? 'birth_certificate' : 'nid';
+    const isUnknownDoc = out.doc_type === 'unknown' || (!rawNid && !rawBrc && !rawDoc && !out.name_bn && !out.name_en);
+    const isBrc = !isUnknownDoc && (out.doc_type === 'birth_certificate' || (!rawNid && rawBrc.length === 17));
+    out.doc_type = isUnknownDoc ? 'unknown' : (isBrc ? 'birth_certificate' : 'nid');
     const pickNums = (cands, lens) => {
       const list = cands.map(cleanDigits).filter(Boolean).filter(x => !excludeSet.has(x));
       for (const l of lens) {
@@ -808,7 +824,11 @@
       }
       return list[0] || '';
     };
-    if (isBrc) {
+    if (isUnknownDoc) {
+      out.nid_number = '';
+      out.birth_reg_no = '';
+      out.doc_number = '';
+    } else if (isBrc) {
       const brcVal = pickNums([rawBrc, rawDoc, rawNid], [17]);
       out.birth_reg_no = brcVal;
       out.doc_number = brcVal;
@@ -821,8 +841,15 @@
       out.birth_reg_no = '';
     }
 
-    if (!out.marital_status) out.marital_status = out.marital_status_suggestion || 'বিবাহিত';
-    if (!out.religion) out.religion = 'ইসলাম';
+    const parsedAge = typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(out.dob || '') : null;
+    if (!out.marital_status) {
+      out.marital_status = out.marital_status_suggestion || ((parsedAge !== null && parsedAge < 18) ? 'অবিবাহিত' : 'বিবাহিত');
+    }
+    if (!out.religion) {
+      out.religion = (typeof window !== 'undefined' && window.FC_HOUSEHOLD_DAG)
+        ? window.FC_HOUSEHOLD_DAG.inferReligionFromNames(out).religion
+        : 'ইসলাম';
+    }
     if (out.family_id) out.family_id = normalizeDigits(out.family_id).replace(/[^0-9]/g, '');
     return out;
   }
@@ -983,38 +1010,103 @@
     return cleanDoc || null;
   }
 
-  // Retrieve saved settings
+  // Retrieve saved settings (secrets from chrome.storage.local, preferences from chrome.storage.sync)
+  function applyLoadedExtensionSettings(res, localRes = {}) {
+    if (res.serverUrl) serverUrl = res.serverUrl;
+    if (res.roomCode) {
+      const prevRoom = roomCode;
+      roomCode = normalizeRoomCode(res.roomCode);
+      localStorage.setItem('fc_room_code', roomCode);
+      if (prevRoom && prevRoom !== roomCode) {
+        roomMsgMap.clear();
+        lastRoomMetaSig = '';
+        lastRoomClearedMs = 0;
+        roomBootstrapped = false;
+        roomUnreadCount = 0;
+        pendingReplyMsg = null;
+      }
+    }
+    if (res.deviceName) myDeviceName = res.deviceName;
+    if (localRes.geminiApiKey || res.geminiApiKey) geminiApiKey = localRes.geminiApiKey || res.geminiApiKey;
+    if (localRes.deepseekApiKey || res.deepseekApiKey) deepseekApiKey = localRes.deepseekApiKey || res.deepseekApiKey;
+    if (res.aiProvider) aiProvider = res.aiProvider;
+    if (res.defaultKeySlot) defaultKeySlot = res.defaultKeySlot;
+    let resolvedModel = res.geminiModel || geminiModel || DEFAULT_GEMINI_MODEL;
+    if (!res.fc_model_default_v2) {
+      if (!res.geminiModel || res.geminiModel === 'gemini-3.1-flash-lite') {
+        resolvedModel = DEFAULT_GEMINI_MODEL;
+      }
+      try { chrome.storage.sync.set({ geminiModel: resolvedModel, fc_model_default_v2: '1' }); } catch (_) {}
+    }
+    geminiModel = MODAL_MODEL_PRICING[resolvedModel] ? resolvedModel : DEFAULT_GEMINI_MODEL;
+    localStorage.setItem('fc_gemini_model', geminiModel);
+    if (res.deepseekModel) deepseekModel = res.deepseekModel;
+    if (res.s5MfsAccount && !localStorage.getItem('fc_s5_default_mfs')) localStorage.setItem('fc_s5_default_mfs', res.s5MfsAccount);
+    if (res.s5Training && !localStorage.getItem('fc_s5_default_training')) localStorage.setItem('fc_s5_default_training', res.s5Training);
+    if (res.s5TransCount && !localStorage.getItem('fc_s5_default_trans')) localStorage.setItem('fc_s5_default_trans', res.s5TransCount);
+    if (res.s5AbroadDefault && !localStorage.getItem('fc_s5_default_abroad')) localStorage.setItem('fc_s5_default_abroad', res.s5AbroadDefault);
+    if (res.s5AutoFill !== undefined && localStorage.getItem('fc_s5_auto_fill') === null) localStorage.setItem('fc_s5_auto_fill', res.s5AutoFill ? '1' : '0');
+  }
+
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
     chrome.storage.sync.get([
       'serverUrl', 'roomCode', 'deviceName', 'geminiApiKey', 'deepseekApiKey',
       'aiProvider', 'defaultKeySlot', 'geminiModel', 'deepseekModel', 'fc_model_default_v2',
       's5MfsAccount', 's5Training', 's5TransCount', 's5AbroadDefault', 's5AutoFill'
     ], (res) => {
-      if (res.serverUrl) serverUrl = res.serverUrl;
-      if (res.roomCode) roomCode = res.roomCode.toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'FC-101';
-      if (res.deviceName) myDeviceName = res.deviceName;
-      if (res.geminiApiKey) geminiApiKey = res.geminiApiKey;
-      if (res.deepseekApiKey) deepseekApiKey = res.deepseekApiKey;
-      if (res.aiProvider) aiProvider = res.aiProvider;
-      if (res.defaultKeySlot) defaultKeySlot = res.defaultKeySlot;
-      let resolvedModel = res.geminiModel || geminiModel || DEFAULT_GEMINI_MODEL;
-      if (!res.fc_model_default_v2) {
-        if (!res.geminiModel || res.geminiModel === 'gemini-3.1-flash-lite') {
-          resolvedModel = DEFAULT_GEMINI_MODEL;
-        }
-        chrome.storage.sync.set({ geminiModel: resolvedModel, fc_model_default_v2: '1' });
+      const finishInit = (localRes = {}) => {
+        applyLoadedExtensionSettings(res || {}, localRes || {});
+        initUI();
+        connectSocket();
+      };
+      if (chrome.storage.local) {
+        chrome.storage.local.get(['geminiApiKey', 'deepseekApiKey'], (localRes) => finishInit(localRes));
+      } else {
+        finishInit({});
       }
-      geminiModel = MODAL_MODEL_PRICING[resolvedModel] ? resolvedModel : DEFAULT_GEMINI_MODEL;
-      localStorage.setItem('fc_gemini_model', geminiModel);
-      if (res.deepseekModel) deepseekModel = res.deepseekModel;
-      if (res.s5MfsAccount && !localStorage.getItem('fc_s5_default_mfs')) localStorage.setItem('fc_s5_default_mfs', res.s5MfsAccount);
-      if (res.s5Training && !localStorage.getItem('fc_s5_default_training')) localStorage.setItem('fc_s5_default_training', res.s5Training);
-      if (res.s5TransCount && !localStorage.getItem('fc_s5_default_trans')) localStorage.setItem('fc_s5_default_trans', res.s5TransCount);
-      if (res.s5AbroadDefault && !localStorage.getItem('fc_s5_default_abroad')) localStorage.setItem('fc_s5_default_abroad', res.s5AbroadDefault);
-      if (res.s5AutoFill !== undefined && localStorage.getItem('fc_s5_auto_fill') === null) localStorage.setItem('fc_s5_auto_fill', res.s5AutoFill ? '1' : '0');
-      initUI();
-      connectSocket();
     });
+    if (chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local') {
+          if (changes.geminiApiKey) geminiApiKey = changes.geminiApiKey.newValue || '';
+          if (changes.deepseekApiKey) deepseekApiKey = changes.deepseekApiKey.newValue || '';
+        } else if (area === 'sync') {
+          if (changes.serverUrl && changes.serverUrl.newValue) serverUrl = changes.serverUrl.newValue;
+          if (changes.roomCode && changes.roomCode.newValue) {
+            const nextRoom = normalizeRoomCode(changes.roomCode.newValue);
+            if (nextRoom !== roomCode) {
+              roomCode = nextRoom;
+              localStorage.setItem('fc_room_code', roomCode);
+              const roomEl = document.getElementById('fc-ui-room');
+              if (roomEl) roomEl.textContent = roomCode;
+              const chatRoomInp = document.getElementById('fc-chat-room-input');
+              if (chatRoomInp) chatRoomInp.value = roomCode;
+              roomMsgMap.clear();
+              lastRoomMetaSig = '';
+              lastRoomClearedMs = 0;
+              roomBootstrapped = false;
+              roomUnreadCount = 0;
+              pendingReplyMsg = null;
+              if (typeof updateChatBadge === 'function') updateChatBadge();
+              if (typeof renderChatFeed === 'function') renderChatFeed();
+              if (socket && socket.connected) {
+                socket.emit('join-room', { room: roomCode, clientName: myDeviceName, clientType: 'extension' });
+              }
+              if (typeof fetchRoomMessages === 'function') fetchRoomMessages(true);
+              if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
+            }
+          }
+          if (changes.deviceName && changes.deviceName.newValue) myDeviceName = changes.deviceName.newValue;
+          if (changes.aiProvider && changes.aiProvider.newValue) aiProvider = changes.aiProvider.newValue;
+          if (changes.defaultKeySlot && changes.defaultKeySlot.newValue) defaultKeySlot = changes.defaultKeySlot.newValue;
+          if (changes.geminiModel && changes.geminiModel.newValue && MODAL_MODEL_PRICING[changes.geminiModel.newValue]) {
+            geminiModel = changes.geminiModel.newValue;
+            localStorage.setItem('fc_gemini_model', geminiModel);
+          }
+          if (changes.deepseekModel && changes.deepseekModel.newValue) deepseekModel = changes.deepseekModel.newValue;
+        }
+      });
+    }
   } else {
     initUI();
     connectSocket();
@@ -1970,7 +2062,7 @@
       btnExtBurst.addEventListener('click', () => {
         extBurstModeActive = !extBurstModeActive;
         if (extBurstModeActive) {
-          if (typeof setModalTarget === 'function') setModalTarget('member', null, 'auto');
+          if (typeof setScanTarget === 'function') setScanTarget('member', null, 'auto');
           const vf = document.getElementById('fc-modal-viewfinder');
           if (vf && vf.style.display === 'none' && btnCamera) btnCamera.click();
           showToast('🚀 ব্যাচ স্ক্যান চালু! পরপর সদস্যদের কার্ড তুলুন।');
@@ -2835,6 +2927,9 @@
   }
 
   function inferSmartMemberRelation(memberData = {}, applicantData = {}, existingMembers = []) {
+    if (typeof window !== 'undefined' && window.FC_HOUSEHOLD_DAG && typeof window.FC_HOUSEHOLD_DAG.inferKinshipRelationGraph === 'function') {
+      return window.FC_HOUSEHOLD_DAG.inferKinshipRelationGraph(memberData, applicantData, existingMembers);
+    }
     const mGenderRaw = normalizeBn(String(memberData.gender || ''));
     const mNameBn = memberData.name_bn || memberData.nameBn || '';
     const mNameEn = memberData.name_en || memberData.nameEn || '';
@@ -3205,7 +3300,7 @@
         if (label.closest('.v-radio, .v-checkbox, .v-input--selection-controls, [role="radiogroup"]')) continue;
         const text = normalizeBn(label.textContent || '');
         if (normKeys.some(k => text.includes(k))) {
-          container = label.closest('.v-input') || label.closest('.col, [class*="col-"]') || label.parentElement;
+          container = label.closest('.col, [class*="col-"]') || label.closest('.v-select') || label.closest('.v-input') || label.parentElement;
           break;
         }
       }
@@ -3283,9 +3378,10 @@
     const marital = data.marital_status || data.marital_status_suggestion || defaultMarital;
     await selectCardDropdown(['বৈবাহিক অবস্থা'], [marital]);
 
-    // 11. Religion (Default: ইসলাম)
+    // 11. Religion (with হিন্দু <-> সনাতন alias)
     const religion = data.religion || 'ইসলাম';
-    await selectCardDropdown(['ধর্ম'], [religion]);
+    const relOpts = (normalizeBn(religion) === 'হিন্দু' || normalizeBn(religion) === 'সনাতন') ? ['হিন্দু', 'সনাতন'] : [religion];
+    await selectCardDropdown(['ধর্ম'], relOpts);
 
     // 11.5 Optional Preloaded Step 8 fields (safetyNet / govCardType / socialTraining / literacy / education / isStudent / occupation / annualIncome / govtJob / disability)
     if (data.literacy) {
@@ -3645,42 +3741,53 @@
       const cleanId = getSafeFamilyDocId(lastExtractedData || memberData);
       if (!cleanId) {
         console.warn('[FamilyCard Extension] Skipped Firestore member sync: no family_id available');
-        return;
+        return false;
       }
-      const memberDocId = `member_${memberIndex}_${memberData.doc_number || Date.now()}`;
-      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanId)}/members/${encodeURIComponent(memberDocId)}`;
+      const cleanMemDoc = normalizeDigits(String(memberData.doc_number || memberData.nid_number || '')).replace(/[^0-9A-Za-z_-]/g, '').slice(0, 32);
+      const memberDocId = `member_${memberIndex}_${cleanMemDoc || Date.now()}`.slice(0, 64);
 
-      const doc = {
-        fields: {
-          member_index: { integerValue: String(memberIndex) },
-          doc_type: { stringValue: memberData.doc_type || 'nid' },
-          doc_number: { stringValue: memberData.doc_number || memberData.nid_number || '' },
-          name_bn: { stringValue: memberData.name_bn || '' },
-          name_en: { stringValue: memberData.name_en || '' },
-          dob: { stringValue: memberData.dob || '' },
-          gender: { stringValue: memberData.gender || '' },
-          relationship: { stringValue: memberData.relationship || memberData.relation_suggestion || '' },
-          father_name_bn: { stringValue: memberData.father_name_bn || '' },
-          father_name_en: { stringValue: memberData.father_name_en || '' },
-          mother_name_bn: { stringValue: memberData.mother_name_bn || '' },
-          mother_name_en: { stringValue: memberData.mother_name_en || '' },
-          spouse_name_bn: { stringValue: memberData.spouse_name_bn || '' },
-          spouse_name_en: { stringValue: memberData.spouse_name_en || '' },
-          marital_status: { stringValue: memberData.marital_status || memberData.marital_status_suggestion || 'বিবাহিত' },
-          religion: { stringValue: memberData.religion || 'ইসলাম' },
-          ocr_model_used: { stringValue: memberData.ocr_model_used || '' },
-          synced_at: { timestampValue: new Date().toISOString() }
-        }
+      const fields = {
+        member_index: { integerValue: String(memberIndex) },
+        doc_type: { stringValue: memberData.doc_type || 'nid' },
+        marital_status: { stringValue: memberData.marital_status || memberData.marital_status_suggestion || 'বিবাহিত' },
+        religion: { stringValue: memberData.religion || 'ইসলাম' },
+        synced_at: { timestampValue: new Date().toISOString() }
       };
+      const optStrs = {
+        doc_number: memberData.doc_number || memberData.nid_number || '',
+        name_bn: memberData.name_bn || '',
+        name_en: memberData.name_en || '',
+        dob: memberData.dob || '',
+        gender: memberData.gender || '',
+        relationship: memberData.relationship || memberData.relation_suggestion || '',
+        father_name_bn: memberData.father_name_bn || '',
+        father_name_en: memberData.father_name_en || '',
+        mother_name_bn: memberData.mother_name_bn || '',
+        mother_name_en: memberData.mother_name_en || '',
+        spouse_name_bn: memberData.spouse_name_bn || '',
+        spouse_name_en: memberData.spouse_name_en || '',
+        ocr_model_used: memberData.ocr_model_used || ''
+      };
+      for (const [k, v] of Object.entries(optStrs)) {
+        if (String(v || '').trim()) fields[k] = { stringValue: String(v).trim() };
+      }
+      const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanId)}/members/${encodeURIComponent(memberDocId)}?${updateMask}`;
 
-      await fetch(url, {
+      const res = await fetch(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(doc)
+        body: JSON.stringify({ fields })
       });
+      if (!res.ok) {
+        console.warn('[FamilyCard Extension] Firestore member sync HTTP error:', res.status);
+        return false;
+      }
       console.log('[FamilyCard Extension] Member synced to Firestore:', memberDocId);
+      return true;
     } catch (err) {
       console.warn('[FamilyCard Extension] Firestore member sync notice:', err.message);
+      return false;
     }
   }
 
@@ -4034,9 +4141,11 @@
   // --- Cross-Device Room Messaging & Cloud/Socket Bridge ---
   const ROOM_FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels';
   const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/room-messages';
+  const ROOM_EDGE_MIRROR = 'https://familycard.afridi.app/api/room-messages';
+  const SILENT_ROOM_MSG_TYPES = new Set(['survey_house_saved', 'survey_timer_ended', 'application_queued']);
   function normalizeRoomCode(r) {
     const clean = String(r || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
-    return clean || 'FC-101';
+    return clean.length >= 2 ? clean : 'FC-101';
   }
   const myClientId = (() => {
     const saved = String(localStorage.getItem('fc_client_id') || '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 24);
@@ -4057,6 +4166,7 @@
   let roomBootstrapped = false;
   let roomSwitchTimer = null;
   let roomFetchInFlight = false;
+  let pendingRoomForceFull = false;
 
   function extractActivePeersFromFields(mf = {}, nowMs = Date.now()) {
     const peerFields = mf?.peers?.mapValue?.fields;
@@ -4204,10 +4314,14 @@
         lastRoomMetaSig = '';
         lastRoomClearedMs = 0;
         roomBootstrapped = false;
+        roomUnreadCount = 0;
+        pendingReplyMsg = null;
+        if (typeof updateChatBadge === 'function') updateChatBadge();
         renderChatFeed();
         if (socket && socket.connected) {
           socket.emit('join-room', { room: roomCode, clientName: myDeviceName, clientType: 'extension' });
         }
+        if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
       }
       const stEl = cm.querySelector('#fc-chat-status');
       if (stEl) {
@@ -4392,17 +4506,22 @@
           }, { rejectDuplicate: true });
         }
         const cards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+        const isSelfCardNode = (c, i) => Boolean(!c || i === 0 || c.classList.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ')));
         let targetCard = cards.find((c, i) => {
-          const isSelf = i === 0 || c.classList.contains('fm-member-card--self') || (c.textContent.includes('সদস্য - ১') && c.textContent.includes('নিজ'));
-          if (isSelf) return false;
-          const hasName = c.querySelector('input:not([disabled])')?.value;
-          return !hasName && c.dataset.fcMemberAutoFilled !== 'true';
+          if (isSelfCardNode(c, i)) return false;
+          const textInputs = Array.from(c.querySelectorAll('input[type="text"]:not([disabled]):not([readonly])'));
+          const hasText = textInputs.some(inp => String(inp.value || '').trim().length > 0);
+          return !hasText && c.dataset.fcMemberAutoFilled !== 'true';
         });
         if (!targetCard) {
+          const prevCount = cards.length;
           triggerPortalAddMember();
           await new Promise(r => setTimeout(r, 450));
           const updated = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
-          targetCard = updated[updated.length - 1];
+          const candidate = updated.length > prevCount ? updated[updated.length - 1] : null;
+          if (candidate && !isSelfCardNode(candidate, updated.length - 1)) {
+            targetCard = candidate;
+          }
         }
         if (targetCard) {
           await fillMemberCard(targetCard, normMember);
@@ -4449,7 +4568,9 @@
   function renderChatFeed() {
     const feed = document.getElementById('fc-chat-feed');
     if (!feed) return;
-    const msgs = Array.from(roomMsgMap.values()).filter(m => m.ts > lastRoomClearedMs).sort((a, b) => a.ts - b.ts);
+    const msgs = Array.from(roomMsgMap.values())
+      .filter(m => m.ts > lastRoomClearedMs && !SILENT_ROOM_MSG_TYPES.has(m.type))
+      .sort((a, b) => a.ts - b.ts);
     if (msgs.length === 0) {
       feed.innerHTML = `<div style="text-align:center; color:#64748b; padding:22px 8px;">রুম <b>${escapeHtml(roomCode)}</b>-এ এখনো কোনো মেসেজ নেই।</div>`;
       return;
@@ -4508,6 +4629,13 @@
     const isNew = !roomMsgMap.has(msg.id);
     roomMsgMap.set(msg.id, msg);
     if (isNew && !isBootstrap && msg.senderId !== myClientId) {
+      if (msg.type === 'application_queued') {
+        if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
+        return isNew;
+      }
+      if (SILENT_ROOM_MSG_TYPES.has(msg.type)) {
+        return isNew;
+      }
       const chatModal = document.getElementById('fc-chat-modal');
       const isOpen = chatModal && chatModal.style.display === 'flex';
       if (!isOpen) {
@@ -4516,6 +4644,10 @@
         showToast(`💬 ${msg.senderName || 'ডিভাইস'}: ${(msg.text || msg.payload?.name_bn || 'নতুন বার্তা').slice(0, 60)}`);
       }
       if (roomAutoFillEnabled && msg.type === 'nid_data' && msg.payload) {
+        if (typeof activeLockedApp !== 'undefined' && activeLockedApp && activeLockedApp.appId) {
+          showToast(`🔒 রুম স্ক্যান এসেছে (${msg.payload?.name_bn || ''}) — বর্তমান লকড আবেদন সুরক্ষিত আছে`);
+          return isNew;
+        }
         const curFid = scrapeFamilyId() || '';
         const norm = normalizeApplicantPayload({
           ...msg.payload,
@@ -4538,59 +4670,74 @@
 
   async function fetchRoomMessages(forceFull = false) {
     if (document.hidden && !forceFull) return;
-    if (roomFetchInFlight) return;
+    if (roomFetchInFlight) {
+      if (forceFull) pendingRoomForceFull = true;
+      return;
+    }
     roomFetchInFlight = true;
     const targetRoom = roomCode;
     const useMetaOnly = roomBootstrapped && !forceFull;
 
+    const fetchRoomTimeout = async (url, init = {}, ms = 8000) => {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tm = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+      try {
+        return await fetch(url, { ...init, ...(ctrl ? { signal: ctrl.signal } : {}) });
+      } finally {
+        if (tm) clearTimeout(tm);
+      }
+    };
+
     try {
 
-    // 1. Primary: Cloudflare Edge API (zero 404s + atomic peer presence + no-store cache busting)
-    try {
-      const edgeUrl = `${ROOM_EDGE_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=extension&t=${Date.now()}`;
-      const er = await fetch(edgeUrl, { cache: 'no-store' });
-      if (targetRoom !== roomCode) return;
-      if (er.ok) {
-        const ej = await er.json().catch(() => ({}));
-        if (ej && ej.success) {
-          const clearedAt = Number(ej.meta?.cleared_at_ms || 0);
-          const lastId = String(ej.meta?.last_msg_id || '');
-          const sig = `${targetRoom}|${lastId}|${clearedAt}`;
-          if (clearedAt > lastRoomClearedMs) {
-            lastRoomClearedMs = clearedAt;
-            for (const [k, v] of roomMsgMap.entries()) {
-              if (v.ts <= lastRoomClearedMs) roomMsgMap.delete(k);
+    // 1. Primary: Cloudflare Edge API with dual-host failover + 8s timeout
+    for (const edgeBase of [ROOM_EDGE_API, ROOM_EDGE_MIRROR]) {
+      try {
+        const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=extension&t=${Date.now()}`;
+        const er = await fetchRoomTimeout(edgeUrl, { cache: 'no-store' }, 8000);
+        if (targetRoom !== roomCode) return;
+        if (er.ok) {
+          const ej = await er.json().catch(() => ({}));
+          if (ej && ej.success) {
+            const clearedAt = Number(ej.meta?.cleared_at_ms || 0);
+            const lastId = String(ej.meta?.last_msg_id || '');
+            const sig = `${targetRoom}|${lastId}|${clearedAt}`;
+            if (clearedAt > lastRoomClearedMs) {
+              lastRoomClearedMs = clearedAt;
+              for (const [k, v] of roomMsgMap.entries()) {
+                if (v.ts <= lastRoomClearedMs) roomMsgMap.delete(k);
+              }
+              renderChatFeed();
             }
-            renderChatFeed();
-          }
-          renderPeersStatus(ej.peers || [], targetRoom);
+            renderPeersStatus(ej.peers || [], targetRoom);
 
-          if (useMetaOnly && sig === lastRoomMetaSig) return;
+            if (useMetaOnly && sig === lastRoomMetaSig) return;
 
-          let listPayload = ej;
-          if (useMetaOnly) {
-            const fullRes = await fetch(`${ROOM_EDGE_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=0&t=${Date.now()}`, { cache: 'no-store' });
-            if (targetRoom !== roomCode) return;
-            listPayload = fullRes.ok ? await fullRes.json().catch(() => ({})) : {};
-            if (Array.isArray(listPayload.peers)) renderPeersStatus(listPayload.peers, targetRoom);
-          }
+            let listPayload = ej;
+            if (useMetaOnly) {
+              const fullRes = await fetchRoomTimeout(`${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=0&t=${Date.now()}`, { cache: 'no-store' }, 8000);
+              if (targetRoom !== roomCode) return;
+              listPayload = fullRes.ok ? await fullRes.json().catch(() => ({})) : {};
+              if (Array.isArray(listPayload.peers)) renderPeersStatus(listPayload.peers, targetRoom);
+            }
 
-          if (Array.isArray(listPayload.messages)) {
-            const wasBootstrapped = roomBootstrapped;
-            let anyNew = false;
-            listPayload.messages.forEach(m => {
-              if (processIncomingRoomMsg(m, !wasBootstrapped)) anyNew = true;
-            });
-            roomBootstrapped = true;
-            lastRoomMetaSig = sig;
-            if (anyNew || !wasBootstrapped) renderChatFeed();
-            return;
+            if (Array.isArray(listPayload.messages)) {
+              const wasBootstrapped = roomBootstrapped;
+              let anyNew = false;
+              listPayload.messages.forEach(m => {
+                if (processIncomingRoomMsg(m, !wasBootstrapped)) anyNew = true;
+              });
+              roomBootstrapped = true;
+              lastRoomMetaSig = sig;
+              if (anyNew || !wasBootstrapped) renderChatFeed();
+              return;
+            }
           }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
-    // 2. Fallback: Direct Firestore REST (atomic peer PATCH + cache-busted messages GET)
+    // 2. Fallback: Direct Firestore REST (atomic peer PATCH + 403 read-only fallback + :runQuery DESC)
     try {
       const nowMs = Date.now();
       const peerFields = {
@@ -4611,17 +4758,22 @@
           }
         }
       };
-      const metaRes = await fetch(
+      let metaRes = await fetchRoomTimeout(
         `${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers.${encodeURIComponent(myClientId)}`,
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fields: peerFields }),
           cache: 'no-store'
-        }
-      );
+        },
+        8000
+      ).catch(() => null);
       if (targetRoom !== roomCode) return;
-      if (metaRes.ok) {
+      if (!metaRes || (!metaRes.ok && (metaRes.status === 403 || metaRes.status === 400))) {
+        metaRes = await fetchRoomTimeout(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}?t=${Date.now()}`, { cache: 'no-store' }, 8000).catch(() => null);
+        if (targetRoom !== roomCode) return;
+      }
+      if (metaRes && metaRes.ok) {
         const mj = await metaRes.json().catch(() => ({}));
         const mf = mj?.fields || {};
         const clearedAt = Number(mf.cleared_at_ms?.integerValue || 0);
@@ -4636,12 +4788,32 @@
         }
         renderPeersStatus(extractActivePeersFromFields(mf, nowMs), targetRoom);
         if (!forceFull && sig === lastRoomMetaSig && roomBootstrapped) return;
-        lastRoomMetaSig = sig;
-        const listRes = await fetch(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}/messages?pageSize=100&t=${Date.now()}`, { cache: 'no-store' });
+        let docs = null;
+        const qRes = await fetchRoomTimeout(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}:runQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: 'messages' }],
+              orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
+              limit: 100
+            }
+          })
+        }, 8000).catch(() => null);
         if (targetRoom !== roomCode) return;
-        if (listRes.ok) {
-          const lj = await listRes.json().catch(() => ({}));
-          const docs = Array.isArray(lj.documents) ? lj.documents : [];
+        if (qRes && qRes.ok) {
+          const rows = await qRes.json().catch(() => []);
+          docs = Array.isArray(rows) ? rows.map((r) => r && r.document).filter(Boolean) : [];
+        } else {
+          const listRes = await fetchRoomTimeout(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}/messages?pageSize=100&t=${Date.now()}`, { cache: 'no-store' }, 8000).catch(() => null);
+          if (targetRoom !== roomCode) return;
+          if (listRes && listRes.ok) {
+            const lj = await listRes.json().catch(() => ({}));
+            docs = Array.isArray(lj.documents) ? lj.documents : [];
+          }
+        }
+        if (Array.isArray(docs)) {
           const wasBootstrapped = roomBootstrapped;
           let anyNew = false;
           docs.forEach((d) => {
@@ -4666,6 +4838,7 @@
             if (added) anyNew = true;
           });
           roomBootstrapped = true;
+          lastRoomMetaSig = sig;
           if (anyNew || !wasBootstrapped) renderChatFeed();
           return;
         }
@@ -4679,6 +4852,10 @@
     }
     } finally {
       roomFetchInFlight = false;
+      if (pendingRoomForceFull) {
+        pendingRoomForceFull = false;
+        setTimeout(() => fetchRoomMessages(true), 60);
+      }
     }
   }
 
@@ -4708,41 +4885,49 @@
     roomMsgMap.set(msg.id, msg);
     renderChatFeed();
 
+    let delivered = false;
+    let socketAcked = false;
     if (socket && socket.connected) {
-      socket.emit('room-message', msg);
+      socket.emit('room-message', msg, (ack) => {
+        if (ack && ack.ok) socketAcked = true;
+      });
     }
 
-    let delivered = false;
-    try {
-      const er = await fetch(ROOM_EDGE_API, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(msg),
-        cache: 'no-store'
-      });
-      if (er.ok) {
-        const ej = await er.json().catch(() => ({}));
-        if (ej && ej.success) {
-          delivered = true;
-          lastRoomMetaSig = `${targetRoom}|${msg.id}|${lastRoomClearedMs}`;
-          roomBootstrapped = true;
-          if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, targetRoom);
+    for (const edgeBase of [ROOM_EDGE_API, ROOM_EDGE_MIRROR]) {
+      if (delivered) break;
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+        const er = await fetch(edgeBase, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(msg),
+          cache: 'no-store',
+          ...(ctrl ? { signal: ctrl.signal } : {})
+        });
+        if (tm) clearTimeout(tm);
+        if (er.ok) {
+          const ej = await er.json().catch(() => ({}));
+          if (ej && ej.success) {
+            delivered = true;
+            if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, targetRoom);
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
-    if (!delivered) {
+    if (!delivered && !socketAcked) {
       try {
         const fields = {
           id: { stringValue: msg.id },
           room: { stringValue: msg.room },
           type: { stringValue: msg.type },
-          text: { stringValue: msg.text || '' },
-          payloadJson: { stringValue: msg.payload ? JSON.stringify(msg.payload) : '' },
-          senderName: { stringValue: msg.senderName },
+          text: { stringValue: String(msg.text || '').slice(0, 3500) },
+          payloadJson: { stringValue: msg.payload ? JSON.stringify(msg.payload).slice(0, 42000) : '' },
+          senderName: { stringValue: String(msg.senderName || 'ডিভাইস').slice(0, 60) },
           senderClient: { stringValue: msg.senderClient },
           senderId: { stringValue: msg.senderId },
-          replyToJson: { stringValue: msg.replyTo ? JSON.stringify(msg.replyTo) : '' },
+          replyToJson: { stringValue: msg.replyTo ? JSON.stringify(msg.replyTo).slice(0, 1200) : '' },
           ts: { integerValue: String(msg.ts) },
           createdAt: { stringValue: msg.createdAt }
         };
@@ -4785,16 +4970,14 @@
             body: JSON.stringify({ fields: metaFields }),
             cache: 'no-store'
           }).catch(() => {});
-          lastRoomMetaSig = `${targetRoom}|${msg.id}|${lastRoomClearedMs}`;
-          roomBootstrapped = true;
         }
       } catch (_) {}
     }
 
-    if (!delivered) {
+    if (!delivered && !socketAcked) {
       showToast('❌ মেসেজ পাঠানো যায়নি! ইন্টারনেট বা রুম কোড পরীক্ষা করুন।');
     }
-    return delivered;
+    return delivered || socketAcked;
   }
 
   function openChatModal() {
@@ -4810,6 +4993,9 @@
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) fetchRoomMessages(false);
+  });
+  window.addEventListener('online', () => {
+    fetchRoomMessages(true);
   });
 
   window.__fcOpenChatModal = openChatModal;
@@ -4855,6 +5041,7 @@
       });
 
       socket.on('room-joined', (data) => {
+        if (data && data.room && normalizeRoomCode(data.room) !== roomCode) return;
         if (data && Array.isArray(data.history)) {
           let changed = false;
           data.history.forEach(m => { if (processIncomingRoomMsg(m, !roomBootstrapped)) changed = true; });
@@ -4864,13 +5051,20 @@
       });
 
       socket.on('room-message', (msg) => {
+        if (msg && msg.room && normalizeRoomCode(msg.room) !== roomCode) return;
         if (processIncomingRoomMsg(msg, false)) renderChatFeed();
       });
 
       socket.on('room-cleared', (info) => {
+        if (info && info.room && normalizeRoomCode(info.room) !== roomCode) return;
         lastRoomClearedMs = Number(info?.ts || Date.now());
         roomMsgMap.clear();
         renderChatFeed();
+      });
+
+      socket.on('applications-updated', (info) => {
+        if (info && info.room && normalizeRoomCode(info.room) !== roomCode) return;
+        if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
       });
 
       socket.on('nid-data-extracted', async (payload) => {
@@ -4969,6 +5163,97 @@
     });
   }
 
+  let _fcBridgeSeq = 0;
+  let _fcMenuQueue = Promise.resolve();
+
+  function withVuetifyMenuLock(taskFn) {
+    const run = _fcMenuQueue.then(() => taskFn(), () => taskFn());
+    _fcMenuQueue = run.catch(() => {});
+    return run;
+  }
+
+  function tryBridgeVueEmit(el, value) {
+    if (!el || typeof window === 'undefined') return false;
+    const target = el.closest?.('.v-input') || el;
+    const reqId = `fcve_${Date.now()}_${++_fcBridgeSeq}`;
+    try {
+      target.setAttribute('data-fc-vue-req', reqId);
+      target.removeAttribute('data-fc-vue-res');
+      window.dispatchEvent(new CustomEvent('fc-ext-vue-emit', { detail: JSON.stringify({ reqId, value }) }));
+      const rawRes = target.getAttribute('data-fc-vue-res');
+      target.removeAttribute('data-fc-vue-req');
+      target.removeAttribute('data-fc-vue-res');
+      if (!rawRes) return false;
+      const parsed = JSON.parse(rawRes);
+      return Boolean(parsed && parsed.ok);
+    } catch (_) {
+      try { target.removeAttribute('data-fc-vue-req'); target.removeAttribute('data-fc-vue-res'); } catch (__) {}
+      return false;
+    }
+  }
+
+  function tryBridgeVuetifySelect(container, candidates, opts = {}) {
+    if (!container || !candidates || !candidates.length || typeof window === 'undefined') return false;
+    const vSel = container.classList?.contains('v-select') ? container : (container.querySelector?.('.v-select') || container);
+    if (!vSel) return false;
+    if (vSel.classList?.contains('v-input--is-disabled') || vSel.classList?.contains('v-input--is-readonly')) return false;
+    const curSel = vSel.querySelector?.('.v-select__selection');
+    const curText = normalizeBn(curSel ? curSel.textContent : '');
+    if (opts.respectNonEmpty && curText) return false;
+    const reqId = `fcvs_${Date.now()}_${++_fcBridgeSeq}`;
+    try {
+      vSel.setAttribute('data-fc-vue-req', reqId);
+      vSel.removeAttribute('data-fc-vue-res');
+      window.dispatchEvent(new CustomEvent('fc-ext-vue-select', {
+        detail: JSON.stringify({
+          reqId,
+          candidates,
+          selectAllMatches: Boolean(opts.selectAllMatches),
+          looseMatch: Boolean(opts.looseMatch)
+        })
+      }));
+      const rawRes = vSel.getAttribute('data-fc-vue-res');
+      vSel.removeAttribute('data-fc-vue-req');
+      vSel.removeAttribute('data-fc-vue-res');
+      if (!rawRes) return false;
+      const parsed = JSON.parse(rawRes);
+      if (parsed && parsed.ok) {
+        if (opts.tagAttr && container.dataset) container.dataset[opts.tagAttr] = 'true';
+        return true;
+      }
+      return false;
+    } catch (_) {
+      try { vSel.removeAttribute('data-fc-vue-req'); vSel.removeAttribute('data-fc-vue-res'); } catch (__) {}
+      return false;
+    }
+  }
+
+  function isExtAntonymConflict(itemNorm, candNorm) {
+    if (!itemNorm || !candNorm) return false;
+    if (!candNorm.startsWith('অ')) {
+      let idx = itemNorm.indexOf(candNorm);
+      while (idx !== -1) {
+        if (idx > 0 && itemNorm.charAt(idx - 1) === 'অ') return true;
+        idx = itemNorm.indexOf(candNorm, idx + 1);
+      }
+    }
+    if (!/(?:নয়|নয়)(?:\s|$)/.test(candNorm) && /(?:নয়|নয়)(?:\s|$|\)|।)/.test(itemNorm)) return true;
+    return false;
+  }
+
+  function closeVuetifyMenuSafely(slot = null) {
+    try {
+      if (slot && slot.getAttribute && slot.getAttribute('aria-expanded') === 'true') {
+        slot.click();
+        return;
+      }
+      const activeMenu = document.querySelector('.v-menu__content.menuable__content__active');
+      if (activeMenu && document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+      }
+    } catch (_) {}
+  }
+
   function setReactiveValue(input, value, opts = {}) {
     if (!input || value === undefined || value === null || value === '') return false;
     if (input.disabled) return false;
@@ -4996,7 +5281,8 @@
       return true;
     }
 
-    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    const proto = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
     if (nativeSetter) {
       nativeSetter.call(input, strVal);
     } else {
@@ -5005,30 +5291,28 @@
 
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    input.dispatchEvent(new Event('blur', { bubbles: true }));
-    try {
-      const vi = input.closest?.('.v-input');
-      const vm = vi && vi.__vue__;
-      if (vm && typeof vm.$emit === 'function' && vm.internalValue !== strVal) {
-        vm.$emit('input', strVal);
-      }
-    } catch (_) {}
+    if (!opts.noFocus) input.dispatchEvent(new Event('blur', { bubbles: true }));
+    tryBridgeVueEmit(input, strVal);
 
     if (isDateInput) {
       setTimeout(() => {
         if (document.querySelector('.v-menu__content.menuable__content__active .v-picker--date')) {
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          closeVuetifyMenuSafely();
         }
       }, 60);
     }
 
     const container = input.closest('.v-input') || input;
-    container.style.transition = 'background-color 0.4s ease';
-    const oldBg = container.style.backgroundColor;
-    container.style.backgroundColor = 'rgba(76, 175, 80, 0.2)';
-    setTimeout(() => {
-      container.style.backgroundColor = oldBg;
-    }, 2400);
+    if (!container.dataset.fcHighlighted) {
+      container.dataset.fcHighlighted = '1';
+      container.style.transition = 'background-color 0.4s ease';
+      const oldBg = container.style.backgroundColor;
+      container.style.backgroundColor = 'rgba(76, 175, 80, 0.2)';
+      setTimeout(() => {
+        container.style.backgroundColor = oldBg;
+        delete container.dataset.fcHighlighted;
+      }, 2400);
+    }
 
     return true;
   }
@@ -5469,81 +5753,98 @@
       const docId = getSafeFamilyDocId(data);
       if (!docId) {
         console.warn('[FamilyCard Extension] Skipped Firestore sync: no family_id or document number');
-        return;
+        return false;
       }
       const familyId = scrapeFamilyId() || data.family_id || '';
       const fields = {
         doc_type: { stringValue: data.doc_type || 'nid' },
-        nid_number: { stringValue: data.nid_number || '' },
-        birth_reg_no: { stringValue: data.birth_reg_no || '' },
-        name_bn: { stringValue: data.name_bn || '' },
-        name_en: { stringValue: data.name_en || '' },
-        dob: { stringValue: data.dob || '' },
-        gender: { stringValue: data.gender || '' },
-        father_name_bn: { stringValue: data.father_name_bn || '' },
-        father_name_en: { stringValue: data.father_name_en || '' },
-        mother_name_bn: { stringValue: data.mother_name_bn || '' },
-        mother_name_en: { stringValue: data.mother_name_en || '' },
-        spouse_name_bn: { stringValue: data.spouse_name_bn || '' },
-        spouse_name_en: { stringValue: data.spouse_name_en || '' },
         marital_status: { stringValue: data.marital_status || 'বিবাহিত' },
         religion: { stringValue: data.religion || 'ইসলাম' },
-        mobile_number: { stringValue: data.mobile_number || '' },
-        ocr_model_used: { stringValue: data.ocr_model_used || '' },
         synced_at: { timestampValue: new Date().toISOString() }
       };
+      const optStrs = {
+        nid_number: data.nid_number || '',
+        birth_reg_no: data.birth_reg_no || '',
+        name_bn: data.name_bn || '',
+        name_en: data.name_en || '',
+        dob: data.dob || '',
+        gender: data.gender || '',
+        father_name_bn: data.father_name_bn || '',
+        father_name_en: data.father_name_en || '',
+        mother_name_bn: data.mother_name_bn || '',
+        mother_name_en: data.mother_name_en || '',
+        spouse_name_bn: data.spouse_name_bn || '',
+        spouse_name_en: data.spouse_name_en || '',
+        mobile_number: data.mobile_number || '',
+        ocr_model_used: data.ocr_model_used || ''
+      };
+      for (const [k, v] of Object.entries(optStrs)) {
+        if (String(v || '').trim()) fields[k] = { stringValue: String(v).trim() };
+      }
       if (familyId) fields.family_id = { stringValue: normalizeDigits(familyId) };
 
       const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
       const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}?${updateMask}`;
 
-      await fetch(url, {
+      const res = await fetch(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields })
       });
+      if (!res.ok) {
+        console.warn('[FamilyCard Extension] Firestore sync HTTP error:', res.status);
+        return false;
+      }
       console.log('[FamilyCard Extension] Firestore synced:', docId);
+      return true;
     } catch (e) {
       console.warn('[FamilyCard Extension] Firestore sync notice:', e.message);
+      return false;
     }
   }
 
   function selectDropdownByLabel(labelKeywords, targetValueText, rootEl = null, opts = {}) {
-    return new Promise((resolve) => {
-      if (!targetValueText) return resolve(false);
-      const scope = rootEl || document;
-      const normKeys = labelKeywords.map(k => normalizeBn(k));
-      const normTarget = normalizeBn(targetValueText);
-      const labels = Array.from(scope.querySelectorAll('label'));
-      let container = null;
-      for (const l of labels) {
-        if (l.closest('.v-radio, .v-checkbox, .v-input--selection-controls, [role="radiogroup"]')) continue;
-        if (normKeys.some(k => normalizeBn(l.textContent || '').includes(k))) {
-          let cur = l.parentElement;
-          for (let d = 0; cur && cur !== scope && d < 5; d++, cur = cur.parentElement) {
-            if (cur.querySelector('.v-input__slot')) { container = cur; break; }
-            if (cur.matches('.col, [class*="col-"]')) break;
-          }
-          if (!container) container = l.closest('.col, [class*="col-"], .v-input') || l.parentElement;
-          if (container) break;
+    if (!targetValueText) return Promise.resolve(false);
+    const scope = rootEl || document;
+    const normKeys = labelKeywords.map(k => normalizeBn(k));
+    const normTarget = normalizeBn(targetValueText);
+    const labels = Array.from(scope.querySelectorAll('label'));
+    let container = null;
+    for (const l of labels) {
+      if (l.closest('.v-radio, .v-checkbox, .v-input--selection-controls, [role="radiogroup"]')) continue;
+      if (normKeys.some(k => normalizeBn(l.textContent || '').includes(k))) {
+        let cur = l.parentElement;
+        for (let d = 0; cur && cur !== scope && d < 5; d++, cur = cur.parentElement) {
+          if (cur.querySelector('.v-input__slot')) { container = cur; break; }
+          if (cur.matches('.col, [class*="col-"]')) break;
         }
+        if (!container) container = l.closest('.col, [class*="col-"], .v-input') || l.parentElement;
+        if (container) break;
       }
+    }
+    if (!container) return Promise.resolve(false);
 
-      if (!container) return resolve(false);
+    if (!container.__fcDdGuardAttached) {
+      container.__fcDdGuardAttached = true;
+      container.addEventListener('mousedown', (e) => {
+        if (e.isTrusted) container.dataset.fcUserEdited = 'true';
+      }, true);
+    }
 
-      if (!container.__fcDdGuardAttached) {
-        container.__fcDdGuardAttached = true;
-        container.addEventListener('mousedown', (e) => {
-          if (e.isTrusted) container.dataset.fcUserEdited = 'true';
-        }, true);
-      }
+    const currentSelection = container.querySelector('.v-select__selection');
+    const curText = normalizeBn(currentSelection ? currentSelection.textContent : '');
+    if (curText && (curText === normTarget || (curText.includes(normTarget) && !isExtAntonymConflict(curText, normTarget)))) {
+      return Promise.resolve(true);
+    }
+    if (!opts.ignoreUserGuard && container.dataset.fcUserEdited === 'true' && curText) return Promise.resolve(false);
+    if (opts.respectNonEmpty && curText) return Promise.resolve(false);
 
-      const currentSelection = container.querySelector('.v-select__selection');
-      const curText = normalizeBn(currentSelection ? currentSelection.textContent : '');
-      if (curText && curText.includes(normTarget)) return resolve(true);
-      if (!opts.ignoreUserGuard && container.dataset.fcUserEdited === 'true' && curText) return resolve(false);
-      if (opts.respectNonEmpty && curText) return resolve(false);
+    // Instant MAIN-world Vuetify bridge (zero menu flicker!)
+    if (tryBridgeVuetifySelect(container, [targetValueText], { respectNonEmpty: Boolean(opts.respectNonEmpty) })) {
+      return Promise.resolve(true);
+    }
 
+    return withVuetifyMenuLock(() => new Promise((resolve) => {
       const clickTarget = container.querySelector('.v-input__slot') || container.querySelector('input');
       if (!clickTarget) return resolve(false);
 
@@ -5552,36 +5853,45 @@
       let attempts = 0;
       let nonEmptyMisses = 0;
       const interval = setInterval(() => {
-        attempts++;
-        let menuItems = [];
-        if (listId) {
-          const listEl = document.getElementById(listId);
-          if (listEl) menuItems = Array.from(listEl.querySelectorAll('.v-list-item'));
-        }
-        if (menuItems.length === 0) {
-          menuItems = Array.from(document.querySelectorAll('.v-menu__content.menuable__content__active .v-list-item, .v-menu__content.menuable__content__active .v-list-item__title'));
-        }
-        if (menuItems.length === 0 && attempts >= 3) {
-          menuItems = Array.from(document.querySelectorAll('.v-menu__content .v-list-item, .v-menu__content .v-list-item__title')).filter(el => el.offsetParent !== null);
-        }
+        try {
+          attempts++;
+          let menuItems = [];
+          if (listId) {
+            const listEl = document.getElementById(listId);
+            if (listEl) menuItems = Array.from(listEl.querySelectorAll('.v-list-item'));
+          }
+          if (menuItems.length === 0) {
+            menuItems = Array.from(document.querySelectorAll('.v-menu__content.menuable__content__active .v-list-item, .v-menu__content.menuable__content__active .v-list-item__title'));
+          }
+          if (menuItems.length === 0 && attempts >= 3) {
+            menuItems = Array.from(document.querySelectorAll('.v-menu__content .v-list-item, .v-menu__content .v-list-item__title')).filter(el => el.offsetParent !== null);
+          }
 
-        const exact = menuItems.find(item => normalizeBn(item.textContent) === normTarget);
-        const match = exact || menuItems.find(item => normalizeBn(item.textContent).includes(normTarget));
-        if (match) {
-          const clickable = match.closest('.v-list-item') || match;
-          clickable.click();
+          const exact = menuItems.find(item => normalizeBn(item.textContent) === normTarget);
+          const match = exact || menuItems.find(item => {
+            const t = normalizeBn(item.textContent);
+            return t.includes(normTarget) && !isExtAntonymConflict(t, normTarget);
+          });
+          if (match) {
+            const clickable = match.closest('.v-list-item') || match;
+            clickable.click();
+            clearInterval(interval);
+            setTimeout(() => resolve(true), 12);
+            return;
+          }
+          if (menuItems.length > 0 && !opts.waitForOptionsMs) nonEmptyMisses++;
+          if (attempts >= 45 || nonEmptyMisses >= 2) {
+            clearInterval(interval);
+            closeVuetifyMenuSafely(clickTarget);
+            resolve(false);
+          }
+        } catch (_) {
           clearInterval(interval);
-          setTimeout(() => resolve(true), 12);
-          return;
-        }
-        if (menuItems.length > 0 && !opts.waitForOptionsMs) nonEmptyMisses++;
-        if (attempts >= 45 || nonEmptyMisses >= 2) {
-          clearInterval(interval);
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          closeVuetifyMenuSafely(clickTarget);
           resolve(false);
         }
       }, 12);
-    });
+    }));
   }
 
   let isFillingFormFields = false;
@@ -5722,18 +6032,28 @@
   let step2SyncTimer = null;
 
   function readStep2FieldState(tab1) {
-    const entries = collectTabFieldEntries(tab1);
+    const hasDocQs = typeof document !== 'undefined' && typeof document.querySelector === 'function';
+    const scope = tab1 || (hasDocQs ? document.querySelector('[data-family-card-tab="1"]') : null);
+    const entries = collectTabFieldEntries(scope);
     const val = (spec) => findEntryByKeywords(entries, spec)?.value || '';
+    const tab0 = hasDocQs ? document.querySelector('[data-family-card-tab="0"]') : null;
+    const tab0Entries = tab0 ? collectTabFieldEntries(tab0) : [];
+    const val0 = (spec) => findEntryByKeywords(tab0Entries, spec)?.value || '';
+    const nameBn = val(FC_FIELD_SPECS.nameBn) || val0(FC_FIELD_SPECS.nameBn);
+    const nameEn = val(FC_FIELD_SPECS.nameEn) || val0(FC_FIELD_SPECS.nameEn);
+    const gender = val(['লিঙ্গ']) || val0(['লিঙ্গ']);
     const fatherBn = val(FC_FIELD_SPECS.fatherBn);
     const fatherEn = val(FC_FIELD_SPECS.fatherEn);
     const motherBn = val(FC_FIELD_SPECS.motherBn);
     const motherEn = val(FC_FIELD_SPECS.motherEn);
+    const spouseBn = val(FC_FIELD_SPECS.spouseBn);
+    const spouseEn = val(FC_FIELD_SPECS.spouseEn);
     const mobile = normalizeMobileNumber(val(FC_FIELD_SPECS.mobile));
     const marital = val(['বৈবাহিক অবস্থা']);
     const religion = val(['ধর্ম']);
     const age = val(['বয়স', 'বয়স']);
     const doneCount = [fatherBn, fatherEn, motherBn, motherEn, mobile, marital, religion].filter(Boolean).length;
-    return { fatherBn, fatherEn, motherBn, motherEn, mobile, marital, religion, age, doneCount, entries };
+    return { nameBn, nameEn, gender, fatherBn, fatherEn, motherBn, motherEn, spouseBn, spouseEn, mobile, marital, religion, age, doneCount, entries };
   }
 
   // --- GPS GEOLOCATION & PRE-SURVEY HOUSE NOTE ENGINE ---
@@ -5849,12 +6169,12 @@
   let lastSyncedMapSig = '';
 
   function restorePersistedStartGps() {
-    if (isFreshPortalGps(lastCapturedHouseGps, 3600000)) return lastCapturedHouseGps;
+    if (isFreshPortalGps(lastCapturedHouseGps, 120000)) return lastCapturedHouseGps;
     try {
       const raw = localStorage.getItem(START_GPS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (isFreshPortalGps(parsed, 3600000)) {
+        if (isFreshPortalGps(parsed, 120000)) {
           lastCapturedHouseGps = parsed;
           return parsed;
         }
@@ -5883,7 +6203,15 @@
   async function syncApplicantMapLocation(opts = {}) {
     const cleanFid = normalizeDigits(String(opts.familyId || scrapeFamilyId() || '')).replace(/[^0-9A-Za-z_-]/g, '');
     const cleanNid = normalizeDigits(String(opts.nid || (typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '') || '')).replace(/[^0-9]/g, '');
-    const applicantName = String(opts.applicantName || lastExtractedData?.name_bn || lastExtractedData?.name_en || '').trim();
+    let domName = '';
+    try {
+      const t0 = document.querySelector('[data-family-card-tab="0"]');
+      if (t0 && typeof collectTabFieldEntries === 'function' && typeof findEntryByKeywords === 'function') {
+        const e0 = collectTabFieldEntries(t0);
+        domName = String(findEntryByKeywords(e0, FC_FIELD_SPECS.nameBn)?.value || findEntryByKeywords(e0, FC_FIELD_SPECS.nameEn)?.value || '').trim();
+      }
+    } catch (_) {}
+    const applicantName = String(opts.applicantName || lastExtractedData?.name_bn || lastExtractedData?.name_en || domName || '').trim();
     const mobile = String(opts.mobile || lastExtractedData?.mobile_number || '').trim();
     const village = String(opts.village || (typeof getSavedAddressConfig === 'function' ? getSavedAddressConfig().village : '') || '').trim();
     const portalProfileName = typeof document !== 'undefined'
@@ -5900,18 +6228,15 @@
     const plusCode = loc.plusCode || encodePlusCode(loc.lat, loc.lng);
     const sig = `${docId}|${cleanFid}|${cleanNid}|${applicantName}|${loc.lat}|${loc.lng}`;
     if (!opts.force && sig === lastSyncedMapSig) return true;
-    lastSyncedMapSig = sig;
     const nowIso = new Date().toISOString();
     const geoIso = new Date(loc.timestamp || Date.now()).toISOString();
+    const summarySnap = typeof collectFullFamilyCardSummary === 'function' ? collectFullFamilyCardSummary() : null;
+    const surveyStatus = String(opts.surveyStatus || ((summarySnap?.readinessPct || 0) >= 85 && (summarySnap?.blockers?.length || 0) === 0 ? 'COMPLETED' : 'IN_PROGRESS'));
     const fields = {
       primary_lady_name_bn: { stringValue: applicantName },
       lady_name: { stringValue: applicantName },
       name_bn: { stringValue: applicantName },
-      family_id: { stringValue: cleanFid || '' },
-      nid_number: { stringValue: cleanNid || '' },
-      mobile_number: { stringValue: mobile || '' },
-      village: { stringValue: village || '' },
-      surveyor_name: { stringValue: surveyorName || '' },
+      survey_status: { stringValue: surveyStatus },
       lat: { doubleValue: Number(loc.lat) },
       lng: { doubleValue: Number(loc.lng) },
       accuracy: { integerValue: String(Math.round(Number(loc.accuracy) || 10)) },
@@ -5920,10 +6245,15 @@
       location_source: { stringValue: 'application_start' },
       updated_at: { timestampValue: nowIso }
     };
+    if (cleanFid) fields.family_id = { stringValue: cleanFid };
+    if (cleanNid) fields.nid_number = { stringValue: cleanNid };
+    if (mobile) fields.mobile_number = { stringValue: mobile };
+    if (village) fields.village = { stringValue: village };
+    if (surveyorName) fields.surveyor_name = { stringValue: surveyorName };
     const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
     const bodyStr = JSON.stringify({ fields });
     try {
-      await Promise.all([
+      const [r1, r2] = await Promise.all([
         fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}?${mask}`, {
           method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: bodyStr
         }).catch(() => null),
@@ -5931,7 +6261,37 @@
           method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: bodyStr
         }).catch(() => null)
       ]);
-      return true;
+      const bothOk = Boolean(r1 && r1.ok && r2 && r2.ok);
+      if (bothOk) {
+        lastSyncedMapSig = sig;
+        if (cleanNid && docId !== `nid_${cleanNid}`) {
+          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent('nid_' + cleanNid)}?${mask}`, {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: bodyStr
+          }).catch(() => {});
+        }
+        if (typeof sendRoomMessage === 'function') {
+          sendRoomMessage({
+            type: 'survey_house_saved',
+            text: `📍 ${applicantName} (${plusCode})`,
+            payload: {
+              docId,
+              ladyName: applicantName,
+              primary_lady_name_bn: applicantName,
+              nid_number: cleanNid,
+              mobile_number: mobile,
+              village,
+              surveyor_name: surveyorName,
+              survey_status: surveyStatus,
+              lat: Number(loc.lat),
+              lng: Number(loc.lng),
+              accuracy: Math.round(Number(loc.accuracy) || 10),
+              plusCode,
+              updated_at: nowIso
+            }
+          }).catch(() => {});
+        }
+      }
+      return bothOk;
     } catch (_) {
       return false;
     }
@@ -5953,7 +6313,6 @@
       return;
     }
 
-    hasGeoCapturedForFid = fid;
     if (typeof persistStartGps === 'function') persistStartGps(loc);
     const elGeoText = document.getElementById('fc-s2-geo-text');
     if (elGeoText) {
@@ -5963,7 +6322,9 @@
     const synced = typeof syncApplicantMapLocation === 'function'
       ? await syncApplicantMapLocation({ familyId: fid, applicantName: ladyName, gps: loc, force: true })
       : false;
-    if (!synced) {
+    if (synced) {
+      hasGeoCapturedForFid = fid;
+    } else {
       try {
         const cardMask = 'updateMask.fieldPaths=lat&updateMask.fieldPaths=lng&updateMask.fieldPaths=accuracy&updateMask.fieldPaths=plus_code&updateMask.fieldPaths=geo_recorded_at';
         const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
@@ -5973,19 +6334,22 @@
             lng: { doubleValue: loc.lng },
             accuracy: { integerValue: String(loc.accuracy) },
             plus_code: { stringValue: loc.plusCode },
-            geo_recorded_at: { timestampValue: new Date().toISOString() }
+            geo_recorded_at: { timestampValue: new Date(loc.timestamp || Date.now()).toISOString() }
           }
         });
-        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}?${cardMask}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: bodyStr
-        }).catch(() => {});
-        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent(cleanFid)}?${cardMask}&currentDocument.exists=true`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: bodyStr
-        }).catch(() => {});
+        const [r1] = await Promise.all([
+          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}?${cardMask}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: bodyStr
+          }).catch(() => null),
+          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent(cleanFid)}?${cardMask}&currentDocument.exists=true`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: bodyStr
+          }).catch(() => null)
+        ]);
+        if (r1 && r1.ok) hasGeoCapturedForFid = fid;
       } catch (_) {}
     }
   }
@@ -6154,6 +6518,7 @@
           fields.lng = { doubleValue: houseObj.lng };
           fields.accuracy = { integerValue: String(houseObj.accuracy) };
           fields.plus_code = { stringValue: houseObj.plusCode };
+          fields.geo_recorded_at = { timestampValue: new Date(modalGps.timestamp || nowMs).toISOString() };
         }
         const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
         const bodyStr = JSON.stringify({ fields });
@@ -6278,8 +6643,8 @@
         fatherEn: s2State.fatherEn || lastExtractedData?.father_name_en || '',
         motherBn: s2State.motherBn || applicant.motherBn || lastExtractedData?.mother_name_bn || '',
         motherEn: s2State.motherEn || lastExtractedData?.mother_name_en || '',
-        spouseBn: lastExtractedData?.spouse_name_bn || '',
-        spouseEn: lastExtractedData?.spouse_name_en || '',
+        spouseBn: s2State.spouseBn || lastExtractedData?.spouse_name_bn || '',
+        spouseEn: s2State.spouseEn || lastExtractedData?.spouse_name_en || '',
         mobile: s2State.mobile || applicant.mobile || lastExtractedData?.mobile_number || '',
         maritalStatus: s2State.marital || lastExtractedData?.marital_status || 'বিবাহিত',
         religion: s2State.religion || lastExtractedData?.religion || 'ইসলাম'
@@ -6287,9 +6652,9 @@
 
       // Step 3: Media
       step3: {
-        photoUrl: s3Media.photoUrl || lastExtractedData?.applicant_photo_url || '',
-        signatureUrl: s3Media.signatureUrl || lastExtractedData?.signature_url || '',
-        houseUrl: s3Media.houseUrl || lastExtractedData?.house_photo_url || ''
+        photoUrl: s3Media.photo?.url || s3Media.photoUrl || lastExtractedData?.applicant_photo_url || '',
+        signatureUrl: s3Media.signature?.url || s3Media.signatureUrl || lastExtractedData?.signature_url || '',
+        houseUrl: s3Media.house?.url || s3Media.houseUrl || lastExtractedData?.house_photo_url || ''
       },
 
       // Step 4: Address
@@ -6308,7 +6673,7 @@
         abroadFemale: s5Data.abroadFemale || 0,
         abroadTrans: s5Data.abroadTrans || 0,
         socialTraining: s5Data.training || 'না',
-        mfsAccount: s5Data.mfs || 'নগদ'
+        mfsAccount: s5Data.mfsAccount || s5Data.mfs || 'নগদ'
       },
 
       // Step 6: Bank / MFS
@@ -6316,7 +6681,9 @@
         isBankAccount: Boolean(s6Bank.isBankAccount),
         branchText: s6Bank.branchText || '',
         ownership: s6Bank.ownership || '',
-        accountTypeText: s6Bank.elems?.accountTypeText || ''
+        accountTypeText: s6Bank.elems?.accountTypeText || '',
+        bankName: s6Bank.bankName || '',
+        accountNumber: s6Bank.accountNumber || ''
       },
 
       // Step 7: Eligibility Questions
@@ -6331,16 +6698,30 @@
         index: idx + 1,
         title: m.title || `সদস্য ${idx + 1}`,
         nameBn: m.nameBn || '',
+        nameEn: m.nameEn || '',
         docType: m.docType || 'nid',
         docNum: m.docNum || '',
+        dob: m.dob || '',
         relation: m.relation || m.rel || '',
         age: m.age ?? '',
-        gender: m.gender || ''
+        gender: m.gender || '',
+        maritalStatus: m.maritalStatus || '',
+        religion: m.religion || '',
+        literacy: m.literacy || '',
+        education: m.education || '',
+        isStudent: m.isStudent || '',
+        occupation: m.occupation || '',
+        annualIncome: m.annualIncome ?? '',
+        govtJob: m.govtJob || '',
+        disability: m.disability || '',
+        safetyNet: m.safetyNet || '',
+        govCardType: m.govCardType || '',
+        socialTraining: m.socialTraining || ''
       })),
 
       // Step 9: Money distribution (2500 BDT)
       step9_money: {
-        total: s9Money.total || 2500,
+        total: s9Money.total ?? 0,
         food: s9Money.food || 0,
         health: s9Money.health || 0,
         education: s9Money.education || 0,
@@ -6378,9 +6759,19 @@
   }
 
   function getPrimaryApplicantNid(backupData = null) {
+    let domNid = '';
+    try {
+      const tab0 = document.querySelector('[data-family-card-tab="0"]');
+      if (tab0) {
+        const entries = collectTabFieldEntries(tab0);
+        domNid = findEntryByKeywords(entries, FC_FIELD_SPECS.docNid)?.value || findEntryByKeywords(entries, FC_FIELD_SPECS.docBrc)?.value || '';
+      }
+    } catch (_) {}
     const candidates = [
+      domNid,
       backupData?.nid,
       backupData?.step1?.nid,
+      backupData?.step1?.docNumber,
       lastExtractedData?.nid_number,
       lastExtractedData?.birth_reg_no,
       lastExtractedData?.doc_number
@@ -6397,13 +6788,49 @@
     if (!/^(?:\d{10}|\d{13}|\d{17})$/.test(nid)) {
       return { ok: false, nid, error: 'সঠিক ১০, ১৩ বা ১৭ ডিজিটের NID / BRC নম্বর দিন।' };
     }
-    let backup = null;
-    let source = '';
+    const candidates = [];
+    const parseTs = (b) => Date.parse(b?.backupTimestamp || '') || Number(b?.clientTimestampMs || 0) || 0;
     const localRaw = localStorage.getItem(`fc_nid_backup_${nid}`) || localStorage.getItem(`fc_step_backup_${nid}`);
     if (localRaw) {
-      try { backup = JSON.parse(localRaw); source = 'LocalCache'; } catch (_) {}
+      try {
+        const b = JSON.parse(localRaw);
+        if (b) candidates.push({ backup: b, source: 'LocalCache', ts: parseTs(b) });
+      } catch (_) {}
     }
-    if (!backup) {
+    try {
+      const idbList = typeof listOfflineBackupsFromIdb === 'function' ? await listOfflineBackupsFromIdb() : [];
+      for (const row of idbList) {
+        const jsonStr = row?.fields?.latest_backup_json?.stringValue;
+        const rowNid = normalizeDigits(row?.fields?.nid_number?.stringValue || '').replace(/[^0-9]/g, '');
+        if (jsonStr && (row.fid === nid || row.fid === `nid_${nid}` || rowNid === nid)) {
+          const b = JSON.parse(jsonStr);
+          if (b) candidates.push({ backup: b, source: 'IndexedDB', ts: parseTs(b) || Number(row.queuedAt || 0) });
+        }
+      }
+    } catch (_) {}
+    if (navigator.onLine !== false && typeof callExtAppsApi === 'function') {
+      try {
+        const res = await callExtAppsApi(`?nid=${encodeURIComponent(nid)}`);
+        const app = res?.json?.application || res?.json?.applications?.[0];
+        if (app && app.payload) {
+          const b = {
+            nid,
+            familyId: app.govFamilyId || app.appId || '',
+            step1: app.payload.step1 || {},
+            step2: app.payload.step2 || {},
+            step4: app.payload.step4 || {},
+            step5: app.payload.step5 || {},
+            step6: app.payload.step6 || {},
+            step8_members: app.payload.step9_members || [],
+            step9_money: app.payload.step10_money || {},
+            backupTimestamp: app.updatedAtMs ? new Date(Number(app.updatedAtMs)).toISOString() : new Date().toISOString(),
+            clientTimestampMs: Number(app.updatedAtMs || 0)
+          };
+          candidates.push({ backup: b, source: 'QueueDB', ts: parseTs(b) });
+        }
+      } catch (_) {}
+    }
+    if (navigator.onLine !== false) {
       for (const docId of [`nid_${nid}`, nid]) {
         try {
           const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}`;
@@ -6415,24 +6842,32 @@
           const doc = await resp.json();
           const jsonStr = doc?.fields?.latest_backup_json?.stringValue;
           if (jsonStr) {
-            backup = JSON.parse(jsonStr);
-            source = docId.startsWith('nid_') ? 'FirestoreNID' : 'FirestoreLegacy';
-            break;
+            const b = JSON.parse(jsonStr);
+            if (b) {
+              candidates.push({ backup: b, source: docId.startsWith('nid_') ? 'FirestoreNID' : 'FirestoreLegacy', ts: parseTs(b) });
+              break;
+            }
           }
         } catch (_) {}
       }
     }
+    candidates.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    const best = candidates[0] || null;
+    const backup = best ? best.backup : null;
+    const source = best ? best.source : '';
     if (!backup) return { ok: false, nid, error: 'এই NID নম্বরের জন্য কোনো ব্যাকআপ পাওয়া যায়নি।' };
     safeSetLocalStorage(`fc_nid_backup_${nid}`, JSON.stringify(backup));
     if (backup.familyId) safeSetLocalStorage(`fc_step_backup_${backup.familyId}`, JSON.stringify(backup));
     const s1 = backup.step1 || {};
     const s2 = backup.step2 || {};
+    const isBrc = (s1.docType || 'nid') === 'birth_certificate';
     lastExtractedData = {
       ...(lastExtractedData || {}),
-      doc_type: s1.docType || (nid.length === 17 ? 'birth_certificate' : 'nid'),
+      family_id: backup.familyId || scrapeFamilyId() || '',
+      doc_type: isBrc ? 'birth_certificate' : 'nid',
       doc_number: nid,
-      nid_number: nid.length !== 17 ? nid : (lastExtractedData?.nid_number || ''),
-      birth_reg_no: nid.length === 17 ? nid : '',
+      nid_number: isBrc ? '' : nid,
+      birth_reg_no: isBrc ? nid : '',
       dob: s1.dob || lastExtractedData?.dob || '',
       gender: s1.gender || lastExtractedData?.gender || '',
       name_bn: s2.nameBn || lastExtractedData?.name_bn || '',
@@ -6447,6 +6882,10 @@
       religion: s2.religion || lastExtractedData?.religion || '',
       mobile_number: s2.mobile || lastExtractedData?.mobile_number || ''
     };
+    if (Array.isArray(backup.step8_members) && backup.step8_members.length > 0 && typeof savePreloadedFamilyMembers === 'function') {
+      const depOnly = backup.step8_members.filter((m) => m && m.relation !== 'নিজে' && m.relation !== 'নিজ' && normalizeDigits(m.docNum || '').replace(/[^0-9]/g, '') !== nid);
+      if (depOnly.length > 0) savePreloadedFamilyMembers(depOnly);
+    }
     if (opts.applyNow !== false && typeof fillFormFields === 'function') {
       try { await fillFormFields(lastExtractedData, { overwriteExisting: false }); } catch (_) {}
       showToast(`✅ NID (${nid}) থেকে ব্যাকআপ রিস্টোর সম্পন্ন (${source})!`);
@@ -6462,14 +6901,25 @@
     if (!fid || fid === 'fc_' || fid.length < 4) return;
     if (primaryNid && !backupData.nid) backupData.nid = primaryNid;
 
-    const sig = `${fid}|${primaryNid}|${backupData.step2.nameBn}|${backupData.step2.mobile}|${backupData.step5.totalMembers}|${backupData.step8_members.length}|${backupData.step9_money.total}|${backupData.readinessPct}|${backupData.step11_consent.agreed}`;
+    const sigObj = {
+      fid, primaryNid,
+      s1: backupData.step1, s2: backupData.step2, s3: backupData.step3,
+      s4: backupData.step4, s5: backupData.step5, s6: backupData.step6,
+      s7: backupData.step7, s8: backupData.step8_members, s9: backupData.step9_money,
+      s11: backupData.step11_consent, readiness: backupData.readinessPct
+    };
+    const sig = JSON.stringify(sigObj);
     if (!force && sig === lastSavedStepBackupHash) return;
     lastSavedStepBackupHash = sig;
 
     isBackingUpSteps = true;
+    let pendingFields = null;
     try {
-      // 1. Always save locally first under both familyId AND primary NID (Zero data loss even on crash/refresh)
+      // 1. Always save locally first under both familyId AND primary NID
       const serialized = JSON.stringify(backupData);
+      const safeCloudJson = serialized.length > 260000
+        ? JSON.stringify({ ...backupData, step10_user: undefined, _truncated: true }).slice(0, 260000)
+        : serialized;
       safeSetLocalStorage(`fc_step_backup_${fid}`, serialized);
       if (primaryNid) safeSetLocalStorage(`fc_nid_backup_${primaryNid}`, serialized);
       safeSetLocalStorage('fc_last_backup_meta', JSON.stringify({
@@ -6480,36 +6930,23 @@
         readiness: backupData.readinessPct
       }));
 
-      // 2. Prepare structured Firestore root fields
+      // 2. Prepare structured Firestore root fields (omit blank strings so partial syncs never erase verified fields)
       const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
+      if (!cleanFid) return false;
       const s2 = backupData.step2;
       const s5 = backupData.step5;
       const s9 = backupData.step9_money;
 
       const fields = {
-        nid_number: { stringValue: primaryNid || '' },
-        family_id: { stringValue: cleanFid || '' },
-        name_bn: { stringValue: s2.nameBn || '' },
-        name_en: { stringValue: s2.nameEn || '' },
-        dob: { stringValue: backupData.step1.dob || '' },
-        gender: { stringValue: backupData.step1.gender || '' },
-        father_name_bn: { stringValue: s2.fatherBn || '' },
-        father_name_en: { stringValue: s2.fatherEn || '' },
-        mother_name_bn: { stringValue: s2.motherBn || '' },
-        mother_name_en: { stringValue: s2.motherEn || '' },
-        spouse_name_bn: { stringValue: s2.spouseBn || '' },
-        spouse_name_en: { stringValue: s2.spouseEn || '' },
-        mobile_number: { stringValue: s2.mobile || '' },
+        family_id: { stringValue: cleanFid },
         marital_status: { stringValue: s2.maritalStatus || 'বিবাহিত' },
         religion: { stringValue: s2.religion || 'ইসলাম' },
-        village: { stringValue: backupData.step4.village || '' },
-        postcode: { stringValue: backupData.step4.postcode || '' },
         section5_total_declared: { integerValue: String(s5.totalMembers || 0) },
         section5_male_declared: { integerValue: String(s5.maleCount || 0) },
         section5_female_declared: { integerValue: String(s5.femaleCount || 0) },
         section5_trans_declared: { integerValue: String(s5.transCount || 0) },
         section5_mfs_account: { stringValue: s5.mfsAccount || 'নগদ' },
-        money_total: { integerValue: String(s9.total || 2500) },
+        money_total: { integerValue: String(s9.total ?? 0) },
         money_food: { integerValue: String(s9.food || 0) },
         money_health: { integerValue: String(s9.health || 0) },
         money_education: { integerValue: String(s9.education || 0) },
@@ -6522,20 +6959,40 @@
         summary_member_count: { integerValue: String(backupData.step8_members.length || 0) },
         backup_reason: { stringValue: String(reason || 'auto') },
         backup_timestamp: { timestampValue: backupData.backupTimestamp },
-        latest_backup_json: { stringValue: JSON.stringify(backupData) }
+        latest_backup_json: { stringValue: safeCloudJson }
       };
+      const optBackupStrs = {
+        nid_number: primaryNid || '',
+        name_bn: s2.nameBn || '',
+        name_en: s2.nameEn || '',
+        dob: backupData.step1.dob || '',
+        gender: backupData.step1.gender || '',
+        father_name_bn: s2.fatherBn || '',
+        father_name_en: s2.fatherEn || '',
+        mother_name_bn: s2.motherBn || '',
+        mother_name_en: s2.motherEn || '',
+        spouse_name_bn: s2.spouseBn || '',
+        spouse_name_en: s2.spouseEn || '',
+        mobile_number: s2.mobile || '',
+        village: backupData.step4.village || '',
+        postcode: backupData.step4.postcode || ''
+      };
+      for (const [k, v] of Object.entries(optBackupStrs)) {
+        if (String(v || '').trim()) fields[k] = { stringValue: String(v).trim() };
+      }
 
-      if (backupData.gps && typeof backupData.gps.lat === 'number') {
+      if (backupData.gps && typeof backupData.gps.lat === 'number' && Number.isFinite(backupData.gps.lat)) {
         fields.lat = { doubleValue: backupData.gps.lat };
         fields.lng = { doubleValue: backupData.gps.lng };
-        fields.accuracy = { integerValue: String(backupData.gps.accuracy || 10) };
-        fields.plus_code = { stringValue: backupData.gps.plusCode || '' };
-        fields.geo_recorded_at = { timestampValue: backupData.backupTimestamp };
+        fields.accuracy = { integerValue: String(Math.round(Number(backupData.gps.accuracy) || 10)) };
+        if (backupData.gps.plusCode) fields.plus_code = { stringValue: backupData.gps.plusCode };
+        fields.geo_recorded_at = { timestampValue: new Date(backupData.gps.timestamp || Date.now()).toISOString() };
       }
 
       if (backupData.readinessPct >= 85 && backupData.blockers.length === 0) {
         fields.survey_status = { stringValue: 'COMPLETED' };
       }
+      pendingFields = fields;
 
       const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
       const rootUrl = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}?${updateMask}`;
@@ -6555,14 +7012,14 @@
         if (primaryNid && cleanFid !== `nid_${primaryNid}`) {
           const nidDocFields = {
             nid_number: { stringValue: primaryNid },
-            family_id: { stringValue: cleanFid || '' },
-            name_bn: { stringValue: s2.nameBn || '' },
-            dob: { stringValue: backupData.step1.dob || '' },
-            mobile_number: { stringValue: s2.mobile || '' },
+            family_id: { stringValue: cleanFid },
             summary_readiness_pct: { integerValue: String(backupData.readinessPct || 0) },
             backup_timestamp: { timestampValue: backupData.backupTimestamp },
-            latest_backup_json: { stringValue: serialized }
+            latest_backup_json: { stringValue: safeCloudJson }
           };
+          if (s2.nameBn) nidDocFields.name_bn = { stringValue: s2.nameBn };
+          if (backupData.step1.dob) nidDocFields.dob = { stringValue: backupData.step1.dob };
+          if (s2.mobile) nidDocFields.mobile_number = { stringValue: s2.mobile };
           const nidMask = Object.keys(nidDocFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
           fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent('nid_' + primaryNid)}?${nidMask}`, {
             method: 'PATCH',
@@ -6577,7 +7034,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fields: {
-              backup_json: { stringValue: JSON.stringify(backupData) },
+              backup_json: { stringValue: safeCloudJson },
               timestamp: { timestampValue: backupData.backupTimestamp },
               readiness_pct: { integerValue: String(backupData.readinessPct || 0) }
             }
@@ -6585,13 +7042,26 @@
         }).catch(() => {});
 
         updateBackupUIBadge();
+        return true;
       } else {
         queueOfflineBackup(cleanFid, fields);
         updateBackupUIBadge('☁️ ব্যাকআপ: অফলাইনে সংরক্ষিত (সংযোগ পেলে ক্লাউডে যাবে)', false);
+        return false;
       }
     } catch (err) {
       console.warn('[SmartCloudBackup] Network fallback notice:', err.message);
+      const fallbackFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
+      if (fallbackFid) {
+        queueOfflineBackup(fallbackFid, pendingFields || {
+          family_id: { stringValue: fallbackFid },
+          ...(primaryNid ? { nid_number: { stringValue: primaryNid } } : {}),
+          backup_reason: { stringValue: String(reason || 'auto') },
+          backup_timestamp: { timestampValue: backupData.backupTimestamp },
+          latest_backup_json: { stringValue: JSON.stringify(backupData).slice(0, 260000) }
+        });
+      }
       updateBackupUIBadge('☁️ ব্যাকআপ: অফলাইনে সংরক্ষিত', false);
+      return false;
     } finally {
       isBackingUpSteps = false;
     }
@@ -6621,9 +7091,18 @@
             db.createObjectStore('offline_backups', { keyPath: 'fid' });
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => {
+            try { db.close(); } catch (_) {}
+            fcOfflineDbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => { fcOfflineDbPromise = null; resolve(null); };
+        req.onblocked = () => { fcOfflineDbPromise = null; resolve(null); };
       } catch (_) {
+        fcOfflineDbPromise = null;
         resolve(null);
       }
     });
@@ -7137,6 +7616,9 @@
         const saved = typeof savePreloadedFamilyMembers === 'function' ? savePreloadedFamilyMembers(draftList) : draftList;
         mModal.style.display = 'none';
         if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
+        if (typeof handleSection7Eligibility === 'function') handleSection7Eligibility(false);
+        const tab1El = document.querySelector('[data-family-card-tab="1"]');
+        if (tab1El && typeof injectSection2Toolbar === 'function') injectSection2Toolbar(tab1El);
         showToast(`✅ ${toBnDigits(saved.length)} জন সদস্য (২+) সংরক্ষিত ও সিঙ্ক হয়েছে!`);
       };
     }
@@ -7156,18 +7638,27 @@
     if (typeof refreshExtOfflineCacheUi === 'function') refreshExtOfflineCacheUi();
   }
 
+  let isFlushingOfflineBackups = false;
   async function flushOfflineBackupQueue(manualTrigger = false) {
+    if (isFlushingOfflineBackups) return;
+    if (document.hidden && !manualTrigger) return;
     if (!navigator.onLine) {
       if (manualTrigger) showToast('📴 ইন্টারনেট সংযোগ নেই — IndexedDB-তে ব্যাকআপ নিরাপদ আছে।');
       return;
     }
+    isFlushingOfflineBackups = true;
     try {
       const idbItems = await listOfflineBackupsFromIdb();
       const raw = localStorage.getItem('fc_offline_backup_queue');
       const lsItems = raw ? (safeJsonParse(raw, []) || []) : [];
       const mergedMap = new Map();
       for (const item of [...(Array.isArray(lsItems) ? lsItems : []), ...idbItems]) {
-        if (item && item.fid && item.fields) mergedMap.set(item.fid, item);
+        if (item && item.fid && item.fields) {
+          const prev = mergedMap.get(item.fid);
+          if (!prev || Number(item.queuedAt || 0) >= Number(prev.queuedAt || 0)) {
+            mergedMap.set(item.fid, item);
+          }
+        }
       }
       const queue = Array.from(mergedMap.values());
       if (!queue.length) {
@@ -7178,17 +7669,41 @@
       const remaining = [];
       let syncedCount = 0;
       for (const item of queue) {
+        const flushedQueuedAt = Number(item.queuedAt || 0);
         try {
           const updateMask = Object.keys(item.fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
           const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(item.fid)}?${updateMask}`;
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
           const r = await fetch(url, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields: item.fields })
+            body: JSON.stringify({ fields: item.fields }),
+            ...(ctrl ? { signal: ctrl.signal } : {})
           });
+          if (tm) clearTimeout(tm);
           if (r.ok) {
             syncedCount += 1;
-            await removeOfflineBackupFromIdb(item.fid);
+            const nidVal = normalizeDigits(item.fields?.nid_number?.stringValue || '').replace(/[^0-9]/g, '');
+            if (nidVal && item.fid !== `nid_${nidVal}`) {
+              fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent('nid_' + nidVal)}?${updateMask}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ fields: item.fields })
+              }).catch(() => {});
+            }
+            const latestIdb = await listOfflineBackupsFromIdb();
+            const curRow = latestIdb.find((x) => x && x.fid === item.fid);
+            if (!curRow || Number(curRow.queuedAt || 0) <= flushedQueuedAt) {
+              await removeOfflineBackupFromIdb(item.fid);
+            }
+          } else if (r.status === 400 || r.status === 403 || r.status === 413) {
+            const tries = Number(item.permErrorCount || 0) + 1;
+            if (tries >= 3) {
+              await removeOfflineBackupFromIdb(item.fid);
+            } else {
+              remaining.push({ ...item, permErrorCount: tries });
+            }
           } else {
             remaining.push(item);
           }
@@ -7203,6 +7718,9 @@
       }
       if (typeof refreshExtOfflineCacheUi === 'function') refreshExtOfflineCacheUi();
     } catch (_) {}
+    finally {
+      isFlushingOfflineBackups = false;
+    }
   }
 
   window.addEventListener('online', () => flushOfflineBackupQueue(false));
@@ -7219,22 +7737,35 @@
     showToast(`⏳ আইডি ${toBnDigits(fid)}-এর ক্লাউড ব্যাকআপ খোঁজা হচ্ছে...`);
     let backupObj = null;
 
-    // 1. Try cloud Firestore first
-    try {
-      const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
-      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}`;
-      const res = await fetch(url, { cache: 'no-store' });
-      if (res.ok) {
-        const doc = await res.json().catch(() => null);
-        const jsonStr = doc?.fields?.latest_backup_json?.stringValue;
-        if (jsonStr) backupObj = JSON.parse(jsonStr);
-      }
-    } catch (_) {}
+    // 1. Try cloud Firestore first (both familyId and nid_ prefixed doc)
+    const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
+    for (const candidateDocId of Array.from(new Set([cleanFid, `nid_${cleanFid}`])).filter(Boolean)) {
+      if (backupObj) break;
+      try {
+        const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(candidateDocId)}`;
+        const res = await fetch(url, { cache: 'no-store' });
+        if (res.ok) {
+          const doc = await res.json().catch(() => null);
+          const jsonStr = doc?.fields?.latest_backup_json?.stringValue;
+          if (jsonStr) backupObj = JSON.parse(jsonStr);
+        }
+      } catch (_) {}
+    }
 
-    // 2. Try localStorage fallback
+    // 2. Try IndexedDB fallback (when offline or cloud unavailable)
+    if (!backupObj && typeof listOfflineBackupsFromIdb === 'function') {
+      try {
+        const idbRows = await listOfflineBackupsFromIdb();
+        const matchRow = idbRows.find((r) => r && (r.fid === cleanFid || r.fid === `nid_${cleanFid}` || normalizeDigits(r.fields?.nid_number?.stringValue || '').replace(/[^0-9]/g, '') === cleanFid));
+        const jStr = matchRow?.fields?.latest_backup_json?.stringValue;
+        if (jStr) backupObj = JSON.parse(jStr);
+      } catch (_) {}
+    }
+
+    // 3. Try localStorage fallback
     if (!backupObj) {
       try {
-        const local = localStorage.getItem(`fc_step_backup_${fid}`);
+        const local = localStorage.getItem(`fc_step_backup_${fid}`) || localStorage.getItem(`fc_nid_backup_${fid}`);
         if (local) backupObj = JSON.parse(local);
       } catch (_) {}
     }
@@ -7242,6 +7773,37 @@
     if (!backupObj) {
       showToast(`❌ আইডি ${toBnDigits(fid)}-এর কোনো সংরক্ষিত ব্যাকআপ পাওয়া যায়নি!`);
       return false;
+    }
+
+    // Hydrate lastExtractedData & preloaded family members so downstream steps stay aligned
+    const s1r = backupObj.step1 || {};
+    const s2r = backupObj.step2 || {};
+    const isBrcRest = (s1r.docType || 'nid') === 'birth_certificate';
+    const docNumRest = normalizeDigits(s1r.docNumber || backupObj.nid || '').replace(/[^0-9]/g, '');
+    lastExtractedData = {
+      ...(lastExtractedData || {}),
+      family_id: backupObj.familyId || cleanFid,
+      doc_type: isBrcRest ? 'birth_certificate' : 'nid',
+      doc_number: docNumRest,
+      nid_number: isBrcRest ? '' : docNumRest,
+      birth_reg_no: isBrcRest ? docNumRest : '',
+      dob: s1r.dob || '',
+      gender: s1r.gender || '',
+      name_bn: s2r.nameBn || '',
+      name_en: s2r.nameEn || '',
+      father_name_bn: s2r.fatherBn || '',
+      father_name_en: s2r.fatherEn || '',
+      mother_name_bn: s2r.motherBn || '',
+      mother_name_en: s2r.motherEn || '',
+      spouse_name_bn: s2r.spouseBn || '',
+      spouse_name_en: s2r.spouseEn || '',
+      marital_status: s2r.maritalStatus || 'বিবাহিত',
+      religion: s2r.religion || 'ইসলাম',
+      mobile_number: s2r.mobile || ''
+    };
+    if (Array.isArray(backupObj.step8_members) && backupObj.step8_members.length > 0 && typeof savePreloadedFamilyMembers === 'function') {
+      const depOnly = backupObj.step8_members.filter((m) => m && m.relation !== 'নিজে' && m.relation !== 'নিজ' && normalizeDigits(m.docNum || '').replace(/[^0-9]/g, '') !== docNumRest);
+      if (depOnly.length > 0) savePreloadedFamilyMembers(depOnly);
     }
 
     // 3. Begin restoring across all portal steps:
@@ -7331,18 +7893,20 @@
           const m = depBackupMembers[i];
           let card = depCards[i];
           if (!card && typeof triggerPortalAddMember === 'function') {
+            const beforeLen = depCards.length;
             triggerPortalAddMember();
             await new Promise(r => setTimeout(r, 380));
             memberCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
             depCards = selfCard ? memberCards.filter((c) => !isSelfPortalCard(c)) : memberCards;
-            card = depCards[i] || depCards[depCards.length - 1];
+            card = depCards.length > beforeLen ? (depCards[i] || depCards[depCards.length - 1]) : null;
           }
           if (card && typeof fillMemberCard === 'function') {
             await fillMemberCard(card, {
               doc_type: m.docType || 'nid',
               doc_number: m.docNum || '',
               name_bn: m.nameBn || '',
-              relation: m.relation || '',
+              relationship: m.relation || m.relationship || '',
+              relation: m.relation || m.relationship || '',
               age: m.age || '',
               gender: m.gender || ''
             });
@@ -7365,8 +7929,8 @@
     // Step 11: Final consent
     if (backupObj.step11_consent?.agreed && typeof handleSection11Consent === 'function') {
       const c11 = inspectSection11Consent();
-      if (c11.box && !c11.agreed) {
-        c11.box.click();
+      if (c11.checkbox && !c11.agreed) {
+        c11.checkbox.click();
         restoredSteps++;
       }
     }
@@ -7475,8 +8039,18 @@
     if (!Array.isArray(raw) && primaryKey !== 'fc_preloaded_members_default') {
       const nid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '';
       if (nid) raw = safeJsonParse(localStorage.getItem(`fc_preloaded_members_${nid}`), null);
-      if (!Array.isArray(raw)) raw = safeJsonParse(localStorage.getItem('fc_preloaded_members_default'), null);
-      if (Array.isArray(raw) && raw.length > 0) localStorage.setItem(primaryKey, JSON.stringify(raw));
+      if (!Array.isArray(raw)) {
+        const defRaw = safeJsonParse(localStorage.getItem('fc_preloaded_members_default'), null);
+        if (Array.isArray(defRaw) && defRaw.length > 0) {
+          raw = defRaw;
+          try {
+            localStorage.setItem(primaryKey, JSON.stringify(raw));
+            localStorage.removeItem('fc_preloaded_members_default');
+          } catch (_) {}
+        }
+      } else if (raw.length > 0) {
+        try { localStorage.setItem(primaryKey, JSON.stringify(raw)); } catch (_) {}
+      }
     }
     if (!Array.isArray(raw) || raw.length === 0) return [];
     const primaryNid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '';
@@ -7618,11 +8192,13 @@
       const runS2ExtSync = (e) => {
         if (!e.isTrusted) return;
         const inp = e.target;
+        if (inp && inp.closest && inp.closest('#fc-section2-toolbar, [id^="fc-"]')) return;
         if (inp && inp.dataset) inp.dataset.fcUserEdited = 'true';
         clearTimeout(step2SyncTimer);
         step2SyncTimer = setTimeout(() => {
           const s2 = readStep2FieldState(tab1);
-          if (lastExtractedData) {
+          const curFid = typeof scrapeFamilyId === 'function' ? scrapeFamilyId() : '';
+          if (lastExtractedData && (!curFid || !lastExtractedData.family_id || lastExtractedData.family_id === curFid)) {
             if (s2.fatherBn) lastExtractedData.father_name_bn = s2.fatherBn;
             if (s2.fatherEn) lastExtractedData.father_name_en = s2.fatherEn.toUpperCase();
             if (s2.motherBn) lastExtractedData.mother_name_bn = s2.motherBn;
@@ -8583,10 +9159,13 @@
     return changed;
   }
 
-  async function syncCollectionAddressDropdowns(scope = null, addrData = {}, waitMs = 1800) {
+  async function syncCollectionAddressDropdowns(scope = null, addrData = {}, waitMs = 1800, opts = {}) {
     const els = getSection4AddressElements(false);
     if (!els || !els.colColsByKey) return false;
-    return syncAddressDropdownMap(scope || els.tab2, 'col', addrData, { waitForOptionsMs: waitMs, explicitUserAction: true });
+    return syncAddressDropdownMap(scope || els.tab2, 'col', addrData, {
+      waitForOptionsMs: waitMs,
+      explicitUserAction: Boolean(opts.explicitUserAction)
+    });
   }
 
   async function syncPermanentAddressFromCollection(scope = null, opts = {}) {
@@ -8749,13 +9328,21 @@
 
   let lastAddressToolbarTab = null;
   let isSyncingSection4Dropdowns = false;
+  let isHandlingSection4 = false;
+  let pendingSection4Force = false;
 
   async function handleSection4Address(opts = {}) {
     const force = Boolean(opts && opts.force);
+    if (isHandlingSection4) {
+      if (force) pendingSection4Force = true;
+      return;
+    }
     const els = getSection4AddressElements(false);
     const { tab2, postCodeInput, villageInput } = els;
     if (!force && tab2 && !isPanelActiveVisible(tab2)) return;
     if (!postCodeInput && !villageInput && !els.colColsByKey?.union) return;
+    isHandlingSection4 = true;
+    try {
 
     const savedCfg = getSavedAddressConfig();
     const postcode = normalizeDigits(String(savedCfg.postcode || '7721')).replace(/[^0-9]/g, '') || '7721';
@@ -8830,7 +9417,7 @@
       if (tab2) tab2.dataset.fcS4DropTries = String(force ? 1 : curDropTries + 1);
       isSyncingSection4Dropdowns = true;
       try {
-        await syncCollectionAddressDropdowns(tab2, addrDropdownData, 2000);
+        await syncCollectionAddressDropdowns(tab2, addrDropdownData, 2000, { explicitUserAction: force });
       } finally {
         isSyncingSection4Dropdowns = false;
       }
@@ -8936,6 +9523,13 @@
     });
 
     injectSection4AddressToolbar(tab2, els, savedCfg.villages, village, postcode);
+    } finally {
+      isHandlingSection4 = false;
+      if (pendingSection4Force) {
+        pendingSection4Force = false;
+        setTimeout(() => handleSection4Address({ force: true }), 40);
+      }
+    }
   }
 
   function injectSection4AddressToolbar(tab2, elsOverride = null, listOverride = null, vilOverride = null, postOverride = null) {
@@ -9089,10 +9683,13 @@
             showToast('✅ স্থায়ী ঠিকানা = সংগ্রহের ঠিকানা (চালু করা হয়েছে)');
           } else {
             if (curEls.permSameCheckbox && isS4CheckboxChecked(curEls.permSameCheckbox)) {
-              curEls.permSameCheckbox.click();
-              curEls.permSameCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+              setS4CheckboxState(curEls.permSameCheckbox, false).then(() => {
+                injectSection4AddressToolbar(scope);
+                updateSummaryBadge(true);
+              });
+            } else {
+              setTimeout(() => { injectSection4AddressToolbar(scope); updateSummaryBadge(true); }, 100);
             }
-            setTimeout(() => { injectSection4AddressToolbar(scope); updateSummaryBadge(true); }, 100);
             showToast('🔓 স্থায়ী ঠিকানা আলাদা মোড (বন্ধ করা হয়েছে) — এখন আলাদা ঠিকানা লিখতে পারবেন।');
           }
         } else if (act === 'copy-perm') {
@@ -10002,19 +10599,25 @@
 
       const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanId)}?${updateMask.join('&')}`;
 
-      await fetch(url, {
+      const res = await fetch(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields })
       });
+      if (!res.ok) {
+        console.warn('[FamilyCard Extension] Firestore cross-match sync HTTP error:', res.status);
+        return false;
+      }
       console.log('[FamilyCard Extension] Section 5 & Cross-Match data synced to Firestore for family ID:', cleanId);
 
       const cloudEl = document.getElementById('fc-cm-cloud-stat');
       if (cloudEl) {
         cloudEl.textContent = `☁️ ক্লাউডে সংরক্ষিত (আইডি: ${cleanId})`;
       }
+      return true;
     } catch (e) {
       console.warn('[FamilyCard Extension] Firestore cross-match sync notice:', e.message);
+      return false;
     }
   }
 
@@ -10128,9 +10731,11 @@
     }
 
     const currentHash = `${sec5Data ? JSON.stringify(sec5Data) : ''}|${membersData.actualMale}|${membersData.actualFemale}|${membersData.actualTrans}|${membersData.totalMembers}|${match.isExactMatch}`;
-    if (currentHash !== lastCrossMatchHash) {
+    if (currentHash !== lastCrossMatchHash && getSafeFamilyDocId(lastExtractedData)) {
       lastCrossMatchHash = currentHash;
-      syncCrossMatchToFirestore(sec5Data, membersData, match);
+      syncCrossMatchToFirestore(sec5Data, membersData, match).then((ok) => {
+        if (!ok && lastCrossMatchHash === currentHash) lastCrossMatchHash = '';
+      });
     }
     return { sec5Data, membersData, match };
   }
@@ -10448,16 +11053,24 @@
   }
 
   function selectVuetifyDropdown(container, targetText) {
-    return new Promise((resolve) => {
-      if (!container || !targetText) return resolve(false);
+    if (!container || !targetText) return Promise.resolve(false);
 
-      const normTarget = normalizeBn(targetText);
-      const currentSel = container.querySelector('.v-select__selection');
-      if (currentSel && normalizeBn(currentSel.textContent).includes(normTarget)) return resolve(true);
+    const normTarget = normalizeBn(targetText);
+    const currentSel = container.querySelector('.v-select__selection');
+    const curSelNorm = normalizeBn(currentSel ? currentSel.textContent : '');
+    if (curSelNorm && (curSelNorm === normTarget || (curSelNorm.includes(normTarget) && !isExtAntonymConflict(curSelNorm, normTarget)))) {
+      return Promise.resolve(true);
+    }
 
-      if (isSelectingOwnership) return resolve(false);
+    if (tryBridgeVuetifySelect(container, [targetText])) {
+      showToast(`✅ অ্যাকাউন্টের মালিকানা "${targetText}" নির্বাচিত হয়েছে!`);
+      return Promise.resolve(true);
+    }
+
+    if (isSelectingOwnership) return Promise.resolve(false);
+
+    return withVuetifyMenuLock(() => new Promise((resolve) => {
       isSelectingOwnership = true;
-
       try {
         const clickTarget = container.querySelector('.v-input__slot') || container.querySelector('input');
         if (!clickTarget) {
@@ -10469,23 +11082,33 @@
         clickTarget.click();
         let attempts = 0;
         const interval = setInterval(() => {
-          attempts++;
-          const items = collectVuetifyMenuItems(listId, attempts);
-          const exact = items.find(it => normalizeBn(it.textContent) === normTarget);
-          const match = exact || items.find(it => normalizeBn(it.textContent).includes(normTarget));
-          if (match) {
-            const clickable = (match.closest && match.closest('.v-list-item')) || match;
-            clickable.click();
+          try {
+            attempts++;
+            const items = collectVuetifyMenuItems(listId, attempts);
+            const exact = items.find(it => normalizeBn(it.textContent) === normTarget);
+            const match = exact || items.find(it => {
+              const t = normalizeBn(it.textContent);
+              return t.includes(normTarget) && !isExtAntonymConflict(t, normTarget);
+            });
+            if (match) {
+              const clickable = (match.closest && match.closest('.v-list-item')) || match;
+              clickable.click();
+              clearInterval(interval);
+              console.log('[FamilyCard Extension] Selected ownership:', targetText);
+              showToast(`✅ অ্যাকাউন্টের মালিকানা "${targetText}" নির্বাচিত হয়েছে!`);
+              setTimeout(() => { isSelectingOwnership = false; resolve(true); }, 16);
+              return;
+            }
+            if (attempts >= 40) {
+              clearInterval(interval);
+              closeVuetifyMenuSafely(clickTarget);
+              setTimeout(() => { isSelectingOwnership = false; resolve(false); }, 16);
+            }
+          } catch (innerErr) {
             clearInterval(interval);
-            console.log('[FamilyCard Extension] Selected ownership:', targetText);
-            showToast(`✅ অ্যাকাউন্টের মালিকানা "${targetText}" নির্বাচিত হয়েছে!`);
-            setTimeout(() => { isSelectingOwnership = false; resolve(true); }, 16);
-            return;
-          }
-          if (attempts >= 40) {
-            clearInterval(interval);
-            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-            setTimeout(() => { isSelectingOwnership = false; resolve(false); }, 16);
+            closeVuetifyMenuSafely(clickTarget);
+            isSelectingOwnership = false;
+            resolve(false);
           }
         }, 14);
       } catch (e) {
@@ -10493,7 +11116,7 @@
         isSelectingOwnership = false;
         resolve(false);
       }
-    });
+    }));
   }
 
   function updateSection6Status() {
@@ -10636,9 +11259,10 @@
 
   function resolveSmartStep6Ownership(rawOwnership = 'নিজ') {
     const appSig = typeof getApplicantProfileSignals === 'function' ? getApplicantProfileSignals() : {};
-    const domS2 = typeof readStep2FieldState === 'function' ? readStep2FieldState() : null;
+    const tab1 = document.querySelector('[data-family-card-tab="1"]');
+    const domS2 = (tab1 && typeof readStep2FieldState === 'function') ? readStep2FieldState(tab1) : null;
     const marital = normalizeBn(domS2?.marital || appSig.marital || '');
-    const gender = normalizeBn(appSig.gender || '');
+    const gender = normalizeBn(domS2?.gender || appSig.gender || '');
     const own = normalizeBn(rawOwnership || 'নিজ');
     if (own === 'স্বামী' && (/বিধবা|অবিবাহিত|তালাক|পরিত্যক্ত/.test(marital) || gender === 'পুরুষ')) {
       return 'নিজ';
@@ -10773,30 +11397,41 @@
   }
 
   function selectSingleVuetifyOption(col, candidates, opts = {}) {
-    return new Promise((resolve) => {
-      if (!col || !candidates || candidates.length === 0) return resolve(false);
-      const tagAttr = opts.tagAttr || 'fcS7DefaultApplied';
+    if (!col || !candidates || candidates.length === 0) return Promise.resolve(false);
+    const tagAttr = opts.tagAttr || 'fcS7DefaultApplied';
 
-      const hasVSelect = !!col.querySelector('.v-select');
-      const plainInput = !hasVSelect ? col.querySelector('input:not([type="hidden"]):not([disabled])') : null;
-      if (plainInput) {
-        if (plainInput.value && candidates.some(c => normOptionText(plainInput.value) === normOptionText(c))) {
-          col.dataset[tagAttr] = 'true';
-          return resolve(true);
-        }
-        setReactiveValue(plainInput, candidates[0]);
+    const hasVSelect = Boolean(col.classList?.contains('v-select') || col.querySelector('.v-select'));
+    const plainInput = !hasVSelect ? col.querySelector('input:not([type="hidden"]):not([disabled])') : null;
+    if (plainInput) {
+      if (plainInput.value && candidates.some(c => normOptionText(plainInput.value) === normOptionText(c))) {
         col.dataset[tagAttr] = 'true';
-        return resolve(true);
+        return Promise.resolve(true);
       }
+      setReactiveValue(plainInput, candidates[0], { noFocus: Boolean(opts.noFocus) });
+      col.dataset[tagAttr] = 'true';
+      return Promise.resolve(true);
+    }
 
-      const currentSel = col.querySelector('.v-select__selection');
-      const curText = currentSel ? currentSel.textContent.trim() : '';
+    const currentSel = col.querySelector('.v-select__selection');
+    const curText = currentSel ? currentSel.textContent.trim() : '';
 
-      if (curText && candidates.some(c => normalizeBn(curText) === normalizeBn(c) || normOptionText(curText) === normOptionText(c))) {
-        col.dataset[tagAttr] = 'true';
-        return resolve(true);
-      }
+    if (curText && candidates.some(c => normalizeBn(curText) === normalizeBn(c) || normOptionText(curText) === normOptionText(c))) {
+      col.dataset[tagAttr] = 'true';
+      return Promise.resolve(true);
+    }
+    if (opts.respectNonEmpty && curText) return Promise.resolve(false);
 
+    // Instant MAIN-world Vuetify bridge (avoids opening/closing portal menus)
+    if (tryBridgeVuetifySelect(col, candidates, {
+      tagAttr,
+      respectNonEmpty: Boolean(opts.respectNonEmpty),
+      selectAllMatches: Boolean(opts.selectAllMatches),
+      looseMatch: Boolean(opts.looseMatch)
+    })) {
+      return Promise.resolve(true);
+    }
+
+    return withVuetifyMenuLock(() => new Promise((resolve) => {
       const slot = col.querySelector('.v-input__slot') || col.querySelector('[role="button"]') || col.querySelector('input');
       if (!slot) return resolve(false);
 
@@ -10805,40 +11440,49 @@
 
       const normCands = candidates.map(c => normalizeBn(c));
       const maxAttempts = opts.maxAttempts || (opts.waitForOptionsMs ? Math.max(24, Math.ceil(opts.waitForOptionsMs / 12)) : 38);
-      const missCap = opts.waitForOptionsMs ? 3 : 2;
+      const missCap = opts.waitForOptionsMs ? 0 : 2;
       let attempts = 0;
       let nonEmptyMisses = 0;
       const timer = setInterval(() => {
-        attempts++;
-        const items = collectVuetifyMenuItems(listId, attempts);
+        try {
+          attempts++;
+          const items = collectVuetifyMenuItems(listId, attempts);
 
-        if (items.length > 0) {
-          let matchedItem = items.find(it => normCands.some(c => normalizeBn(it.textContent) === c));
-          if (!matchedItem) {
-            matchedItem = items.find(it => candidates.some(c => normOptionText(it.textContent) === normOptionText(c)));
-          }
-          if (!matchedItem) {
-            matchedItem = items.find(it => normCands.some(c => c.length > 2 && normalizeBn(it.textContent).includes(c)));
+          if (items.length > 0) {
+            let matchedItem = items.find(it => normCands.some(c => normalizeBn(it.textContent) === c));
+            if (!matchedItem) {
+              matchedItem = items.find(it => candidates.some(c => normOptionText(it.textContent) === normOptionText(c)));
+            }
+            if (!matchedItem) {
+              matchedItem = items.find(it => {
+                const tNorm = normalizeBn(it.textContent);
+                return normCands.some(c => c.length > 2 && tNorm.includes(c) && !isExtAntonymConflict(tNorm, c));
+              });
+            }
+
+            if (matchedItem) {
+              const clickable = matchedItem.closest('.v-list-item') || matchedItem;
+              clickable.click();
+              col.dataset[tagAttr] = 'true';
+              clearInterval(timer);
+              setTimeout(() => resolve(true), 14);
+              return;
+            }
+            if (missCap > 0) nonEmptyMisses++;
           }
 
-          if (matchedItem) {
-            const clickable = matchedItem.closest('.v-list-item') || matchedItem;
-            clickable.click();
-            col.dataset[tagAttr] = 'true';
+          if (attempts >= maxAttempts || (missCap > 0 && nonEmptyMisses >= missCap)) {
             clearInterval(timer);
-            setTimeout(() => resolve(true), 14);
-            return;
+            closeVuetifyMenuSafely(slot);
+            setTimeout(() => resolve(false), 12);
           }
-          nonEmptyMisses++;
-        }
-
-        if (attempts >= maxAttempts || nonEmptyMisses >= missCap) {
+        } catch (_) {
           clearInterval(timer);
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          setTimeout(() => resolve(false), 12);
+          closeVuetifyMenuSafely(slot);
+          resolve(false);
         }
       }, 12);
-    });
+    }));
   }
 
   function getSection7Rules(sec5Data) {
@@ -10850,7 +11494,7 @@
     const totalMembers = (sec5Data && sec5Data.totalCount > 0) ? sec5Data.totalCount : (preMetrics?.totalMembers || 0);
     const abroadTotal = sec5Data
       ? ((sec5Data.abroadMale || 0) + (sec5Data.abroadFemale || 0) + (sec5Data.abroadTrans || 0))
-      : 0;
+      : ((preMetrics?.abroadMale || 0) + (preMetrics?.abroadFemale || 0) + (preMetrics?.abroadTrans || 0));
     const remittanceAnswer = abroadTotal > 0 ? 'হ্যা' : 'না';
 
     return [
@@ -10941,6 +11585,73 @@
         match: (lbl) => lbl.includes('কৃষি অথবা অকৃষি শ্রমিক হিসেবে নিয়োজিত আছেন') || lbl.includes('কৃষি অথবা অকৃষি শ্রমিক'),
         candidates: customDefaults.labor_sector ? [customDefaults.labor_sector] : ['কৃষি খাতে শ্রম'],
         isDynamic: false
+      },
+      {
+        key: 'children_count',
+        match: (lbl) => lbl.includes('খানার শিশু সংখ্যা') || lbl.includes('শিশু সংখ্যা'),
+        candidates: [toBnDigits(Math.min(5, preMetrics?.minorCount || 0)) + ((preMetrics?.minorCount || 0) >= 5 ? '+' : ''), String(preMetrics?.minorCount || 0)],
+        isDynamic: true,
+        dynamicVal: String(preMetrics?.minorCount || 0)
+      },
+      {
+        key: 'head_age_band',
+        match: (lbl) => lbl.includes('খানার প্রধানের বয়স') || lbl.includes('খানার প্রধানের বয়স') || lbl.includes('খানা প্রধানের বয়স'),
+        candidates: (() => {
+          const ageN = typeof computeExactAgeFromDob === 'function' ? computeExactAgeFromDob(lastExtractedData?.dob || '') : null;
+          if (ageN === null) return [];
+          if (ageN <= 30) return ['১৮-৩০', '১৮ - ৩০', '৩০ এর কম'];
+          if (ageN <= 45) return ['৩১-৪৫', '৩১ - ৪৫'];
+          if (ageN <= 60) return ['৪৬-৬০', '৪৬ - ৬০'];
+          return ['৬০+', '৬০ এর উপরে', '৬১+'];
+        })(),
+        isDynamic: true,
+        dynamicVal: String(lastExtractedData?.dob || '')
+      },
+      {
+        key: 'head_education',
+        match: (lbl) => lbl.includes('খানা প্রধানের শিক্ষা'),
+        candidates: customDefaults.head_education ? [customDefaults.head_education] : ['নিরক্ষর', 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'],
+        isDynamic: false
+      },
+      {
+        key: 'spouse_education',
+        match: (lbl) => lbl.includes('স্বামীর শিক্ষা'),
+        candidates: (() => {
+          const s2 = typeof readStep2FieldState === 'function' ? readStep2FieldState(document.querySelector('[data-family-card-tab="1"]')) : {};
+          const mar = normalizeBn(s2?.marital || lastExtractedData?.marital_status || '');
+          const gen = normalizeBn(s2?.gender || lastExtractedData?.gender || '');
+          if (/বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(mar) || gen === 'পুরুষ') {
+            return ['স্বামী নেই/ প্রযোজ্য নয়', 'স্বামী নেই / প্রযোজ্য নয়', 'প্রযোজ্য নয়'];
+          }
+          return customDefaults.spouse_education ? [customDefaults.spouse_education] : ['নিরক্ষর', 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'];
+        })(),
+        isDynamic: true
+      },
+      {
+        key: 'toilet_type',
+        match: (lbl) => lbl.includes('পায়খানা') || lbl.includes('পায়খানা') || lbl.includes('টয়লেট'),
+        candidates: customDefaults.toilet_type ? [customDefaults.toilet_type] : ['পিট/গর্ত', 'স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)'],
+        isDynamic: false
+      },
+      {
+        key: 'total_land',
+        match: (lbl) => lbl.includes('মোট জমির পরিমাণ'),
+        candidates: customDefaults.total_land ? [customDefaults.total_land] : ['০.৫০ একর বা তার কম', 'ভূমিহীন (০.০০ একর)'],
+        isDynamic: false
+      },
+      {
+        key: 'safety_net',
+        match: (lbl) => lbl.includes('অন্য কোনো ভাতা') || lbl.includes('অন্য ভাতা') || lbl.includes('সামাজিক নিরাপত্তা ভাতা'),
+        candidates: preMetrics?.anySafetyNet ? ['হ্যা', 'হ্যাঁ'] : (customDefaults.safety_net ? [customDefaults.safety_net] : ['না']),
+        isDynamic: true,
+        dynamicVal: preMetrics?.anySafetyNet ? 'হ্যা' : 'না'
+      },
+      {
+        key: 'rooms_val',
+        match: (lbl) => lbl.includes('মোট রুম/কক্ষ সংখ্যা') || lbl.includes('রুম/কক্ষ সংখ্যা'),
+        candidates: customDefaults.rooms_val ? [customDefaults.rooms_val, normalizeDigits(customDefaults.rooms_val)] : (totalMembers >= 5 ? ['৩', '3'] : ['২', '2']),
+        isDynamic: true,
+        dynamicVal: totalMembers >= 5 ? '3' : '2'
       },
       {
         key: 'diesel_usage',
@@ -11162,7 +11873,7 @@
         delete c.dataset.fcS7DefaultApplied;
         delete c.dataset.fcS7UserEdited;
       });
-      isFillingSection7 = false;
+      if (isFillingSection7) { showToast('⏳ সেকশন ৭ পূরণ চলছে, অনুগ্রহ করে অপেক্ষা করুন...'); return; }
       handleSection7Eligibility(true);
       showToast('⚡ সেকশন ৭-এর স্মার্ট ডিফল্ট মান পুনরায় প্রয়োগ করা হচ্ছে...');
     };
@@ -11208,7 +11919,7 @@
         delete c.dataset.fcS7DefaultApplied;
         delete c.dataset.fcS7UserEdited;
       });
-      isFillingSection7 = false;
+      if (isFillingSection7) { showToast('⏳ সেকশন ৭ পূরণ চলছে, অনুগ্রহ করে অপেক্ষা করুন...'); return; }
       handleSection7Eligibility(true);
       showToast('🔄 ফ্যাক্টরি ডিফল্ট রিসেট ও পুনরায় প্রয়োগ করা হচ্ছে...');
     };
@@ -11552,6 +12263,11 @@
       dist.income = Math.max(400, dist.income - 100);
     }
 
+    if (conditions.isRentedHouse) {
+      dist.housing = 400;
+      dist.income = Math.max(400, dist.income - 400);
+    }
+
     // Exact 2500 constraint guarantee
     const curSum = Object.values(dist).reduce((a, b) => a + b, 0);
     const diff = 2500 - curSum;
@@ -11660,7 +12376,7 @@
         money_savings: { integerValue: String(dist.savings || 0) },
         money_debt: { integerValue: String(dist.debt || 0) },
         money_other: { integerValue: String(dist.other || 0) },
-        money_total: { integerValue: String(dist.total || 2500) },
+        money_total: { integerValue: String(dist.total ?? 0) },
         money_distribution_synced_at: { timestampValue: new Date().toISOString() }
       };
 
@@ -11679,19 +12395,26 @@
       ];
 
       const hash = JSON.stringify(dist);
-      if (hash === lastMoneySyncHash) return;
+      if (hash === lastMoneySyncHash) return true;
       lastMoneySyncHash = hash;
 
       const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanId)}?${updateMask.join('&')}`;
 
-      await fetch(url, {
+      const res = await fetch(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields })
       });
+      if (!res.ok) {
+        if (lastMoneySyncHash === hash) lastMoneySyncHash = '';
+        return false;
+      }
       console.log('[FamilyCard] Money distribution synced to Firestore:', cleanId);
+      return true;
     } catch (err) {
+      lastMoneySyncHash = '';
       console.warn('[FamilyCard] Firestore money sync notice:', err.message);
+      return false;
     }
   }
 
@@ -12330,7 +13053,13 @@
     const submitBtn = document.querySelector('.family-card-form-footer__btn--submit');
     const submitDisabled = submitBtn ? Boolean(submitBtn.disabled || submitBtn.classList.contains('v-btn--disabled')) : true;
     if (!panel) return { hasDom: false, agreed: false, submitDisabled, hasSubmitBtn: Boolean(submitBtn) };
-    const cb = panel.querySelector('input[type="checkbox"]');
+    const s11Toolbar = typeof panel.querySelector === 'function' ? panel.querySelector('#fc-section11-toolbar') : null;
+    const cb = Array.from(panel.querySelectorAll('input[type="checkbox"]'))
+      .find((el) => {
+        if (el.id && /^fc-/.test(el.id)) return false;
+        if (s11Toolbar && typeof s11Toolbar.contains === 'function' && s11Toolbar.contains(el)) return false;
+        return true;
+      }) || null;
     const agreed = cb ? Boolean(cb.checked || cb.getAttribute('aria-checked') === 'true') : false;
     return { hasDom: true, panel, checkbox: cb, agreed, submitDisabled, hasSubmitBtn: Boolean(submitBtn) };
   }
@@ -12383,9 +13112,11 @@
           });
 
           panel.querySelectorAll('.v-input--checkbox, input[type="checkbox"]').forEach((node) => {
+            if (node.id && /^fc-/.test(node.id)) return;
+            if (node.closest && node.closest('[id^="fc-section"], #fc-assistant-widget')) return;
             const box = node.matches('input') ? (node.closest('.v-input--checkbox, label') || node.parentElement) : node;
             const cb = node.matches('input') ? node : box?.querySelector('input[type="checkbox"]');
-            if (!cb) return;
+            if (!cb || (cb.id && /^fc-/.test(cb.id)) || (cb.closest && cb.closest('[id^="fc-section"], #fc-assistant-widget'))) return;
             const lbl = box?.querySelector('label')?.textContent?.replace(/\*/g, '').trim() || 'সম্মতি চেকবক্স';
             const cleanLbl = normalizeBn(lbl);
             if (!cleanLbl || seenLabels.has(cleanLbl)) return;
@@ -12396,7 +13127,7 @@
           });
 
           Array.from(panel.querySelectorAll('.v-input, .fm-q-card'))
-            .filter(wrap => !wrap.classList?.contains('v-input--radio-group') && !wrap.classList?.contains('v-input--checkbox'))
+            .filter(wrap => !(wrap.closest && wrap.closest('[id^="fc-section"], #fc-assistant-widget')) && !wrap.classList?.contains('v-input--radio-group') && !wrap.classList?.contains('v-input--checkbox'))
             .forEach((wrap) => {
               const lblEl = wrap.querySelector('label, .fm-q-title');
               const inp = Array.from(wrap.querySelectorAll('input, textarea')).find(el => el.type !== 'radio' && el.type !== 'checkbox');
@@ -12441,6 +13172,138 @@
     return { steps, totalFields, filledFields, missingRequired, pct, crossLinks };
   }
 
+  // --- STEP 7 NOMINEE (tab="8"), STEP 11 ENTRY USER (tab="7"), LIVE OPTION CATALOG & CROSS-STEP SYNC (Bookmarklet Parity) ---
+  let isFillingExtNominee = false;
+  async function handleSectionNominee(opts = {}) {
+    const force = Boolean(opts && opts.force);
+    const tab8 = document.querySelector('[data-family-card-tab="8"]');
+    if (!tab8 || (!force && !isPanelActiveVisible(tab8))) return null;
+    if (isFillingExtNominee || (!force && tab8.dataset.fcNomAutoApplied === 'true')) return null;
+    isFillingExtNominee = true;
+    try {
+      const preMembers = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+      const cardNodes = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+      const domMembers = cardNodes.map((card) => {
+        const isSelf = card.classList.contains('fm-member-card--self') || (normalizeBn(card.textContent).includes('সদস্য - ১') && normalizeBn(card.textContent).includes('নিজ'));
+        const ents = collectTabFieldEntries(card);
+        return {
+          nameBn: findEntryByKeywords(ents, FC_FIELD_SPECS.nameBn)?.value || '',
+          nameEn: findEntryByKeywords(ents, FC_FIELD_SPECS.nameEn)?.value || '',
+          relation: isSelf ? 'নিজে' : (findEntryByKeywords(ents, ['সম্পর্ক'])?.value || ''),
+          docType: findEntryByKeywords(ents, FC_FIELD_SPECS.docBrc)?.value ? 'birth_certificate' : 'nid',
+          docNum: normalizeDigits(findEntryByKeywords(ents, FC_FIELD_SPECS.docBrc)?.value || findEntryByKeywords(ents, FC_FIELD_SPECS.docNid)?.value || '').replace(/[^0-9]/g, ''),
+          dob: findEntryByKeywords(ents, FC_FIELD_SPECS.dob)?.value || ''
+        };
+      });
+      const merged = [...domMembers, ...preMembers];
+      const tab1 = document.querySelector('[data-family-card-tab="1"]');
+      const s2 = tab1 && typeof readStep2FieldState === 'function' ? readStep2FieldState(tab1) : {};
+      const dag = typeof window !== 'undefined' ? window.FC_HOUSEHOLD_DAG : null;
+      const nom = dag && typeof dag.selectBestNominee === 'function'
+        ? dag.selectBestNominee({
+            step1: { docNumber: getPrimaryApplicantNid(), gender: s2?.gender || lastExtractedData?.gender || 'নারী' },
+            step2: { nameBn: s2?.nameBn || '', spouseBn: s2?.spouseBn || '', spouseEn: s2?.spouseEn || '', maritalStatus: s2?.marital || '', mobile: s2?.mobile || '' },
+            members: merged
+          })
+        : null;
+      if (!nom || (!nom.nameBn && !nom.docNumber && !nom.mobile)) return null;
+      const entries = collectTabFieldEntries(tab8);
+      const valOpts = force ? { ignoreUserGuard: true, respectNonEmpty: false, noFocus: true } : { respectNonEmpty: true, noFocus: true };
+      let filled = 0;
+      const setField = (kws, val) => {
+        if (!val) return;
+        const inp = findEntryByKeywords(entries, kws)?.input;
+        if (inp && setReactiveValue(inp, val, valOpts)) filled++;
+      };
+      setField(FC_FIELD_SPECS.nameBn, nom.nameBn);
+      setField(FC_FIELD_SPECS.nameEn, nom.nameEn);
+      setField(['মোবাইল', 'mobile'], nom.mobile);
+      if (nom.docNumber) {
+        const idInp = entries.find((e) => e.input && !/মোবাইল|ফোন|mobile|অ্যাকাউন্ট/.test(e.labelText) && /এনআইডি|পরিচিতি|নিবন্ধন|নম্বর|nid|brc/i.test(e.labelText))?.input;
+        if (idInp && setReactiveValue(idInp, nom.docNumber, valOpts)) filled++;
+      }
+      if (nom.dob) setField(FC_FIELD_SPECS.dob, standardizeDate(nom.dob));
+      if (nom.relation && await selectDropdownByLabel(['সম্পর্ক'], nom.relation, tab8, { respectNonEmpty: !force })) filled++;
+      if (filled > 0) tab8.dataset.fcNomAutoApplied = 'true';
+      return nom;
+    } finally {
+      isFillingExtNominee = false;
+    }
+  }
+
+  let isFillingExtEntryUser = false;
+  async function handleSection10EntryUser(forceAll = false) {
+    const tab7 = document.querySelector('[data-family-card-tab="7"]');
+    if (!tab7 || (!forceAll && !isPanelActiveVisible(tab7))) return null;
+    if (isFillingExtEntryUser) return null;
+    isFillingExtEntryUser = true;
+    try {
+      const entries = collectTabFieldEntries(tab7);
+      const savedName = localStorage.getItem('fc_enumerator_name') || myDeviceName || '';
+      const savedDesig = localStorage.getItem('fc_enumerator_desig') || 'ইনুমারেটর';
+      const savedMobile = localStorage.getItem('fc_enumerator_mobile') || '';
+      const valOpts = { ignoreUserGuard: forceAll, respectNonEmpty: !forceAll, noFocus: true };
+      for (const e of entries) {
+        const l = e.labelText || '';
+        if (e.vSelect && /পদবি|পদবী|designation/i.test(l) && savedDesig) {
+          await selectSingleVuetifyOption(e.col || e.vSelect, [savedDesig], { respectNonEmpty: !forceAll });
+        } else if (e.input && !e.input.disabled && !e.input.readOnly) {
+          if (/নাম|name/i.test(l) && savedName) setReactiveValue(e.input, savedName, valOpts);
+          else if (/মোবাইল|ফোন|mobile/i.test(l) && savedMobile) setReactiveValue(e.input, savedMobile, valOpts);
+          else if (/পদবি|পদবী|designation/i.test(l) && savedDesig) setReactiveValue(e.input, savedDesig, valOpts);
+        }
+      }
+      return entries.length;
+    } finally {
+      isFillingExtEntryUser = false;
+    }
+  }
+
+  function captureExtPortalOptionCatalog(scopeEl, tabTag) {
+    if (!scopeEl || typeof window === 'undefined') return;
+    const reqId = `fccat_${Date.now()}_${++_fcBridgeSeq}`;
+    try {
+      scopeEl.setAttribute('data-fc-vue-req', reqId);
+      scopeEl.removeAttribute('data-fc-vue-res');
+      window.dispatchEvent(new CustomEvent('fc-ext-vue-catalog', { detail: JSON.stringify({ reqId }) }));
+      const raw = scopeEl.getAttribute('data-fc-vue-res');
+      scopeEl.removeAttribute('data-fc-vue-req');
+      scopeEl.removeAttribute('data-fc-vue-res');
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed?.ok && Array.isArray(parsed.entries) && parsed.entries.length) {
+        const catalog = safeJsonParse(localStorage.getItem('fc_portal_option_catalog_v1'), {});
+        let changed = false;
+        for (const ent of parsed.entries) {
+          const key = `${tabTag}:${ent.label.slice(0, 64)}`;
+          const sig = ent.options.join('|');
+          if (!catalog[key] || catalog[key].sig !== sig) {
+            catalog[key] = { tab: tabTag, label: ent.label, options: ent.options, sig, updatedAt: Date.now() };
+            changed = true;
+          }
+        }
+        if (changed) safeSetLocalStorage('fc_portal_option_catalog_v1', JSON.stringify(catalog));
+      }
+    } catch (_) {}
+  }
+
+  function syncCrossStepDependencies(sourceStep = 'all') {
+    try {
+      const tab1 = document.querySelector('[data-family-card-tab="1"]');
+      const s2 = tab1 && typeof readStep2FieldState === 'function' ? readStep2FieldState(tab1) : null;
+      if ((sourceStep === 'all' || sourceStep === 'step2') && s2?.mobile) {
+        const s6Elems = typeof getSection6BankElements === 'function' ? getSection6BankElements() : null;
+        if (s6Elems && /এমএফএস|mfs/i.test(s6Elems.accountTypeText || '') && s6Elems.accountNumberInput && !s6Elems.accountNumberInput.value.trim()) {
+          setReactiveValue(s6Elems.accountNumberInput, s2.mobile, { noFocus: true });
+        }
+      }
+      const tab5 = document.querySelector('[data-family-card-tab="5"]');
+      if (tab5 && isPanelActiveVisible(tab5) && typeof handleSection7Eligibility === 'function') handleSection7Eligibility(false);
+      const tab10 = document.querySelector('[data-family-card-tab="10"]');
+      if (tab10 && isPanelActiveVisible(tab10) && typeof handleSection9MoneyUsage === 'function') handleSection9MoneyUsage(false);
+    } catch (_) {}
+  }
+
   function handleSection11Consent() {
     const tab11 = document.querySelector('[data-family-card-tab="11"]');
     if (!tab11 || !isPanelActiveVisible(tab11)) return;
@@ -12453,7 +13316,29 @@
       tab11.insertBefore(bar, tab11.firstChild);
     }
     const trace = collectFullFieldTrace();
-    const sig = `${c11.agreed}|${c11.submitDisabled}|${s10.filledCount}|${trace.missingRequired}`;
+    let pmtGateHtml = '';
+    let pmtGateSig = 'ok';
+    try {
+      const dag = typeof window !== 'undefined' ? window.FC_HOUSEHOLD_DAG : null;
+      if (dag && typeof dag.validateHouseholdGate === 'function') {
+        const s5Live = typeof trackSection5Data === 'function' ? trackSection5Data() : {};
+        const preLive = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+        const s2Live = typeof readStep2FieldState === 'function' ? readStep2FieldState(document.querySelector('[data-family-card-tab="1"]')) : {};
+        const gateRes = dag.validateHouseholdGate({
+          step1: { docNumber: getPrimaryApplicantNid(), gender: s2Live?.gender || lastExtractedData?.gender || '' },
+          step2: { nameBn: s2Live?.nameBn || '', maritalStatus: s2Live?.marital || '', religion: s2Live?.religion || '', mobile: s2Live?.mobile || '' },
+          step5: s5Live || {},
+          members: preLive
+        });
+        pmtGateSig = `${gateRes.disqualifiers.length}|${gateRes.blockers.length}|${gateRes.pmtWarnings.length}`;
+        if (gateRes.disqualifiers.length || gateRes.pmtWarnings.length) {
+          const dqHtml = gateRes.disqualifiers.map((d) => `<div style="color:#991b1b; font-weight:700;">🚨 ${escapeHtml(d.text)}</div>`).join('');
+          const wHtml = gateRes.pmtWarnings.slice(0, 3).map((w) => `<div style="color:#854d0e;">⚠️ ${escapeHtml(w.text)}</div>`).join('');
+          pmtGateHtml = `<div style="background:#fffbeb; border:1px solid #f59e0b; border-radius:7px; padding:6px 8px; margin-bottom:7px; font-size:10.5px;">${dqHtml}${wHtml}</div>`;
+        }
+      }
+    } catch (_) {}
+    const sig = `${c11.agreed}|${c11.submitDisabled}|${s10.filledCount}|${trace.missingRequired}|${pmtGateSig}`;
     if (bar.dataset.lastSig === sig) return;
     bar.dataset.lastSig = sig;
     bar.innerHTML = `
@@ -12463,6 +13348,7 @@
           ${c11.agreed ? '☑️ সম্মতি নির্বাচিত' : '⚠️ সম্মতি বাকি'} • ${toBnDigits(trace.pct)}% প্রস্তুত
         </span>
       </div>
+      ${pmtGateHtml}
       <div style="font-size:11px; color:#334155; margin-bottom:7px;">
         এন্ট্রি ব্যবহারকারী: <b>${s10.hasDom ? `${toBnDigits(s10.filledCount)}/${toBnDigits(s10.totalFields)} ফিল্ড` : 'দেখুন'}</b> •
         সাবমিট বাটন: <b>${c11.submitDisabled ? '🔒 নিষ্ক্রিয়' : '🟢 সক্রিয়'}</b>
@@ -12807,7 +13693,7 @@
     };
 
     body.querySelector('#fc-sum-cloud-btn').onclick = async () => {
-      const docId = s.familyId || s.applicant.nid;
+      const docId = normalizeDigits(String(s.familyId || s.applicant.nid || '')).replace(/[^0-9A-Za-z_-]/g, '');
       if (!docId) {
         alert('পরিবার আইডি বা NID পাওয়া যায়নি!');
         return;
@@ -12927,6 +13813,8 @@
   const FIRESTORE_SURVEY_TIMERS_LOG_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/SURVEY_TIMERS/logs';
   const FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_timers';
   const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
+  const EDGE_SURVEY_TIMER_MIRROR = 'https://familycard.afridi.app/api/survey-timer';
+  let isFlushingPortalTimers = false;
 
   let activePortalTimer = null;
   let portalTimerTickInterval = null;
@@ -13120,6 +14008,10 @@
 
   async function persistPortalSurveyTimerToDb(entry, opts = {}) {
     if (!entry || !entry.sessionId) return false;
+    const safeDurationSec = Math.min(86400, Math.max(0, Math.round(Number(entry.durationSec || 0))));
+    const safeDurationMs = Math.min(86400000, Math.max(0, Math.round(Number(entry.durationMs || safeDurationSec * 1000))));
+    const safeStartedAtMs = Number(entry.startedAtMs || Date.now());
+    const safeEndedAtMs = Math.max(safeStartedAtMs, Number(entry.endedAtMs || (safeStartedAtMs + safeDurationMs)));
     const payload = {
       sessionId: entry.sessionId,
       familyId: entry.familyId || '',
@@ -13134,11 +14026,12 @@
       readinessPct: Number(entry.readinessPct || 0),
       startReason: entry.startReason || 'portal_survey',
       endReason: entry.endReason || 'portal_submit',
-      startedAtMs: entry.startedAtMs,
-      endedAtMs: entry.endedAtMs,
-      durationMs: entry.durationMs,
-      durationSec: entry.durationSec,
-      durationLabel: entry.durationLabel
+      startedAtMs: safeStartedAtMs,
+      endedAtMs: safeEndedAtMs,
+      durationMs: safeDurationMs,
+      durationSec: safeDurationSec,
+      durationLabel: entry.durationLabel || formatPortalTimerDurationLabel(safeDurationSec),
+      skipDocPatch: Boolean(opts.skipDocPatch)
     };
 
     try {
@@ -13148,85 +14041,100 @@
       localStorage.setItem(PORTAL_TIMER_PENDING_KEY, JSON.stringify(next.slice(-30)));
     } catch (_) {}
 
-    const fields = {
-      session_id: { stringValue: payload.sessionId },
-      family_id: { stringValue: payload.familyId },
-      doc_id: { stringValue: payload.docId },
-      applicant_name: { stringValue: payload.applicantName },
-      doc_type: { stringValue: payload.docType },
-      source: { stringValue: payload.source },
-      room_code: { stringValue: payload.roomCode },
-      device_name: { stringValue: payload.deviceName },
-      survey_status: { stringValue: payload.surveyStatus },
-      timer_status: { stringValue: 'ended' },
-      readiness_pct: { integerValue: String(payload.readinessPct) },
-      start_reason: { stringValue: payload.startReason },
-      end_reason: { stringValue: payload.endReason },
-      started_at_ms: { integerValue: String(payload.startedAtMs) },
-      ended_at_ms: { integerValue: String(payload.endedAtMs) },
-      started_at: { timestampValue: new Date(payload.startedAtMs).toISOString() },
-      ended_at: { timestampValue: new Date(payload.endedAtMs).toISOString() },
-      duration_ms: { integerValue: String(payload.durationMs) },
-      duration_sec: { integerValue: String(payload.durationSec) },
-      duration_label: { stringValue: payload.durationLabel }
-    };
-    const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
     let synced = false;
-    try {
-      const bodyStr = JSON.stringify({ fields });
-      const [fsRes] = await Promise.all([
-        fetch(`${FIRESTORE_SURVEY_TIMERS_LOG_BASE}/${encodeURIComponent(payload.sessionId)}?${mask}`, {
-          method: 'PATCH',
+    // 1. Primary: Edge API dual-host failover
+    for (const apiUrl of [EDGE_SURVEY_TIMER_API, EDGE_SURVEY_TIMER_MIRROR]) {
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+        const edgeRes = await fetch(apiUrl, {
+          method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: bodyStr,
-          keepalive: true
-        }).catch(() => null),
-        fetch(`${FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE}/${encodeURIComponent(payload.sessionId)}?${mask}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: bodyStr,
-          keepalive: true
-        }).catch(() => null)
-      ]);
-      if (fsRes && fsRes.ok) synced = true;
+          body: JSON.stringify(payload),
+          keepalive: true,
+          ...(ctrl ? { signal: ctrl.signal } : {})
+        }).catch(() => null);
+        if (tm) clearTimeout(tm);
+        if (edgeRes && edgeRes.ok) {
+          synced = true;
+          break;
+        }
+      } catch (_) {}
+    }
 
-      const targetDocIds = !opts.skipDocPatch
-        ? Array.from(new Set([payload.familyId, payload.docId].filter((id) => id && id !== 'SURVEY_TIMERS')))
-        : [];
-      if (targetDocIds.length > 0) {
-        const docFields = {
-          survey_session_id: { stringValue: payload.sessionId },
-          survey_started_at: { timestampValue: new Date(payload.startedAtMs).toISOString() },
-          survey_ended_at: { timestampValue: new Date(payload.endedAtMs).toISOString() },
-          survey_duration_sec: { integerValue: String(payload.durationSec) },
-          survey_duration_label: { stringValue: payload.durationLabel },
-          survey_timer_status: { stringValue: 'ended' }
-        };
-        const docMask = Object.keys(docFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-        for (const targetId of targetDocIds) {
-          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields: docFields }),
-            keepalive: true
-          }).catch(() => {});
-          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(targetId)}/logs/${encodeURIComponent(`timer_${payload.sessionId}`)}?${mask}`, {
+    // 2. Fallback: direct Firestore only if Edge APIs failed
+    if (!synced) {
+      const fields = {
+        session_id: { stringValue: payload.sessionId },
+        family_id: { stringValue: payload.familyId },
+        doc_id: { stringValue: payload.docId },
+        applicant_name: { stringValue: payload.applicantName },
+        doc_type: { stringValue: payload.docType },
+        source: { stringValue: payload.source },
+        room_code: { stringValue: payload.roomCode },
+        device_name: { stringValue: payload.deviceName },
+        survey_status: { stringValue: payload.surveyStatus },
+        timer_status: { stringValue: 'ended' },
+        readiness_pct: { integerValue: String(payload.readinessPct) },
+        start_reason: { stringValue: payload.startReason },
+        end_reason: { stringValue: payload.endReason },
+        started_at_ms: { integerValue: String(payload.startedAtMs) },
+        ended_at_ms: { integerValue: String(payload.endedAtMs) },
+        started_at: { timestampValue: new Date(payload.startedAtMs).toISOString() },
+        ended_at: { timestampValue: new Date(payload.endedAtMs).toISOString() },
+        duration_ms: { integerValue: String(payload.durationMs) },
+        duration_sec: { integerValue: String(payload.durationSec) },
+        duration_label: { stringValue: payload.durationLabel }
+      };
+      const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+      try {
+        const bodyStr = JSON.stringify({ fields });
+        const [fsRes, fsColRes] = await Promise.all([
+          fetch(`${FIRESTORE_SURVEY_TIMERS_LOG_BASE}/${encodeURIComponent(payload.sessionId)}?${mask}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: bodyStr,
             keepalive: true
-          }).catch(() => {});
-        }
-      }
+          }).catch(() => null),
+          fetch(`${FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE}/${encodeURIComponent(payload.sessionId)}?${mask}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: bodyStr,
+            keepalive: true
+          }).catch(() => null)
+        ]);
+        if ((fsRes && fsRes.ok) || (fsColRes && fsColRes.ok)) synced = true;
 
-      const edgeRes = await fetch(EDGE_SURVEY_TIMER_API, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        keepalive: true
-      }).catch(() => null);
-      if (edgeRes && edgeRes.ok) synced = true;
-    } catch (_) {}
+        const targetDocIds = !opts.skipDocPatch
+          ? Array.from(new Set([payload.familyId, payload.docId].filter((id) => id && id !== 'SURVEY_TIMERS')))
+          : [];
+        if (targetDocIds.length > 0) {
+          const docFields = {
+            survey_session_id: { stringValue: payload.sessionId },
+            survey_started_at: { timestampValue: new Date(payload.startedAtMs).toISOString() },
+            survey_ended_at: { timestampValue: new Date(payload.endedAtMs).toISOString() },
+            survey_duration_sec: { integerValue: String(payload.durationSec) },
+            survey_duration_label: { stringValue: payload.durationLabel },
+            survey_timer_status: { stringValue: 'ended' }
+          };
+          const docMask = Object.keys(docFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+          for (const targetId of targetDocIds) {
+            fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ fields: docFields }),
+              keepalive: true
+            }).catch(() => {});
+            fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(targetId)}/logs/${encodeURIComponent(`timer_${payload.sessionId}`)}?${mask}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: bodyStr,
+              keepalive: true
+            }).catch(() => {});
+          }
+        }
+      } catch (_) {}
+    }
 
     if (synced) {
       try {
@@ -13237,7 +14145,22 @@
     return synced;
   }
 
+  function beaconPendingPortalTimers() {
+    try {
+      if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return;
+      const q = JSON.parse(localStorage.getItem(PORTAL_TIMER_PENDING_KEY) || '[]');
+      if (!Array.isArray(q) || q.length === 0) return;
+      for (const item of q.slice(0, 5)) {
+        if (!item || !item.sessionId) continue;
+        const blob = new Blob([JSON.stringify({ ...item, skipDocPatch: true })], { type: 'application/json' });
+        navigator.sendBeacon(EDGE_SURVEY_TIMER_API, blob);
+      }
+    } catch (_) {}
+  }
+
   async function flushPendingPortalTimers() {
+    if (isFlushingPortalTimers) return;
+    isFlushingPortalTimers = true;
     try {
       const q = JSON.parse(localStorage.getItem(PORTAL_TIMER_PENDING_KEY) || '[]');
       if (!Array.isArray(q) || q.length === 0) return;
@@ -13245,6 +14168,9 @@
         await persistPortalSurveyTimerToDb(item, { skipDocPatch: true });
       }
     } catch (_) {}
+    finally {
+      isFlushingPortalTimers = false;
+    }
   }
 
   async function endPortalSurveyTimer(endReason = 'portal_submit', opts = {}) {
@@ -13316,6 +14242,47 @@
     return inputs.every(i => !String(i.value || '').trim());
   }
 
+  function resetActiveSurveyState(reason = 'reset') {
+    lastExtractedData = null;
+    if (typeof window !== 'undefined') {
+      window.__fcStep0FilledKey = '';
+      window.__fcStep1FilledKey = '';
+      window.__fcMainApplicantStoredFid = '';
+    }
+    hasGeoCapturedForFid = '';
+    geoCaptureInFlightFid = '';
+    lastSavedStepBackupHash = '';
+    lastCrossMatchHash = '';
+    lastMoneySyncHash = '';
+    lastSyncedMapSig = '';
+    lastCapturedHouseGps = null;
+    try { localStorage.removeItem(START_GPS_STORAGE_KEY); } catch (_) {}
+    try {
+      localStorage.removeItem('fc_preloaded_members_default');
+      localStorage.removeItem('fc_section5_data');
+      localStorage.removeItem('fc_section8_data');
+    } catch (_) {}
+    try {
+      document.querySelectorAll('[data-fc-user-edited], [data-fc-s4-user-edited], [data-fc-s4-auto-applied], [data-fc-s7-default-applied], [data-fc-s7-user-edited], [data-fc-member-auto-filled], [data-fc-s4-drop-tries], [data-fc-s4-perm-tries], [data-fc-s4-retoggled]').forEach((el) => {
+        delete el.dataset.fcUserEdited;
+        delete el.dataset.fcS4UserEdited;
+        delete el.dataset.fcS4AutoApplied;
+        delete el.dataset.fcS7DefaultApplied;
+        delete el.dataset.fcS7UserEdited;
+        delete el.dataset.fcMemberAutoFilled;
+        delete el.dataset.fcS4DropTries;
+        delete el.dataset.fcS4PermTries;
+        delete el.dataset.fcS4Retoggled;
+      });
+    } catch (_) {}
+    if (typeof updateWidgetPreview === 'function') {
+      try { updateWidgetPreview(null); } catch (_) {}
+    }
+    if (typeof setScanTarget === 'function') {
+      try { setScanTarget('applicant', null, 1); } catch (_) {}
+    }
+  }
+
   function syncPortalSurveyLifecycle() {
     const formOpen = isPortalSurveyFormVisible();
     const curFid = scrapeFamilyId() || '';
@@ -13336,6 +14303,7 @@
             portalUrlKey: curUrlKey,
             startReason: 'new_family_id'
           });
+          if (typeof resetActiveSurveyState === 'function') resetActiveSurveyState('new_family_id');
           return;
         }
         let updated = false;
@@ -13353,9 +14321,17 @@
         }
         if (updated) savePortalSurveyTimerState(st);
 
-        const activeDialogText = document.querySelector('.v-snack--active, .swal2-popup')?.textContent || '';
-        if (/সফলভাবে\s*(?:জমা|দাখিল|সংরক্ষণ)|আবেদন\s*সফল|submitted\s*successfully/i.test(activeDialogText)) {
+        const activeDialogEl = document.querySelector('.v-snack--active, .swal2-popup');
+        const activeDialogText = activeDialogEl?.textContent || '';
+        const isErrDlg = Boolean(activeDialogEl && activeDialogEl.querySelector('.swal2-error, .mdi-alert-circle, .error--text'));
+        if (!isErrDlg && /সফলভাবে\s*(?:জমা|দাখিল|সংরক্ষণ)|আবেদন\s*সফল|submitted\s*successfully/i.test(activeDialogText)) {
+          pendingPortalSubmitAt = 0;
           endPortalSurveyTimer('portal_success_toast');
+          if (typeof activeLockedApp !== 'undefined' && activeLockedApp && typeof completeExtActiveLockedApp === 'function') {
+            completeExtActiveLockedApp('portal_success_toast');
+          } else if (typeof resetActiveSurveyState === 'function') {
+            resetActiveSurveyState('portal_success_toast');
+          }
         }
         return;
       }
@@ -13363,19 +14339,28 @@
       const msSinceEnd = now - Number(st.endedAtMs || 0);
       if (msSinceEnd > 2200) {
         if (curFid && curFid !== st.familyId) {
+          if (typeof resetActiveSurveyState === 'function') resetActiveSurveyState('new_family_id_after_end');
           startPortalSurveyTimer({ familyId: curFid, portalUrlKey: curUrlKey, startReason: 'new_family_id_after_end' });
           return;
         }
         if (curUrlKey !== st.portalUrlKey) {
+          if (typeof resetActiveSurveyState === 'function') resetActiveSurveyState('new_route_after_end');
           startPortalSurveyTimer({ familyId: curFid, portalUrlKey: curUrlKey, startReason: 'new_route_after_end' });
           return;
         }
         if (!curFid && (st.familyId || st.docNumber) && msSinceEnd > 3200 && isStep0BlankForNewSurvey()) {
+          if (typeof resetActiveSurveyState === 'function') resetActiveSurveyState('step0_reset_after_end');
           startPortalSurveyTimer({ familyId: '', portalUrlKey: curUrlKey, startReason: 'step0_reset_after_end' });
         }
       }
-    } else if (st && st.status === 'running' && pendingPortalSubmitAt > 0 && now - pendingPortalSubmitAt < 120000) {
-      endPortalSurveyTimer('portal_submit_navigated');
+    } else if (pendingPortalSubmitAt > 0 && now - pendingPortalSubmitAt < 120000) {
+      pendingPortalSubmitAt = 0;
+      if (st && st.status === 'running') endPortalSurveyTimer('portal_submit_navigated');
+      if (typeof activeLockedApp !== 'undefined' && activeLockedApp && typeof completeExtActiveLockedApp === 'function') {
+        completeExtActiveLockedApp('portal_submit_navigated');
+      } else if (typeof resetActiveSurveyState === 'function') {
+        resetActiveSurveyState('portal_submit_navigated');
+      }
     }
   }
 
@@ -13408,19 +14393,34 @@
 
       const inDialog = btn.closest('.v-dialog--active, .swal2-popup');
       if (inDialog && pendingPortalSubmitAt > 0 && Date.now() - pendingPortalSubmitAt < 60000) {
+        const dialogTxt = normalizeBn(inDialog.textContent || '');
+        const isErrorDialog = Boolean(typeof inDialog.querySelector === 'function' && inDialog.querySelector('.swal2-error, .swal2-warning'))
+          || /ত্রুটি|ব্যর্থ|ভুল|আবশ্যক|required|failed|error/i.test(dialogTxt);
+        if (isErrorDialog) {
+          pendingPortalSubmitAt = 0;
+          return;
+        }
         if (/না|বাতিল|বন্ধ|cancel|close/i.test(txt)) {
+          pendingPortalSubmitAt = 0;
           const st = getPortalSurveyTimerState();
           if (st && st.status === 'ended' && st.endReason === 'portal_submit') {
             st.status = 'running';
             st.endedAtMs = null;
             st.endReason = '';
-            pendingPortalSubmitAt = 0;
             savePortalSurveyTimerState(st);
             startPortalTimerTicker();
             updateExtTimerBadgeUI();
           }
         } else if (/হ্যাঁ|নিশ্চিত|দাখিল|জমা|সাবমিট|ok|confirm|yes/i.test(txt)) {
-          endPortalSurveyTimer('portal_submit_confirmed', { forceUpdate: true });
+          pendingPortalSubmitAt = 0;
+          endPortalSurveyTimer('portal_submit_confirmed', { forceUpdate: true }).then((done) => {
+            if (done) showToast(`⏱️ জরিপ সম্পন্ন: ${done.durationLabel} (ডাটাবেসে সংরক্ষিত)`);
+          });
+          if (typeof activeLockedApp !== 'undefined' && activeLockedApp && typeof completeExtActiveLockedApp === 'function') {
+            completeExtActiveLockedApp('portal_submit_confirmed');
+          } else if (typeof resetActiveSurveyState === 'function') {
+            resetActiveSurveyState('portal_submit_confirmed');
+          }
         }
       }
     }, true);
@@ -13440,7 +14440,18 @@
     wrapHistory('replaceState');
     window.addEventListener('popstate', () => setTimeout(syncPortalSurveyLifecycle, 120));
     window.addEventListener('hashchange', () => setTimeout(syncPortalSurveyLifecycle, 120));
-    window.addEventListener('pagehide', () => { flushPendingPortalTimers(); });
+    window.addEventListener('pagehide', () => {
+      beaconPendingPortalTimers();
+      flushPendingPortalTimers();
+      try {
+        if (activeMediaStream) {
+          activeMediaStream.getTracks().forEach(t => t.stop());
+          activeMediaStream = null;
+        }
+      } catch (_) {}
+    });
+    window.addEventListener('online', () => { flushPendingPortalTimers(); });
+    setInterval(() => { if (!document.hidden && navigator.onLine !== false) flushPendingPortalTimers(); }, 60000);
   }
 
   async function openExtTimerModal() {
@@ -13504,30 +14515,46 @@
       if (Array.isArray(r)) localArr = r;
     } catch (_) {}
     let remoteArr = [];
-    try {
-      let pageToken = '';
-      for (let page = 0; page < 10; page++) {
-        const resp = await fetch(`${FIRESTORE_SURVEY_TIMERS_LOG_BASE}?pageSize=300&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, { cache: 'no-store' }).catch(() => null);
-        if (!resp || !resp.ok) break;
-        const j = await resp.json().catch(() => ({}));
-        const docs = Array.isArray(j.documents) ? j.documents : [];
-        for (const d of docs) {
-          const f = d.fields || {};
-          remoteArr.push({
-            sessionId: f.session_id?.stringValue || d.name?.split('/').pop() || '',
-            familyId: f.family_id?.stringValue || '',
-            docId: f.doc_id?.stringValue || '',
-            applicantName: f.applicant_name?.stringValue || '',
-            source: f.source?.stringValue || '',
-            endedAtMs: Number(f.ended_at_ms?.integerValue || f.ended_at_ms?.doubleValue || 0),
-            durationSec: Number(f.duration_sec?.integerValue || 0),
-            durationLabel: f.duration_label?.stringValue || ''
-          });
+    // 1. Primary: Edge API /api/survey-timer (dual-host failover)
+    for (const apiUrl of [EDGE_SURVEY_TIMER_API, EDGE_SURVEY_TIMER_MIRROR]) {
+      try {
+        const r = await fetch(`${apiUrl}?limit=100&t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+        if (r && r.ok) {
+          const j = await r.json().catch(() => ({}));
+          if (Array.isArray(j.timers) && j.timers.length > 0) {
+            remoteArr = j.timers;
+            break;
+          }
         }
-        if (!j.nextPageToken) break;
-        pageToken = j.nextPageToken;
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
+    // 2. Fallback: Direct Firestore survey_timers logs
+    if (remoteArr.length === 0) {
+      try {
+        let pageToken = '';
+        for (let page = 0; page < 10; page++) {
+          const resp = await fetch(`${FIRESTORE_SURVEY_TIMERS_LOG_BASE}?pageSize=300&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, { cache: 'no-store' }).catch(() => null);
+          if (!resp || !resp.ok) break;
+          const j = await resp.json().catch(() => ({}));
+          const docs = Array.isArray(j.documents) ? j.documents : [];
+          for (const d of docs) {
+            const f = d.fields || {};
+            remoteArr.push({
+              sessionId: f.session_id?.stringValue || d.name?.split('/').pop() || '',
+              familyId: f.family_id?.stringValue || '',
+              docId: f.doc_id?.stringValue || '',
+              applicantName: f.applicant_name?.stringValue || '',
+              source: f.source?.stringValue || '',
+              endedAtMs: Number(f.ended_at_ms?.integerValue || f.ended_at_ms?.doubleValue || 0),
+              durationSec: Number(f.duration_sec?.integerValue || 0),
+              durationLabel: f.duration_label?.stringValue || ''
+            });
+          }
+          if (!j.nextPageToken) break;
+          pageToken = j.nextPageToken;
+        }
+      } catch (_) {}
+    }
     const merged = new Map();
     for (const x of [...localArr, ...remoteArr]) {
       if (x && x.sessionId) merged.set(x.sessionId, x);
@@ -13552,11 +14579,759 @@
   startPortalTimerTicker();
   updateExtTimerBadgeUI();
 
-  // Auto-fill Step 2 (ব্যক্তিগত তথ্য) and Sections 3-9 safely with debounced MutationObserver
+  // ==========================================================================
+  // 📥 APPLICATIONS QUEUE TOP BAR & ZERO-MISMATCH LOCK ENGINE (Extension Parity)
+  // ==========================================================================
+  const EXT_APPS_API_BASES = [
+    'https://familycard-10n.pages.dev/api/applications',
+    'https://familycard.afridi.app/api/applications'
+  ];
+  const EXT_COLLECTORS_API_BASES = [
+    'https://familycard-10n.pages.dev/api/collectors',
+    'https://familycard.afridi.app/api/collectors'
+  ];
+  const EXT_FIRESTORE_APPS_DIRECT = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
+  const EXT_ACTIVE_APP_SESSION_KEY = 'fc_bm_active_locked_app_v1';
+  const EXT_PENDING_SUBMITTED_KEY = 'fc_bm_pending_submitted_apps_v1';
+
+  let extTopQueueApps = [];
+  let extTopQueueSummary = null;
+  let extTopQueueFilter = 'queued';
+  let extTopQueueSearch = '';
+  let extTopQueueCollapsed = localStorage.getItem('fc_top_queue_collapsed') === '1';
+  let activeLockedApp = safeJsonParse(sessionStorage.getItem(EXT_ACTIVE_APP_SESSION_KEY), null);
+  let activeLockedMedia = null;
+  let activeMediaFetchAttempted = {};
+  let activeAppMismatchMsg = '';
+  let isApplyingActiveStep = false;
+  let activeStepDoneFlags = {};
+  let extQueueFetchSeq = 0;
+  let isSelectingExtApp = false;
+  let isCompletingExtApp = false;
+  let isFlushingExtSubmitted = false;
+
+  function saveExtActiveLockedApp(appObj) {
+    activeLockedApp = appObj || null;
+    try {
+      if (appObj) sessionStorage.setItem(EXT_ACTIVE_APP_SESSION_KEY, JSON.stringify(appObj));
+      else sessionStorage.removeItem(EXT_ACTIVE_APP_SESSION_KEY);
+    } catch (_) {}
+  }
+
+  async function callExtAppsApi(pathSuffix = '', fetchOpts = {}) {
+    let lastResp = null;
+    for (const base of EXT_APPS_API_BASES) {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
+      try {
+        const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, ...(ctrl ? { signal: ctrl.signal } : {}) });
+        if (tm) clearTimeout(tm);
+        if (res.status === 404 || res.status >= 500) {
+          const j5 = await res.json().catch(() => null);
+          lastResp = { ok: false, status: res.status, json: j5 };
+          continue;
+        }
+        const json = await res.json().catch(() => null);
+        if (json) return { ok: res.ok, status: res.status, json };
+      } catch (_) {
+        if (tm) clearTimeout(tm);
+      }
+    }
+    return lastResp;
+  }
+
+  function queueExtPendingSubmittedApp(item) {
+    if (!item || !item.appId) return;
+    try {
+      const arr = safeJsonParse(localStorage.getItem(EXT_PENDING_SUBMITTED_KEY), []);
+      const next = (Array.isArray(arr) ? arr : []).filter((x) => x && x.appId !== item.appId);
+      next.push({ ...item, ts: item.ts || Date.now() });
+      localStorage.setItem(EXT_PENDING_SUBMITTED_KEY, JSON.stringify(next.slice(-30)));
+    } catch (_) {}
+  }
+
+  async function flushExtPendingSubmittedApps() {
+    if (isFlushingExtSubmitted || navigator.onLine === false) return;
+    isFlushingExtSubmitted = true;
+    try {
+      const arr = safeJsonParse(localStorage.getItem(EXT_PENDING_SUBMITTED_KEY), []);
+      if (!Array.isArray(arr) || arr.length === 0) return;
+      const remaining = [];
+      for (const item of arr) {
+        if (!item || !item.appId) continue;
+        const r = await callExtAppsApi('', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'submitted', appId: item.appId, govFamilyId: item.govFamilyId || '', reason: item.reason || 'retry_submitted' })
+        }).catch(() => null);
+        if (!r || (!r.ok && r.status !== 404 && r.status !== 400)) remaining.push(item);
+      }
+      localStorage.setItem(EXT_PENDING_SUBMITTED_KEY, JSON.stringify(remaining));
+    } catch (_) {}
+    finally {
+      isFlushingExtSubmitted = false;
+    }
+  }
+
+  function buildNormalizedStepDataFromExtApp(app) {
+    if (!app) return null;
+    const p = app.payload || {};
+    const s1 = p.step1 || {};
+    const s2 = p.step2 || {};
+    return normalizeApplicantPayload({
+      family_id: app.govFamilyId || '',
+      doc_type: s1.docType || app.docType || 'nid',
+      doc_number: s1.docNumber || app.canonicalDocNumber || '',
+      nid_number: (s1.docType || app.docType) !== 'birth_certificate' ? (s1.docNumber || app.canonicalDocNumber || '') : '',
+      birth_reg_no: (s1.docType || app.docType) === 'birth_certificate' ? (s1.docNumber || app.canonicalDocNumber || '') : '',
+      dob: s1.dob || app.dob || '',
+      gender: s1.gender || 'নারী',
+      name_bn: s2.nameBn || app.applicantNameBn || '',
+      name_en: s2.nameEn || app.applicantNameEn || '',
+      father_name_bn: s2.fatherBn || '',
+      father_name_en: s2.fatherEn || '',
+      mother_name_bn: s2.motherBn || '',
+      mother_name_en: s2.motherEn || '',
+      spouse_name_bn: s2.spouseBn || '',
+      spouse_name_en: s2.spouseEn || '',
+      marital_status: s2.maritalStatus || 'বিবাহিত',
+      religion: s2.religion || 'ইসলাম',
+      mobile_number: s2.mobile || app.mobileNumber || ''
+    });
+  }
+
+  function injectExtTopQueueBar() {
+    if (document.getElementById('fc-ext-top-queue-bar') || document.querySelector('.fc-tq-head')) return;
+    const style = document.createElement('style');
+    style.textContent = `
+      #fc-ext-top-queue-bar {
+        position: fixed; top: 64px; right: 12px; z-index: 9999996;
+        width: 296px; max-width: calc(100vw - 24px); max-height: calc(100vh - 160px);
+        overflow-y: auto; border-radius: 14px;
+        background: linear-gradient(135deg, #0b1e3b 0%, #1c3b68 62%, #0f4c5c 100%);
+        color: #fff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+        box-shadow: 0 10px 28px rgba(11, 30, 59, 0.38);
+        border: 1.5px solid #2dd4bf; padding: 8px 10px; font-size: 11.5px;
+      }
+      #fc-ext-top-queue-bar.collapsed { width: auto; padding: 6px 10px; }
+      #fc-ext-top-queue-bar.collapsed .fc-etq-body { display: none; }
+      .fc-etq-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+      .fc-etq-body { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+      .fc-etq-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; max-height: 210px; overflow-y: auto; }
+      .fc-etq-chip {
+        display: inline-flex; align-items: center; gap: 5px;
+        background: rgba(255,255,255,0.12); border: 1.5px solid rgba(94,234,212,0.52);
+        color: #fff; border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
+      }
+      .fc-etq-chip.active { background: #10b981; border-color: #a7f3d0; color: #052e16; }
+      .fc-etq-chip.inprog { border-color: #fcd34d; background: rgba(245,158,11,0.28); }
+      .fc-etq-btn {
+        border: 1px solid rgba(255,255,255,0.28); background: rgba(255,255,255,0.14);
+        color: #fff; border-radius: 6px; padding: 3px 7px; font-size: 10.5px; font-weight: 700; cursor: pointer;
+      }
+      .fc-etq-btn.primary { background: #0d9488; border-color: #2dd4bf; }
+      .fc-etq-btn.warn { background: #d97706; border-color: #fcd34d; }
+      .fc-etq-btn.danger { background: #dc2626; border-color: #fca5a5; }
+      .fc-etq-active-strip {
+        background: rgba(22, 163, 74, 0.24); border: 1px solid #86efac;
+        border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px;
+      }
+      .fc-etq-mismatch {
+        background: #991b1b; border: 1.5px solid #fca5a5; color: #fff;
+        border-radius: 8px; padding: 6px 9px; font-weight: 800; font-size: 11.5px;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+
+    const bar = document.createElement('div');
+    bar.id = 'fc-ext-top-queue-bar';
+    if (extTopQueueCollapsed) bar.classList.add('collapsed');
+    bar.innerHTML = `
+      <div class="fc-etq-head">
+        <div style="display:flex; align-items:center; gap:5px; font-weight:800; font-size:12px;">
+          <span>📥 নতুন আবেদন কিউ</span>
+          <span id="fc-etq-count-pill" style="background:#38bdf8; color:#0f172a; padding:1px 7px; border-radius:999px; font-size:10.5px; font-weight:800;">০</span>
+          <span id="fc-etq-mini" style="font-size:10.5px; color:#bbf7d0;"></span>
+        </div>
+        <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+          <button type="button" class="fc-etq-btn" data-etq-filter="queued">⏳ নতুন</button>
+          <button type="button" class="fc-etq-btn" data-etq-filter="in_progress">✍️ চলমান</button>
+          <button type="button" class="fc-etq-btn" data-etq-filter="all">সব</button>
+          <input type="text" id="fc-etq-search" placeholder="নাম/NID" style="width:76px; padding:2px 5px; border-radius:6px; border:1px solid rgba(255,255,255,0.3); background:rgba(15,23,42,0.55); color:#fff; font-size:10.5px;">
+          <button type="button" id="fc-etq-refresh" class="fc-etq-btn">🔄</button>
+          <button type="button" id="fc-etq-toggle" class="fc-etq-btn">${extTopQueueCollapsed ? '◀ খুলুন' : '▶ ছোট'}</button>
+        </div>
+      </div>
+      <div class="fc-etq-body">
+        <div id="fc-etq-active-banner" style="display:none;"></div>
+        <div id="fc-etq-mismatch-banner" class="fc-etq-mismatch" style="display:none;"></div>
+        <div id="fc-etq-chips" class="fc-etq-chips">⏳ আবেদন তালিকা লোড হচ্ছে...</div>
+      </div>
+    `;
+    document.body.appendChild(bar);
+
+    bar.querySelector('#fc-etq-toggle').addEventListener('click', () => {
+      extTopQueueCollapsed = !extTopQueueCollapsed;
+      bar.classList.toggle('collapsed', extTopQueueCollapsed);
+      localStorage.setItem('fc_top_queue_collapsed', extTopQueueCollapsed ? '1' : '0');
+      bar.querySelector('#fc-etq-toggle').textContent = extTopQueueCollapsed ? '◀ খুলুন' : '▶ ছোট';
+    });
+    bar.querySelector('#fc-etq-refresh').addEventListener('click', () => fetchExtTopQueueApplications(true));
+    bar.querySelector('#fc-etq-search').addEventListener('input', (e) => {
+      extTopQueueSearch = String(e.target.value || '').trim().toLowerCase();
+      renderExtTopQueueBar();
+    });
+    bar.querySelectorAll('[data-etq-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        extTopQueueFilter = btn.getAttribute('data-etq-filter') || 'queued';
+        renderExtTopQueueBar();
+      });
+    });
+    bar.querySelector('#fc-etq-chips').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-etq-appid]');
+      if (!chip) return;
+      selectAndClaimExtApplication(chip.getAttribute('data-etq-appid'));
+    });
+  }
+
+  function clearExtActiveLockedApp() {
+    saveExtActiveLockedApp(null);
+    activeLockedMedia = null;
+    activeMediaFetchAttempted = {};
+    activeAppMismatchMsg = '';
+    activeStepDoneFlags = {};
+    if (typeof resetActiveSurveyState === 'function') resetActiveSurveyState('queue_clear');
+    renderExtTopQueueBar();
+  }
+
+  function renderExtTopQueueBar() {
+    const bar = document.getElementById('fc-ext-top-queue-bar');
+    if (!bar) return;
+    const countPill = bar.querySelector('#fc-etq-count-pill');
+    const miniEl = bar.querySelector('#fc-etq-mini');
+    const activeBanner = bar.querySelector('#fc-etq-active-banner');
+    const mismatchBanner = bar.querySelector('#fc-etq-mismatch-banner');
+    const chipsWrap = bar.querySelector('#fc-etq-chips');
+
+    const queuedCount = extTopQueueApps.filter((a) => a.queueStatus === 'queued').length;
+    if (countPill) countPill.textContent = toBnDigits(queuedCount);
+    bar.querySelectorAll('[data-etq-filter]').forEach((b) => {
+      b.classList.toggle('primary', b.getAttribute('data-etq-filter') === extTopQueueFilter);
+    });
+
+    if (activeLockedApp) {
+      const colLabel = escapeHtml(activeLockedApp.collectorName || 'সহকারী');
+      if (miniEl) miniEl.textContent = `🔒 ${activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber}`;
+      if (activeBanner) {
+        activeBanner.style.display = 'flex';
+        activeBanner.className = 'fc-etq-active-strip';
+        const sig = `${activeLockedApp.appId}|${activeLockedApp.govFamilyId || ''}|${activeLockedApp.collectorName || ''}`;
+        if (activeBanner.dataset.lastSig !== sig) {
+          activeBanner.dataset.lastSig = sig;
+          activeBanner.innerHTML = `
+            <div>🔒 <b>${escapeHtml(activeLockedApp.applicantNameBn || 'নাম নেই')}</b> • ${escapeHtml(activeLockedApp.canonicalDocNumber)} • ${colLabel}${activeLockedApp.govFamilyId ? ` • Gov ID: <b>${escapeHtml(activeLockedApp.govFamilyId)}</b>` : ''}</div>
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
+              <button type="button" id="fc-etq-btn-refill" class="fc-etq-btn primary">⚡ বর্তমান ধাপ ফিল</button>
+              <button type="button" id="fc-etq-btn-done" class="fc-etq-btn primary">✅ সাবমিট সম্পন্ন</button>
+              <button type="button" id="fc-etq-btn-fix" class="fc-etq-btn warn">⚠️ ফেরত</button>
+              <button type="button" id="fc-etq-btn-unlock" class="fc-etq-btn danger">✕ আনলক</button>
+            </div>
+          `;
+          activeBanner.querySelector('#fc-etq-btn-refill').onclick = () => {
+            activeStepDoneFlags = {};
+            window.__fcStep1FilledKey = '';
+            applyExtActiveAppForVisibleTabs(true);
+          };
+          activeBanner.querySelector('#fc-etq-btn-done').onclick = () => completeExtActiveLockedApp('manual_ext_bar');
+          activeBanner.querySelector('#fc-etq-btn-fix').onclick = async () => {
+            const rawCol = activeLockedApp.collectorName || 'সহকারী';
+            const note = prompt(`সংশোধনের কারণ লিখুন (${rawCol}-এর ফোনে দেখাবে):`, 'তথ্য/NID যাচাই করুন');
+            if (note === null) return;
+            const fixRes = await callExtAppsApi('', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'needs_fix', appId: activeLockedApp.appId, fixNote: note })
+            });
+            if (!fixRes || !fixRes.ok) {
+              showToast(`❌ ফেরত পাঠানো ব্যর্থ (${fixRes?.json?.error || fixRes?.status || 'নেটওয়ার্ক ত্রুটি'})`);
+              return;
+            }
+            const nm = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
+            clearExtActiveLockedApp();
+            fetchExtTopQueueApplications(true);
+            showToast(`⚠️ "${nm}" সংশোধনের জন্য ${rawCol}-এর কাছে ফেরত পাঠানো হয়েছে!`);
+          };
+          activeBanner.querySelector('#fc-etq-btn-unlock').onclick = async () => {
+            const relRes = await callExtAppsApi('', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'release', appId: activeLockedApp.appId })
+            });
+            if (!relRes || !relRes.ok) {
+              showToast(`❌ আনলক সার্ভার সিঙ্ক ব্যর্থ (${relRes?.json?.error || relRes?.status || 'নেটওয়ার্ক ত্রুটি'})`);
+              return;
+            }
+            clearExtActiveLockedApp();
+            fetchExtTopQueueApplications(true);
+            showToast('🔓 আবেদন আনলক করা হয়েছে');
+          };
+        }
+      }
+    } else {
+      if (miniEl) miniEl.textContent = '';
+      if (activeBanner) {
+        activeBanner.style.display = 'none';
+        delete activeBanner.dataset.lastSig;
+      }
+    }
+
+    if (mismatchBanner) {
+      mismatchBanner.style.display = activeAppMismatchMsg ? 'block' : 'none';
+      if (activeAppMismatchMsg) mismatchBanner.textContent = activeAppMismatchMsg;
+    }
+
+    const qNorm = normalizeDigits(extTopQueueSearch);
+    const list = extTopQueueApps.filter((a) => {
+      if (extTopQueueFilter !== 'all' && a.queueStatus !== extTopQueueFilter) return false;
+      if (!qNorm) return true;
+      return normalizeDigits(`${a.applicantNameBn} ${a.canonicalDocNumber} ${a.collectorName} ${a.mobileNumber}`).toLowerCase().includes(qNorm);
+    });
+    if (!chipsWrap) return;
+    const html = list.length === 0
+      ? `<span style="opacity:0.8;">এই তালিকায় কোনো আবেদন নেই (${escapeHtml(extTopQueueFilter)})।</span>`
+      : list.slice(0, 30).map((a) => {
+        const isCur = activeLockedApp && activeLockedApp.appId === a.appId;
+        const cls = isCur ? 'active' : (a.queueStatus === 'in_progress' ? 'inprog' : '');
+        const icon = isCur ? '🔒' : (a.queueStatus === 'submitted' ? '✅' : (a.queueStatus === 'in_progress' ? '✍️' : '🪪'));
+        return `<button type="button" class="fc-etq-chip ${cls}" data-etq-appid="${escapeHtml(a.appId)}"><span>${icon}</span><span>${escapeHtml(a.applicantNameBn || 'নাম নেই')}</span><span style="opacity:0.9; font-family:monospace;">(${escapeHtml(a.canonicalDocNumber || '-')})</span></button>`;
+      }).join('');
+    if (chipsWrap.dataset.lastHtml !== html) {
+      chipsWrap.dataset.lastHtml = html;
+      chipsWrap.innerHTML = html;
+    }
+  }
+
+  async function fetchExtTopQueueApplications(forceRefresh = false) {
+    if (document.hidden && !forceRefresh) return;
+    flushExtPendingSubmittedApps().catch(() => {});
+    const mySeq = ++extQueueFetchSeq;
+    const targetRoom = roomCode;
+    const liteParam = forceRefresh ? '' : '&lite=1';
+    const res = await callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=100${liteParam}`);
+    if (mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
+
+    const reconcile = (appsList) => {
+      if (!activeLockedApp || !activeLockedApp.appId || !Array.isArray(appsList)) return;
+      const srv = appsList.find((x) => x && x.appId === activeLockedApp.appId);
+      if (!srv) return;
+      if (srv.queueStatus === 'submitted' || srv.queueStatus === 'needs_fix') {
+        const nm = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
+        clearExtActiveLockedApp();
+        showToast(srv.queueStatus === 'submitted'
+          ? `✅ "${nm}" অন্য ডিভাইস থেকে সাবমিট সম্পন্ন হয়েছে`
+          : `⚠️ "${nm}" সংশোধনের জন্য ফেরত পাঠানো হয়েছে`);
+      } else if (srv.queueStatus === 'in_progress' && srv.claimedBy && srv.claimedBy !== myClientId) {
+        const nm = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
+        clearExtActiveLockedApp();
+        showToast(`🔒 "${nm}" অন্য অপারেটর (${srv.claimedBy}) লক করেছেন`);
+      }
+    };
+
+    if (res && res.ok && res.json && Array.isArray(res.json.applications)) {
+      extTopQueueApps = res.json.applications;
+      extTopQueueSummary = res.json.summary || null;
+      reconcile(extTopQueueApps);
+      renderExtTopQueueBar();
+      return;
+    }
+    try {
+      const qRes = await fetch('https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents:runQuery', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'survey_applications' }],
+            orderBy: [{ field: { fieldPath: 'updated_at_ms' }, direction: 'DESCENDING' }],
+            limit: 100
+          }
+        })
+      }).catch(() => null);
+      if (mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
+      let docs = [];
+      if (qRes && qRes.ok) {
+        const rows = await qRes.json().catch(() => []);
+        docs = Array.isArray(rows) ? rows.map((r) => r && r.document).filter(Boolean) : [];
+      } else {
+        const fsRes = await fetch(`${EXT_FIRESTORE_APPS_DIRECT}?pageSize=100&t=${Date.now()}`, { cache: 'no-store' });
+        if (!fsRes.ok || mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
+        const j = await fsRes.json().catch(() => ({}));
+        docs = Array.isArray(j.documents) ? j.documents : [];
+      }
+      extTopQueueApps = docs.filter((d) => {
+        const r = d?.fields?.room_code?.stringValue || '';
+        return Boolean(r) && normalizeRoomCode(r) === targetRoom;
+      }).map((d) => {
+        const f = d.fields || {};
+        let payload = {};
+        try { payload = JSON.parse(f.payload_json?.stringValue || '{}'); } catch (_) {}
+        return {
+          appId: f.app_id?.stringValue || d.name?.split('/').pop() || '',
+          canonicalDocNumber: f.canonical_doc_number?.stringValue || '',
+          docType: f.doc_type?.stringValue || 'nid',
+          applicantNameBn: f.applicant_name_bn?.stringValue || '',
+          applicantNameEn: f.applicant_name_en?.stringValue || '',
+          dob: f.dob?.stringValue || '',
+          mobileNumber: f.mobile_number?.stringValue || '',
+          queueStatus: f.queue_status?.stringValue || 'queued',
+          claimedBy: f.claimed_by?.stringValue || '',
+          collectorName: f.collector_name?.stringValue || '',
+          govFamilyId: f.gov_family_id?.stringValue || '',
+          updatedAtMs: Number(f.updated_at_ms?.integerValue || 0),
+          payload
+        };
+      }).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+      reconcile(extTopQueueApps);
+      renderExtTopQueueBar();
+    } catch (_) {}
+  }
+
+  function verifyExtPortalMatchesActiveApp() {
+    if (!activeLockedApp) return true;
+    const expectedDoc = normalizeDigits(activeLockedApp.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+    const curFid = scrapeFamilyId() || '';
+    if (activeLockedApp.govFamilyId && curFid && curFid !== activeLockedApp.govFamilyId) {
+      activeAppMismatchMsg = `🚫 মিসম্যাচ! পোর্টালের পরিবার আইডি (${curFid}) এবং লকড আবেদনের আইডি (${activeLockedApp.govFamilyId}) মিলছে না!`;
+      renderExtTopQueueBar();
+      return false;
+    }
+    let verifiedDocMatched = false;
+    for (const t of ['0', '1']) {
+      const p = document.querySelector(`[data-family-card-tab="${t}"]`);
+      if (!p) continue;
+      const entries = collectTabFieldEntries(p);
+      const idEntry = findEntryByKeywords(entries, FC_FIELD_SPECS.docNid) || findEntryByKeywords(entries, FC_FIELD_SPECS.docBrc);
+      const visDigits = normalizeDigits(idEntry?.value || '').replace(/[^0-9]/g, '');
+      if (visDigits.length >= 10 && expectedDoc) {
+        if (!docVariantsOverlap(visDigits, '', expectedDoc, activeLockedApp.dob || '')) {
+          activeAppMismatchMsg = `🚫 মিসম্যাচ সতর্কতা! পোর্টালে থাকা NID (${visDigits}) এবং "${activeLockedApp.applicantNameBn}" (${expectedDoc}) এক নয়!`;
+          renderExtTopQueueBar();
+          return false;
+        }
+        verifiedDocMatched = true;
+      }
+    }
+    if (curFid && !activeLockedApp.govFamilyId && (verifiedDocMatched || activeLockedApp._claimedOnEmptyFid === true)) {
+      activeLockedApp.govFamilyId = curFid;
+      saveExtActiveLockedApp(activeLockedApp);
+      if (lastExtractedData) lastExtractedData.family_id = curFid;
+      callExtAppsApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'link_family_id', appId: activeLockedApp.appId, govFamilyId: curFid })
+      }).catch(() => {});
+      renderExtTopQueueBar();
+    }
+    if (activeAppMismatchMsg) {
+      activeAppMismatchMsg = '';
+      renderExtTopQueueBar();
+    }
+    return true;
+  }
+
+  async function selectAndClaimExtApplication(appId) {
+    if (!appId || isSelectingExtApp) return;
+    isSelectingExtApp = true;
+    showToast('⏳ আবেদন লোড ও লক করা হচ্ছে...');
+    try {
+      const previewApp = extTopQueueApps.find((x) => x.appId === appId) || null;
+      const preClaimFid = scrapeFamilyId() || '';
+      const fullRes = await callExtAppsApi(`?id=${encodeURIComponent(appId)}&includeMedia=1`);
+      const appObj = fullRes?.json?.application || previewApp;
+      if (!appObj) {
+        showToast('❌ আবেদন ডাটা পাওয়া যায়নি!');
+        return;
+      }
+      const claimRes = await callExtAppsApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'claim', appId, claimedBy: myClientId })
+      });
+      if (!claimRes) {
+        showToast('❌ সার্ভার সংযোগ ব্যর্থ — আবেদন লক করা যায়নি!');
+        return;
+      }
+      if (claimRes.status === 409 && claimRes.json?.locked) {
+        if (!confirm(`${claimRes.json.error}\nতবুও কি আপনার ডিভাইসে লোড করবেন?`)) return;
+        const forceRes = await callExtAppsApi('', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'claim', appId, claimedBy: myClientId, force: true })
+        });
+        if (!forceRes || !forceRes.ok) {
+          showToast(`❌ জোরপূর্বক লক ব্যর্থ: ${forceRes?.json?.error || forceRes?.status || 'সার্ভার ত্রুটি'}`);
+          return;
+        }
+      } else if (!claimRes.ok) {
+        showToast(`❌ আবেদন লক ব্যর্থ: ${claimRes.json?.error || claimRes.status}`);
+        return;
+      }
+
+      activeAppMismatchMsg = '';
+      activeStepDoneFlags = {};
+      window.__fcStep0FilledKey = '';
+      window.__fcStep1FilledKey = '';
+      activeLockedMedia = fullRes?.json?.media || null;
+      appObj._claimedOnEmptyFid = !preClaimFid;
+      saveExtActiveLockedApp(appObj);
+
+      const norm = buildNormalizedStepDataFromExtApp(appObj);
+      lastExtractedData = norm;
+      adoptOrStartPortalTimerForScan(norm, { startReason: 'queue_app_claim' });
+      if (typeof updateWidgetPreview === 'function') updateWidgetPreview(norm);
+      if (Array.isArray(appObj.payload?.step9_members) && typeof savePreloadedFamilyMembers === 'function') {
+        const deps = appObj.payload.step9_members.filter((m) => m && m.relation !== 'নিজে' && m.relation !== 'নিজ' && normalizeDigits(m.docNum || '').replace(/[^0-9]/g, '') !== appObj.canonicalDocNumber);
+        if (deps.length > 0) savePreloadedFamilyMembers(deps);
+      }
+      renderExtTopQueueBar();
+      await applyExtActiveAppForVisibleTabs(true);
+      fetchExtTopQueueApplications(true);
+      showToast(`🔒 "${appObj.applicantNameBn || appObj.canonicalDocNumber}" লোড ও লক সম্পন্ন!`);
+    } catch (err) {
+      showToast('❌ লোড ব্যর্থ: ' + err.message);
+    } finally {
+      isSelectingExtApp = false;
+    }
+  }
+
+  function dataUrlToExtFile(dataUrl, filename = 'upload.jpg') {
+    try {
+      const m = String(dataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
+      if (!m) return null;
+      const bin = atob(m[2]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new File([arr], filename, { type: m[1] || 'image/jpeg' });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function applyExtActiveAppForVisibleTabs(forceRefill = false) {
+    if (!activeLockedApp || isApplyingActiveStep) return;
+    if (!verifyExtPortalMatchesActiveApp()) return;
+    isApplyingActiveStep = true;
+    try {
+      const p = activeLockedApp.payload || {};
+      const appId = activeLockedApp.appId;
+
+      const tab0 = document.querySelector('[data-family-card-tab="0"]');
+      if (tab0 && isPanelActiveVisible(tab0) && (forceRefill || !activeStepDoneFlags[`${appId}_tab0`])) {
+        const norm0 = buildNormalizedStepDataFromExtApp(activeLockedApp);
+        lastExtractedData = norm0;
+        await fillFormFields(norm0, { overwriteExisting: forceRefill });
+        activeStepDoneFlags[`${appId}_tab0`] = true;
+      }
+
+      const tab1 = document.querySelector('[data-family-card-tab="1"]');
+      if (tab1 && isPanelActiveVisible(tab1) && (forceRefill || !activeStepDoneFlags[`${appId}_tab1`])) {
+        const norm1 = buildNormalizedStepDataFromExtApp(activeLockedApp);
+        lastExtractedData = norm1;
+        await fillFormFields(norm1, { overwriteExisting: forceRefill });
+        activeStepDoneFlags[`${appId}_tab1`] = true;
+      }
+
+      const tab9 = document.querySelector('[data-family-card-tab="9"]');
+      if (tab9 && isPanelActiveVisible(tab9)) {
+        if (!activeLockedMedia && !activeMediaFetchAttempted[appId]) {
+          const mRes = await callExtAppsApi(`?id=${encodeURIComponent(appId)}&includeMedia=1`).catch(() => null);
+          if (mRes && mRes.ok) {
+            activeMediaFetchAttempted[appId] = true;
+            if (mRes?.json?.media) activeLockedMedia = mRes.json.media;
+          }
+        }
+        if (activeLockedMedia && (forceRefill || !activeStepDoneFlags[`${appId}_tab9`])) {
+          const slots = [
+            ['#image', activeLockedMedia.photoData, 'applicant_photo.jpg'],
+            ['#signature', activeLockedMedia.signatureData, 'applicant_signature.jpg'],
+            ['#house_image', activeLockedMedia.houseData, 'house_photo.jpg']
+          ];
+          for (const [sel, dUrl, fname] of slots) {
+            if (!dUrl) continue;
+            const inp = tab9.querySelector(sel);
+            if (!inp) continue;
+            const f = dataUrlToExtFile(dUrl, fname);
+            if (f && typeof DataTransfer !== 'undefined') {
+              const dt = new DataTransfer();
+              dt.items.add(f);
+              inp.files = dt.files;
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+          activeStepDoneFlags[`${appId}_tab9`] = true;
+        }
+      }
+
+      const tab2 = document.querySelector('[data-family-card-tab="2"]');
+      if (tab2 && isPanelActiveVisible(tab2) && p.step4 && (forceRefill || !activeStepDoneFlags[`${appId}_tab2`])) {
+        if (typeof syncCollectionAddressDropdowns === 'function') {
+          await syncCollectionAddressDropdowns(tab2, p.step4, 1500);
+        }
+        const els = getSection4AddressElements(false);
+        const colPost = normalizeDigits(String(p.step4.postcode || '')).replace(/[^0-9]/g, '');
+        if (els.postCodeInput && colPost) setReactiveValue(els.postCodeInput, colPost, { ignoreUserGuard: forceRefill });
+        if (els.villageInput && p.step4.village) setReactiveValue(els.villageInput, p.step4.village, { ignoreUserGuard: forceRefill });
+        if (p.step4.permSame !== false && typeof syncPermanentAddressFromCollection === 'function') {
+          await syncPermanentAddressFromCollection(tab2, { postcode: colPost, village: p.step4.village, step4: p.step4, force: true });
+        }
+        activeStepDoneFlags[`${appId}_tab2`] = true;
+      }
+
+      const tab3 = document.querySelector('[data-family-card-tab="3"]');
+      if (tab3 && isPanelActiveVisible(tab3) && p.step5 && (forceRefill || !activeStepDoneFlags[`${appId}_tab3`])) {
+        await autoFillSection5Defaults({
+          force: true,
+          overrides: {
+            male: p.step5.maleCount,
+            female: p.step5.femaleCount,
+            trans: p.step5.transCount,
+            abroadMale: p.step5.abroadMale,
+            abroadFemale: p.step5.abroadFemale,
+            abroadTrans: p.step5.abroadTrans ?? 0,
+            mfs: p.step5.mfsAccount,
+            training: p.step5.socialTraining
+          }
+        });
+        activeStepDoneFlags[`${appId}_tab3`] = true;
+      }
+
+      const tab4 = document.querySelector('[data-family-card-tab="4"]');
+      if (tab4 && isPanelActiveVisible(tab4) && p.step6 && (forceRefill || !activeStepDoneFlags[`${appId}_tab4`])) {
+        const elems = getSection6BankElements();
+        const accRadioGroup = tab4.querySelector('#account_type');
+        if (accRadioGroup) {
+          await selectVuetifyRadio(accRadioGroup, p.step6.isBankAccount ? ['ব্যাংক একাউন্ট', 'ব্যাংক অ্যাকাউন্ট', 'ব্যাংক'] : ['এমএফএস', 'মোবাইল ব্যাংকিং', 'MFS'], { force: true });
+        }
+        if (elems?.ownershipSelect && p.step6.ownership) await selectVuetifyDropdown(elems.ownershipSelect, p.step6.ownership);
+        if (p.step6.isBankAccount) {
+          if (elems?.bankNameSelect && p.step6.bankName) await selectVuetifyDropdown(elems.bankNameSelect, p.step6.bankName);
+          if (elems?.branchSelect && (p.step6.branchText || getDefaultBankBranch())) await selectVuetifyAutocomplete(elems.branchSelect, p.step6.branchText || getDefaultBankBranch());
+        } else if (p.step6.mfsProvider || p.step5?.mfsAccount) {
+          await selectDropdownByLabel(['এমএফএস', 'মোবাইল ব্যাংকিং', 'প্রোভাইডার'], p.step6.mfsProvider || p.step5?.mfsAccount, tab4);
+        }
+        if (elems?.accountNumberInput && (p.step6.accountNumber || (!p.step6.isBankAccount && p.step2?.mobile))) {
+          setReactiveValue(elems.accountNumberInput, p.step6.accountNumber || p.step2?.mobile, { ignoreUserGuard: forceRefill });
+        }
+        activeStepDoneFlags[`${appId}_tab4`] = true;
+      }
+
+      const tab6 = document.querySelector('[data-family-card-tab="6"]');
+      if (tab6 && isPanelActiveVisible(tab6) && Array.isArray(p.step9_members) && p.step9_members.length > 0 && (forceRefill || !activeStepDoneFlags[`${appId}_tab6`])) {
+        const targetMembers = p.step9_members.filter((m) => m && m.relation !== 'নিজে' && m.relation !== 'নিজ' && normalizeDigits(m.docNum || '').replace(/[^0-9]/g, '') !== activeLockedApp.canonicalDocNumber);
+        let allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+        const isSelfCard = (c, idx) => Boolean(c && (idx === 0 || c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
+        let depCards = allCards.filter((c, i) => !isSelfCard(c, i));
+        while (depCards.length < targetMembers.length && typeof triggerPortalAddMember === 'function') {
+          const prev = allCards.length;
+          triggerPortalAddMember();
+          await new Promise((r) => setTimeout(r, 320));
+          allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+          depCards = allCards.filter((c, i) => !isSelfCard(c, i));
+          if (allCards.length <= prev) break;
+        }
+        for (let i = 0; i < targetMembers.length && i < depCards.length; i++) {
+          const m = targetMembers[i];
+          await fillMemberCard(depCards[i], {
+            doc_type: m.docType || 'nid',
+            doc_number: m.docNum || '',
+            dob: m.dob || '',
+            name_bn: m.nameBn || '',
+            name_en: m.nameEn || '',
+            father_name_bn: m.fatherBn || '',
+            mother_name_bn: m.motherBn || '',
+            relationship: m.relation || '',
+            age: m.age || '',
+            gender: m.gender || '',
+            marital_status: m.maritalStatus || '',
+            religion: m.religion || p.step2?.religion || 'ইসলাম',
+            literacy: m.literacy || '',
+            education: m.education || '',
+            is_student: m.isStudent || '',
+            occupation: m.occupation || '',
+            annual_income: m.annualIncome ?? '',
+            govt_job: m.govtJob || '',
+            disability: m.disability || '',
+            safety_net: m.safetyNet || '',
+            gov_card_type: m.govCardType || '',
+            social_training: m.socialTraining || ''
+          });
+        }
+        activeStepDoneFlags[`${appId}_tab6`] = true;
+      }
+
+      const tab10 = document.querySelector('[data-family-card-tab="10"]');
+      if (tab10 && isPanelActiveVisible(tab10) && p.step10_money && (forceRefill || !activeStepDoneFlags[`${appId}_tab10`])) {
+        const s9Elems = getSection9MoneyElements();
+        if (s9Elems) applyMoneyDistribution(s9Elems.fields, p.step10_money, false);
+        activeStepDoneFlags[`${appId}_tab10`] = true;
+      }
+
+      const tab11 = document.querySelector('[data-family-card-tab="11"]');
+      if (tab11 && isPanelActiveVisible(tab11) && p.step12_consent?.agreed && (forceRefill || !activeStepDoneFlags[`${appId}_tab11`])) {
+        const c11 = inspectSection11Consent();
+        if (c11 && c11.checkbox && !c11.agreed) c11.checkbox.click();
+        activeStepDoneFlags[`${appId}_tab11`] = true;
+      }
+    } finally {
+      isApplyingActiveStep = false;
+    }
+  }
+
+  async function completeExtActiveLockedApp(reason = 'portal_submit') {
+    if (!activeLockedApp || isCompletingExtApp) return;
+    isCompletingExtApp = true;
+    try {
+      const appId = activeLockedApp.appId;
+      const govFamilyId = scrapeFamilyId() || activeLockedApp.govFamilyId || '';
+      const applicantName = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
+      endPortalSurveyTimer(reason || 'portal_submit_complete', {
+        familyId: govFamilyId,
+        docId: govFamilyId || activeLockedApp.canonicalDocNumber || '',
+        applicantName
+      });
+      const subRes = await callExtAppsApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'submitted', appId, govFamilyId, reason })
+      }).catch(() => null);
+      const subOk = Boolean(subRes && subRes.ok);
+      if (!subOk) queueExtPendingSubmittedApp({ appId, govFamilyId, reason, ts: Date.now() });
+      clearExtActiveLockedApp();
+      fetchExtTopQueueApplications(true);
+      showToast(subOk
+        ? `✅ "${applicantName}" সাবমিট সম্পন্ন ও কিউ থেকে ক্লিয়ার করা হয়েছে!`
+        : `⚠️ "${applicantName}" পোর্টালে সাবমিট হয়েছে — সার্ভার স্ট্যাটাস পরে অটো-সিঙ্ক হবে`);
+    } finally {
+      isCompletingExtApp = false;
+    }
+  }
+
+  injectExtTopQueueBar();
+  renderExtTopQueueBar();
+  fetchExtTopQueueApplications(true);
+  setInterval(() => fetchExtTopQueueApplications(false), 10000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) fetchExtTopQueueApplications(true);
+  });
+  window.addEventListener('online', () => {
+    flushExtPendingSubmittedApps().then(() => fetchExtTopQueueApplications(true));
+  });
+
+  // Auto-fill Step 1/2 and Sections 3-11 safely with debounced MutationObserver
   function setupStepObserver() {
     let isRunningExtAutomations = false;
     function isExtModalVisible() {
-      const ids = ['fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal'];
+      const ids = ['fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal'];
       return ids.some((id) => {
         const el = document.getElementById(id);
         return Boolean(el && el.style && el.style.display && el.style.display !== 'none');
@@ -13568,6 +15343,14 @@
       isRunningExtAutomations = true;
       try {
 
+      if (activeLockedApp) {
+        if (!verifyExtPortalMatchesActiveApp()) {
+          updateSummaryBadge(false);
+          return;
+        }
+        await applyExtActiveAppForVisibleTabs(false);
+      }
+
       const curFid = scrapeFamilyId() || '';
       if (curFid) {
         if (!lastExtractedData || (lastExtractedData.family_id && lastExtractedData.family_id !== curFid)) {
@@ -13578,6 +15361,17 @@
           } else if (typeof window !== 'undefined' && window.__fcMainApplicantStoredFid && window.__fcMainApplicantStoredFid !== curFid) {
             window.__fcMainApplicantStoredFid = '';
           }
+        }
+      }
+
+      const tab0 = document.querySelector('[data-family-card-tab="0"]');
+      const isTab0Visible = Boolean(tab0 && isPanelActiveVisible(tab0));
+      if (isTab0Visible && lastExtractedData && !isFillingFormFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
+        const { docNumber } = resolveDocNumberAndType(lastExtractedData);
+        const step0Sig = `${curFid}_${docNumber || ''}`;
+        if (docNumber && window.__fcStep0FilledKey !== step0Sig && isStep0BlankForNewSurvey()) {
+          window.__fcStep0FilledKey = step0Sig;
+          await fillFormFields(lastExtractedData, { overwriteExisting: false });
         }
       }
 
@@ -13605,17 +15399,25 @@
       if (isPanelVis('2')) await handleSection4Address();
       if (isPanelVis('3') || isPanelVis('6')) handleSection5AndCrossMatch();
       if (isPanelVis('4')) await handleSection6Bank();
-      if (isPanelVis('5')) await handleSection7Eligibility();
-      if (isPanelVis('6')) await handleSection8Members();
+      if (isPanelVis('8')) await handleSectionNominee();
+      if (isPanelVis('5')) {
+        captureExtPortalOptionCatalog(document.querySelector('[data-family-card-tab="5"]'), 'tab5');
+        await handleSection7Eligibility();
+      }
+      if (isPanelVis('6')) {
+        captureExtPortalOptionCatalog(document.querySelector('[data-family-card-tab="6"]'), 'tab6');
+        await handleSection8Members();
+      }
       if (isPanelVis('10')) handleSection9MoneyUsage();
+      if (isPanelVis('7')) await handleSection10EntryUser();
       handleSection11Consent();
       updateSummaryBadge(false);
 
-      // Auto Smart Cloud Backup (debounced, non-blocking)
+      // Auto Smart Cloud Backup (true non-starving throttle)
       const extBackupId = scrapeFamilyId() || (typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '');
-      if (extBackupId) {
-        clearTimeout(smartBackupThrottleTimer);
+      if (extBackupId && !smartBackupThrottleTimer) {
         smartBackupThrottleTimer = setTimeout(() => {
+          smartBackupThrottleTimer = null;
           triggerSmartCloudBackup('extension_step_change', false);
           if (typeof syncApplicantMapLocation === 'function') {
             syncApplicantMapLocation({
@@ -13632,13 +15434,18 @@
 
     let observerTimer = null;
     const observer = new MutationObserver((mutations) => {
+      if (isRunningExtAutomations || isExtModalVisible() || document.hidden) return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') && !ae.readOnly && !ae.closest('[id^="fc-"]')) return;
       const hasPortalMutation = mutations.some(m => {
         const t = m.target;
-        return t && t.nodeType === 1 && !t.closest('[id^="fc-"], [class*="fc-"], .fc-card-scan-btn, .v-ripple__container, .v-ripple__animation');
+        if (!t || t.nodeType !== 1) return false;
+        if (t.closest('[id^="fc-"], [class*="fc-"], .fc-card-scan-btn, .v-ripple__container, .v-ripple__animation, .v-menu__content, .v-overlay, .v-tooltip__content, .v-snack')) return false;
+        return true;
       });
       if (!hasPortalMutation) return;
       clearTimeout(observerTimer);
-      observerTimer = setTimeout(runExtensionAutomations, 120);
+      observerTimer = setTimeout(runExtensionAutomations, 250);
     });
 
     observer.observe(document.body, {
@@ -13656,6 +15463,7 @@
         openTraceExplorerModal('all');
         return;
       }
+      if (!e.isTrusted) return;
       if (e.target?.closest?.('.v-menu__content .v-list-item, .v-autocomplete__content .v-list-item')) {
         setTimeout(() => {
           const isVis = (t) => {
@@ -13785,13 +15593,17 @@
           lastRoomMetaSig = '';
           lastRoomClearedMs = 0;
           roomBootstrapped = false;
+          roomUnreadCount = 0;
+          pendingReplyMsg = null;
+          if (typeof updateChatBadge === 'function') updateChatBadge();
           renderChatFeed();
           fetchRoomMessages(true);
+          if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
         }
         if (socket) {
           socket.disconnect();
-          connectSocket();
         }
+        connectSocket();
         sendResponse({ success: true });
       }
     });

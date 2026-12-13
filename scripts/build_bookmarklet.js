@@ -8,7 +8,30 @@ const __dirname = path.dirname(__filename);
 
 async function build() {
   const rootDir = path.resolve(__dirname, '..');
+  const dagPath = path.join(rootDir, 'shared', 'household_dag.js');
   const srcPath = path.join(rootDir, 'bookmarklet', 'bookmarklet.js');
+
+  // Sync shared/household_dag.js into Clone App, Extension, and Bookmarklet before minifying
+  if (fs.existsSync(dagPath)) {
+    const dagCode = fs.readFileSync(dagPath, 'utf8').trim();
+    const cloneDagPath = path.join(rootDir, 'public', 'online-application-family-card', 'household_dag.js');
+    const extDagPath = path.join(rootDir, 'extension', 'household_dag.js');
+    if (fs.existsSync(path.dirname(cloneDagPath))) fs.copyFileSync(dagPath, cloneDagPath);
+    if (fs.existsSync(path.dirname(extDagPath))) fs.copyFileSync(dagPath, extDagPath);
+    let bmRaw = fs.readFileSync(srcPath, 'utf8');
+    const startMark = '// >>> FC_HOUSEHOLD_DAG_START';
+    const endMark = '// <<< FC_HOUSEHOLD_DAG_END';
+    const si = bmRaw.indexOf(startMark);
+    const ei = bmRaw.indexOf(endMark);
+    if (si !== -1 && ei !== -1 && ei > si) {
+      const indentedDag = dagCode.split('\n').map((l) => (l ? '  ' + l : '')).join('\n');
+      const nextBm = bmRaw.slice(0, si + startMark.length) + '\n' + indentedDag + '\n  ' + bmRaw.slice(ei);
+      if (nextBm !== bmRaw) {
+        fs.writeFileSync(srcPath, nextBm, 'utf8');
+        console.log('[Build] Embedded shared/household_dag.js into bookmarklet/bookmarklet.js');
+      }
+    }
+  }
   const distMinPath = path.join(rootDir, 'bookmarklet', 'bookmarklet.min.js');
   const publicMinPath = path.join(rootDir, 'public', 'bookmarklet', 'bookmarklet.min.js');
   const publicAppMinPath = path.join(rootDir, 'public', 'bookmarklet', 'app.min.js');
@@ -37,8 +60,8 @@ async function build() {
   // 2. Full inline bookmarklet (for desktop drag & drop)
   const bookmarkletCode = 'javascript:' + encodeURI(rawMinCode).replace(/#/g, '%23');
 
-  // 3. Tiny 1-line Mobile Chrome Loader Bookmarklet (Network-first live fetch with 2.6s timeout + offline localStorage fallback)
-  const mobileLoaderCode = "javascript:!function(){if(window.__fcOpenModal)return void window.__fcOpenModal();var k='fc_app_v19',u='https://binary-ict.web.app/bookmarklet/app.min.js',b='https://familycard.afridi.app/bookmarklet/app.min.js',c=localStorage.getItem(k),ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},2600):0,op=ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'};fetch(u+'?t='+Date.now(),op).then(function(r){if(!r.ok)throw 0;return r.text()}).catch(function(){return fetch(b+'?t='+Date.now(),{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.text()})}).then(function(t){clearTimeout(tm);if(t&&t.length>999){try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t)}catch(e){}(0,eval)(t)}}).catch(function(){clearTimeout(tm);if(c)try{(0,eval)(c)}catch(e){c=0}if(!c){var s=document.createElement('script');s.src=u+'?t='+Date.now();(document.head||document.documentElement).appendChild(s)}})}();";
+  // 3. Tiny 1-line Mobile Chrome Loader Bookmarklet (Hardened: 6s primary timeout, 4.5s backup AbortController, HTML rejection + offline localStorage fallback)
+  const mobileLoaderCode = "javascript:!function(){if(window.__fcOpenModal)return void window.__fcOpenModal();var k='fc_app_v19',u='https://binary-ict.web.app/bookmarklet/app.min.js',b='https://familycard.afridi.app/bookmarklet/app.min.js',c=localStorage.getItem(k),f=function(url,ms){var ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},ms):0;return fetch(url+'?t='+Date.now(),ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'}).then(function(r){clearTimeout(tm);if(!r.ok)throw 0;return r.text()}).then(function(t){if(!t||t.length<999||/^\\s*</.test(t))throw 0;return t}).catch(function(e){clearTimeout(tm);throw e})};f(u,6000).catch(function(){return f(b,4500)}).then(function(t){try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t)}catch(e){}(0,eval)(t)}).catch(function(){if(c&&!/^\\s*</.test(c))try{(0,eval)(c)}catch(e){c=0}if(!c){var s=document.createElement('script');s.src=u+'?t='+Date.now();(document.head||document.documentElement).appendChild(s)}})}();";
 
   // 4. Tampermonkey / Violentmonkey Userscript for automatic execution on mobile & desktop
   const userScriptHeader = `// ==UserScript==

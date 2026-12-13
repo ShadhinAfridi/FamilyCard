@@ -36,7 +36,18 @@
         "https://fc.bhata.gov.bd/*"
       ],
       "js": [
+        "main_bridge.js"
+      ],
+      "run_at": "document_end",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://fc.bhata.gov.bd/*"
+      ],
+      "js": [
         "socket.io.min.js",
+        "household_dag.js",
         "content.js"
       ],
       "css": [

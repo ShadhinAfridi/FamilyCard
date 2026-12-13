@@ -2,7 +2,7 @@
 <html lang="bn">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>NID Scanner - Family Card Assistant</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <link rel="stylesheet" href="style.css?v=2.0.0">
@@ -23,37 +23,53 @@
       </div>
     </header>
 
-    <!-- Top View Switcher & Action Tabs -->
-    <nav class="main-nav-tabs">
-      <button type="button" id="navTabScanner" class="nav-tab-btn active">📸 NID স্ক্যানার</button>
-      <a href="/online-application-family-card" class="nav-tab-btn" style="text-decoration:none; background:linear-gradient(135deg,#0f766e,#059669); color:#fff; border-color:#059669;">📝 নতুন আবেদন (১২ ধাপ)</a>
-      <button type="button" id="navTabObserver" class="nav-tab-btn">
-        📡 টিম অবজারভার
+    <!-- Top View Switcher & Action Tabs (Fixed Bottom Bar on Mobile) -->
+    <nav class="main-nav-tabs" role="tablist" aria-label="প্রধান ন্যাভিগেশন">
+      <button type="button" id="navTabScanner" class="nav-tab-btn active" role="tab" aria-selected="true" aria-controls="viewScanner">
+        <span class="nav-ic" aria-hidden="true">📸</span>
+        <span class="nav-lbl">NID স্ক্যানার</span>
+        <span class="nav-lbl-sm">স্ক্যান</span>
+      </button>
+      <a href="/online-application-family-card" class="nav-tab-btn nav-tab-apply">
+        <span class="nav-ic" aria-hidden="true">📝</span>
+        <span class="nav-lbl">নতুন আবেদন (১২ ধাপ)</span>
+        <span class="nav-lbl-sm">আবেদন</span>
+      </a>
+      <button type="button" id="navTabObserver" class="nav-tab-btn" role="tab" aria-selected="false" aria-controls="viewObserver">
+        <span class="nav-ic" aria-hidden="true">📡</span>
+        <span class="nav-lbl">টিম অবজারভার</span>
+        <span class="nav-lbl-sm">অবজারভার</span>
         <span id="observerQueueBadge" class="nav-tab-badge">0</span>
       </button>
-      <button type="button" id="navTabMap" class="nav-tab-btn">
-        🗺️ হাউজ ম্যাপ ও সার্ভে নোট
+      <button type="button" id="navTabMap" class="nav-tab-btn" role="tab" aria-selected="false" aria-controls="viewMap">
+        <span class="nav-ic" aria-hidden="true">🗺️</span>
+        <span class="nav-lbl">হাউজ ম্যাপ ও সার্ভে নোট</span>
+        <span class="nav-lbl-sm">ম্যাপ</span>
         <span id="mapHouseCountBadge" class="nav-tab-badge">0</span>
       </button>
-      <button type="button" id="btnOpenQuickCheck" class="nav-tab-btn highlight-btn">📍 দ্রুত বাড়ি যাচাই</button>
+      <button type="button" id="btnOpenQuickCheck" class="nav-tab-btn highlight-btn">
+        <span class="nav-ic" aria-hidden="true">📍</span>
+        <span class="nav-lbl">দ্রুত বাড়ি যাচাই</span>
+        <span class="nav-lbl-sm">যাচাই</span>
+      </button>
     </nav>
 
     <!-- Single-Survey Duration Timer Bar (Synced to Firestore) -->
-    <section id="surveyTimerBar" class="survey-timer-bar" aria-live="polite">
+    <section id="surveyTimerBar" class="survey-timer-bar">
       <div class="timer-main-row">
         <div class="timer-left">
           <div class="timer-status-line">
             <span id="surveyTimerStatusDot" class="timer-dot"></span>
-            <strong id="surveyTimerStatusText">⏱️ নতুন জরিপের জন্য প্রস্তুত</strong>
+            <strong id="surveyTimerStatusText" aria-live="polite">⏱️ নতুন জরিপের জন্য প্রস্তুত</strong>
           </div>
           <div id="surveyTimerMeta" class="timer-meta">নতুন বাড়ি যাচাই বা NID স্ক্যান শুরু করলেই সময় গণনা শুরু হবে</div>
         </div>
         <div class="timer-right">
-          <div id="surveyTimerClock" class="timer-clock">০০:০০</div>
+          <div id="surveyTimerClock" class="timer-clock" role="timer" aria-live="off">০০:০০</div>
           <div class="timer-actions">
             <button type="button" id="btnSurveyStart" class="timer-btn start" title="নতুন সার্ভে টাইমার শুরু করুন">▶️ শুরু</button>
             <button type="button" id="btnSurveyEnd" class="timer-btn end" title="জরিপ শেষ করে ডাটাবেসে সময় সেভ করুন" disabled>⏹️ শেষ</button>
-            <button type="button" id="btnSurveyHistory" class="timer-btn history" title="সংরক্ষিত সার্ভের সময় দেখুন">📊</button>
+            <button type="button" id="btnSurveyHistory" class="timer-btn history" title="সংরক্ষিত সার্ভের সময় দেখুন" aria-label="সংরক্ষিত সার্ভের সময় দেখুন">📊</button>
           </div>
         </div>
       </div>
@@ -66,93 +82,17 @@
       </div>
     </section>
 
-    <!-- Main Scanner View Container -->
+    <!-- Main Scanner View Container (Scanner First Above the Fold) -->
     <div id="viewScanner" class="view-panel active">
 
-    <!-- Chrome Tablet Bookmarklet Notice Banner -->
-    <div style="background: linear-gradient(135deg, #e0f2fe, #bae6fd); border: 1.5px solid #0284c7; border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; box-shadow: 0 2px 8px rgba(2,132,199,0.15);">
-      <div>
-        <div style="font-weight: 700; color: #0369a1; font-size: 14px;">📱 অ্যান্ড্রয়েড ট্যাবলেট (গুগল ক্রোম) ব্যবহারকারী?</div>
-        <div style="font-size: 12.5px; color: #0c4a6e;">কোনো অ্যাপ ইনস্টল ছাড়াই সরাসরি ক্রোমে অটো-ফিল চালাতে বুকমার্কলেট নিন।</div>
-      </div>
-      <a href="/bookmarklet/" style="background: #0284c7; color: #fff; text-decoration: none; padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; white-space: nowrap; box-shadow: 0 2px 6px rgba(2,132,199,0.3);">বুকমার্কলেট ➔</a>
-    </div>
-
-    <!-- Pairing & Config Card -->
-    <section class="card pair-card">
-      <div class="form-row">
-        <div class="form-group flex-1">
-          <label for="roomCode">রুম / পেয়ারিং কোড</label>
-          <input type="text" id="roomCode" value="FC-101" placeholder="যেমন: FC-101" maxlength="20">
-        </div>
-        <div class="form-group flex-1">
-          <label for="deviceName">আমার ডিভাইস নাম</label>
-          <input type="text" id="deviceName" value="মোবাইল-স্ক্যানার" placeholder="মোবাইল / ফোন ২" maxlength="32">
-        </div>
-      </div>
-      <div class="form-row" style="margin-top:8px;">
-        <button id="btnConnect" class="btn btn-secondary" style="flex:1;">🔗 রুম কানেক্ট করুন</button>
-        <button id="btnCopyRoomLink" type="button" class="btn btn-outline" style="flex:1;">📋 রুম লিংক কপি</button>
-        <button id="btnJumpChat" type="button" class="btn btn-outline" style="flex:0 0 auto; padding-left:10px; padding-right:10px;" title="রুম চ্যাটে যান">💬 চ্যাট</button>
-      </div>
-      <div id="roomPeersStatus" style="margin-top:8px; font-size:0.76rem; color:#475569; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:6px 10px;">⏳ রুম সংযোগ ও সক্রিয় ডিভাইস যাচাই হচ্ছে...</div>
-
-      <details class="settings-details">
-        <summary>⚙️ AI মডেল, ডিফল্ট কী ও খরচ (Gemini + DeepSeek)</summary>
-        <div class="settings-body">
-          <label for="aiProvider">AI কৌশল (Strategy):</label>
-          <select id="aiProvider" class="select-input" style="margin-bottom: 8px;">
-            <option value="economy" selected>💸 সাশ্রয়ী অটো (3.5 Lite → অস্পষ্ট হলে 3.8)</option>
-            <option value="deepseek">🐋 DeepSeek Flash (~$0.38/1K Off-Peak)</option>
-            <option value="gemini_lite">⚡ Gemini Flash-Lite (~$0.78–$1.11/1K)</option>
-            <option value="auto">⚖️ ডুয়াল-AI (ডিফল্ট কী → ব্যাকআপ ফলব্যাক)</option>
-            <option value="gemini">💎 Gemini শুধুমাত্র (নির্বাচিত মডেল আগে)</option>
-          </select>
-          <label for="defaultKeySlot">🔑 ডিফল্ট প্রাথমিক API Key:</label>
-          <select id="defaultKeySlot" class="select-input" style="margin-bottom: 8px;">
-            <option value="auto" selected>🤖 কৌশল অনুযায়ী স্বয়ংক্রিয়</option>
-            <option value="gemini">✨ Gemini Key আগে ব্যবহার করো</option>
-            <option value="deepseek">🐋 DeepSeek Key আগে ব্যবহার করো</option>
-          </select>
-          <div class="form-row" style="gap: 8px; margin-bottom: 8px;">
-            <div class="form-group flex-1">
-              <label for="geminiModel">Gemini ডিফল্ট মডেল:</label>
-              <select id="geminiModel" class="select-input">
-                <option value="gemini-3.5-flash-lite" selected>3.5 Flash-Lite ($0.30/$2.50)</option>
-                <option value="gemini-3.8-flash">3.8 Flash ($0.75/$3.75)</option>
-                <option value="gemini-4-argon">4 Argon ($2.00/$10.00)</option>
-                <option value="gemini-3.1-flash-lite">3.1 Flash-Lite ($0.25/$1.50)</option>
-              </select>
-            </div>
-            <div class="form-group flex-1">
-              <label for="deepseekModel">DeepSeek মডেল:</label>
-              <select id="deepseekModel" class="select-input">
-                <option value="deepseek-flash" selected>deepseek-flash ($0.15/$0.60)</option>
-              </select>
-            </div>
-          </div>
-          <div id="aiCostPreview" style="background:#f0fdf4; border:1px solid #86efac; color:#166534; border-radius:8px; padding:8px 10px; font-size:12px; line-height:1.5; margin-bottom:10px;">মডেল রেট লোড হচ্ছে...</div>
-          <label for="apiKey">Gemini API Key (ঐচ্ছিক যদি সার্ভারে সেট থাকে):</label>
-          <input type="password" id="apiKey" placeholder="AIzaSy...">
-          <label for="deepseekApiKey" style="margin-top: 8px; display: block;">DeepSeek API Key (ঐচ্ছিক / ব্যাকআপ):</label>
-          <input type="password" id="deepseekApiKey" placeholder="sk-...">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px;">
-            <small>আপনার কী ও ডিফল্ট ব্রাউজারে সেভ থাকে।</small>
-            <button type="button" id="btnSaveDefaults" class="btn btn-secondary" style="padding:6px 10px; font-size:12px;">💾 ডিফল্ট সেভ করুন</button>
-          </div>
-          <div id="saveDefaultsMsg" style="display:none; font-size:11.5px; color:#15803d; font-weight:700; margin-top:4px;"></div>
-        </div>
-      </details>
-    </section>
-
-    <!-- Scanner / Upload Area -->
+    <!-- Scanner / Upload Area (Primary Above-the-Fold Action) -->
     <section class="card scanner-card">
       <div class="scan-mode-tabs">
-        <button id="tabCamera" class="tab-btn active">📸 সরাসরি ক্যামেরা</button>
-        <button id="tabGallery" class="tab-btn">📁 গ্যালারি / ফাইল</button>
+        <button id="tabCamera" type="button" class="tab-btn active">📸 সরাসরি ক্যামেরা</button>
+        <button id="tabGallery" type="button" class="tab-btn">📁 গ্যালারি / ফাইল</button>
       </div>
 
-      <!-- Document & Camera Frame Size Bar -->
+      <!-- Document & Camera Frame Size Bar (Single Source of Truth) -->
       <div class="doc-frame-bar" role="group" aria-label="ডকুমেন্ট ও ক্যামেরা ফ্রেম সাইজ">
         <button type="button" class="frame-pill active" data-doc-choice="auto">🤖 অটো শনাক্ত</button>
         <button type="button" class="frame-pill" data-doc-choice="nid" data-frame-mode="id">🪪 NID (ID কার্ড)</button>
@@ -163,20 +103,7 @@
       <div id="cameraContainer" class="camera-container mode-id">
         <video id="videoElement" playsinline autoplay muted></video>
 
-        <!-- Floating Camera Quick Controls (Torch, 2x Zoom, Flip) -->
-        <div id="cameraFloatingToolbar" class="camera-floating-toolbar">
-          <button type="button" id="btnToggleTorch" class="cam-tool-btn" title="ফ্ল্যাশ / টর্চ চালু/বন্ধ" aria-label="টর্চ">
-            <span class="tool-icon">🔦</span> <span class="tool-label" id="lblTorchText">টর্চ</span>
-          </button>
-          <button type="button" id="btnToggleZoom" class="cam-tool-btn" title="2x ম্যাক্রো জুম (ছায়া এড়াতে)" aria-label="জুম">
-            <span class="tool-icon">🔍</span> <span class="tool-label" id="lblZoomText">1x</span>
-          </button>
-          <button type="button" id="btnFlipCamera" class="cam-tool-btn" title="ক্যামেরা পরিবর্তন করুন" aria-label="ক্যামেরা পরিবর্তন">
-            <span class="tool-icon">🔄</span> <span class="tool-label">ক্যামেরা</span>
-          </button>
-        </div>
-
-        <!-- Live Camera Stability / Sharpness Badge -->
+        <!-- Live Camera Stability / Sharpness Badge (Top-Center, Clear of Crop Frame) -->
         <div id="cameraStabilityBadge" class="camera-stability-badge ready">
           <span class="badge-dot"></span> <span id="cameraStabilityText">ক্যামেরা প্রস্তুত</span>
         </div>
@@ -188,6 +115,19 @@
           <div class="overlay-bracket br"></div>
           <div id="cameraOverlayHint" class="overlay-hint">NID কার্ডটি ফ্রেমের ভেতর রাখুন (বাইরের অংশ ক্রপ হবে)</div>
         </div>
+      </div>
+
+      <!-- Dedicated Camera Quick Controls Bar (Directly Below Viewfinder — Zero Crop Overlap) -->
+      <div id="cameraFloatingToolbar" class="camera-controls-bar" role="group" aria-label="ক্যামেরা কন্ট্রোল">
+        <button type="button" id="btnToggleTorch" class="cam-tool-btn" title="ফ্ল্যাশ / টর্চ চালু/বন্ধ" aria-label="টর্চ">
+          <span class="tool-icon" aria-hidden="true">🔦</span> <span class="tool-label" id="lblTorchText">টর্চ</span>
+        </button>
+        <button type="button" id="btnToggleZoom" class="cam-tool-btn" title="2x ম্যাক্রো জুম (ছায়া এড়াতে)" aria-label="জুম">
+          <span class="tool-icon" aria-hidden="true">🔍</span> <span class="tool-label" id="lblZoomText">1x</span>
+        </button>
+        <button type="button" id="btnFlipCamera" class="cam-tool-btn" title="ক্যামেরা পরিবর্তন করুন" aria-label="ক্যামেরা পরিবর্তন">
+          <span class="tool-icon" aria-hidden="true">🔄</span> <span class="tool-label">ক্যামেরা</span>
+        </button>
       </div>
 
       <!-- Hidden Canvas for frame snapshot & compression -->
@@ -206,57 +146,18 @@
         <div id="filePreviewContainer" style="display: none;">
           <img id="filePreview" alt="NID Preview">
           <div style="display:flex; gap:6px; justify-content:center; margin-top:8px; flex-wrap:wrap;">
-            <button type="button" id="btnCropUploadId" class="btn btn-outline" style="font-size:0.76rem; padding:5px 9px;">✂️ ID কার্ড ক্রপ</button>
-            <button type="button" id="btnCropUploadA4" class="btn btn-outline" style="font-size:0.76rem; padding:5px 9px;">✂️ A4 ক্রপ</button>
-            <button type="button" id="btnResetUpload" class="btn btn-outline" style="font-size:0.76rem; padding:5px 9px;">↩️ পূর্ণ ছবি</button>
-            <button type="button" id="btnChangeUpload" class="btn btn-outline" style="font-size:0.76rem; padding:5px 9px;">🔄 অন্য ফাইল বাছুন</button>
+            <button type="button" id="btnCropUploadId" class="btn btn-outline" style="font-size:0.78rem; padding:7px 10px;">✂️ ID কার্ড ক্রপ</button>
+            <button type="button" id="btnCropUploadA4" class="btn btn-outline" style="font-size:0.78rem; padding:7px 10px;">✂️ A4 ক্রপ</button>
+            <button type="button" id="btnResetUpload" class="btn btn-outline" style="font-size:0.78rem; padding:7px 10px;">↩️ পূর্ণ ছবি</button>
+            <button type="button" id="btnChangeUpload" class="btn btn-outline" style="font-size:0.78rem; padding:7px 10px;">🔄 অন্য ফাইল বাছুন</button>
           </div>
         </div>
       </div>
 
-      <!-- Options for Document Type, Marital Status & Religion -->
-      <div class="options-bar">
-        <div class="form-group" style="margin-bottom: 10px;">
-          <label for="docType">🪪 ডকুমেন্টের ধরন</label>
-          <select id="docType" class="select-input">
-            <option value="auto" selected>অটো-ডিটেক্ট (NID / জন্ম নিবন্ধন)</option>
-            <option value="nid">জাতীয় পরিচয়পত্র (NID - ID কার্ড সাইজ • ১০/১৩/১৭ ডিজিট)</option>
-            <option value="birth_certificate">ডিজিটাল জন্ম নিবন্ধন সনদ (A4 সাইজ • ১৭ ডিজিট BRC)</option>
-          </select>
-        </div>
-        <div class="form-row">
-          <div class="form-group flex-1">
-            <label for="maritalStatus">💍 বৈবাহিক অবস্থা*</label>
-            <select id="maritalStatus" class="select-input">
-              <option value="বিবাহিত" selected>বিবাহিত (Default)</option>
-              <option value="অবিবাহিত">অবিবাহিত</option>
-              <option value="বিধবা">বিধবা</option>
-              <option value="বিপত্নীক">বিপত্নীক</option>
-              <option value="তালাকপ্রাপ্ত">তালাকপ্রাপ্ত</option>
-              <option value="পরিত্যক্ত">পরিত্যক্ত</option>
-            </select>
-          </div>
-          <div class="form-group flex-1">
-            <label for="religion">🕌 ধর্ম*</label>
-            <select id="religion" class="select-input">
-              <option value="ইসলাম" selected>ইসলাম (Default)</option>
-              <option value="হিন্দু">হিন্দু</option>
-              <option value="বৌদ্ধ">বৌদ্ধ</option>
-              <option value="খ্রিস্টান">খ্রিস্টান</option>
-              <option value="অন্যান্য">অন্যান্য</option>
-            </select>
-          </div>
-        </div>
-        <div class="form-group" style="margin-top: 10px;">
-          <label for="mobileNumber">📱 মোবাইল নম্বর (ঐচ্ছিক - এখানে বা ট্যাবলেটে ম্যানুয়ালি লিখুন):</label>
-          <input type="tel" id="mobileNumber" placeholder="যেমন: 019XXXXXXXX" maxlength="11" class="select-input">
-        </div>
-      </div>
-
-      <!-- Action Buttons -->
+      <!-- Primary Capture CTA Immediately Beneath Viewfinder (Thumb Zone) -->
       <div class="action-bar">
-        <button id="btnCapture" class="btn btn-primary btn-large">
-          <span class="btn-icon">⚡</span>
+        <button id="btnCapture" type="button" class="btn btn-primary btn-large">
+          <span class="btn-icon" aria-hidden="true">⚡</span>
           <span>ছবি তুলে ট্যাবলেটে পাঠান</span>
         </button>
       </div>
@@ -278,6 +179,48 @@
           <span id="loadingElapsed">0s</span>
         </div>
       </div>
+
+      <!-- Compact Optional Overrides (Marital Status, Religion, Mobile) -->
+      <details class="options-bar-details">
+        <summary>⚙️ অতিরিক্ত তথ্য (বৈবাহিক অবস্থা, ধর্ম, মোবাইল — ঐচ্ছিক)</summary>
+        <div class="options-bar">
+          <div class="sr-only">
+            <label for="docType">ডকুমেন্টের ধরন</label>
+            <select id="docType" class="select-input">
+              <option value="auto" selected>অটো-ডিটেক্ট (NID / জন্ম নিবন্ধন)</option>
+              <option value="nid">জাতীয় পরিচয়পত্র (NID - ID কার্ড সাইজ • ১০/১৩/১৭ ডিজিট)</option>
+              <option value="birth_certificate">ডিজিটাল জন্ম নিবন্ধন সনদ (A4 সাইজ • ১৭ ডিজিট BRC)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <div class="form-group flex-1">
+              <label for="maritalStatus">💍 বৈবাহিক অবস্থা*</label>
+              <select id="maritalStatus" class="select-input">
+                <option value="বিবাহিত" selected>বিবাহিত (Default)</option>
+                <option value="অবিবাহিত">অবিবাহিত</option>
+                <option value="বিধবা">বিধবা</option>
+                <option value="বিপত্নীক">বিপত্নীক</option>
+                <option value="তালাকপ্রাপ্ত">তালাকপ্রাপ্ত</option>
+                <option value="পরিত্যক্ত">পরিত্যক্ত</option>
+              </select>
+            </div>
+            <div class="form-group flex-1">
+              <label for="religion">🕌 ধর্ম*</label>
+              <select id="religion" class="select-input">
+                <option value="ইসলাম" selected>ইসলাম (Default)</option>
+                <option value="হিন্দু">হিন্দু</option>
+                <option value="বৌদ্ধ">বৌদ্ধ</option>
+                <option value="খ্রিস্টান">খ্রিস্টান</option>
+                <option value="অন্যান্য">অন্যান্য</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group" style="margin-top: 10px;">
+            <label for="mobileNumber">📱 মোবাইল নম্বর (ঐচ্ছিক - এখানে বা ট্যাবলেটে ম্যানুয়ালি লিখুন):</label>
+            <input type="tel" id="mobileNumber" placeholder="যেমন: 019XXXXXXXX" maxlength="11" class="select-input">
+          </div>
+        </div>
+      </details>
     </section>
 
     <!-- Result Preview Card -->
@@ -286,7 +229,7 @@
         <h3>✅ এক্সট্রাক্ট করা তথ্য (ট্যাবলেটে পাঠানো হয়েছে)</h3>
         <div style="display:flex; gap:8px; align-items:center;">
           <button id="btnShareResultRoom" type="button" class="chat-chip-btn primary">💬 রুমে শেয়ার</button>
-          <button id="btnDismissResult" class="btn-sm">মুছে ফেলুন</button>
+          <button id="btnDismissResult" type="button" class="btn-sm">মুছে ফেলুন</button>
         </div>
       </div>
       <div id="resWarnings" style="display:none; background:#fffbeb; border:1px solid #f59e0b; color:#92400e; padding:10px 12px; border-radius:8px; margin-bottom:10px; font-size:13px; line-height:1.5;"></div>
@@ -321,7 +264,7 @@
         </div>
         <div class="result-item">
           <span class="res-label">Father's Name (EN):</span>
-          <span id="resFatherEn" class="res-value highlight" style="color: #0284c7;">-</span>
+          <span id="resFatherEn" class="res-value highlight" style="color: #0369a1;">-</span>
         </div>
         <div class="result-item">
           <span class="res-label">মাতার নাম (বাংলা):</span>
@@ -329,7 +272,7 @@
         </div>
         <div class="result-item">
           <span class="res-label">Mother's Name (EN):</span>
-          <span id="resMotherEn" class="res-value highlight" style="color: #0284c7;">-</span>
+          <span id="resMotherEn" class="res-value highlight" style="color: #0369a1;">-</span>
         </div>
         <div class="result-item" id="resSpouseRow" style="display:none;">
           <span class="res-label">স্বামী/স্ত্রী (পুরাতন NID):</span>
@@ -342,6 +285,91 @@
       </div>
     </section>
 
+    <!-- Pairing & Config Card -->
+    <section class="card pair-card">
+      <div class="form-row">
+        <div class="form-group flex-1">
+          <label for="roomCode">রুম / পেয়ারিং কোড</label>
+          <input type="text" id="roomCode" value="FC-101" placeholder="যেমন: FC-101" maxlength="20">
+        </div>
+        <div class="form-group flex-1">
+          <label for="deviceName">আমার ডিভাইস নাম</label>
+          <input type="text" id="deviceName" value="মোবাইল-স্ক্যানার" placeholder="মোবাইল / ফোন ২" maxlength="32">
+        </div>
+      </div>
+      <div class="form-row pair-actions-row" style="margin-top:8px;">
+        <button id="btnConnect" type="button" class="btn btn-secondary" style="flex:1;">🔗 রুম কানেক্ট</button>
+        <button id="btnCopyRoomLink" type="button" class="btn btn-outline" style="flex:1;">📋 লিংক কপি</button>
+        <button id="btnJumpChat" type="button" class="btn btn-outline" style="flex:0 0 auto; padding-left:12px; padding-right:12px;" title="রুম চ্যাটে যান">💬 চ্যাট</button>
+      </div>
+      <div id="roomPeersStatus" style="margin-top:8px; font-size:0.78rem; color:#475569; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:6px 10px;">⏳ রুম সংযোগ ও সক্রিয় ডিভাইস যাচাই হচ্ছে...</div>
+
+      <details class="settings-details">
+        <summary>⚙️ AI মডেল, ডিফল্ট কী ও খরচ (Gemini + DeepSeek)</summary>
+        <div class="settings-body">
+          <label for="aiProvider">AI কৌশল (Strategy):</label>
+          <select id="aiProvider" class="select-input" style="margin-bottom: 8px;">
+            <option value="economy" selected>💸 সাশ্রয়ী অটো (3.5 Lite → অস্পষ্ট হলে 3.8)</option>
+            <option value="deepseek">🐋 DeepSeek Flash (~$0.38/1K Off-Peak)</option>
+            <option value="gemini_lite">⚡ Gemini Flash-Lite (~$0.78–$1.11/1K)</option>
+            <option value="auto">⚖️ ডুয়াল-AI (ডিফল্ট কী → ব্যাকআপ ফলব্যাক)</option>
+            <option value="gemini">💎 Gemini শুধুমাত্র (নির্বাচিত মডেল আগে)</option>
+          </select>
+          <label for="defaultKeySlot">🔑 ডিফল্ট প্রাথমিক API Key:</label>
+          <select id="defaultKeySlot" class="select-input" style="margin-bottom: 8px;">
+            <option value="auto">🤖 কৌশল অনুযায়ী স্বয়ংক্রিয়</option>
+            <option value="gemini">✨ Gemini Key আগে ব্যবহার করো</option>
+            <option value="deepseek" selected>🐋 DeepSeek Key আগে ব্যবহার করো</option>
+          </select>
+          <div class="form-row" style="gap: 8px; margin-bottom: 8px;">
+            <div class="form-group flex-1">
+              <label for="geminiModel">Gemini ডিফল্ট মডেল:</label>
+              <select id="geminiModel" class="select-input">
+                <option value="gemini-3.5-flash-lite" selected>3.5 Flash-Lite ($0.30/$2.50)</option>
+                <option value="gemini-3.8-flash">3.8 Flash ($0.75/$3.75)</option>
+                <option value="gemini-4-argon">4 Argon ($2.00/$10.00)</option>
+                <option value="gemini-3.1-flash-lite">3.1 Flash-Lite ($0.25/$1.50)</option>
+              </select>
+            </div>
+            <div class="form-group flex-1">
+              <label for="deepseekModel">DeepSeek মডেল:</label>
+              <select id="deepseekModel" class="select-input">
+                <option value="deepseek-flash" selected>deepseek-flash ($0.15/$0.60)</option>
+              </select>
+            </div>
+          </div>
+          <div id="aiCostPreview" style="background:#f0fdf4; border:1px solid #86efac; color:#166534; border-radius:8px; padding:8px 10px; font-size:12px; line-height:1.5; margin-bottom:10px;">মডেল রেট লোড হচ্ছে...</div>
+          <label for="apiKey">Gemini API Key (ঐচ্ছিক যদি সার্ভারে সেট থাকে):</label>
+          <div class="pw-input-wrap">
+            <input type="password" id="apiKey" placeholder="AIzaSy...">
+            <button type="button" id="btnToggleGemKey" class="pw-toggle-btn" aria-label="Gemini API Key দেখুন/লুকান" title="দেখুন/লুকান">👁️</button>
+          </div>
+          <label for="deepseekApiKey" style="margin-top: 8px; display: block;">DeepSeek API Key (ঐচ্ছিক / ব্যাকআপ):</label>
+          <div class="pw-input-wrap">
+            <input type="password" id="deepseekApiKey" placeholder="sk-...">
+            <button type="button" id="btnToggleDsKey" class="pw-toggle-btn" aria-label="DeepSeek API Key দেখুন/লুকান" title="দেখুন/লুকান">👁️</button>
+          </div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px;">
+            <small>আপনার কী ও ডিফল্ট ব্রাউজারে সেভ থাকে।</small>
+            <button type="button" id="btnSaveDefaults" class="btn btn-secondary" style="padding:8px 12px; font-size:12.5px;">💾 ডিফল্ট সেভ করুন</button>
+          </div>
+          <div id="saveDefaultsMsg" style="display:none; font-size:12px; color:#15803d; font-weight:700; margin-top:4px;"></div>
+        </div>
+      </details>
+    </section>
+
+    <!-- Dismissible Chrome Tablet Bookmarklet Notice Banner -->
+    <div id="bmNoticeBanner" class="bm-notice-banner">
+      <div class="bm-notice-text">
+        <div class="bm-notice-title">📱 অ্যান্ড্রয়েড ট্যাবলেট (গুগল ক্রোম) ব্যবহারকারী?</div>
+        <div class="bm-notice-sub">কোনো অ্যাপ ইনস্টল ছাড়াই সরাসরি ক্রোমে অটো-ফিল চালাতে বুকমার্কলেট নিন।</div>
+      </div>
+      <div class="bm-notice-actions">
+        <a href="/bookmarklet/" class="bm-notice-cta">বুকমার্কলেট ➔</a>
+        <button type="button" id="btnDismissBmNotice" class="bm-notice-close" aria-label="নোটিশ বন্ধ করুন" title="লুকান">✕</button>
+      </div>
+    </div>
+
     <!-- Live Room Messaging & Data Share Card -->
     <section id="roomChatCard" class="card room-chat-card">
       <div class="room-chat-hdr">
@@ -352,16 +380,16 @@
           <span id="chatUnreadBadge" class="room-unread-pill" style="display:none;">0</span>
         </h3>
         <div style="display:flex; gap:6px;">
-          <button id="btnChatRefresh" type="button" class="chat-chip-btn" title="রিফ্রেশ">🔄</button>
-          <button id="btnChatClear" type="button" class="chat-chip-btn" title="রুম চ্যাট ক্লিয়ার">🗑️</button>
+          <button id="btnChatRefresh" type="button" class="chat-chip-btn" title="রিফ্রেশ" aria-label="রুম চ্যাট রিফ্রেশ করুন">🔄</button>
+          <button id="btnChatClear" type="button" class="chat-chip-btn" title="রুম চ্যাট ক্লিয়ার" aria-label="রুম চ্যাট মুছুন">🗑️</button>
         </div>
       </div>
       <div id="roomChatFeed" class="room-chat-feed">
-        <div style="text-align:center; color:#64748b; font-size:0.8rem; padding:18px 8px;">এখনো কোনো মেসেজ নেই। নিচে লিখে বা NID স্ক্যান শেয়ার করুন!</div>
+        <div style="text-align:center; color:#475569; font-size:0.82rem; padding:18px 8px;">এখনো কোনো মেসেজ নেই। নিচে লিখে বা NID স্ক্যান শেয়ার করুন!</div>
       </div>
-      <div id="chatReplyBar" style="display:none; align-items:center; justify-content:space-between; background:#eef2ff; border-left:3px solid #4f46e5; padding:5px 8px; border-radius:6px; font-size:0.76rem; margin-bottom:6px;">
+      <div id="chatReplyBar" style="display:none; align-items:center; justify-content:space-between; background:#eef2ff; border-left:3px solid #4f46e5; padding:5px 8px; border-radius:6px; font-size:0.78rem; margin-bottom:6px;">
         <span id="chatReplyText"></span>
-        <button id="btnChatCancelReply" type="button" style="border:none; background:none; font-weight:bold; cursor:pointer;">✕</button>
+        <button id="btnChatCancelReply" type="button" aria-label="রিপ্লাই বাতিল করুন" style="border:none; background:none; font-weight:bold; cursor:pointer; min-width:32px; min-height:32px;">✕</button>
       </div>
       <div class="chat-quick-bar">
         <button type="button" class="chat-chip-btn primary" id="btnChatShareLastNid">🪪 সর্বশেষ NID পাঠান</button>
@@ -404,15 +432,17 @@
       <section class="card map-control-card">
         <div class="map-action-bar">
           <div class="search-input-wrap">
-            <span class="search-icon">🔍</span>
+            <span class="search-icon" aria-hidden="true">🔍</span>
             <input type="text" id="houseSearchInput" placeholder="প্রধান নারীর নাম, NID, মোবাইল বা হোল্ডিং খুঁজুন...">
+            <button type="button" id="btnClearHouseSearch" class="search-clear-btn" aria-label="খোঁজা মুছুন" style="display:none;">✕</button>
           </div>
           <div class="map-btns-row">
             <button type="button" id="btnMapNewHouse" class="btn btn-primary btn-sm">📍 নতুন বাড়ি ট্যাগ</button>
+            <button type="button" id="btnToggleMapPinMode" class="btn btn-outline btn-sm" aria-pressed="false" title="ম্যাপে ট্যাপ করে ম্যানুয়াল পিন বসানোর মোড চালু/বন্ধ">📌 পিন মোড</button>
             <button type="button" id="btnCenterMyLocation" class="btn btn-outline btn-sm" title="আমার বর্তমান অবস্থানে যান">🎯 অবস্থান</button>
             <button type="button" id="btnLiveGpsTrack" class="btn btn-outline btn-sm" title="চলমান লাইভ জিপিএস ট্র্যাকিং চালু/বন্ধ">📡 লাইভ ট্র্যাক</button>
             <button type="button" id="btnToggleSatellite" class="btn btn-outline btn-sm" title="স্যাটেলাইট / সাধারণ ম্যাপ সুইচ">🛰️ স্যাটেলাইট</button>
-            <button type="button" id="btnRefreshHouses" class="btn btn-outline btn-sm" title="রিফ্রেশ">🔄</button>
+            <button type="button" id="btnRefreshHouses" class="btn btn-outline btn-sm" title="রিফ্রেশ" aria-label="বাড়ির তালিকা রিফ্রেশ করুন">🔄</button>
           </div>
         </div>
 
@@ -429,7 +459,13 @@
         <!-- Live Map Canvas -->
         <div class="map-wrapper">
           <div id="surveyMap" class="survey-map-canvas"></div>
-          <div id="mapLocationToast" class="map-toast" style="display: none;"></div>
+        </div>
+        <div class="map-legend" aria-label="ম্যাপ রঙ নির্দেশিকা">
+          <span>🟢 সম্পন্ন</span>
+          <span>🟠 বাকি সমস্যা</span>
+          <span>🔴 ব্লকড</span>
+          <span>🔵 চলমান</span>
+          <span>📌 পিন বসাতে "পিন মোড" চাপুন</span>
         </div>
       </section>
 
@@ -483,7 +519,7 @@
       <section class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
           <div>
-            <h3 style="margin:0; font-size:1rem;">📡 সজীব ও টিমের লাইভ সার্ভে অবজারভার</h3>
+            <h3 style="margin:0; font-size:1rem;">📡 টিম লাইভ সার্ভে অবজারভার</h3>
             <div id="obsCollectorBreakdown" style="font-size:0.78rem; color:#475569; margin-top:3px;">তথ্য লোড হচ্ছে...</div>
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -493,8 +529,9 @@
         </div>
 
         <div class="search-input-wrap" style="margin-bottom:8px;">
-          <span class="search-icon">🔍</span>
+          <span class="search-icon" aria-hidden="true">🔍</span>
           <input type="text" id="obsSearchInput" placeholder="নাম, NID/BRC, মোবাইল বা সংগ্রহকারীর নাম খুঁজুন...">
+          <button type="button" id="btnClearObsSearch" class="search-clear-btn" aria-label="খোঁজা মুছুন" style="display:none;">✕</button>
         </div>
 
         <div class="filter-chips-bar" id="obsFilterBar" style="margin-bottom:10px;">
@@ -503,6 +540,7 @@
           <button type="button" class="filter-chip" data-obs-filter="in_progress">✍️ এন্ট্রি চলছে</button>
           <button type="button" class="filter-chip" data-obs-filter="needs_fix">⚠️ সংশোধন</button>
           <button type="button" class="filter-chip chip-done" data-obs-filter="submitted">✅ সম্পন্ন</button>
+          <button type="button" class="filter-chip" data-obs-filter="draft">📝 ড্রাফট</button>
         </div>
 
         <div id="obsApplicationsFeed" class="house-list-feed">
@@ -512,17 +550,17 @@
     </div> <!-- End of #viewObserver -->
 
     <!-- Quick House Check & Location Tagger Modal -->
-    <div id="quickHouseModal" class="fc-modal-overlay" style="display: none;">
+    <div id="quickHouseModal" class="fc-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="quickHouseModalTitle" style="display: none;">
       <div class="fc-modal-box">
         <div class="fc-modal-hdr">
           <div class="hdr-title-group">
-            <span class="icon">📍</span>
+            <span class="icon" aria-hidden="true">📍</span>
             <div>
-              <h3>নতুন বাড়ি যাচাই ও লোকেশন ট্যাগ</h3>
+              <h3 id="quickHouseModalTitle">নতুন বাড়ি যাচাই ও লোকেশন ট্যাগ</h3>
               <p>পোর্টালে যাওয়ার আগে প্রাক-যাচাই ও সমস্যা চিহ্নিতকরণ</p>
             </div>
           </div>
-          <button type="button" id="btnModalCloseHouse" class="modal-close-btn">✕</button>
+          <button type="button" id="btnModalCloseHouse" class="modal-close-btn" aria-label="বন্ধ করুন">✕</button>
         </div>
 
         <div class="fc-modal-body">
@@ -559,7 +597,7 @@
                 <b id="modalGpsStatusText">জিপিএস অবস্থান যাচাই হচ্ছে...</b>
                 <div id="modalGpsCoords" class="geo-sub">অক্ষাংশ: --, দ্রাঘিমাংশ: --</div>
               </div>
-              <button type="button" id="btnModalRefreshGps" class="btn-sm btn-outline">🔄 রিলক</button>
+              <button type="button" id="btnModalRefreshGps" class="btn btn-sm btn-outline">🔄 রিলক</button>
             </div>
             <div class="geo-meta-row">
               <span id="modalGpsAccuracyBadge" class="acc-pill">নির্ভুলতা: --</span>
@@ -573,7 +611,6 @@
             
             <label class="check-item">
               <input type="checkbox" id="chkLadyNid">
-              <span class="check-box-custom"></span>
               <span class="check-text">
                 <b>১. প্রধান নারীর নিজস্ব এনআইডি (NID) কার্ড আছে</b>
                 <small>কার্ড থাকতে হবে, হারিয়ে গেলে বা না থাকলে টিক তুলে দিন</small>
@@ -582,7 +619,6 @@
 
             <label class="check-item">
               <input type="checkbox" id="chkLadyAge">
-              <span class="check-box-custom"></span>
               <span class="check-text">
                 <b>২. প্রধান নারীর বয়স ১৮+ বছর</b>
                 <small>১৮ বছরের কম বয়সী কোনো নারী প্রধান হতে পারবে না</small>
@@ -591,7 +627,6 @@
 
             <label class="check-item">
               <input type="checkbox" id="chkLadySim">
-              <span class="check-box-custom"></span>
               <span class="check-text">
                 <b>৩. সিম কার্ড প্রধান নারীর নিজ NID-তে রেজিস্টার্ড</b>
                 <small>স্বামী, ভাই বা অন্য কারো নামে থাকলে গ্রহণযোগ্য নয়</small>
@@ -600,7 +635,6 @@
 
             <label class="check-item">
               <input type="checkbox" id="chkChildBrc">
-              <span class="check-box-custom"></span>
               <span class="check-text">
                 <b>৪. পরিবারের সকল শিশুর ডিজিটাল জন্ম নিবন্ধন (BRC) আছে</b>
                 <small>১৭ ডিজিটের অনলাইন জন্ম নিবন্ধন সনদপত্র থাকতে হবে</small>
@@ -609,7 +643,6 @@
 
             <label class="check-item">
               <input type="checkbox" id="chkMembersDoc">
-              <span class="check-box-custom"></span>
               <span class="check-text">
                 <b>৫. পরিবারের অন্যান্য সকল সদস্যের NID বা জন্ম সনদ আছে</b>
                 <small>প্রাপ্তবয়স্কদের NID এবং অপ্রাপ্তবয়স্কদের জন্ম সনদ</small>
@@ -641,9 +674,12 @@
       </div>
     </div>
 
+    <!-- Global Toast Notification -->
+    <div id="mapLocationToast" class="map-toast" style="display: none;" role="status" aria-live="polite"></div>
+
     <!-- Instructions Footer -->
     <footer class="app-footer">
-      <p>💡 আপনার ট্যাবলেটে Kiwi Browser-এ <code>fc.bhata.gov.bd</code> ফর্ম পেজ খোলা রাখুন এবং একই পেয়ার কোড ব্যবহার করুন।</p>
+      <p>💡 আপনার ট্যাবলেট বা ফোনে Chrome / Kiwi Browser-এ <code>fc.bhata.gov.bd</code> ফর্ম পেজ খোলা রাখুন এবং একই পেয়ার কোড ব্যবহার করুন।</p>
     </footer>
   </div>
 

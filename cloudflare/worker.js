@@ -6,10 +6,11 @@ const ORIGIN_BASE = 'https://binary-ict.web.app';
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-admin-token'
 };
 
-const FIRESTORE_ROOMS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels';
+const FIRESTORE_DOCS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents';
+const FIRESTORE_ROOMS_BASE = `${FIRESTORE_DOCS_BASE}/room_channels`;
 
 function normalizeWorkerRoomCode(room) {
   const clean = String(room || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
@@ -21,10 +22,29 @@ function makeWorkerRoomMsgId(ts = Date.now()) {
   return `m_${String(ts).padStart(14, '0')}_${rand}`;
 }
 
-function normalizeWorkerRoomMsg(raw = {}, fallbackRoom = 'FC-101') {
-  const ts = Number(raw.ts) > 0 ? Number(raw.ts) : Date.now();
+function utf8ByteLength(str) {
+  return new TextEncoder().encode(String(str || '')).length;
+}
+
+function clampUtf8String(str, maxBytes) {
+  const s = String(str || '');
+  if (utf8ByteLength(s) <= maxBytes) return s;
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (utf8ByteLength(s.slice(0, mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return s.slice(0, lo);
+}
+
+function normalizeWorkerRoomMsg(raw = {}, fallbackRoom = 'FC-101', opts = {}) {
+  const nowMs = Number(opts.authoritativeTs) > 0 ? Number(opts.authoritativeTs) : Date.now();
+  const rawTs = Number(raw.ts) > 0 ? Number(raw.ts) : nowMs;
+  const ts = opts.useServerTs ? nowMs : rawTs;
   const room = normalizeWorkerRoomCode(raw.room || fallbackRoom);
-  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended'].includes(raw.type) ? raw.type : 'text';
+  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended', 'application_queued'].includes(raw.type) ? raw.type : 'text';
   const id = String(raw.id || makeWorkerRoomMsgId(ts)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || makeWorkerRoomMsgId(ts);
   let payload = raw.payload || null;
   if (!payload && raw.payloadJson && typeof raw.payloadJson === 'string') {
@@ -38,9 +58,9 @@ function normalizeWorkerRoomMsg(raw = {}, fallbackRoom = 'FC-101') {
     id,
     room,
     type,
-    text: String(raw.text || '').slice(0, 4000),
+    text: clampUtf8String(String(raw.text || '').slice(0, 4000), 11500),
     payload: payload && typeof payload === 'object' ? payload : null,
-    senderName: String(raw.senderName || 'অজানা ডিভাইস').slice(0, 60),
+    senderName: clampUtf8String(String(raw.senderName || 'অজানা ডিভাইস').slice(0, 60), 170),
     senderClient: String(raw.senderClient || 'web').slice(0, 30),
     senderId: String(raw.senderId || '').slice(0, 64),
     replyTo: replyTo && typeof replyTo === 'object' ? {
@@ -49,8 +69,15 @@ function normalizeWorkerRoomMsg(raw = {}, fallbackRoom = 'FC-101') {
       preview: String(replyTo.preview || '').slice(0, 120)
     } : null,
     ts,
+    clientTs: rawTs,
     createdAt: raw.createdAt || new Date(ts).toISOString()
   };
+}
+
+function sanitizeWorkerPeerId(peerId) {
+  const clean = String(peerId || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 30);
+  if (!clean) return '';
+  return /^[0-9]/.test(clean) ? `p_${clean}` : clean;
 }
 
 function extractWorkerActivePeers(mf = {}, nowMs = Date.now()) {
@@ -70,26 +97,48 @@ function extractWorkerActivePeers(mf = {}, nowMs = Date.now()) {
       });
     }
   }
-  return out.sort((a, b) => b.seenAt - a.seenAt);
+  return out.sort((a, b) => b.seenAt - a.seenAt).slice(0, 20);
+}
+
+async function pruneWorkerPeersMapIfNeeded(room, peerFieldsObj) {
+  if (!peerFieldsObj || typeof peerFieldsObj !== 'object') return;
+  const entries = Object.entries(peerFieldsObj);
+  if (entries.length <= 20) return;
+  const sorted = entries
+    .map(([id, val]) => ({
+      id,
+      val,
+      seenAt: Number(val?.mapValue?.fields?.seenAt?.integerValue || val?.mapValue?.fields?.seenAt?.doubleValue || 0)
+    }))
+    .sort((a, b) => b.seenAt - a.seenAt)
+    .slice(0, 20);
+  const prunedFields = {};
+  for (const item of sorted) prunedFields[item.id] = item.val;
+  await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=peers`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { peers: { mapValue: { fields: prunedFields } } } })
+  }).catch(() => null);
 }
 
 async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = Date.now()) {
-  const cleanId = String(peerId || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
+  const cleanId = sanitizeWorkerPeerId(peerId);
   if (!cleanId) return null;
+  const peerEntry = {
+    mapValue: {
+      fields: {
+        name: { stringValue: clampUtf8String(String(peerName || 'ডিভাইস').slice(0, 50), 140) },
+        client: { stringValue: String(peerClient || 'web').slice(0, 24) },
+        seenAt: { integerValue: String(nowMs) }
+      }
+    }
+  };
   const fields = {
     room: { stringValue: room },
     peers: {
       mapValue: {
         fields: {
-          [cleanId]: {
-            mapValue: {
-              fields: {
-                name: { stringValue: String(peerName || 'ডিভাইস').slice(0, 50) },
-                client: { stringValue: String(peerClient || 'web').slice(0, 24) },
-                seenAt: { integerValue: String(nowMs) }
-              }
-            }
-          }
+          [cleanId]: peerEntry
         }
       }
     }
@@ -99,7 +148,65 @@ async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = D
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields })
   }).catch(() => null);
-  return res && res.ok ? await res.json().catch(() => null) : null;
+  if (res && res.ok) {
+    const json = await res.json().catch(() => null);
+    if (json?.fields?.peers?.mapValue?.fields && Object.keys(json.fields.peers.mapValue.fields).length > 20) {
+      await pruneWorkerPeersMapIfNeeded(room, json.fields.peers.mapValue.fields);
+    }
+    return json;
+  }
+  // Recover from 25-peer firestore.rules cap (HTTP 403/400) by pruning stale peers atomically
+  if (res && (res.status === 403 || res.status === 400)) {
+    const getRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`).catch(() => null);
+    const curDoc = getRes && getRes.ok ? await getRes.json().catch(() => null) : null;
+    const existingPeers = curDoc?.fields?.peers?.mapValue?.fields || {};
+    const sorted = Object.entries(existingPeers)
+      .filter(([id]) => id !== cleanId)
+      .map(([id, val]) => ({
+        id,
+        val,
+        seenAt: Number(val?.mapValue?.fields?.seenAt?.integerValue || val?.mapValue?.fields?.seenAt?.doubleValue || 0)
+      }))
+      .sort((a, b) => b.seenAt - a.seenAt)
+      .slice(0, 19);
+    const prunedFields = { [cleanId]: peerEntry };
+    for (const item of sorted) prunedFields[item.id] = item.val;
+    const retryRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: { room: { stringValue: room }, peers: { mapValue: { fields: prunedFields } } } })
+    }).catch(() => null);
+    if (retryRes && retryRes.ok) return await retryRes.json().catch(() => curDoc);
+    return curDoc;
+  }
+  return null;
+}
+
+async function fetchWorkerRoomMessageDocs(room, nowMs = Date.now()) {
+  try {
+    const qRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'messages' }],
+          orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
+          limit: 120
+        }
+      })
+    }).catch(() => null);
+    if (qRes && qRes.ok) {
+      const rows = await qRes.json().catch(() => null);
+      if (Array.isArray(rows)) {
+        return rows.map((r) => r && r.document).filter(Boolean);
+      }
+    }
+  } catch (_) {}
+  const listRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages?pageSize=200&t=${nowMs}`, {
+    headers: { 'Cache-Control': 'no-cache' }
+  }).catch(() => null);
+  const listJson = listRes && listRes.ok ? await listRes.json().catch(() => ({})) : {};
+  return Array.isArray(listJson.documents) ? listJson.documents : [];
 }
 
 const BDT_PER_USD = 122;
@@ -1066,7 +1173,7 @@ function standardizeDate(dobStr) {
     .replace(/[,]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const isoMatch = str.match(/(?:^|\s)(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:\b|$)/);
+  const isoMatch = str.match(/(?:^|\s)(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[T\s]|$|\b)/);
   if (isoMatch) {
     const y = parseInt(isoMatch[1], 10);
     const m = parseInt(isoMatch[2], 10);
@@ -1129,7 +1236,7 @@ function standardizeDate(dobStr) {
 const OCR_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
-    doc_type: { type: 'string', enum: ['nid', 'birth_certificate'] },
+    doc_type: { type: 'string', enum: ['nid', 'birth_certificate', 'unknown'] },
     doc_number: { type: 'string' },
     nid_number: { type: 'string' },
     birth_reg_no: { type: 'string' },
@@ -1622,27 +1729,33 @@ async function syncWorkerToFirestore(data = {}, body = {}) {
     const rawId = normalizeDigits(body.familyId || data.family_id || data.nid_number || data.birth_reg_no || data.doc_number || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (!rawId || (!data.name_bn && !data.name_en)) return;
     const fields = {
-      name_bn: { stringValue: data.name_bn || '' },
-      name_en: { stringValue: data.name_en || '' },
-      dob: { stringValue: data.dob || '' },
-      gender: { stringValue: data.gender || '' },
       doc_type: { stringValue: data.doc_type || 'nid' },
-      nid_number: { stringValue: data.nid_number || '' },
-      birth_reg_no: { stringValue: data.birth_reg_no || '' },
-      father_nid: { stringValue: data.father_nid || '' },
-      mother_nid: { stringValue: data.mother_nid || '' },
-      father_name_bn: { stringValue: data.father_name_bn || '' },
-      father_name_en: { stringValue: data.father_name_en || '' },
-      mother_name_bn: { stringValue: data.mother_name_bn || '' },
-      mother_name_en: { stringValue: data.mother_name_en || '' },
-      spouse_name_bn: { stringValue: data.spouse_name_bn || '' },
-      spouse_name_en: { stringValue: data.spouse_name_en || '' },
-      marital_status: { stringValue: data.marital_status || '' },
-      religion: { stringValue: data.religion || '' },
-      mobile_number: { stringValue: data.mobile_number || '' },
-      ocr_model_used: { stringValue: data.ocr_model_used || '' },
       updated_at: { timestampValue: new Date().toISOString() }
     };
+    const optionalStrings = [
+      ['name_bn', data.name_bn],
+      ['name_en', data.name_en],
+      ['dob', data.dob],
+      ['gender', data.gender],
+      ['nid_number', data.nid_number],
+      ['birth_reg_no', data.birth_reg_no],
+      ['father_nid', data.father_nid],
+      ['mother_nid', data.mother_nid],
+      ['father_name_bn', data.father_name_bn],
+      ['father_name_en', data.father_name_en],
+      ['mother_name_bn', data.mother_name_bn],
+      ['mother_name_en', data.mother_name_en],
+      ['spouse_name_bn', data.spouse_name_bn],
+      ['spouse_name_en', data.spouse_name_en],
+      ['marital_status', data.marital_status],
+      ['religion', data.religion],
+      ['mobile_number', data.mobile_number],
+      ['ocr_model_used', data.ocr_model_used]
+    ];
+    for (const [k, v] of optionalStrings) {
+      const clean = String(v || '').trim();
+      if (clean) fields[k] = { stringValue: clean };
+    }
     const famId = normalizeDigits(body.familyId || data.family_id || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (famId) fields.family_id = { stringValue: famId };
     const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
@@ -1737,7 +1850,44 @@ function parseSurveyApplicationDoc(doc = {}) {
   };
 }
 
+function stripLargePayloadFields(obj, depth = 0) {
+  if (depth > 8 || obj === null || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) {
+    return obj.map((item) => stripLargePayloadFields(item, depth + 1));
+  }
+  const out = {};
+  const mediaKeys = new Set(['media', 'photoData', 'signatureData', 'houseData', 'nidFrontData', 'nidBackData', 'photo_data', 'signature_data', 'house_data', 'nid_front_data', 'nid_back_data', 'imageBase64']);
+  for (const [k, v] of Object.entries(obj)) {
+    if (mediaKeys.has(k)) continue;
+    if (typeof v === 'string' && v.length > 12000 && (/^data:[^;]+;base64,/i.test(v) || /^[A-Za-z0-9+/=\s]{12000,}$/.test(v))) {
+      continue;
+    }
+    out[k] = stripLargePayloadFields(v, depth + 1);
+  }
+  return out;
+}
+
+function serializeSafePayloadJson(payloadObj) {
+  let json = JSON.stringify(payloadObj || {});
+  if (utf8ByteLength(json) <= 380000) return { ok: true, json };
+  const stripped = stripLargePayloadFields(payloadObj || {});
+  json = JSON.stringify(stripped);
+  const strippedBytes = utf8ByteLength(json);
+  if (strippedBytes <= 430000) return { ok: true, json, stripped: true };
+  return { ok: false, size: strippedBytes };
+}
+
 function buildSurveyApplicationFields(app) {
+  let payloadJsonStr = typeof app.payload_json_str === 'string' ? app.payload_json_str : '';
+  if (!payloadJsonStr) {
+    const ser = serializeSafePayloadJson(app.payload || {});
+    if (!ser.ok) {
+      const err = new Error('আবেদনের পেলোড ডেটা অতিরিক্ত বড় (সর্বোচ্চ সীমা অতিক্রম করেছে)।');
+      err.statusCode = 413;
+      throw err;
+    }
+    payloadJsonStr = ser.json;
+  }
   const fields = {
     app_id: { stringValue: String(app.app_id || '').slice(0, 96) },
     canonical_doc_number: { stringValue: String(app.canonical_doc_number || '').slice(0, 32) },
@@ -1747,14 +1897,14 @@ function buildSurveyApplicationFields(app) {
     dob: { stringValue: String(app.dob || '').slice(0, 24) },
     mobile_number: { stringValue: String(app.mobile_number || '').slice(0, 24) },
     queue_status: { stringValue: String(app.queue_status || 'queued').slice(0, 24) },
-    collector_name: { stringValue: String(app.collector_name || 'সজীব').slice(0, 64) },
+    collector_name: { stringValue: String(app.collector_name || 'ফিল্ড সহকারী').slice(0, 64) },
     collector_id: { stringValue: String(app.collector_id || '').slice(0, 64) },
     room_code: { stringValue: normalizeWorkerRoomCode(app.room_code || 'FC-101') },
     claimed_by: { stringValue: String(app.claimed_by || '').slice(0, 64) },
     claimed_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.claimed_at_ms) || 0))) },
     submitted_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.submitted_at_ms) || 0))) },
     gov_family_id: { stringValue: String(app.gov_family_id || '').slice(0, 64) },
-    fix_note: { stringValue: String(app.fix_note || '').slice(0, 400) },
+    fix_note: { stringValue: clampUtf8String(String(app.fix_note || '').slice(0, 400), 1400) },
     readiness_pct: { integerValue: String(Math.max(0, Math.min(100, Math.round(Number(app.readiness_pct) || 0)))) },
     member_count: { integerValue: String(Math.max(0, Math.round(Number(app.member_count) || 0))) },
     has_photos: { booleanValue: Boolean(app.has_photos) },
@@ -1763,11 +1913,17 @@ function buildSurveyApplicationFields(app) {
     plus_code: { stringValue: String(app.plus_code || '').slice(0, 32) },
     created_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.created_at_ms) || Date.now()))) },
     updated_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.updated_at_ms) || Date.now()))) },
-    payload_json: { stringValue: JSON.stringify(app.payload || {}).slice(0, 180000) }
+    payload_json: { stringValue: payloadJsonStr }
   };
-  if (Number.isFinite(Number(app.lat)) && Number.isFinite(Number(app.lng)) && !(Number(app.lat) === 0 && Number(app.lng) === 0)) {
+  if (app.lat !== null && app.lat !== undefined && app.lat !== '' && app.lng !== null && app.lng !== undefined && app.lng !== '' && Number.isFinite(Number(app.lat)) && Number.isFinite(Number(app.lng)) && !(Number(app.lat) === 0 && Number(app.lng) === 0)) {
     fields.lat = { doubleValue: Number(app.lat) };
     fields.lng = { doubleValue: Number(app.lng) };
+  }
+  if (Number.isFinite(Number(app.accuracy)) && Number(app.accuracy) > 0) {
+    fields.accuracy = { doubleValue: Math.round(Number(app.accuracy)) };
+  }
+  if (app.geo_recorded_at) {
+    fields.geo_recorded_at = { stringValue: String(app.geo_recorded_at).slice(0, 40) };
   }
   return fields;
 }
@@ -1823,14 +1979,27 @@ export default {
     if ((path === '/api/extract-nid' || path === '/api/ocr-nid') && request.method === 'POST') {
       try {
         const body = await request.json();
-        const usingServerKey = !String(body.apiKey || '').trim() && !String(body.deepseekApiKey || '').trim();
+        const aiProvider = ['economy', 'gemini', 'gemini_lite', 'deepseek', 'auto'].includes(body.aiProvider) ? body.aiProvider : 'economy';
+        const keySlot = ['auto', 'gemini', 'deepseek'].includes(body.defaultKeySlot) ? body.defaultKeySlot : 'deepseek';
+        const rawUserApiKey = String(body.apiKey || '').trim();
+        const rawUserDsKey = String(body.deepseekApiKey || '').trim();
+        const userGKey = /^sk-/i.test(rawUserApiKey) ? '' : rawUserApiKey;
+        const userDKey = rawUserDsKey || (/^sk-/i.test(rawUserApiKey) ? rawUserApiKey : '');
+        const envGKey = String(env.GEMINI_API_KEY || '').trim();
+        const envDKey = String(env.DEEPSEEK_API_KEY || '').trim();
+
         const allowedTokensRaw = String(env.FC_COLLECTOR_TOKENS || '').trim();
-        if (usingServerKey && allowedTokensRaw) {
-          const allowed = allowedTokensRaw.split(',').map(s => s.trim()).filter(Boolean);
-          const supplied = String(body.collectorToken || body.collector_token || '').trim();
-          if (allowed.length && (!supplied || !allowed.includes(supplied))) {
-            return Response.json({ success: false, error: 'অ্যাসিস্ট্যান্ট টোকেন সঠিক নয় বা বাতিল করা হয়েছে।' }, { status: 403, headers: CORS_HEADERS });
-          }
+        const allowedTokens = allowedTokensRaw ? allowedTokensRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+        const suppliedToken = String(body.collectorToken || body.collector_token || request.headers.get('x-collector-token') || '').trim();
+        const hasValidCollectorToken = !allowedTokens.length || Boolean(suppliedToken && allowedTokens.includes(suppliedToken));
+        const usingEnvGemini = !userGKey && Boolean(envGKey);
+        const usingEnvDeepSeek = !userDKey && Boolean(envDKey);
+        const needsServerKey =
+          (aiProvider === 'deepseek' && usingEnvDeepSeek) ||
+          ((aiProvider === 'gemini' || aiProvider === 'gemini_lite') && usingEnvGemini) ||
+          (!['deepseek', 'gemini', 'gemini_lite'].includes(aiProvider) && (usingEnvGemini || usingEnvDeepSeek));
+        if (needsServerKey && !hasValidCollectorToken) {
+          return Response.json({ success: false, error: 'অ্যাসিস্ট্যান্ট টোকেন সঠিক নয় বা বাতিল করা হয়েছে।' }, { status: 403, headers: CORS_HEADERS });
         }
         const reqColName = String(body.collectorName || body.collector_name || '').trim();
         if (reqColName && body.room) {
@@ -1839,14 +2008,11 @@ export default {
             return Response.json({ success: false, error: `সহকারী "${reqColName}"-এর এক্সেস কোঅর্ডিনেটর কর্তৃক স্থগিত করা হয়েছে।` }, { status: 403, headers: CORS_HEADERS });
           }
         }
-        let gKey = String(body.apiKey || env.GEMINI_API_KEY || '').trim();
-        let dKey = String(body.deepseekApiKey || env.DEEPSEEK_API_KEY || '').trim();
-        if (!dKey && /^sk-/i.test(gKey)) {
-          dKey = gKey;
-          gKey = '';
-        }
-        const aiProvider = ['economy', 'gemini', 'gemini_lite', 'deepseek', 'auto'].includes(body.aiProvider) ? body.aiProvider : 'economy';
-        const keySlot = ['auto', 'gemini', 'deepseek'].includes(body.defaultKeySlot) ? body.defaultKeySlot : 'deepseek';
+        let gKey = userGKey || (hasValidCollectorToken ? envGKey : '');
+        let dKey = userDKey || (hasValidCollectorToken ? envDKey : '');
+        const ocrDeadlineMs = Date.now() + 55000;
+        let dsCompletionAlreadyRan = false;
+        let gemCompletionAlreadyRan = false;
         const docType = body.docType || 'auto';
         const prefGemRaw = normalizeModelId(body.geminiModel || DEFAULT_GEMINI_MODEL);
         const prefGemModel = prefGemRaw.startsWith('gemini-') ? prefGemRaw : DEFAULT_GEMINI_MODEL;
@@ -2039,8 +2205,13 @@ export default {
 
           let lastErr = 'Gemini OCR থেকে উত্তর পাওয়া যায়নি।';
           for (const attempt of attempts) {
+            const remainingMs = ocrDeadlineMs - Date.now();
+            if (remainingMs <= 1500) {
+              lastErr = `${attempt.label}: OCR সময়সীমা অতিক্রম করেছে`;
+              break;
+            }
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), attempt.timeoutMs || 28000);
+            const timer = setTimeout(() => controller.abort(), Math.min(attempt.timeoutMs || 28000, remainingMs));
             try {
               const geminiRes = await fetch(attempt.url, {
                 method: 'POST',
@@ -2052,9 +2223,14 @@ export default {
               const gJson = await geminiRes.json().catch(() => ({}));
               if (!geminiRes.ok) {
                 const msg = gJson?.error?.message || gJson?.message || `HTTP ${geminiRes.status}`;
-                if (geminiRes.status === 400 && /API[_\s]?key/i.test(msg)) {
-                  const err = new Error('Gemini API Key সঠিক নয়।');
-                  err.statusCode = 400;
+                if (
+                  (geminiRes.status === 400 && /API[_\s]?key/i.test(msg)) ||
+                  geminiRes.status === 401 ||
+                  (geminiRes.status === 403 && /API[_\s]?key|permission|unregistered|invalid|denied|forbidden/i.test(msg))
+                ) {
+                  const err = new Error('Gemini API Key সঠিক নয় বা অনুমতি নেই।');
+                  err.statusCode = geminiRes.status === 400 ? 400 : geminiRes.status;
+                  err.isAuthError = true;
                   throw err;
                 }
                 lastErr = `${attempt.label}: ${msg}`;
@@ -2068,7 +2244,7 @@ export default {
               return p;
             } catch (e) {
               clearTimeout(timer);
-              if (e.statusCode === 400) throw e;
+              if (e.isAuthError || e.statusCode === 400 || e.statusCode === 401 || e.statusCode === 403) throw e;
               lastErr = e.name === 'AbortError' ? `${attempt.label}: Timeout` : `${attempt.label}: ${e.message}`;
             }
           }
@@ -2162,13 +2338,17 @@ ${JSON.stringify(sourceOnly)}`;
         }
 
         async function completeWorkerBilingualWithGemini(partialData) {
-          if (!gKey || !partialData || !needsIntelligentCompletion(partialData)) return partialData;
+          if (!gKey || !partialData || gemCompletionAlreadyRan || !needsIntelligentCompletion(partialData)) return partialData;
+          if (ocrDeadlineMs - Date.now() <= 2000) return partialData;
+          gemCompletionAlreadyRan = true;
           const compPrompt = buildWorkerBilingualPrompt(partialData);
           if (!compPrompt) return partialData;
           const compModels = Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', prefGemModel || DEFAULT_GEMINI_MODEL])).filter(Boolean);
           for (const model of compModels) {
+            const remainingMs = ocrDeadlineMs - Date.now();
+            if (remainingMs <= 1500) break;
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 16000);
+            const timer = setTimeout(() => controller.abort(), Math.min(16000, remainingMs));
             try {
               const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
                 method: 'POST',
@@ -2180,7 +2360,10 @@ ${JSON.stringify(sourceOnly)}`;
                 signal: controller.signal
               });
               clearTimeout(timer);
-              if (!res.ok) continue;
+              if (!res.ok) {
+                if (res.status === 401 || res.status === 403) break;
+                continue;
+              }
               const j = await res.json().catch(() => ({}));
               const txt = extractTextFromGemini(j);
               if (!txt) continue;
@@ -2239,8 +2422,10 @@ ${JSON.stringify(sourceOnly)}`;
         }
 
         async function completeWorkerBanglaWithDeepSeek(partialData, preferredModel = 'deepseek-flash') {
-          if (!dKey || !partialData || partialData._dsCompletionDone || !needsIntelligentCompletion(partialData)) return partialData;
-          Object.defineProperty(partialData, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
+          if (!dKey || !partialData || dsCompletionAlreadyRan || partialData._dsCompletionDone || !needsIntelligentCompletion(partialData)) return partialData;
+          if (ocrDeadlineMs - Date.now() <= 2000) return partialData;
+          dsCompletionAlreadyRan = true;
+          partialData._dsCompletionDone = true;
           const models = preferredModel === 'deepseek-chat'
             ? ['deepseek-chat', 'deepseek-flash']
             : ['deepseek-flash', 'deepseek-chat'];
@@ -2253,8 +2438,10 @@ ${JSON.stringify(sourceOnly)}`;
           ];
           for (const model of models) {
             for (const cfg of attemptModes) {
+              const remainingMs = ocrDeadlineMs - Date.now();
+              if (remainingMs <= 1500) return partialData;
               const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), 14000);
+              const timer = setTimeout(() => controller.abort(), Math.min(14000, remainingMs));
               try {
                 const payload = {
                   model,
@@ -2274,7 +2461,10 @@ ${JSON.stringify(sourceOnly)}`;
                   signal: controller.signal
                 });
                 clearTimeout(timer);
-                if (!res.ok) continue;
+                if (!res.ok) {
+                  if (res.status === 401 || res.status === 402 || res.status === 403) return partialData;
+                  continue;
+                }
                 const j = await res.json().catch(() => ({}));
                 const txt = extractWorkerDeepSeekText(j);
                 if (!txt) continue;
@@ -2282,7 +2472,7 @@ ${JSON.stringify(sourceOnly)}`;
                 const addCost = j?.usage ? computeScanUsageAndCost(model, j) : null;
                 const out = applyWorkerBilingualCompletion(partialData, completed, addCost, 'deepseek_en_completed');
                 out.deepseek_en_completed = model;
-                Object.defineProperty(out, '_dsCompletionDone', { value: true, enumerable: false, configurable: true });
+                out._dsCompletionDone = true;
                 return out;
               } catch (_) { clearTimeout(timer); }
             }
@@ -2294,6 +2484,7 @@ ${JSON.stringify(sourceOnly)}`;
           if (/pdf/i.test(String(mimeType || ''))) {
             const err = new Error('DeepSeek Vision সরাসরি PDF ফাইল সাপোর্ট করে না (JPEG/PNG প্রয়োজন)।');
             err.isVisionUnsupported = true;
+            err.statusCode = 400;
             throw err;
           }
           const modelsToTry = ['deepseek-flash'];
@@ -2306,12 +2497,16 @@ ${JSON.stringify(sourceOnly)}`;
           ];
           for (const model of modelsToTry) {
             for (const cfg of attemptConfigs) {
+              const remainingMs = ocrDeadlineMs - Date.now();
+              if (remainingMs <= 1500) {
+                lastErr = `${model}: DeepSeek OCR সময়সীমা অতিক্রম করেছে`;
+                break;
+              }
               const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+              const timer = setTimeout(() => controller.abort(), Math.min(cfg.timeoutMs, remainingMs));
               try {
                 const payload = {
                   model,
-                  temperature: 0,
                   messages: [
                     {
                       role: 'system',
@@ -2343,9 +2538,10 @@ ${JSON.stringify(sourceOnly)}`;
                 const dsJson = await dsRes.json().catch(() => ({}));
                 if (!dsRes.ok) {
                   const msg = dsJson?.error?.message || dsJson?.message || `HTTP ${dsRes.status}`;
-                  if (dsRes.status === 401) {
-                    const err = new Error('DeepSeek API Key সঠিক নয়।');
-                    err.statusCode = 400;
+                  if (dsRes.status === 401 || dsRes.status === 403) {
+                    const err = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই।');
+                    err.statusCode = dsRes.status === 401 ? 400 : 403;
+                    err.isAuthError = true;
                     throw err;
                   }
                   if (dsRes.status === 402) {
@@ -2374,14 +2570,10 @@ ${JSON.stringify(sourceOnly)}`;
                 }
                 p.ocr_model_used = `${model} (api.deepseek.com)`;
                 p.ocr_usage = computeScanUsageAndCost(model, dsJson);
-                if (needsIntelligentCompletion(p)) {
-                  if (gKey) p = await completeWorkerBilingualWithGemini(p);
-                  if (dKey && needsIntelligentCompletion(p)) p = await completeWorkerBanglaWithDeepSeek(p, model);
-                }
                 return p;
               } catch (e) {
                 clearTimeout(timer);
-                if (e.statusCode === 400 || e.statusCode === 402) throw e;
+                if (e.isAuthError || e.statusCode === 400 || e.statusCode === 401 || e.statusCode === 402 || e.statusCode === 403) throw e;
                 lastErr = e.name === 'AbortError' ? `${model}: DeepSeek Timeout` : `${model}: ${e.message}`;
                 continue;
               }
@@ -2390,8 +2582,17 @@ ${JSON.stringify(sourceOnly)}`;
           const finalErr = new Error(lastErr);
           if (/image_url|multimodal|vision|deserialize|unknown variant|model\s*(?:does\s*)?not\s*exist|unsupported\s*model/i.test(lastErr)) {
             finalErr.isVisionUnsupported = true;
+            finalErr.statusCode = 400;
           }
           throw finalErr;
+        }
+
+        function throwCombinedOcrError(errs, lastStatusCode) {
+          const err = new Error(errs.join(' | '));
+          if (lastStatusCode && [400, 401, 402, 403].includes(lastStatusCode)) {
+            err.statusCode = lastStatusCode;
+          }
+          throw err;
         }
 
         let parsed = null;
@@ -2399,11 +2600,11 @@ ${JSON.stringify(sourceOnly)}`;
           try {
             parsed = await runWorkerDeepSeek();
           } catch (dsErr) {
-            const isAuthOrBal = dsErr.statusCode === 400 || dsErr.statusCode === 402 || /Key সঠিক নয়|ব্যালেন্স শেষ/i.test(dsErr.message || '');
+            const isAuthOrBal = dsErr.isAuthError || dsErr.statusCode === 400 || dsErr.statusCode === 401 || dsErr.statusCode === 402 || dsErr.statusCode === 403 || /Key সঠিক নয়|ব্যালেন্স শেষ/i.test(dsErr.message || '');
             if (gKey && !isAuthOrBal) {
               const gRes = await runWorkerGemini('preferred', docType === 'birth_certificate');
-              parsed = await completeWorkerBanglaWithDeepSeek(gRes, prefDsModel);
-              parsed.ocr_model_used = `${gRes.ocr_model_used || 'gemini'} -> ${prefDsModel || 'deepseek-chat'}`;
+              parsed = gRes;
+              parsed.ocr_model_used = `${gRes.ocr_model_used || 'gemini'} -> ${prefDsModel || 'deepseek-flash'}`;
             } else if (dsErr.isVisionUnsupported) {
               const err = new Error(`DeepSeek API সরাসরি ইমেজ OCR (image_url) সাপোর্ট করে না — অনুগ্রহ করে Gemini API Key যুক্ত করুন, তাহলে Gemini ছবি পড়ে DeepSeek-এর বুদ্ধিমত্তায় সম্পূর্ণ বাংলা ও ইংরেজি JSON তৈরি করবে। (${dsErr.message})`);
               err.statusCode = 400;
@@ -2418,19 +2619,21 @@ ${JSON.stringify(sourceOnly)}`;
           parsed = await runWorkerGemini('preferred', docType === 'birth_certificate');
         } else if (keySlot === 'deepseek' && dKey) {
           const errs = [];
+          let errStatus = 0;
           const isPdfInput = /pdf/i.test(String(mimeType || ''));
           if (isPdfInput && gKey) {
             try {
               const gPdfRes = await runWorkerGemini(docType === 'birth_certificate' ? 'flash38_only' : 'preferred', docType === 'birth_certificate');
-              parsed = await completeWorkerBanglaWithDeepSeek(gPdfRes, prefDsModel);
+              parsed = gPdfRes;
               parsed.ocr_model_used = `${gPdfRes.ocr_model_used || 'gemini'} -> ${prefDsModel || 'deepseek-flash'}`;
             } catch (e) {
+              if (e.statusCode) errStatus = e.statusCode;
               errs.push(e.message);
             }
           } else {
             try {
               const dsRes = await runWorkerDeepSeek();
-              if (aiProvider === 'auto' || !needsWorkerEscalation(dsRes) || !gKey) {
+              if (aiProvider === 'deepseek' || !needsWorkerEscalation(dsRes) || !gKey) {
                 parsed = dsRes;
               } else {
                 try {
@@ -2440,19 +2643,23 @@ ${JSON.stringify(sourceOnly)}`;
                 } catch (_) { parsed = dsRes; }
               }
             } catch (e) {
-              if (e.statusCode === 400 && !gKey) throw e;
+              if ((e.isAuthError || e.statusCode === 400 || e.statusCode === 402 || e.statusCode === 403) && !gKey) throw e;
+              if (e.statusCode) errStatus = e.statusCode;
               errs.push(e.message);
             }
             if (!parsed && gKey) {
               try {
-                const gFallback = await runWorkerGemini(docType === 'birth_certificate' ? 'flash38_only' : 'preferred', docType === 'birth_certificate');
-                parsed = await completeWorkerBanglaWithDeepSeek(gFallback, prefDsModel);
-              } catch (e) { errs.push(e.message); }
+                parsed = await runWorkerGemini(docType === 'birth_certificate' ? 'flash38_only' : 'preferred', docType === 'birth_certificate');
+              } catch (e) {
+                if (e.statusCode) errStatus = e.statusCode;
+                errs.push(e.message);
+              }
             }
           }
-          if (!parsed) throw new Error(errs.join(' | '));
+          if (!parsed) throwCombinedOcrError(errs, errStatus);
         } else if (aiProvider === 'economy') {
           const errs = [];
+          let errStatus = 0;
           if (gKey) {
             try {
               const isFlagship = prefGemModel === 'gemini-3.8-flash' || prefGemModel === 'gemini-4-argon';
@@ -2475,28 +2682,40 @@ ${JSON.stringify(sourceOnly)}`;
                 }
               }
             } catch (e) {
-              if (e.statusCode === 400 && !dKey) throw e;
+              if ((e.isAuthError || e.statusCode === 400 || e.statusCode === 403) && !dKey) throw e;
+              if (e.statusCode) errStatus = e.statusCode;
               errs.push(e.message);
             }
           }
           if (!parsed && dKey) {
             try { parsed = await runWorkerDeepSeek(); }
-            catch (e) { errs.push(e.message); }
+            catch (e) {
+              if (e.statusCode) errStatus = e.statusCode;
+              errs.push(e.message);
+            }
           }
-          if (!parsed) throw new Error(errs.join(' | '));
+          if (!parsed) throwCombinedOcrError(errs, errStatus);
         } else {
           const errs = [];
+          let errStatus = 0;
           if (gKey) {
             try {
               parsed = await runWorkerGemini('accurate', docType === 'birth_certificate');
             }
-            catch (e) { if (e.statusCode === 400 && !dKey) throw e; errs.push(e.message); }
+            catch (e) {
+              if ((e.isAuthError || e.statusCode === 400 || e.statusCode === 403) && !dKey) throw e;
+              if (e.statusCode) errStatus = e.statusCode;
+              errs.push(e.message);
+            }
           }
           if (!parsed && dKey) {
             try { parsed = await runWorkerDeepSeek(); }
-            catch (e) { errs.push(e.message); }
+            catch (e) {
+              if (e.statusCode) errStatus = e.statusCode;
+              errs.push(e.message);
+            }
           }
-          if (!parsed) throw new Error(errs.join(' | '));
+          if (!parsed) throwCombinedOcrError(errs, errStatus);
         }
 
         if (dKey && (keySlot === 'deepseek' || aiProvider === 'deepseek' || !gKey) && needsIntelligentCompletion(parsed)) {
@@ -2505,9 +2724,10 @@ ${JSON.stringify(sourceOnly)}`;
         if (gKey && needsIntelligentCompletion(parsed)) {
           parsed = await completeWorkerBilingualWithGemini(parsed);
         }
-        if (dKey && needsIntelligentCompletion(parsed)) {
+        if (dKey && !dsCompletionAlreadyRan && needsIntelligentCompletion(parsed)) {
           parsed = await completeWorkerBanglaWithDeepSeek(parsed, prefDsModel);
         }
+        if (parsed && '_dsCompletionDone' in parsed) delete parsed._dsCompletionDone;
         validateAndNormalizeOcrData(parsed, body);
         const syncPromise = syncWorkerToFirestore(parsed, body);
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(syncPromise);
@@ -2536,7 +2756,7 @@ ${JSON.stringify(sourceOnly)}`;
           const room = normalizeWorkerRoomCode(url.searchParams.get('room'));
           const since = Number(url.searchParams.get('since') || 0);
           const metaOnly = url.searchParams.get('metaOnly') === '1';
-          const peerId = String(url.searchParams.get('peerId') || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
+          const peerId = sanitizeWorkerPeerId(url.searchParams.get('peerId') || '');
           const peerName = String(url.searchParams.get('peerName') || 'ডিভাইস').slice(0, 50);
           const peerClient = String(url.searchParams.get('peerClient') || 'web').slice(0, 24);
           const nowMs = Date.now();
@@ -2562,13 +2782,9 @@ ${JSON.stringify(sourceOnly)}`;
           };
           const peers = extractWorkerActivePeers(mf, nowMs);
           if (metaOnly) {
-            return Response.json({ success: true, room, meta, peers }, { headers: ROOM_RESP_HEADERS });
+            return Response.json({ success: true, room, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
-          const listRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages?pageSize=100&t=${nowMs}`, {
-            headers: { 'Cache-Control': 'no-cache' }
-          });
-          const listJson = listRes.ok ? await listRes.json().catch(() => ({})) : {};
-          const docs = Array.isArray(listJson.documents) ? listJson.documents : [];
+          const docs = await fetchWorkerRoomMessageDocs(room, nowMs);
           let messages = docs.map((d) => {
             const f = d.fields || {};
             return normalizeWorkerRoomMsg({
@@ -2585,15 +2801,15 @@ ${JSON.stringify(sourceOnly)}`;
               createdAt: f.createdAt?.stringValue || ''
             }, room);
           }).filter((m) => m.ts > clearedAtMs && (since <= 0 || m.ts > since)).sort((a, b) => a.ts - b.ts);
-          return Response.json({ success: true, room, meta, peers, messages }, { headers: ROOM_RESP_HEADERS });
+          return Response.json({ success: true, room, meta, peers, messages, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
         }
 
         if (request.method === 'POST') {
           const body = await request.json();
           const room = normalizeWorkerRoomCode(body.room || url.searchParams.get('room'));
           const nowMs = Date.now();
-          const peerId = String(body.peerId || body.senderId || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
-          const peerName = String(body.peerName || body.senderName || 'ডিভাইস').slice(0, 50);
+          const peerId = sanitizeWorkerPeerId(body.peerId || body.senderId || '');
+          const peerName = clampUtf8String(String(body.peerName || body.senderName || 'ডিভাইস').slice(0, 50), 140);
           const peerClient = String(body.peerClient || body.senderClient || 'web').slice(0, 24);
 
           if (body.type === 'presence' || body.presenceOnly) {
@@ -2613,16 +2829,18 @@ ${JSON.stringify(sourceOnly)}`;
               cleared_at_ms: Number(mf.cleared_at_ms?.integerValue || 0)
             };
             const peers = extractWorkerActivePeers(mf, nowMs);
-            return Response.json({ success: true, room, presence: true, meta, peers }, { headers: ROOM_RESP_HEADERS });
+            return Response.json({ success: true, room, presence: true, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
 
-          const msg = normalizeWorkerRoomMsg(body, room);
+          const msg = normalizeWorkerRoomMsg(body, room, { useServerTs: true, authoritativeTs: nowMs });
+          const rawPayloadJson = msg.payload ? JSON.stringify(msg.payload) : '';
+          const safePayloadJson = utf8ByteLength(rawPayloadJson) <= 125000 ? rawPayloadJson : '';
           const fields = {
             id: { stringValue: msg.id },
             room: { stringValue: msg.room },
             type: { stringValue: msg.type },
             text: { stringValue: msg.text || '' },
-            payloadJson: { stringValue: msg.payload ? JSON.stringify(msg.payload) : '' },
+            payloadJson: { stringValue: safePayloadJson },
             senderName: { stringValue: msg.senderName || '' },
             senderClient: { stringValue: msg.senderClient || '' },
             senderId: { stringValue: msg.senderId || '' },
@@ -2639,13 +2857,13 @@ ${JSON.stringify(sourceOnly)}`;
             const errTxt = await writeRes.text().catch(() => '');
             return Response.json({ success: false, error: `Room store error (${writeRes.status}): ${errTxt}` }, { status: 502, headers: ROOM_RESP_HEADERS });
           }
-          const preview = (msg.text || (msg.type === 'nid_data' ? (msg.payload?.name_bn || msg.payload?.doc_number || 'NID ডেটা') : 'বার্তা')).slice(0, 120);
+          const preview = clampUtf8String((msg.text || (msg.type === 'nid_data' ? (msg.payload?.name_bn || msg.payload?.doc_number || 'NID ডেটা') : 'বার্তা')).slice(0, 120), 340);
           const metaFields = {
             room: { stringValue: msg.room },
             last_msg_id: { stringValue: msg.id },
             last_sender: { stringValue: msg.senderName || '' },
             last_preview: { stringValue: preview },
-            updated_at: { timestampValue: new Date().toISOString() }
+            updated_at: { timestampValue: new Date(nowMs).toISOString() }
           };
           const maskPaths = ['room', 'last_msg_id', 'last_sender', 'last_preview', 'updated_at'];
           if (peerId) {
@@ -2667,14 +2885,30 @@ ${JSON.stringify(sourceOnly)}`;
             maskPaths.push('peers.' + peerId);
           }
           const metaMask = maskPaths.map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          const metaPatchRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${metaMask}`, {
+          let metaPatchRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${metaMask}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields: metaFields })
           }).catch(() => null);
+          if (metaPatchRes && (metaPatchRes.status === 403 || metaPatchRes.status === 400) && peerId) {
+            await touchWorkerRoomPeer(msg.room, peerId, peerName, peerClient, nowMs);
+            const fallbackMask = ['room', 'last_msg_id', 'last_sender', 'last_preview', 'updated_at'].map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+            const fallbackFields = { ...metaFields };
+            delete fallbackFields.peers;
+            metaPatchRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${fallbackMask}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ fields: fallbackFields })
+            }).catch(() => null);
+          }
           const metaPatchJson = metaPatchRes && metaPatchRes.ok ? await metaPatchRes.json().catch(() => ({})) : {};
+          if (metaPatchJson?.fields?.peers?.mapValue?.fields && Object.keys(metaPatchJson.fields.peers.mapValue.fields).length > 20) {
+            const prunePromise = pruneWorkerPeersMapIfNeeded(msg.room, metaPatchJson.fields.peers.mapValue.fields);
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(prunePromise);
+            else await prunePromise;
+          }
           const peers = extractWorkerActivePeers(metaPatchJson?.fields || {}, nowMs);
-          return Response.json({ success: true, room: msg.room, message: msg, peers }, { headers: ROOM_RESP_HEADERS });
+          return Response.json({ success: true, room: msg.room, message: msg, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
         }
 
         if (request.method === 'DELETE') {
@@ -2684,7 +2918,7 @@ ${JSON.stringify(sourceOnly)}`;
             room: { stringValue: room },
             last_msg_id: { stringValue: '' },
             cleared_at_ms: { integerValue: String(clearedAt) },
-            updated_at: { timestampValue: new Date().toISOString() }
+            updated_at: { timestampValue: new Date(clearedAt).toISOString() }
           };
           const metaMask = Object.keys(metaFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
           await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?${metaMask}`, {
@@ -2692,13 +2926,7 @@ ${JSON.stringify(sourceOnly)}`;
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields: metaFields })
           });
-          const listRes = await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages?pageSize=100&t=${clearedAt}`, {
-            headers: { 'Cache-Control': 'no-cache' }
-          });
-          const listJson = listRes.ok ? await listRes.json().catch(() => ({})) : {};
-          const docs = Array.isArray(listJson.documents) ? listJson.documents : [];
-          await Promise.all(docs.slice(0, 40).map((d) => fetch(`https://firestore.googleapis.com/v1/${d.name}`, { method: 'DELETE' }).catch(() => null)));
-          return Response.json({ success: true, room, cleared: docs.length, clearedAt }, { headers: ROOM_RESP_HEADERS });
+          return Response.json({ success: true, room, cleared: true, clearedAt, serverTime: clearedAt }, { headers: ROOM_RESP_HEADERS });
         }
       } catch (err) {
         return Response.json({ success: false, error: err.message }, { status: 500, headers: ROOM_RESP_HEADERS });
@@ -2712,7 +2940,6 @@ ${JSON.stringify(sourceOnly)}`;
         'Access-Control-Allow-Headers': 'Content-Type',
         'Cache-Control': 'no-cache, no-store, must-revalidate'
       };
-      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: LOG_HEADERS });
       if (request.method === 'POST') {
         try {
           const entry = await request.json().catch(() => ({}));
@@ -2725,10 +2952,20 @@ ${JSON.stringify(sourceOnly)}`;
       if (request.method === 'GET') {
         try {
           let logs = [];
-          const res = await fetch(`${FIRESTORE_ERROR_LOGS_BASE}?pageSize=50&t=${Date.now()}`).catch(() => null);
-          if (res && res.ok) {
-            const j = await res.json().catch(() => ({}));
-            const docs = Array.isArray(j.documents) ? j.documents : [];
+          const qRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'fc_error_logs' }],
+                orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
+                limit: 50
+              }
+            })
+          }).catch(() => null);
+          if (qRes && qRes.ok) {
+            const rows = await qRes.json().catch(() => null);
+            const docs = Array.isArray(rows) ? rows.map((r) => r && r.document).filter(Boolean) : [];
             logs = docs.map((d) => {
               const f = d.fields || {};
               return {
@@ -2743,26 +2980,61 @@ ${JSON.stringify(sourceOnly)}`;
                 createdAt: f.createdAt?.stringValue || ''
               };
             });
-          } else {
-            const fbRes = await fetch(`${FIRESTORE_ROOMS_BASE}/FC_SYSTEM_LOGS/messages?pageSize=50&t=${Date.now()}`).catch(() => null);
-            if (fbRes && fbRes.ok) {
-              const j = await fbRes.json().catch(() => ({}));
+          }
+          if (!logs.length) {
+            const res = await fetch(`${FIRESTORE_ERROR_LOGS_BASE}?pageSize=50&t=${Date.now()}`).catch(() => null);
+            if (res && res.ok) {
+              const j = await res.json().catch(() => ({}));
               const docs = Array.isArray(j.documents) ? j.documents : [];
               logs = docs.map((d) => {
                 const f = d.fields || {};
-                let payload = {};
-                try { payload = JSON.parse(f.payloadJson?.stringValue || '{}'); } catch (_) {}
                 return {
                   id: f.id?.stringValue || d.name?.split('/').pop(),
-                  source: payload.source || f.senderName?.stringValue || 'system',
-                  level: payload.level || 'error',
-                  stage: payload.stage || '',
-                  message: payload.message || f.text?.stringValue || '',
-                  detail: payload.detail || '',
-                  model: payload.model || '',
+                  source: f.source?.stringValue || '',
+                  level: f.level?.stringValue || 'error',
+                  stage: f.stage?.stringValue || '',
+                  message: f.message?.stringValue || '',
+                  detail: f.detail?.stringValue || '',
+                  model: f.model?.stringValue || '',
                   ts: Number(f.ts?.integerValue || f.ts?.doubleValue || 0),
                   createdAt: f.createdAt?.stringValue || ''
                 };
+              });
+            }
+          }
+          // Also merge recent FC_SYSTEM_LOGS fallback entries so fallback logs are never invisible
+          const fbRes = await fetch(`${FIRESTORE_ROOMS_BASE}/FC_SYSTEM_LOGS:runQuery`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'messages' }],
+                orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
+                limit: 25
+              }
+            })
+          }).catch(() => null);
+          if (fbRes && fbRes.ok) {
+            const rows = await fbRes.json().catch(() => null);
+            const docs = Array.isArray(rows) ? rows.map((r) => r && r.document).filter(Boolean) : [];
+            const seen = new Set(logs.map((l) => l.id));
+            for (const d of docs) {
+              const f = d.fields || {};
+              const id = f.id?.stringValue || d.name?.split('/').pop();
+              if (!id || seen.has(id)) continue;
+              seen.add(id);
+              let payload = {};
+              try { payload = JSON.parse(f.payloadJson?.stringValue || '{}'); } catch (_) {}
+              logs.push({
+                id,
+                source: payload.source || f.senderName?.stringValue || 'system',
+                level: payload.level || 'error',
+                stage: payload.stage || '',
+                message: payload.message || f.text?.stringValue || '',
+                detail: payload.detail || '',
+                model: payload.model || '',
+                ts: Number(f.ts?.integerValue || f.ts?.doubleValue || 0),
+                createdAt: f.createdAt?.stringValue || ''
               });
             }
           }
@@ -2803,9 +3075,10 @@ ${JSON.stringify(sourceOnly)}`;
           const durationMs = Math.max(0, endedAtMs - startedAtMs);
           const computedSec = Math.round(durationMs / 1000);
           const rawDurationSec = Number(raw.durationSec ?? raw.duration_sec);
-          const durationSec = Number.isFinite(rawDurationSec) && rawDurationSec >= 0 && Math.abs(rawDurationSec - computedSec) <= 2
+          const durationSec = Math.min(86400, Math.max(0, Number.isFinite(rawDurationSec) && rawDurationSec >= 0 && Math.abs(rawDurationSec - computedSec) <= 2
             ? Math.round(rawDurationSec)
-            : computedSec;
+            : computedSec));
+          const skipDocPatch = Boolean(raw.skipDocPatch || raw.skip_doc_patch);
 
           const cleanId = (v, m = 96) => String(v || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, m);
           const sessionId = cleanId(raw.sessionId || raw.session_id || `srv_${startedAtMs}_${Math.random().toString(36).slice(2, 7)}`, 96);
@@ -2873,7 +3146,7 @@ ${JSON.stringify(sourceOnly)}`;
                 body: JSON.stringify({ fields })
               }).catch(() => null)
             ];
-            const targetDocIds = Array.from(new Set([entry.familyId, entry.docId].filter((id) => id && id !== 'SURVEY_TIMERS')));
+            const targetDocIds = skipDocPatch ? [] : Array.from(new Set([entry.familyId, entry.docId].filter((id) => id && id !== 'SURVEY_TIMERS')));
             if (targetDocIds.length > 0) {
               const docFields = {
                 survey_session_id: { stringValue: entry.sessionId },
@@ -2920,46 +3193,67 @@ ${JSON.stringify(sourceOnly)}`;
 
       if (request.method === 'GET') {
         try {
-          const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit') || '40', 10)));
+          const parsedTimerLimit = parseInt(url.searchParams.get('limit') || '40', 10);
+          const limit = Math.min(100, Math.max(1, Number.isFinite(parsedTimerLimit) ? parsedTimerLimit : 40));
           const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
           let timers = [];
-          let pageToken = '';
-          for (let page = 0; page < 10; page++) {
-            const pageUrl = `${TIMERS_LOG_BASE}?pageSize=300&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-            const fsRes = await fetch(pageUrl).catch(() => null);
-            if (!fsRes || !fsRes.ok) break;
-            const j = await fsRes.json().catch(() => ({}));
-            const docs = Array.isArray(j.documents) ? j.documents : [];
-            for (const d of docs) {
-              const f = d.fields || {};
-              timers.push({
-                sessionId: f.session_id?.stringValue || d.name?.split('/').pop() || '',
-                familyId: f.family_id?.stringValue || '',
-                docId: f.doc_id?.stringValue || '',
-                applicantName: f.applicant_name?.stringValue || '',
-                docType: f.doc_type?.stringValue || '',
-                source: f.source?.stringValue || '',
-                roomCode: f.room_code?.stringValue || '',
-                deviceName: f.device_name?.stringValue || '',
-                surveyStatus: f.survey_status?.stringValue || '',
-                status: f.timer_status?.stringValue || 'ended',
-                readinessPct: Number(f.readiness_pct?.integerValue || 0),
-                startReason: f.start_reason?.stringValue || '',
-                endReason: f.end_reason?.stringValue || '',
-                startedAtMs: Number(f.started_at_ms?.integerValue || f.started_at_ms?.doubleValue || 0),
-                endedAtMs: Number(f.ended_at_ms?.integerValue || f.ended_at_ms?.doubleValue || 0),
-                startedAt: f.started_at?.timestampValue || '',
-                endedAt: f.ended_at?.timestampValue || '',
-                durationMs: Number(f.duration_ms?.integerValue || 0),
-                durationSec: Number(f.duration_sec?.integerValue || 0),
-                durationLabel: f.duration_label?.stringValue || ''
-              });
+          const parseTimerDoc = (d) => {
+            const f = d.fields || {};
+            return {
+              sessionId: f.session_id?.stringValue || d.name?.split('/').pop() || '',
+              familyId: f.family_id?.stringValue || '',
+              docId: f.doc_id?.stringValue || '',
+              applicantName: f.applicant_name?.stringValue || '',
+              docType: f.doc_type?.stringValue || '',
+              source: f.source?.stringValue || '',
+              roomCode: f.room_code?.stringValue || '',
+              deviceName: f.device_name?.stringValue || '',
+              surveyStatus: f.survey_status?.stringValue || '',
+              status: f.timer_status?.stringValue || 'ended',
+              readinessPct: Number(f.readiness_pct?.integerValue || 0),
+              startReason: f.start_reason?.stringValue || '',
+              endReason: f.end_reason?.stringValue || '',
+              startedAtMs: Number(f.started_at_ms?.integerValue || f.started_at_ms?.doubleValue || 0),
+              endedAtMs: Number(f.ended_at_ms?.integerValue || f.ended_at_ms?.doubleValue || 0),
+              startedAt: f.started_at?.timestampValue || '',
+              endedAt: f.ended_at?.timestampValue || '',
+              durationMs: Number(f.duration_ms?.integerValue || 0),
+              durationSec: Number(f.duration_sec?.integerValue || 0),
+              durationLabel: f.duration_label?.stringValue || ''
+            };
+          };
+          const qRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'survey_timers' }],
+                orderBy: [{ field: { fieldPath: 'ended_at_ms' }, direction: 'DESCENDING' }],
+                limit: 300
+              }
+            })
+          }).catch(() => null);
+          if (qRes && qRes.ok) {
+            const rows = await qRes.json().catch(() => null);
+            if (Array.isArray(rows)) {
+              timers = rows.map((r) => r && r.document).filter(Boolean).map(parseTimerDoc);
             }
-            if (!j.nextPageToken) break;
-            pageToken = j.nextPageToken;
+          }
+          if (!timers.length) {
+            let pageToken = '';
+            for (let page = 0; page < 10; page++) {
+              const pageUrl = `${TIMERS_LOG_BASE}?pageSize=300&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+              const fsRes = await fetch(pageUrl).catch(() => null);
+              if (!fsRes || !fsRes.ok) break;
+              const j = await fsRes.json().catch(() => ({}));
+              const docs = Array.isArray(j.documents) ? j.documents : [];
+              for (const d of docs) timers.push(parseTimerDoc(d));
+              if (!j.nextPageToken) break;
+              pageToken = j.nextPageToken;
+            }
           }
           if (roomFilter) {
-            timers = timers.filter((t) => !t.roomCode || t.roomCode === roomFilter);
+            timers = timers.filter((t) => t.roomCode === roomFilter);
           }
           timers.sort((a, b) => (b.endedAtMs || 0) - (a.endedAtMs || 0));
           const sliced = timers.slice(0, limit);
@@ -2988,7 +3282,8 @@ ${JSON.stringify(sourceOnly)}`;
       if (request.method === 'GET') {
         try {
           const singleId = String(url.searchParams.get('id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
-          const nidCheck = normalizeDigits(url.searchParams.get('nid') || '').replace(/[^0-9]/g, '');
+          const rawDocParam = url.searchParams.get('doc') || '';
+          const nidCheck = normalizeDigits(url.searchParams.get('nid') || rawDocParam || '').replace(/[^0-9]/g, '');
           const includeMedia = url.searchParams.get('includeMedia') === '1';
 
           if (singleId) {
@@ -3016,43 +3311,123 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: true, application, media }, { headers: APP_HEADERS });
           }
 
-          if (nidCheck) {
-            const candidateAppId = `APP_${nidCheck}`;
-            const docRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(candidateAppId)}?t=${Date.now()}`).catch(() => null);
-            if (docRes && docRes.ok) {
-              const docJson = await docRes.json().catch(() => null);
-              return Response.json({
-                success: true,
-                exists: true,
-                application: parseSurveyApplicationDoc(docJson)
-              }, { headers: APP_HEADERS });
+          if (nidCheck || String(rawDocParam || '').trim()) {
+            let foundApp = null;
+            if (nidCheck) {
+              const directIds = [`APP_${nidCheck}`];
+              if (nidCheck.length === 17) directIds.push(`APP_${nidCheck.slice(4)}`);
+              for (const candId of directIds) {
+                const docRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(candId)}?t=${Date.now()}`).catch(() => null);
+                if (docRes && docRes.ok) {
+                  const docJson = await docRes.json().catch(() => null);
+                  if (docJson && docJson.fields) {
+                    foundApp = parseSurveyApplicationDoc(docJson);
+                    break;
+                  }
+                }
+              }
+              if (!foundApp) {
+                const qRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    structuredQuery: {
+                      from: [{ collectionId: 'survey_applications' }],
+                      where: {
+                        fieldFilter: {
+                          field: { fieldPath: 'canonical_doc_number' },
+                          op: 'EQUAL',
+                          value: { stringValue: nidCheck }
+                        }
+                      },
+                      limit: 1
+                    }
+                  })
+                }).catch(() => null);
+                if (qRes && qRes.ok) {
+                  const rows = await qRes.json().catch(() => null);
+                  const hitDoc = Array.isArray(rows) ? rows.find((r) => r && r.document)?.document : null;
+                  if (hitDoc) foundApp = parseSurveyApplicationDoc(hitDoc);
+                }
+              }
+              if (!foundApp && (nidCheck.length === 13 || nidCheck.length === 17)) {
+                let pageToken = '';
+                for (let page = 0; page < 8 && !foundApp; page++) {
+                  const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+                  const fsRes = await fetch(pageUrl).catch(() => null);
+                  if (!fsRes || !fsRes.ok) break;
+                  const j = await fsRes.json().catch(() => ({}));
+                  const docs = Array.isArray(j.documents) ? j.documents : [];
+                  for (const d of docs) {
+                    const parsedApp = parseSurveyApplicationDoc(d);
+                    const cDoc = parsedApp.canonicalDocNumber || '';
+                    if (
+                      cDoc === nidCheck ||
+                      (nidCheck.length === 13 && cDoc.length === 17 && cDoc.endsWith(nidCheck)) ||
+                      (nidCheck.length === 17 && cDoc.length === 13 && nidCheck.endsWith(cDoc))
+                    ) {
+                      foundApp = parsedApp;
+                      break;
+                    }
+                  }
+                  if (!j.nextPageToken) break;
+                  pageToken = j.nextPageToken;
+                }
+              }
             }
-            return Response.json({ success: true, exists: false, application: null }, { headers: APP_HEADERS });
+            return Response.json({
+              success: true,
+              exists: Boolean(foundApp),
+              application: foundApp,
+              applications: foundApp ? [foundApp] : []
+            }, { headers: APP_HEADERS });
           }
 
-          const limit = Math.min(300, Math.max(1, parseInt(url.searchParams.get('limit') || '120', 10)));
+          const parsedAppLimit = parseInt(url.searchParams.get('limit') || '120', 10);
+          const limit = Math.min(300, Math.max(1, Number.isFinite(parsedAppLimit) ? parsedAppLimit : 120));
           const statusFilter = String(url.searchParams.get('status') || 'all').trim().toLowerCase();
           const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
           const collectorFilter = String(url.searchParams.get('collector') || '').trim();
           const liteMode = url.searchParams.get('lite') === '1';
 
           let allApps = [];
-          let pageToken = '';
-          for (let page = 0; page < 8; page++) {
-            const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-            const fsRes = await fetch(pageUrl).catch(() => null);
-            if (!fsRes || !fsRes.ok) break;
-            const j = await fsRes.json().catch(() => ({}));
-            const docs = Array.isArray(j.documents) ? j.documents : [];
-            for (const d of docs) {
-              allApps.push(parseSurveyApplicationDoc(d));
+          const qAppsRes = await fetch(`${FIRESTORE_DOCS_BASE}:runQuery`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'survey_applications' }],
+                orderBy: [{ field: { fieldPath: 'updated_at_ms' }, direction: 'DESCENDING' }],
+                limit: 600
+              }
+            })
+          }).catch(() => null);
+          if (qAppsRes && qAppsRes.ok) {
+            const rows = await qAppsRes.json().catch(() => null);
+            if (Array.isArray(rows)) {
+              for (const r of rows) {
+                if (r && r.document) allApps.push(parseSurveyApplicationDoc(r.document));
+              }
             }
-            if (!j.nextPageToken) break;
-            pageToken = j.nextPageToken;
+          }
+          if (!allApps.length) {
+            let pageToken = '';
+            for (let page = 0; page < 8; page++) {
+              const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+              const fsRes = await fetch(pageUrl).catch(() => null);
+              if (!fsRes || !fsRes.ok) break;
+              const j = await fsRes.json().catch(() => ({}));
+              const docs = Array.isArray(j.documents) ? j.documents : [];
+              for (const d of docs) {
+                allApps.push(parseSurveyApplicationDoc(d));
+              }
+              if (!j.nextPageToken) break;
+              pageToken = j.nextPageToken;
+            }
           }
 
           if (roomFilter) {
-            allApps = allApps.filter((a) => !a.roomCode || a.roomCode === roomFilter);
+            allApps = allApps.filter((a) => a.roomCode === roomFilter);
           }
 
           const todayDhakaKey = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
@@ -3151,11 +3526,27 @@ ${JSON.stringify(sourceOnly)}`;
             if (!liteMode || !app || typeof app !== 'object') return app;
             const copy = { ...app };
             if (copy.payload && typeof copy.payload === 'object') {
-              const pCopy = { ...copy.payload };
-              if (pCopy.media && typeof pCopy.media === 'object') {
-                pCopy.media = Object.fromEntries(Object.keys(pCopy.media).map((k) => [k, pCopy.media[k] ? '[cached]' : '']));
+              const p = { ...copy.payload };
+              if (p._ocrStats) copy.ocrStats = p._ocrStats;
+              if (p.media && typeof p.media === 'object') {
+                const liteMedia = {};
+                for (const [mk, mv] of Object.entries(p.media)) {
+                  liteMedia[mk] = (typeof mv === 'string' && (mv.startsWith('data:') || mv.length > 64)) ? '[cached]' : mv;
+                }
+                p.media = liteMedia;
               }
-              copy.payload = pCopy;
+              for (const mKey of ['step9_members', 'step8_members', 'members']) {
+                if (Array.isArray(p[mKey])) {
+                  p[mKey] = p[mKey].map((m) => {
+                    if (!m || typeof m !== 'object') return m;
+                    const mc = { ...m };
+                    if (typeof mc.docPhotoData === 'string' && (mc.docPhotoData.startsWith('data:') || mc.docPhotoData.length > 64)) mc.docPhotoData = '[cached]';
+                    if (typeof mc.photoData === 'string' && (mc.photoData.startsWith('data:') || mc.photoData.length > 64)) mc.photoData = '[cached]';
+                    return mc;
+                  });
+                }
+              }
+              copy.payload = p;
             }
             return copy;
           };
@@ -3185,7 +3576,19 @@ ${JSON.stringify(sourceOnly)}`;
             if (!curRes || !curRes.ok) {
               return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
             }
-            const existing = parseSurveyApplicationDoc(await curRes.json().catch(() => ({})));
+            const curDocJson = await curRes.json().catch(() => ({}));
+            const existing = parseSurveyApplicationDoc(curDocJson);
+            const expectedUpdateTime = typeof curDocJson?.updateTime === 'string' ? curDocJson.updateTime : '';
+
+            const actionColName = String(raw.collector_name || raw.collectorName || '').trim();
+            if (actionColName) {
+              const actionRoom = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existing.roomCode || 'FC-101');
+              const blocked = await getRoomBlockedCollectors(actionRoom);
+              if (blocked.some(b => b.toLowerCase() === actionColName.toLowerCase())) {
+                return Response.json({ success: false, error: `সহকারী "${actionColName}"-এর এক্সেস স্থগিত করা হয়েছে।` }, { status: 403, headers: APP_HEADERS });
+              }
+            }
+
             const patchFields = { updated_at_ms: { integerValue: String(now) } };
 
             if (action === 'claim') {
@@ -3228,12 +3631,23 @@ ${JSON.stringify(sourceOnly)}`;
             }
 
             const mask = Object.keys(patchFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-            const pRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?${mask}`, {
+            const precondition = (action === 'claim' && !raw.force && expectedUpdateTime)
+              ? `&currentDocument.updateTime=${encodeURIComponent(expectedUpdateTime)}`
+              : '';
+            const pRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?${mask}${precondition}`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ fields: patchFields })
             });
             if (!pRes.ok) {
+              if (action === 'claim' && [400, 409, 412].includes(pRes.status)) {
+                return Response.json({
+                  success: false,
+                  conflict: true,
+                  locked: true,
+                  error: 'এই আবেদনটি একই সময়ে অন্য ডিভাইসে ক্লেইম বা আপডেট হয়েছে — রিফ্রেশ করে আবার চেষ্টা করুন।'
+                }, { status: 409, headers: APP_HEADERS });
+              }
               return Response.json({ success: false, error: `Firestore HTTP ${pRes.status}` }, { status: 502, headers: APP_HEADERS });
             }
             const updatedDoc = parseSurveyApplicationDoc(await pRes.json().catch(() => ({})));
@@ -3283,10 +3697,26 @@ ${JSON.stringify(sourceOnly)}`;
               application: existingApp
             }, { status: 409, headers: APP_HEADERS });
           }
+          const existingLockAgeMs = now - (existingApp?.claimedAtMs || 0);
+          if (
+            existingApp
+            && existingApp.queueStatus === 'in_progress'
+            && existingApp.claimedBy
+            && (queueStatus === 'queued' || queueStatus === 'draft')
+            && existingLockAgeMs < 15 * 60 * 1000
+            && !raw.forceOverwrite
+          ) {
+            return Response.json({
+              success: false,
+              locked: true,
+              error: `এই আবেদনটি বর্তমানে অপারেটর (${existingApp.claimedBy}) পূরণ করছেন — এখন ওভাররাইট করা যাবে না।`,
+              application: existingApp
+            }, { status: 409, headers: APP_HEADERS });
+          }
 
           const colNameForCheck = String(raw.collector_name || raw.collectorName || '').trim();
-          const roomForCheck = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || 'FC-101');
-          if (colNameForCheck && roomForCheck && queueStatus !== 'draft') {
+          const roomForCheck = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existingApp?.roomCode || 'FC-101');
+          if (colNameForCheck && roomForCheck) {
             const blocked = await getRoomBlockedCollectors(roomForCheck);
             if (blocked.some(b => b.toLowerCase() === colNameForCheck.toLowerCase())) {
               return Response.json({ success: false, error: `সহকারী "${colNameForCheck}"-এর এক্সেস স্থগিত করা হয়েছে।` }, { status: 403, headers: APP_HEADERS });
@@ -3294,11 +3724,56 @@ ${JSON.stringify(sourceOnly)}`;
           }
 
           const media = raw.media && typeof raw.media === 'object' ? raw.media : null;
-          const photoFlagsList = [];
-          if (media?.photoData || existingApp?.photoFlags?.includes('photo')) photoFlagsList.push('photo');
-          if (media?.signatureData || existingApp?.photoFlags?.includes('signature')) photoFlagsList.push('signature');
-          if (media?.houseData || existingApp?.photoFlags?.includes('house')) photoFlagsList.push('house');
-          if (media?.nidFrontData || existingApp?.photoFlags?.includes('nid_ref')) photoFlagsList.push('nid_ref');
+          const existingFlagsSet = new Set(String(existingApp?.photoFlags || '').split(',').map(s => s.trim()).filter(Boolean));
+          let mediaSavedOk = false;
+          const uploadedMediaFlags = [];
+          const omittedMediaFields = [];
+          if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
+            const MEDIA_BUDGET_BYTES = 900000;
+            const mediaItems = [
+              { key: 'photo_data', flag: 'photo', val: media.photoData ? String(media.photoData) : '' },
+              { key: 'signature_data', flag: 'signature', val: media.signatureData ? String(media.signatureData) : '' },
+              { key: 'house_data', flag: 'house', val: media.houseData ? String(media.houseData) : '' },
+              { key: 'nid_front_data', flag: 'nid_ref', val: media.nidFrontData ? String(media.nidFrontData) : '' },
+              { key: 'nid_back_data', flag: 'nid_back', val: media.nidBackData ? String(media.nidBackData) : '' }
+            ].filter((it) => Boolean(it.val));
+
+            const byteLen = (s) => new TextEncoder().encode(s).length;
+            let totalMediaBytes = mediaItems.reduce((sum, it) => sum + byteLen(it.val), 0);
+            const dropOrder = ['nid_back_data', 'nid_front_data', 'house_data', 'signature_data', 'photo_data'];
+            const keptItems = [...mediaItems];
+            for (const dropKey of dropOrder) {
+              if (totalMediaBytes <= MEDIA_BUDGET_BYTES) break;
+              const idx = keptItems.findIndex((it) => it.key === dropKey);
+              if (idx !== -1) {
+                totalMediaBytes -= byteLen(keptItems[idx].val);
+                omittedMediaFields.push(keptItems[idx].flag);
+                keptItems.splice(idx, 1);
+              }
+            }
+            if (keptItems.length > 0) {
+              const mediaFields = {
+                app_id: { stringValue: appId },
+                updated_at_ms: { integerValue: String(now) }
+              };
+              for (const it of keptItems) {
+                mediaFields[it.key] = { stringValue: it.val };
+              }
+              const mMask = Object.keys(mediaFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+              const mRes = await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}/media/bundle?${mMask}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ fields: mediaFields })
+              }).catch(() => null);
+              if (mRes && mRes.ok) {
+                mediaSavedOk = true;
+                for (const it of keptItems) uploadedMediaFlags.push(it.flag);
+              }
+            }
+          }
+
+          const photoFlagsSet = new Set([...existingFlagsSet, ...uploadedMediaFlags]);
+          const photoFlagsList = ['photo', 'signature', 'house', 'nid_ref', 'nid_back'].filter((f) => photoFlagsSet.has(f));
           const photoFlags = photoFlagsList.join(',');
 
           const nameBn = String(step2.nameBn || raw.applicant_name_bn || raw.name_bn || payload.name_bn || '').trim();
@@ -3316,7 +3791,16 @@ ${JSON.stringify(sourceOnly)}`;
             step2: { ...step2, nameBn, nameEn, mobile: mobileNumber },
             step9_members: members
           };
+          const serializedPayload = serializeSafePayloadJson(normalizedPayload);
+          if (!serializedPayload.ok) {
+            return Response.json({
+              success: false,
+              error: 'আবেদনের পেলোড ডেটা অতিরিক্ত বড় (সর্বোচ্চ সীমা অতিক্রম করেছে)।'
+            }, { status: 413, headers: APP_HEADERS });
+          }
 
+          const declaredTotal = Number(raw.member_count ?? raw.memberCount ?? payload.step5?.totalMembers ?? 0) || 0;
+          const computedMemberCount = Math.max(declaredTotal, (nameBn || nameEn || canonicalDoc) ? (members.length + 1) : members.length);
           const appRecord = {
             app_id: appId,
             canonical_doc_number: canonicalDoc,
@@ -3326,7 +3810,7 @@ ${JSON.stringify(sourceOnly)}`;
             dob,
             mobile_number: mobileNumber,
             queue_status: queueStatus,
-            collector_name: String(raw.collector_name || raw.collectorName || existingApp?.collectorName || 'সজীব').trim().slice(0, 64),
+            collector_name: String(raw.collector_name || raw.collectorName || existingApp?.collectorName || 'ফিল্ড সহকারী').trim().slice(0, 64),
             collector_id: String(raw.collector_id || raw.collectorId || existingApp?.collectorId || '').trim().slice(0, 64),
             room_code: normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existingApp?.roomCode || 'FC-101'),
             claimed_by: queueStatus === 'queued' ? '' : (existingApp?.claimedBy || ''),
@@ -3335,16 +3819,19 @@ ${JSON.stringify(sourceOnly)}`;
             gov_family_id: String(raw.gov_family_id || raw.govFamilyId || existingApp?.govFamilyId || '').trim(),
             fix_note: queueStatus === 'queued' ? '' : (existingApp?.fixNote || ''),
             readiness_pct: Number(raw.readiness_pct ?? raw.readinessPct ?? existingApp?.readinessPct ?? 0) || 0,
-            member_count: members.length,
+            member_count: computedMemberCount,
             has_photos: photoFlagsList.length > 0,
             photo_flags: photoFlags,
             village,
             lat: raw.lat ?? existingApp?.lat ?? null,
             lng: raw.lng ?? existingApp?.lng ?? null,
+            accuracy: raw.accuracy ?? payload.step11_notes?.gps?.accuracy ?? null,
+            geo_recorded_at: String(raw.geo_recorded_at || raw.geoRecordedAt || (payload.step11_notes?.gps?.timestamp ? new Date(Number(payload.step11_notes.gps.timestamp)).toISOString() : '') || '').trim(),
             plus_code: String(raw.plus_code || raw.plusCode || existingApp?.plusCode || '').trim(),
             created_at_ms: existingApp?.createdAtMs || now,
             updated_at_ms: now,
-            payload: normalizedPayload
+            payload: normalizedPayload,
+            payload_json_str: serializedPayload.json
           };
 
           const fields = buildSurveyApplicationFields(appRecord);
@@ -3359,32 +3846,101 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: false, error: `ডাটাবেসে সেভ ব্যর্থ (HTTP ${saveRes.status}): ${errTxt.slice(0, 140)}` }, { status: 502, headers: APP_HEADERS });
           }
 
-          if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
-            const mediaFields = {
-              app_id: { stringValue: appId },
-              updated_at_ms: { integerValue: String(now) }
-            };
-            if (media.photoData) mediaFields.photo_data = { stringValue: String(media.photoData).slice(0, 260000) };
-            if (media.signatureData) mediaFields.signature_data = { stringValue: String(media.signatureData).slice(0, 160000) };
-            if (media.houseData) mediaFields.house_data = { stringValue: String(media.houseData).slice(0, 260000) };
-            if (media.nidFrontData) mediaFields.nid_front_data = { stringValue: String(media.nidFrontData).slice(0, 240000) };
-            if (media.nidBackData) mediaFields.nid_back_data = { stringValue: String(media.nidBackData).slice(0, 240000) };
-            const mMask = Object.keys(mediaFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-            await fetch(`${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}/media/bundle?${mMask}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ fields: mediaFields })
-            }).catch(() => null);
-          }
-
           const savedParsed = parseSurveyApplicationDoc(await saveRes.json().catch(() => ({})));
+          // Live map & room bridge: mirror valid Clone App GPS coordinates to surveyed_houses + room signal
+          const validLat = savedParsed.lat !== null && Number.isFinite(Number(savedParsed.lat)) && Number(savedParsed.lat) >= -90 && Number(savedParsed.lat) <= 90;
+          const validLng = savedParsed.lng !== null && Number.isFinite(Number(savedParsed.lng)) && Number(savedParsed.lng) >= -180 && Number(savedParsed.lng) <= 180;
+          if (validLat && validLng && !(Number(savedParsed.lat) === 0 && Number(savedParsed.lng) === 0) && (nameBn || nameEn)) {
+            const houseDocId = canonicalDoc ? `nid_${canonicalDoc}` : appId;
+            const houseStatus = queueStatus === 'submitted' ? 'COMPLETED' : (queueStatus === 'needs_fix' ? 'INCOMPLETE_ACTIONABLE' : 'IN_PROGRESS');
+            const houseFields = {
+              lady_name: { stringValue: (nameBn || nameEn).slice(0, 120) },
+              primary_lady_name_bn: { stringValue: (nameBn || nameEn).slice(0, 120) },
+              nid_number: { stringValue: canonicalDoc },
+              contact_phone: { stringValue: mobileNumber },
+              village: { stringValue: village.slice(0, 120) },
+              lat: { doubleValue: Number(savedParsed.lat) },
+              lng: { doubleValue: Number(savedParsed.lng) },
+              plus_code: { stringValue: savedParsed.plusCode || '' },
+              survey_status: { stringValue: houseStatus },
+              room_code: { stringValue: savedParsed.roomCode || 'FC-101' },
+              collector_name: { stringValue: savedParsed.collectorName || '' },
+              source: { stringValue: 'clone_app' },
+              geo_recorded_at: { stringValue: appRecord.geo_recorded_at || new Date(now).toISOString() },
+              updated_at: { timestampValue: new Date(now).toISOString() }
+            };
+            if (Number.isFinite(Number(appRecord.accuracy)) && Number(appRecord.accuracy) > 0) {
+              houseFields.accuracy = { doubleValue: Math.round(Number(appRecord.accuracy)) };
+            }
+            const hMask = Object.keys(houseFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+            const mirrorTask = (async () => {
+              await fetch(`${FIRESTORE_DOCS_BASE}/surveyed_houses/${encodeURIComponent(houseDocId)}?${hMask}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ fields: houseFields })
+              }).catch(() => null);
+              if (queueStatus === 'queued') {
+                const msgId = makeWorkerRoomMsgId(now);
+                const sigPayload = {
+                  docId: houseDocId,
+                  appId: savedParsed.appId,
+                  ladyName: nameBn || nameEn,
+                  nid: canonicalDoc,
+                  contactPhone: mobileNumber,
+                  village,
+                  lat: Number(savedParsed.lat),
+                  lng: Number(savedParsed.lng),
+                  plusCode: savedParsed.plusCode || '',
+                  survey_status: houseStatus,
+                  collectorName: savedParsed.collectorName || '',
+                  source: 'clone_app'
+                };
+                const msgFields = {
+                  id: { stringValue: msgId },
+                  room: { stringValue: savedParsed.roomCode || 'FC-101' },
+                  type: { stringValue: 'survey_house_saved' },
+                  text: { stringValue: `📍 ক্লোন আবেদন GPS: ${nameBn || nameEn}${village ? ` (${village})` : ''}` },
+                  payloadJson: { stringValue: JSON.stringify(sigPayload) },
+                  senderName: { stringValue: savedParsed.collectorName || 'ফিল্ড সহকারী' },
+                  senderClient: { stringValue: 'clone_app' },
+                  senderId: { stringValue: `clone_${savedParsed.collectorId || 'app'}` },
+                  replyToJson: { stringValue: '' },
+                  ts: { integerValue: String(now) },
+                  createdAt: { stringValue: new Date(now).toISOString() }
+                };
+                await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(savedParsed.roomCode || 'FC-101')}/messages/${encodeURIComponent(msgId)}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ fields: msgFields })
+                }).catch(() => null);
+                const metaMask = ['room', 'last_msg_id', 'last_sender', 'last_preview', 'updated_at'].map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+                await fetch(`${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(savedParsed.roomCode || 'FC-101')}?${metaMask}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    fields: {
+                      room: { stringValue: savedParsed.roomCode || 'FC-101' },
+                      last_msg_id: { stringValue: msgId },
+                      last_sender: { stringValue: savedParsed.collectorName || 'ফিল্ড সহকারী' },
+                      last_preview: { stringValue: clampUtf8String(`📍 ${nameBn || nameEn}`, 200) },
+                      updated_at: { timestampValue: new Date(now).toISOString() }
+                    }
+                  })
+                }).catch(() => null);
+              }
+            })();
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(mirrorTask);
+            else await mirrorTask;
+          }
           return Response.json({
             success: true,
             updatedExisting: Boolean(existingApp),
+            mediaSaved: mediaSavedOk,
+            omittedMediaFields,
             application: savedParsed
           }, { headers: APP_HEADERS });
         } catch (err) {
-          return Response.json({ success: false, error: err.message }, { status: 400, headers: APP_HEADERS });
+          return Response.json({ success: false, error: err.message }, { status: err.statusCode || 400, headers: APP_HEADERS });
         }
       }
     }
@@ -3398,6 +3954,23 @@ ${JSON.stringify(sourceOnly)}`;
       }
       if (request.method === 'POST') {
         const body = await request.json().catch(() => ({}));
+        const expectedAdminToken = String(env.FC_ADMIN_TOKEN || '').trim();
+        const suppliedAdminToken = String(request.headers.get('x-admin-token') || body.adminToken || body.admin_token || '').trim();
+        let isAuthorizedAdmin = false;
+        if (expectedAdminToken) {
+          if (!suppliedAdminToken || suppliedAdminToken !== expectedAdminToken) {
+            return Response.json({ success: false, error: 'কোঅর্ডিনেটর অ্যাডমিন টোকেন সঠিক নয়।' }, { status: 403, headers: CORS_HEADERS });
+          }
+          isAuthorizedAdmin = true;
+        }
+        const allowedColTokensRaw = String(env.FC_COLLECTOR_TOKENS || '').trim();
+        if (!isAuthorizedAdmin && allowedColTokensRaw) {
+          const allowed = allowedColTokensRaw.split(',').map(s => s.trim()).filter(Boolean);
+          const suppliedCol = String(request.headers.get('x-collector-token') || body.collectorToken || body.collector_token || '').trim();
+          if (allowed.length && (!suppliedCol || !allowed.includes(suppliedCol))) {
+            return Response.json({ success: false, error: 'অ্যাসিস্ট্যান্ট/কোঅর্ডিনেটর টোকেন সঠিক নয়।' }, { status: 403, headers: CORS_HEADERS });
+          }
+        }
         const room = normalizeWorkerRoomCode(body.room || body.roomCode || 'FC-101');
         const action = String(body.action || '').trim().toLowerCase();
         const collector = String(body.collector || body.collectorName || '').trim().slice(0, 64);

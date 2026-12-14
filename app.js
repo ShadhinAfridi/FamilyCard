@@ -842,26 +842,6 @@ function handleIncomingRoomMessage(rawMsg, opts = {}) {
   return mergedHouse;
 }
 
-function extractActivePeersFromFields(mf = {}, nowMs = Date.now()) {
-  const peerFields = mf?.peers?.mapValue?.fields;
-  if (!peerFields || typeof peerFields !== 'object') return [];
-  const out = [];
-  for (const [id, val] of Object.entries(peerFields)) {
-    const pf = val?.mapValue?.fields;
-    if (!pf) continue;
-    const seenAt = Number(pf.seenAt?.integerValue || pf.seenAt?.doubleValue || 0);
-    if (nowMs - seenAt <= 45000) {
-      out.push({
-        id,
-        name: pf.name?.stringValue || 'ডিভাইস',
-        client: pf.client?.stringValue || '',
-        seenAt
-      });
-    }
-  }
-  return out.sort((a, b) => b.seenAt - a.seenAt);
-}
-
 function renderPeersStatus(peers = [], roomCode = normalizeRoomCode(elRoomCode.value)) {
   const list = Array.isArray(peers) ? peers : [];
   const hasSelf = list.some(p => p.id === MY_CLIENT_ID);
@@ -902,9 +882,9 @@ function renderPeersStatus(peers = [], roomCode = normalizeRoomCode(elRoomCode.v
   }
 }
 
-async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, mf = null, metaObj = null, peers = null, forceFull = false, source = 'edge' }) {
-  const clearedAt = Number(metaObj?.cleared_at_ms ?? mf?.cleared_at_ms?.integerValue ?? 0);
-  const lastId = String(metaObj?.last_msg_id ?? mf?.last_msg_id?.stringValue ?? '');
+async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, metaObj = null, peers = null, forceFull = false, source = 'edge' }) {
+  const clearedAt = Number(metaObj?.cleared_at_ms ?? 0);
+  const lastId = String(metaObj?.last_msg_id ?? '');
   const sig = `${targetRoom}|${lastId}|${clearedAt}`;
   if (clearedAt > lastClearedAtMs) {
     lastClearedAtMs = clearedAt;
@@ -913,7 +893,7 @@ async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, mf = null, meta
     }
     renderRoomChat();
   }
-  const activePeers = Array.isArray(peers) ? peers : (mf ? extractActivePeersFromFields(mf, Date.now()) : []);
+  const activePeers = Array.isArray(peers) ? peers : [];
   renderPeersStatus(activePeers, targetRoom);
 
   const needMessages = forceFull || !roomBootstrapped || sig !== lastRoomMetaSig;
@@ -4051,7 +4031,7 @@ function savePendingOfflineHouses(list) {
   } catch (_) {}
 }
 
-async function syncHouseRecordToFirestore(houseObj) {
+async function syncHouseRecordToCloud(houseObj) {
   if (!houseObj || !houseObj.docId) return false;
   const endpoints = [];
   if (!isStaticHost && typeof window !== 'undefined' && window.location?.origin) {
@@ -4075,9 +4055,12 @@ async function syncHouseRecordToFirestore(houseObj) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: bodyStr
-      }).catch(() => null);
+      });
       if (res && res.ok) return true;
-    } catch (_) {}
+      console.warn('[Cloudflare] House sync HTTP notice:', ep, res?.status);
+    } catch (err) {
+      console.warn('[Cloudflare] House sync endpoint error:', ep, err?.message || err);
+    }
   }
   return false;
 }
@@ -4096,7 +4079,7 @@ async function flushPendingSurveyHouses() {
     const failedItems = [];
     let syncedCount = 0;
     for (const item of pending) {
-      const ok = await syncHouseRecordToFirestore(item);
+      const ok = await syncHouseRecordToCloud(item);
       if (ok) {
         syncedCount++;
         if (item.docId) syncedDocIds.add(item.docId);
@@ -4382,7 +4365,7 @@ function renderGpsInModal(loc) {
   }
 }
 
-// Save House Record to Firestore & Sync with Tablet (returns true if saved, false if cancelled/invalid)
+// Save House Record to Cloudflare R2 & Sync with Tablet (returns true if saved, false if cancelled/invalid)
 async function saveHouseSurveyRecord(forceEligible = false) {
   if (isSavingHouse) return false;
   isSavingHouse = true;
@@ -4490,7 +4473,7 @@ async function saveHouseSurveyRecord(forceEligible = false) {
     // 2. Await Cloudflare R2 persistence; queue offline in localStorage if network/server fails
     let synced = false;
     try {
-      synced = await syncHouseRecordToFirestore(houseObj);
+      synced = await syncHouseRecordToCloud(houseObj);
     } catch (err) {
       console.warn('[Cloudflare] House save error:', err.message);
     }

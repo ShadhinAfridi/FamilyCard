@@ -2,7 +2,7 @@
 // Features:
 // 1. Strict Bengali-to-English numeral & Unicode normalization (০-৯ -> 0-9, ড়/য়/ঢ় canonicalization)
 // 2. Zero-reflow DOM tracing + visibility-gated automations + throttled summary telemetry
-// 3. Step 1-2 (যাচাইকরণ ও ব্যক্তিগত তথ্য) intelligent caching, edit guards, & Firestore cloud sync
+// 3. Step 1-2 (যাচাইকরণ ও ব্যক্তিগত তথ্য) intelligent caching, edit guards, & Cloudflare R2 cloud sync
 // 4. Tabbed mobile/tablet Booklet UI with collapsible dock, CR80/A4 crop camera, & room messenger
 (function () {
   'use strict';
@@ -2325,7 +2325,7 @@
     }
   }
 
-  async function fetchFirestoreApplicant(familyId) {
+  async function fetchCloudApplicant(familyId) {
     const fid = normalizeDigits(familyId || scrapeFamilyId() || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (!fid) return null;
     try {
@@ -7578,7 +7578,7 @@ ${JSON.stringify(sourceOnly)}`;
           const allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
           const realIdx = allCards.indexOf(targetCard);
           const cardIdx = realIdx >= 0 ? (realIdx + 1) : ((typeof activeScanTarget.index === 'number') ? activeScanTarget.index : allCards.length || 2);
-          syncMemberToFirestore(data, cardIdx);
+          syncMemberToCloud(data, cardIdx);
           if (data.ocr_warnings.length > 0) {
             showToast(`⚠️ ${data.name_bn || data.doc_number} পূরণ — সতর্কতা: ${data.ocr_warnings[0]}${costTag ? ` • ${costTag}` : ''}`);
           } else {
@@ -7628,7 +7628,7 @@ ${JSON.stringify(sourceOnly)}`;
         } else {
           showToast(`✅ মূল আবেদনকারীর NID সংরক্ষিত হয়েছে! পরবর্তী স্ক্যান পরিবারের সদস্য ট্যাবে যাবে।${costTag ? ` ${costTag}` : ''}`);
         }
-        syncToFirestore(data);
+        syncApplicantToCloud(data);
         if (typeof syncApplicantMapLocation === 'function') {
           syncApplicantMapLocation({
             familyId: data.family_id || scrapeFamilyId() || '',
@@ -7656,11 +7656,11 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   // Authenticated Server Card Sync (Cloudflare R2 via /api/cards)
-  async function syncToFirestore(data) {
+  async function syncApplicantToCloud(data) {
     try {
       const docId = getSafeFamilyDocId(data);
       if (!docId || (!data.name_bn && !data.name_en)) {
-        console.warn('[FamilyCard] Skipped Firestore applicant sync: no valid document id or extracted name');
+        console.warn('[FamilyCard] Skipped R2 applicant sync: no valid document id or extracted name');
         return false;
       }
       const gpsPayload = (lastCapturedHouseGps && typeof lastCapturedHouseGps.lat === 'number' && typeof lastCapturedHouseGps.lng === 'number')
@@ -8154,7 +8154,7 @@ ${JSON.stringify(sourceOnly)}`;
         readiness: backupData.readinessPct
       }));
 
-      // 2. Prepare structured Firestore root fields (omit empty strings so partial reloads never wipe cloud fields)
+      // 2. Prepare structured Cloudflare R2 root fields (omit empty strings so partial reloads never wipe cloud fields)
       const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
       if (!cleanFid || cleanFid.length < 4) return false;
       pendingCleanFid = cleanFid;
@@ -8163,12 +8163,12 @@ ${JSON.stringify(sourceOnly)}`;
       const s9 = backupData.step9_money;
 
       const fields = {
-        family_id: { stringValue: cleanFid },
-        summary_readiness_pct: { integerValue: String(backupData.readinessPct || 0) },
-        summary_member_count: { integerValue: String(backupData.step8_members.length || 0) },
-        backup_reason: { stringValue: String(reason || 'auto') },
-        backup_timestamp: { timestampValue: backupData.backupTimestamp },
-        latest_backup_json: { stringValue: safeBackupJson }
+        family_id: cleanFid,
+        summary_readiness_pct: Number(backupData.readinessPct || 0),
+        summary_member_count: Number(backupData.step8_members.length || 0),
+        backup_reason: String(reason || 'auto'),
+        backup_timestamp: backupData.backupTimestamp,
+        latest_backup_json: safeBackupJson
       };
       const optStrMap = [
         ['nid_number', primaryNid],
@@ -8191,36 +8191,36 @@ ${JSON.stringify(sourceOnly)}`;
       ];
       for (const [k, v] of optStrMap) {
         const val = String(v || '').trim();
-        if (val) fields[k] = { stringValue: val };
+        if (val) fields[k] = val;
       }
       if (Number(s5.totalMembers) > 0) {
-        fields.section5_total_declared = { integerValue: String(s5.totalMembers || 0) };
-        fields.section5_male_declared = { integerValue: String(s5.maleCount || 0) };
-        fields.section5_female_declared = { integerValue: String(s5.femaleCount || 0) };
-        fields.section5_trans_declared = { integerValue: String(s5.transCount || 0) };
+        fields.section5_total_declared = Number(s5.totalMembers || 0);
+        fields.section5_male_declared = Number(s5.maleCount || 0);
+        fields.section5_female_declared = Number(s5.femaleCount || 0);
+        fields.section5_trans_declared = Number(s5.transCount || 0);
       }
       if (Number(s9.total) > 0) {
-        fields.money_total = { integerValue: String(s9.total ?? 0) };
-        fields.money_food = { integerValue: String(s9.food || 0) };
-        fields.money_health = { integerValue: String(s9.health || 0) };
-        fields.money_education = { integerValue: String(s9.education || 0) };
-        fields.money_income = { integerValue: String(s9.income || 0) };
-        fields.money_housing = { integerValue: String(s9.housing || 0) };
-        fields.money_clothing = { integerValue: String(s9.clothing || 0) };
-        fields.money_debt = { integerValue: String(s9.debt || 0) };
-        fields.money_savings = { integerValue: String(s9.savings || 0) };
+        fields.money_total = Number(s9.total ?? 0);
+        fields.money_food = Number(s9.food || 0);
+        fields.money_health = Number(s9.health || 0);
+        fields.money_education = Number(s9.education || 0);
+        fields.money_income = Number(s9.income || 0);
+        fields.money_housing = Number(s9.housing || 0);
+        fields.money_clothing = Number(s9.clothing || 0);
+        fields.money_debt = Number(s9.debt || 0);
+        fields.money_savings = Number(s9.savings || 0);
       }
 
       if (backupData.gps && typeof backupData.gps.lat === 'number') {
-        fields.lat = { doubleValue: backupData.gps.lat };
-        fields.lng = { doubleValue: backupData.gps.lng };
-        fields.accuracy = { integerValue: String(backupData.gps.accuracy || 10) };
-        fields.plus_code = { stringValue: backupData.gps.plusCode || '' };
-        fields.geo_recorded_at = { timestampValue: new Date(backupData.gps.timestamp || Date.now()).toISOString() };
+        fields.lat = Number(backupData.gps.lat);
+        fields.lng = Number(backupData.gps.lng);
+        fields.accuracy = Math.round(Number(backupData.gps.accuracy) || 10);
+        fields.plus_code = backupData.gps.plusCode || '';
+        fields.geo_recorded_at = new Date(backupData.gps.timestamp || Date.now()).toISOString();
       }
 
       if (backupData.readinessPct >= 85 && backupData.blockers.length === 0) {
-        fields.survey_status = { stringValue: 'COMPLETED' };
+        fields.survey_status = 'COMPLETED';
       }
 
       pendingFields = fields;
@@ -11469,11 +11469,11 @@ ${JSON.stringify(sourceOnly)}`;
     return runSec8;
   }
 
-  async function syncMemberToFirestore(memberData, memberIndex) {
+  async function syncMemberToCloud(memberData, memberIndex) {
     try {
       const cleanId = getSafeFamilyDocId(lastExtractedData || memberData);
       if (!cleanId) {
-        console.warn('[FamilyCard] Skipped Firestore member sync: no family_id available');
+        console.warn('[FamilyCard] Skipped R2 member sync: no family_id available');
         return;
       }
       const cleanDocNum = normalizeDigits(memberData.doc_number || memberData.nid_number || memberData.birth_reg_no || '').replace(/[^0-9A-Za-z_-]/g, '');
@@ -11499,14 +11499,15 @@ ${JSON.stringify(sourceOnly)}`;
         ocr_model_used: memberData.ocr_model_used || '',
         synced_at: new Date().toISOString()
       };
+      const serializedMember = JSON.stringify(memberPayload);
       const resp = await fetch(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           familyId: cleanId,
           fields: {
-            [`member_${memberIndex}`]: { stringValue: JSON.stringify(memberPayload) },
-            [memberDocId]: { stringValue: JSON.stringify(memberPayload) }
+            [`member_${memberIndex}`]: serializedMember,
+            [memberDocId]: serializedMember
           }
         })
       });
@@ -12510,26 +12511,6 @@ ${JSON.stringify(sourceOnly)}`;
     const nowIso = new Date().toISOString();
     const geoIso = new Date(loc.timestamp || Date.now()).toISOString();
     const computedStatus = cleanFid ? 'IN_PROGRESS' : 'INCOMPLETE_ACTIONABLE';
-    const fields = {
-      primary_lady_name_bn: { stringValue: applicantName },
-      lady_name: { stringValue: applicantName },
-      name_bn: { stringValue: applicantName },
-      survey_status: { stringValue: computedStatus },
-      lat: { doubleValue: Number(loc.lat) },
-      lng: { doubleValue: Number(loc.lng) },
-      accuracy: { integerValue: String(Math.round(Number(loc.accuracy) || 10)) },
-      plus_code: { stringValue: plusCode },
-      geo_recorded_at: { timestampValue: geoIso },
-      location_source: { stringValue: 'application_start' },
-      updated_at: { timestampValue: nowIso }
-    };
-    if (cleanFid) fields.family_id = { stringValue: cleanFid };
-    if (cleanNid) fields.nid_number = { stringValue: cleanNid };
-    if (mobile) fields.mobile_number = { stringValue: mobile };
-    if (village) fields.village = { stringValue: village };
-    if (surveyorName) fields.surveyor_name = { stringValue: surveyorName };
-    const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-    const bodyStr = JSON.stringify({ fields });
 
     const housePayload = {
       docId,
@@ -12936,7 +12917,7 @@ ${JSON.stringify(sourceOnly)}`;
             if (s2.spouseBn) lastExtractedData.spouse_name_bn = s2.spouseBn;
             if (s2.spouseEn) lastExtractedData.spouse_name_en = s2.spouseEn.toUpperCase();
             cacheFamilyScan(lastExtractedData);
-            syncToFirestore(lastExtractedData);
+            syncApplicantToCloud(lastExtractedData);
           }
           syncCrossStepDependencies('step2');
           injectSection2Toolbar(tab1);
@@ -13145,7 +13126,7 @@ ${JSON.stringify(sourceOnly)}`;
         btnCloud.disabled = true;
         btnCloud.textContent = '⏳ লোড হচ্ছে...';
         try {
-          const loaded = await fetchFirestoreApplicant(fid);
+          const loaded = await fetchCloudApplicant(fid);
           if (!loaded) {
             showToast(`⚠️ পরিবার আইডি ${fid}-এর জন্য ক্লাউডে সংরক্ষিত ডাটা পাওয়া যায়নি।`);
             return;
@@ -13811,7 +13792,7 @@ ${JSON.stringify(sourceOnly)}`;
     const currentHash = `${photo.url}|${signature.url}|${house.url}|${completedCount}`;
     if (completedCount > 0 && currentHash !== lastSyncedMediaHash) {
       lastSyncedMediaHash = currentHash;
-      syncMediaToFirestore({
+      syncMediaToCloud({
         applicant_photo_url: photo.url || '',
         signature_url: signature.url || '',
         house_photo_url: house.url || '',
@@ -13823,38 +13804,24 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  async function syncMediaToFirestore(mediaData) {
+  async function syncMediaToCloud(mediaData) {
     try {
       const cleanId = getSafeFamilyDocId(lastExtractedData);
       if (!cleanId) return;
 
       const fields = {
-        section3_verified: { booleanValue: mediaData.completed_count === 3 },
-        section3_completed_count: { integerValue: String(mediaData.completed_count) },
-        section3_updated_at: { timestampValue: new Date().toISOString() }
+        section3_verified: mediaData.completed_count === 3,
+        section3_completed_count: Number(mediaData.completed_count || 0),
+        section3_updated_at: new Date().toISOString()
       };
-      const updateMask = [
-        'updateMask.fieldPaths=section3_verified',
-        'updateMask.fieldPaths=section3_completed_count',
-        'updateMask.fieldPaths=section3_updated_at'
-      ];
 
       const safeHttpUrl = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u.trim())) ? u.trim() : '';
       const photoHttp = safeHttpUrl(mediaData.applicant_photo_url);
       const sigHttp = safeHttpUrl(mediaData.signature_url);
       const houseHttp = safeHttpUrl(mediaData.house_photo_url);
-      if (photoHttp) {
-        fields.applicant_photo_url = { stringValue: photoHttp };
-        updateMask.push('updateMask.fieldPaths=applicant_photo_url');
-      }
-      if (sigHttp) {
-        fields.signature_url = { stringValue: sigHttp };
-        updateMask.push('updateMask.fieldPaths=signature_url');
-      }
-      if (houseHttp) {
-        fields.house_photo_url = { stringValue: houseHttp };
-        updateMask.push('updateMask.fieldPaths=house_photo_url');
-      }
+      if (photoHttp) fields.applicant_photo_url = photoHttp;
+      if (sigHttp) fields.signature_url = sigHttp;
+      if (houseHttp) fields.house_photo_url = houseHttp;
 
       const res = await fetch(CARDS_API_BASE, {
         method: 'POST',
@@ -13875,7 +13842,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     } catch (e) {
       lastSyncedMediaHash = '';
-      console.warn('[FamilyCard] Firestore media sync notice:', e.message);
+      console.warn('[FamilyCard] R2 media sync notice:', e.message);
     }
   }
 
@@ -15630,59 +15597,30 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  async function syncCrossMatchToFirestore(sec5Data, membersData, matchResult) {
+  async function syncCrossMatchToCloud(sec5Data, membersData, matchResult) {
     try {
       const cleanId = getSafeFamilyDocId(lastExtractedData);
       if (!cleanId) return;
 
       const fields = {
-        section5_male_declared: { integerValue: String(sec5Data ? sec5Data.maleCount : 0) },
-        section5_female_declared: { integerValue: String(sec5Data ? sec5Data.femaleCount : 0) },
-        section5_trans_declared: { integerValue: String(sec5Data ? sec5Data.transCount : 0) },
-        section5_total_declared: { integerValue: String(sec5Data ? sec5Data.totalCount : 0) },
-        section6_actual_male: { integerValue: String(membersData.actualMale || 0) },
-        section6_actual_female: { integerValue: String(membersData.actualFemale || 0) },
-        section6_actual_trans: { integerValue: String(membersData.actualTrans || 0) },
-        section6_actual_total: { integerValue: String(membersData.totalMembers || 0) },
-        family_members_cross_matched: { booleanValue: !!matchResult.isExactMatch },
-        crossmatch_status_text: { stringValue: matchResult.statusText || '' },
-        section5_crossmatch_updated_at: { timestampValue: new Date().toISOString() }
+        section5_male_declared: Number(sec5Data ? sec5Data.maleCount : 0),
+        section5_female_declared: Number(sec5Data ? sec5Data.femaleCount : 0),
+        section5_trans_declared: Number(sec5Data ? sec5Data.transCount : 0),
+        section5_total_declared: Number(sec5Data ? sec5Data.totalCount : 0),
+        section6_actual_male: Number(membersData.actualMale || 0),
+        section6_actual_female: Number(membersData.actualFemale || 0),
+        section6_actual_trans: Number(membersData.actualTrans || 0),
+        section6_actual_total: Number(membersData.totalMembers || 0),
+        family_members_cross_matched: Boolean(matchResult.isExactMatch),
+        crossmatch_status_text: matchResult.statusText || '',
+        section5_crossmatch_updated_at: new Date().toISOString()
       };
 
-      const updateMask = [
-        'updateMask.fieldPaths=section5_male_declared',
-        'updateMask.fieldPaths=section5_female_declared',
-        'updateMask.fieldPaths=section5_trans_declared',
-        'updateMask.fieldPaths=section5_total_declared',
-        'updateMask.fieldPaths=section6_actual_male',
-        'updateMask.fieldPaths=section6_actual_female',
-        'updateMask.fieldPaths=section6_actual_trans',
-        'updateMask.fieldPaths=section6_actual_total',
-        'updateMask.fieldPaths=family_members_cross_matched',
-        'updateMask.fieldPaths=crossmatch_status_text',
-        'updateMask.fieldPaths=section5_crossmatch_updated_at'
-      ];
-
-      if (sec5Data && sec5Data.mfsAccount) {
-        fields.section5_mfs_account = { stringValue: sec5Data.mfsAccount };
-        updateMask.push('updateMask.fieldPaths=section5_mfs_account');
-      }
-      if (sec5Data && sec5Data.training) {
-        fields.section5_social_training = { stringValue: sec5Data.training };
-        updateMask.push('updateMask.fieldPaths=section5_social_training');
-      }
-      if (sec5Data && sec5Data.abroadMale !== undefined) {
-        fields.section5_abroad_male = { integerValue: String(sec5Data.abroadMale) };
-        updateMask.push('updateMask.fieldPaths=section5_abroad_male');
-      }
-      if (sec5Data && sec5Data.abroadFemale !== undefined) {
-        fields.section5_abroad_female = { integerValue: String(sec5Data.abroadFemale) };
-        updateMask.push('updateMask.fieldPaths=section5_abroad_female');
-      }
-      if (sec5Data && sec5Data.abroadTrans !== undefined) {
-        fields.section5_abroad_trans = { integerValue: String(sec5Data.abroadTrans) };
-        updateMask.push('updateMask.fieldPaths=section5_abroad_trans');
-      }
+      if (sec5Data && sec5Data.mfsAccount) fields.section5_mfs_account = sec5Data.mfsAccount;
+      if (sec5Data && sec5Data.training) fields.section5_social_training = sec5Data.training;
+      if (sec5Data && sec5Data.abroadMale !== undefined) fields.section5_abroad_male = Number(sec5Data.abroadMale || 0);
+      if (sec5Data && sec5Data.abroadFemale !== undefined) fields.section5_abroad_female = Number(sec5Data.abroadFemale || 0);
+      if (sec5Data && sec5Data.abroadTrans !== undefined) fields.section5_abroad_trans = Number(sec5Data.abroadTrans || 0);
 
       const res = await fetch(CARDS_API_BASE, {
         method: 'POST',
@@ -15701,7 +15639,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
       return true;
     } catch (e) {
-      console.warn('[FamilyCard] Firestore cross-match sync notice:', e.message);
+      console.warn('[FamilyCard] R2 cross-match sync notice:', e.message);
       return false;
     }
   }
@@ -15816,11 +15754,11 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // Sync to Firestore if changed (only latch hash when a valid doc ID exists & sync succeeds)
+    // Sync to Cloudflare R2 if changed (only latch hash when a valid doc ID exists & sync succeeds)
     const currentHash = `${sec5Data ? JSON.stringify(sec5Data) : ''}|${membersData.actualMale}|${membersData.actualFemale}|${membersData.actualTrans}|${membersData.totalMembers}|${match.isExactMatch}`;
     if (currentHash !== lastCrossMatchHash && getSafeFamilyDocId(lastExtractedData)) {
       lastCrossMatchHash = currentHash;
-      syncCrossMatchToFirestore(sec5Data, membersData, match).then((ok) => {
+      syncCrossMatchToCloud(sec5Data, membersData, match).then((ok) => {
         if (!ok && lastCrossMatchHash === currentHash) lastCrossMatchHash = '';
       });
     }
@@ -17761,7 +17699,7 @@ ${JSON.stringify(sourceOnly)}`;
   //    - অন্যান্য (উল্লেখ করুন): 0
   // 3. AI Dynamic Demand Analysis: Automatically reads previous family signals (members count, children count, agriculture labor, elderly/disabled) and adjusts distribution smartly while maintaining sum = 2500.
   // 4. Live interactive toolbar with presets, real-time balance counter, and localStorage custom memory.
-  // 5. User manual entries protected; syncs to Firebase Firestore.
+  // 5. User manual entries protected; syncs to Cloudflare R2.
 
   let isFillingSection9 = false;
   let lastSec9FillTs = 0;
@@ -18120,44 +18058,30 @@ ${JSON.stringify(sourceOnly)}`;
     }
     updateSection9HUD(fields);
     const syncedDist = readCurrentMoneyDistribution(fields);
-    syncMoneyDistributionToFirestore(syncedDist);
+    syncMoneyDistributionToCloud(syncedDist);
     if (isUserAction && !opts.silent) {
       showToast('✅ অর্থ বরাদ্দ ২৫০০ টাকা সফলভাবে পূরণ করা হয়েছে!');
     }
   }
 
-  async function syncMoneyDistributionToFirestore(dist) {
+  async function syncMoneyDistributionToCloud(dist) {
     try {
       const cleanId = getSafeFamilyDocId(lastExtractedData);
       if (!cleanId) return;
 
       const fields = {
-        money_food: { integerValue: String(dist.food || 0) },
-        money_health: { integerValue: String(dist.health || 0) },
-        money_education: { integerValue: String(dist.education || 0) },
-        money_housing: { integerValue: String(dist.housing || 0) },
-        money_clothing: { integerValue: String(dist.clothing || 0) },
-        money_income: { integerValue: String(dist.income || 0) },
-        money_savings: { integerValue: String(dist.savings || 0) },
-        money_debt: { integerValue: String(dist.debt || 0) },
-        money_other: { integerValue: String(dist.other || 0) },
-        money_total: { integerValue: String(dist.total ?? 0) },
-        money_distribution_synced_at: { timestampValue: new Date().toISOString() }
+        money_food: Number(dist.food || 0),
+        money_health: Number(dist.health || 0),
+        money_education: Number(dist.education || 0),
+        money_housing: Number(dist.housing || 0),
+        money_clothing: Number(dist.clothing || 0),
+        money_income: Number(dist.income || 0),
+        money_savings: Number(dist.savings || 0),
+        money_debt: Number(dist.debt || 0),
+        money_other: Number(dist.other || 0),
+        money_total: Number(dist.total ?? 0),
+        money_distribution_synced_at: new Date().toISOString()
       };
-
-      const updateMask = [
-        'updateMask.fieldPaths=money_food',
-        'updateMask.fieldPaths=money_health',
-        'updateMask.fieldPaths=money_education',
-        'updateMask.fieldPaths=money_housing',
-        'updateMask.fieldPaths=money_clothing',
-        'updateMask.fieldPaths=money_income',
-        'updateMask.fieldPaths=money_savings',
-        'updateMask.fieldPaths=money_debt',
-        'updateMask.fieldPaths=money_other',
-        'updateMask.fieldPaths=money_total',
-        'updateMask.fieldPaths=money_distribution_synced_at'
-      ];
 
       const hash = `${cleanId}|${JSON.stringify(dist)}`;
       if (hash === lastMoneySyncHash) return;
@@ -18174,7 +18098,7 @@ ${JSON.stringify(sourceOnly)}`;
       lastMoneySyncHash = hash;
       console.log('[FamilyCard] Money distribution synced to R2:', cleanId);
     } catch (err) {
-      console.warn('[FamilyCard] Firestore money sync notice:', err.message);
+      console.warn('[FamilyCard] R2 money sync notice:', err.message);
     }
   }
 
@@ -18317,7 +18241,7 @@ ${JSON.stringify(sourceOnly)}`;
       showToast('🔄 কাস্টম বণ্টন মুছে এআই ডিফল্ট পুনরায় প্রয়োগ করা হয়েছে!');
     });
 
-    // Attach listeners to fields for live typing HUD update (debounced Firestore sync)
+    // Attach listeners to fields for live typing HUD update (debounced Cloudflare R2 sync)
     let moneySyncTimer = null;
     for (const inp of Object.values(fields)) {
       if (!inp || inp.__fcMoneyListenerAttached) continue;
@@ -18329,7 +18253,7 @@ ${JSON.stringify(sourceOnly)}`;
         moneySyncTimer = setTimeout(() => {
           const cur = readCurrentMoneyDistribution(fields);
           if (cur.total === 2500) {
-            syncMoneyDistributionToFirestore(cur);
+            syncMoneyDistributionToCloud(cur);
           }
         }, 700);
       });
@@ -19937,26 +19861,6 @@ ${JSON.stringify(sourceOnly)}`;
   let roomFetchInFlight = false;
   let pendingRoomForceFull = false;
 
-  function extractActivePeersFromFields(mf = {}, nowMs = Date.now()) {
-    const peerFields = mf?.peers?.mapValue?.fields;
-    if (!peerFields || typeof peerFields !== 'object') return [];
-    const out = [];
-    for (const [id, val] of Object.entries(peerFields)) {
-      const pf = val?.mapValue?.fields;
-      if (!pf) continue;
-      const seenAt = Number(pf.seenAt?.integerValue || pf.seenAt?.doubleValue || 0);
-      if (nowMs - seenAt <= 45000) {
-        out.push({
-          id,
-          name: pf.name?.stringValue || 'ডিভাইস',
-          client: pf.client?.stringValue || '',
-          seenAt
-        });
-      }
-    }
-    return out.sort((a, b) => b.seenAt - a.seenAt);
-  }
-
   function renderPeersStatus(peers = [], targetRoom = roomCode) {
     const list = Array.isArray(peers) ? peers : [];
     const hasSelf = list.some(p => p.id === myClientId);
@@ -20541,12 +20445,13 @@ ${JSON.stringify(sourceOnly)}`;
     renderChatFeed();
 
     let delivered = false;
-    for (const edgeBase of [ROOM_EDGE_API]) {
-      if (delivered) break;
+    let lastSendErr = '';
+    for (let attempt = 0; attempt < 2 && !delivered; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
       try {
-        const er = await fetch(edgeBase, {
+        const er = await fetch(ROOM_EDGE_API, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(msg),
@@ -20558,58 +20463,23 @@ ${JSON.stringify(sourceOnly)}`;
           if (ej && ej.success) {
             delivered = true;
             if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, targetRoom);
+          } else {
+            lastSendErr = ej?.error || `HTTP ${er.status}`;
           }
+        } else {
+          lastSendErr = `HTTP ${er.status}`;
         }
-      } catch (_) {}
-      finally {
+      } catch (e) {
+        lastSendErr = e?.message || 'network error';
+      } finally {
         if (tm) clearTimeout(tm);
       }
     }
 
     if (!delivered) {
-      try {
-        const safePayloadStr = msg.payload ? JSON.stringify(msg.payload) : '';
-        const fields = {
-          id: { stringValue: msg.id },
-          room: { stringValue: msg.room },
-          type: { stringValue: msg.type },
-          text: { stringValue: String(msg.text || '').slice(0, 3800) },
-          payloadJson: { stringValue: safePayloadStr.length <= 55000 ? safePayloadStr : '' },
-          senderName: { stringValue: String(msg.senderName || 'ডিভাইস').slice(0, 60) },
-          senderClient: { stringValue: msg.senderClient },
-          senderId: { stringValue: msg.senderId },
-          replyToJson: { stringValue: msg.replyTo ? JSON.stringify(msg.replyTo) : '' },
-          ts: { integerValue: String(msg.ts) },
-          createdAt: { stringValue: msg.createdAt }
-        };
-        const wRes = await fetch(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(msg.room)}/messages/${encodeURIComponent(msg.id)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields }),
-          cache: 'no-store'
-        });
-        if (wRes.ok) {
-          delivered = true;
-          const preview = (msg.text || msg.payload?.name_bn || msg.payload?.doc_number || 'ডেটা').slice(0, 120);
-          const metaFields = {
-            room: { stringValue: msg.room },
-            last_msg_id: { stringValue: msg.id },
-            last_sender: { stringValue: String(msg.senderName || '').slice(0, 60) },
-            last_preview: { stringValue: preview },
-            updated_at: { timestampValue: new Date().toISOString() }
-          };
-          const mask = Object.keys(metaFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          await fetch(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(msg.room)}?${mask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields: metaFields }),
-            cache: 'no-store'
-          }).catch(() => {});
-        }
-      } catch (_) {}
-    }
-
-    if (!delivered) {
+      if (typeof fcLogTelemetry === 'function') {
+        fcLogTelemetry('warn', 'room-send', 'Cloud room message delivery failed', lastSendErr, { room: targetRoom });
+      }
       showToast('❌ মেসেজ পাঠানো যায়নি! ইন্টারনেট বা রুম কোড পরীক্ষা করুন।');
     }
     return delivered;
@@ -20699,7 +20569,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   // ==========================================================================
-  // ⏱️ SINGLE-SURVEY AUTOMATIC TIMER & FIRESTORE DB PERSISTENCE ENGINE
+  // ⏱️ SINGLE-SURVEY AUTOMATIC TIMER & CLOUDFLARE R2 PERSISTENCE ENGINE
   // ==========================================================================
   const PORTAL_TIMER_STORAGE_KEY = 'fc_portal_active_survey_timer_v1';
   const PORTAL_TIMER_PENDING_KEY = 'fc_portal_pending_survey_timers_v1';
@@ -21001,7 +20871,7 @@ ${JSON.stringify(sourceOnly)}`;
     } catch (_) {}
 
     let synced = false;
-    // 1. Primary: Edge API (eliminates 3x duplicate Firestore fan-out)
+    // 1. Primary: Cloudflare Edge API -> R2
     for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
       try {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;

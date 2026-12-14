@@ -7758,6 +7758,11 @@ test('Cloudflare R2 & Pages Consolidation: familycard-10n.pages.dev only, zero F
     assert.doesNotMatch(txt, /firestore\.googleapis\.com/i, `${rel} must not reference removed firestore.googleapis.com`);
     assert.doesNotMatch(txt, /rajbari-city-app-16601\.web\.app|rajbari-city-app-16601\.firebaseapp\.com/i, `${rel} must not reference removed Firebase hosting URLs`);
   }
+  for (const rel of ['app.js', 'public/app.js', 'bookmarklet/bookmarklet.js', 'bookmarklet/familycard.user.js', 'public/online-application-family-card/app.js', 'cloudflare/worker.js', 'server/server.js']) {
+    const cleanTxt = readRepoFile(rel);
+    assert.doesNotMatch(cleanTxt, /ROOM_FIRESTORE_BASE|extractActivePeersFromFields/i, `${rel} must not reference removed Firestore room helpers`);
+    assert.doesNotMatch(cleanTxt, /\b(fetchFirestoreApplicant|syncToFirestore|syncMemberToFirestore|syncMediaToFirestore|syncCrossMatchToFirestore|syncMoneyDistributionToFirestore|syncHouseRecordToFirestore)\b/, `${rel} must not retain legacy Firestore function names`);
+  }
 
   assert.equal(fs.existsSync(path.join(ROOT, 'firebase.json')), false, 'firebase.json must be removed after Cloudflare migration');
   assert.equal(fs.existsSync(path.join(ROOT, '.firebaserc')), false, '.firebaserc must be removed after Cloudflare migration');
@@ -7830,5 +7835,5 @@ test('Client Sync Parity: Bookmarklet, Extension & Web App route cards/houses th
   assert.match(webSrc, /EDGE_HOUSES_API = 'https:\/\/familycard-10n\.pages\.dev\/api\/houses'/);
   assert.match(webSrc, /fetchTeamObserverApplications\(\)/);
   assert.doesNotMatch(extractDeclCode(webSrc, ['fetchAllSurveyHouses'], 'script'), /fetchFirestoreCollectionAll/);
-  assert.doesNotMatch(extractDeclCode(webSrc, ['syncHouseRecordToFirestore'], 'script'), /FIRESTORE_HOUSES_BASE/);
+  assert.doesNotMatch(extractDeclCode(webSrc, ['syncHouseRecordToCloud'], 'script'), /FIRESTORE_HOUSES_BASE/);
 });

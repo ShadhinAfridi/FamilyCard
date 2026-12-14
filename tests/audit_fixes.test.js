@@ -116,6 +116,61 @@ function createSandbox(extra = {}) {
   return ctx;
 }
 
+function createMockR2Bucket(seed = {}) {
+  const store = new Map();
+  let seq = 1;
+  for (const [k, v] of Object.entries(seed || {})) {
+    const raw = typeof v === 'string' ? v : JSON.stringify(v);
+    store.set(k, { body: raw, etag: `etag_${seq++}` });
+  }
+  return {
+    _store: store,
+    async get(key) {
+      const entry = store.get(key);
+      if (!entry) return null;
+      return {
+        key,
+        etag: entry.etag,
+        httpEtag: `"${entry.etag}"`,
+        text: async () => entry.body,
+        json: async () => JSON.parse(entry.body)
+      };
+    },
+    async put(key, val, opts = {}) {
+      const existing = store.get(key);
+      if (opts?.onlyIf) {
+        if (opts.onlyIf.etagDoesNotMatch === '*' && existing) return null;
+        if (opts.onlyIf.etagMatches !== undefined && (!existing || existing.etag !== opts.onlyIf.etagMatches)) {
+          return null;
+        }
+      }
+      const raw = typeof val === 'string' ? val : (val instanceof Uint8Array ? Buffer.from(val).toString('utf8') : String(val));
+      const etag = `etag_${seq++}`;
+      store.set(key, { body: raw, etag });
+      return { key, etag };
+    },
+    async delete(key) {
+      if (Array.isArray(key)) {
+        for (const k of key) store.delete(k);
+      } else {
+        store.delete(key);
+      }
+    },
+    async list(opts = {}) {
+      const prefix = String(opts.prefix || '');
+      const limit = Number(opts.limit || 1000);
+      const objects = [];
+      for (const [key, entry] of store.entries()) {
+        if (!prefix || key.startsWith(prefix)) {
+          objects.push({ key, etag: entry.etag, size: Buffer.byteLength(entry.body, 'utf8') });
+          if (objects.length >= limit) break;
+        }
+      }
+      return { objects, truncated: false };
+    }
+  };
+}
+
 // ============================================================================
 // 1. Syntax checks & build sync parity
 // ============================================================================
@@ -196,7 +251,7 @@ print('ZIP_OK', len(d_names))
   assert.match(out, /ZIP_OK \d+/);
 });
 
-test('Security & config checks: capture/PDF inputs, manifest host_permissions, firebase ignore, loader cleanups', () => {
+test('Security & config checks: capture/PDF inputs, manifest host_permissions, Cloudflare _headers, loader cleanups', () => {
   const indexHtml = readRepoFile('index.html');
   assert.ok(!/capture\s*=\s*["']environment["']/i.test(indexHtml), 'index.html must not force capture="environment" on file input');
   assert.match(indexHtml, /id="fileInput"[^>]*application\/pdf/i, 'index.html fileInput must accept application/pdf');
@@ -206,12 +261,11 @@ test('Security & config checks: capture/PDF inputs, manifest host_permissions, f
     assert.ok(!manifest.host_permissions.includes(wildcard), `manifest.host_permissions must not contain ${wildcard}`);
   }
   assert.ok(manifest.optional_host_permissions.includes('http://*/*') && manifest.optional_host_permissions.includes('https://*/*'));
+  assert.ok(!manifest.host_permissions.some((h) => /firestore\.googleapis\.com|web\.app|firebaseapp\.com/i.test(h)), 'manifest.host_permissions must not retain removed Firebase hosts');
 
-  const firebaseJson = JSON.parse(readRepoFile('firebase.json'));
-  assert.ok(
-    Array.isArray(firebaseJson.hosting?.ignore) &&
-      firebaseJson.hosting.ignore.some((p) => p === '_worker.js' || p === '**/_worker.js')
-  );
+  const headersFile = readRepoFile('public/_headers');
+  assert.match(headersFile, /Access-Control-Allow-Origin:\s*\*/);
+  assert.match(headersFile, /\/bookmarklet\/\*/);
 
   const bmHtml = readRepoFile('bookmarklet/index.html');
   assert.ok(bmHtml.includes("localStorage.removeItem('fc_app_v18')"), 'bookmarklet/index.html should clean up legacy fc_app_v18 cache');
@@ -282,7 +336,7 @@ function loadServerOcrSandbox(mockFetch = async () => ({ ok: true, json: async (
     'runGeminiCascade',
     'extractNidWithAI',
   ], 'module');
-  const ctx = createSandbox({ fetch: mockFetch, serverFirestoreFetch: mockFetch });
+  const ctx = createSandbox({ fetch: mockFetch });
   vm.runInContext(code, ctx, { filename: 'server/server.js' });
   return ctx;
 }
@@ -303,7 +357,7 @@ function loadBackgroundOcrSandbox(mockFetch = async () => ({ ok: true, json: asy
   const code = extractDeclCode(src, [
     ...OCR_PIPELINE_SYMBOLS,
     'extractTextFromGeminiResponse',
-    'FIRESTORE_ERROR_LOGS_BASE',
+    'EDGE_ERROR_LOGS_API',
     'logBackendErrorToFirebase',
     'applyBilingualCompletionResult',
     'buildBilingualCompletionPrompt',
@@ -341,7 +395,7 @@ function loadBookmarkletSandbox(mockFetch = async () => ({ ok: true, json: async
   const code = extractDeclCode(src, [
     ...OCR_PIPELINE_SYMBOLS,
     'extractTextFromGeminiResponse',
-    'FIRESTORE_ERROR_LOGS_BASE',
+    'EDGE_ERROR_LOGS_API',
     'normalizeApplicantPayload',
     'buildGeminiAttemptsForModels',
     'callDeepSeekVisionOCR',
@@ -586,10 +640,11 @@ test('extension/background.js & bookmarklet/bookmarklet.js: PDF/DeepSeek/economy
 // 4. Cloudflare Worker fetch() end-to-end & server room sync tests
 // ============================================================================
 
-test('cloudflare/worker.js fetch(): PDF/DeepSeek/economy flagship, survey_house_saved room sync & Firestore waitUntil', async () => {
+test('cloudflare/worker.js fetch(): PDF/DeepSeek/economy flagship, survey_house_saved room sync & R2 CAS persistence', async () => {
   const workerSrc = readRepoFile('cloudflare/worker.js').replace(/\bexport\s+default\s*\{/, 'globalThis.__worker = {');
   const outboundCalls = [];
   const waitUntilPromises = [];
+  const r2 = createMockR2Bucket();
 
   const mockFetch = async (url, init = {}) => {
     const u = String(url);
@@ -606,9 +661,6 @@ test('cloudflare/worker.js fetch(): PDF/DeepSeek/economy flagship, survey_house_
         usage: { prompt_tokens: 10, completion_tokens: 12 },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
-    if (u.includes('firestore.googleapis.com')) {
-      return new Response(JSON.stringify({ fields: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    }
     return new Response('OK', { status: 200 });
   };
 
@@ -616,7 +668,7 @@ test('cloudflare/worker.js fetch(): PDF/DeepSeek/economy flagship, survey_house_
   vm.runInContext(workerSrc, ctxSandbox, { filename: 'cloudflare/worker.js' });
   const worker = ctxSandbox.__worker;
   const mockCtx = { waitUntil: (p) => waitUntilPromises.push(p) };
-  const mockEnv = { ASSETS: { fetch: async () => new Response('asset', { status: 200 }) } };
+  const mockEnv = { FC_MEDIA: r2, ASSETS: { fetch: async () => new Response('asset', { status: 200 }) } };
 
   // A) PDF + Gemini + economyMode + gemini-4-argon
   outboundCalls.length = 0;
@@ -638,8 +690,9 @@ test('cloudflare/worker.js fetch(): PDF/DeepSeek/economy flagship, survey_house_
   const gemCalls = outboundCalls.filter((c) => c.url.includes('generativelanguage.googleapis.com'));
   assert.ok(gemCalls[0].url.includes('gemini-4-argon'), `Worker economy flagship called ${gemCalls[0].url}`);
   assert.ok(gemCalls.every((c) => !c.url.includes('/interactions')), 'Worker PDF must not use /interactions');
-  assert.ok(waitUntilPromises.length > 0, 'Worker must schedule Firestore sync via ctx.waitUntil');
+  assert.ok(waitUntilPromises.length > 0, 'Worker must schedule R2 card sync via ctx.waitUntil');
   await Promise.all(waitUntilPromises);
+  assert.ok(r2._store.has('cards/docs/5551234567.json'), 'Worker must persist scanned card into R2 FC_MEDIA');
 
   // B) PDF + DeepSeek rejects cleanly
   outboundCalls.length = 0;
@@ -677,58 +730,49 @@ test('cloudflare/worker.js fetch(): PDF/DeepSeek/economy flagship, survey_house_
   assert.equal(msg.type, 'survey_house_saved');
 });
 
-test('server/server.js room sync: retains survey_house_saved and loadCloudRoomMessages enforces pageSize=200 & cleared_at_ms filtering', async () => {
+test('server/server.js room sync: retains survey_house_saved and loadStoredRoomMessages enforces cleared_at_ms filtering', async () => {
   const src = readRepoFile('server/server.js');
   const code = extractDeclCode(src, [
     'normalizeDigits',
     'utf8ByteLength',
     'clampUtf8String',
-    'FIRESTORE_DOCS_BASE',
-    'FIRESTORE_ROOMS_BASE',
     'MAX_ROOM_MESSAGES',
     'normalizeRoomCode',
     'makeRoomMsgId',
     'normalizeRoomMessage',
-    'syncRoomClearedAtToFirestore',
-    'loadCloudRoomMessages',
+    'saveRoomClearedAtToStore',
+    'loadStoredRoomMessages',
   ], 'module');
 
-  const fetchedUrls = [];
-  const mockFetch = async (url) => {
-    const u = String(url);
-    fetchedUrls.push(u);
-    if (u.endsWith('/room_channels/FC-999')) {
-      return {
-        ok: true,
-        json: async () => ({ fields: { cleared_at_ms: { integerValue: '2000' } } }),
-      };
+  const fakeStore = {
+    rooms: {
+      'FC-999': {
+        meta: { room: 'FC-999', cleared_at_ms: 2000 },
+        messages: [
+          { id: 'm1', ts: 1000, type: 'text', text: 'old' },
+          { id: 'm2', ts: 2000, type: 'text', text: 'boundary' },
+          { id: 'm3', ts: 3000, type: 'survey_house_saved', text: 'house' },
+        ]
+      }
     }
-    if (u.includes('/room_channels/FC-999/messages?')) {
-      return {
-        ok: true,
-        json: async () => ({
-          documents: [
-            { fields: { id: { stringValue: 'm1' }, ts: { integerValue: '1000' }, type: { stringValue: 'text' }, text: { stringValue: 'old' } } },
-            { fields: { id: { stringValue: 'm2' }, ts: { integerValue: '2000' }, type: { stringValue: 'text' }, text: { stringValue: 'boundary' } } },
-            { fields: { id: { stringValue: 'm3' }, ts: { integerValue: '3000' }, type: { stringValue: 'survey_house_saved' }, text: { stringValue: 'house' } } },
-          ],
-        }),
-      };
-    }
-    return { ok: false, json: async () => ({}) };
   };
-
-  const ctx = createSandbox({ fetch: mockFetch, serverFirestoreFetch: mockFetch });
+  const ctx = createSandbox({
+    loadServerStore: () => fakeStore,
+    saveServerStore: () => true
+  });
   vm.runInContext(code, ctx, { filename: 'server/server.js' });
 
   const norm = ctx.normalizeRoomMessage({ type: 'survey_house_saved', text: 'house' }, 'FC-999');
   assert.equal(norm.type, 'survey_house_saved');
 
-  const loaded = await ctx.loadCloudRoomMessages('FC-999');
-  assert.ok(fetchedUrls.some((u) => u.includes('pageSize=200')), 'Must request pageSize=200 from Firestore messages');
+  const loaded = await ctx.loadStoredRoomMessages('FC-999');
   assert.equal(loaded.length, 1);
   assert.equal(loaded[0].id, 'm3');
   assert.equal(loaded[0].type, 'survey_house_saved');
+
+  await ctx.saveRoomClearedAtToStore('FC-999', 5000);
+  const afterClear = await ctx.loadStoredRoomMessages('FC-999');
+  assert.equal(afterClear.length, 0);
 });
 
 // ============================================================================
@@ -855,11 +899,11 @@ test('app.js: toBnDigits, normalizeDirectWebPrefix, standardizeWebDate, map badg
 // 6. Single-Survey Timer Lifecycle, DB Sync & Stats Tests
 // ============================================================================
 
-test('firestore.rules & HTML/CSS expose survey timer controls cleanly', () => {
-  const rules = readRepoFile('firestore.rules');
-  assert.match(rules, /match\s+\/survey_timers\/\{timerId\}/);
-  assert.match(rules, /function\s+isReasonableFamilyCardDoc\(\)/);
-  assert.match(rules, /keys\(\)\.size\(\)\s*<=\s*120/);
+test('Worker R2 helpers & HTML/CSS expose survey timer controls cleanly', () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  assert.match(workerSrc, /r2ReadWithEtag/);
+  assert.match(workerSrc, /r2UpdateJsonWithCas/);
+  assert.match(workerSrc, /env\.FC_MEDIA/);
 
   const indexHtml = readRepoFile('index.html');
   assert.match(indexHtml, /id="surveyTimerBar"/);
@@ -872,7 +916,7 @@ test('firestore.rules & HTML/CSS expose survey timer controls cleanly', () => {
   assert.match(extCss, /#fc-timer-btn/);
 });
 
-test('server/server.js & cloudflare/worker.js: /api/survey-timer POST/GET & Firestore sync', async () => {
+test('server/server.js & cloudflare/worker.js: /api/survey-timer POST/GET & R2 CAS / local JSON store sync', async () => {
   const srvSrc = readRepoFile('server/server.js');
   const srvCode = extractDeclCode(srvSrc, [
     'normalizeDigits',
@@ -881,44 +925,29 @@ test('server/server.js & cloudflare/worker.js: /api/survey-timer POST/GET & Fire
     'normalizeRoomCode',
     'makeRoomMsgId',
     'normalizeRoomMessage',
-    'FIRESTORE_DOCS_BASE',
-    'FIRESTORE_CARDS_BASE',
-    'FIRESTORE_SURVEY_TIMERS_LOG_BASE',
-    'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
-    'FIRESTORE_HOUSES_BASE',
     'formatSurveyDurationShort',
     'normalizeSurveyTimerPayload',
-    'buildSurveyTimerFirestoreFields',
-    'syncSurveyTimerToFirestore',
-    'fetchSurveyTimersFromFirestore',
+    'syncSurveyTimerToStore',
+    'fetchSurveyTimersFromStore',
   ], 'module');
 
-  const srvCalls = [];
-  const mockSrvFetch = async (url, init = {}) => {
-    srvCalls.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
-    if (String(url).includes('/SURVEY_TIMERS/logs?pageSize=')) {
-      return {
-        ok: true,
-        json: async () => ({
-          documents: [{
-            fields: {
-              session_id: { stringValue: 'srv_db_1' },
-              family_id: { stringValue: '900111' },
-              doc_id: { stringValue: '5551234567' },
-              applicant_name: { stringValue: 'মোছাঃ সালমা' },
-              ended_at_ms: { integerValue: '1700000120000' },
-              duration_sec: { integerValue: '120' },
-              duration_label: { stringValue: '২ মিঃ ০ সেঃ' }
-            }
-          }]
-        })
-      };
-    }
-    return { ok: true, json: async () => ({}) };
+  const srvFakeStore = {
+    timers: [{
+      sessionId: 'srv_db_1',
+      familyId: '900111',
+      docId: '5551234567',
+      applicantName: 'মোছাঃ সালমা',
+      endedAtMs: 1700000120000,
+      durationSec: 120,
+      durationLabel: '২ মিঃ ০ সেঃ'
+    }],
+    cards: { '5551234567': { docId: '5551234567' } },
+    houses: { '5551234567': { docId: '5551234567' } }
   };
+  let srvSaved = 0;
   const srvSandbox = createSandbox({
-    fetch: mockSrvFetch,
-    serverFirestoreFetch: mockSrvFetch,
+    loadServerStore: () => srvFakeStore,
+    saveServerStore: () => { srvSaved++; return true; },
   });
   vm.runInContext(srvCode, srvSandbox, { filename: 'server/server.js' });
 
@@ -939,43 +968,32 @@ test('server/server.js & cloudflare/worker.js: /api/survey-timer POST/GET & Fire
   assert.equal(entry.durationLabel, '02:15');
   assert.equal(entry.docId, '5551234567');
 
-  srvCalls.length = 0;
-  await srvSandbox.syncSurveyTimerToFirestore(entry);
-  assert.ok(srvCalls.some((c) => c.url.includes('/family_cards/SURVEY_TIMERS/logs/srv_test_1') && c.body.fields.duration_sec.integerValue === '135'));
-  assert.ok(srvCalls.some((c) => c.url.includes('/family_cards/5551234567?') && c.body.fields.survey_duration_sec.integerValue === '135'));
-  assert.ok(srvCalls.some((c) => c.url.includes('/family_cards/5551234567/logs/timer_srv_test_1')));
-  assert.ok(srvCalls.some((c) => c.url.includes('/survey_timers/srv_test_1')));
+  await srvSandbox.syncSurveyTimerToStore(entry);
+  assert.ok(srvSaved >= 1);
+  assert.equal(srvFakeStore.cards['5551234567'].survey_duration_sec, 135);
+  assert.equal(srvFakeStore.houses['5551234567'].survey_duration_sec, 135);
 
-  const listed = await srvSandbox.fetchSurveyTimersFromFirestore(20);
-  assert.equal(listed.length, 1);
-  assert.equal(listed[0].durationSec, 120);
+  const listed = await srvSandbox.fetchSurveyTimersFromStore(20);
+  assert.equal(listed.length, 2);
+  assert.equal(listed[0].sessionId, 'srv_test_1');
 
-  // Worker POST + GET /api/survey-timer end-to-end
+  // Worker POST + GET /api/survey-timer end-to-end backed by Mock R2 Bucket
   const workerSrc = readRepoFile('cloudflare/worker.js').replace(/\bexport\s+default\s*\{/, 'globalThis.__worker = {');
-  const wCalls = [];
-  const wWaits = [];
-  const wSandbox = createSandbox({
-    Request,
-    Response,
-    Headers,
-    fetch: async (url, init = {}) => {
-      const u = String(url);
-      wCalls.push({ url: u, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
-      if (u.includes('/SURVEY_TIMERS/logs?pageSize=')) {
-        return new Response(JSON.stringify({
-          documents: [
-            { fields: { session_id: { stringValue: 'w1' }, timer_status: { stringValue: 'ended' }, ended_at_ms: { integerValue: '2000' }, duration_sec: { integerValue: '60' }, duration_label: { stringValue: '০১:০০' } } },
-            { fields: { session_id: { stringValue: 'w2' }, timer_status: { stringValue: 'ended' }, ended_at_ms: { integerValue: '3000' }, duration_sec: { integerValue: '180' }, duration_label: { stringValue: '০৩:০০' } } },
-          ]
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      return new Response(JSON.stringify({ fields: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const wR2 = createMockR2Bucket({
+    'indexes/timers_recent.json': {
+      timers: [
+        { sessionId: 'w1', status: 'ended', endedAtMs: 2000, durationSec: 60, durationLabel: '০১:০০' },
+        { sessionId: 'w2', status: 'ended', endedAtMs: 3000, durationSec: 180, durationLabel: '০৩:০০' },
+      ]
     },
+    'cards/docs/888111.json': { docId: '888111', name_bn: 'মোছাঃ আসমা' }
   });
+  const wWaits = [];
+  const wSandbox = createSandbox({ Request, Response, Headers, fetch: async () => new Response('{}', { status: 200 }) });
   vm.runInContext(workerSrc, wSandbox, { filename: 'cloudflare/worker.js' });
   const worker = wSandbox.__worker;
   const wCtx = { waitUntil: (p) => wWaits.push(p) };
-  const wEnv = { ASSETS: { fetch: async () => new Response('ok', { status: 200 }) } };
+  const wEnv = { FC_MEDIA: wR2, ASSETS: { fetch: async () => new Response('ok', { status: 200 }) } };
 
   assert.equal(wSandbox.normalizeWorkerRoomMsg({ type: 'survey_timer_ended', text: 'done' }, 'FC-101').type, 'survey_timer_ended');
 
@@ -997,14 +1015,14 @@ test('server/server.js & cloudflare/worker.js: /api/survey-timer POST/GET & Fire
   assert.equal(postJson.entry.durationSec, 125);
   assert.ok(wWaits.length > 0);
   await Promise.all(wWaits);
-  assert.ok(wCalls.some((c) => c.url.includes('/SURVEY_TIMERS/logs/w_srv_1')));
-  assert.ok(wCalls.some((c) => c.url.includes('/family_cards/888111?')));
+  const updatedCard = JSON.parse(wR2._store.get('cards/docs/888111.json').body);
+  assert.equal(updatedCard.survey_duration_sec, 125);
 
   const getRes = await worker.fetch(new Request('https://familycard-10n.pages.dev/api/survey-timer?limit=10'), wEnv, wCtx);
   const getJson = await getRes.json();
   assert.equal(getJson.success, true);
-  assert.equal(getJson.stats.count, 2);
-  assert.equal(getJson.stats.avgDurationSec, 120);
+  assert.equal(getJson.stats.count, 3);
+  assert.equal(getJson.stats.avgDurationSec, 122);
   assert.equal(getJson.stats.minDurationSec, 60);
   assert.equal(getJson.stats.maxDurationSec, 180);
 });
@@ -1017,8 +1035,6 @@ test('app.js: Mobile survey timer starts, stops on survey end, stores to Firesto
     'escapeHtml',
     'normalizeRoomCode',
     'getDeviceName',
-    'FIRESTORE_SURVEY_TIMERS_LOG_BASE',
-    'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
     'EDGE_SURVEY_TIMER_API',
     'SURVEY_TIMER_STORAGE_KEY',
     'SURVEY_TIMER_PENDING_KEY',
@@ -1055,7 +1071,7 @@ test('app.js: Mobile survey timer starts, stops on survey end, stores to Firesto
       setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k),
     },
-    window: { location: { hostname: 'rajbari-city-app-16601.web.app' } },
+    window: { location: { hostname: 'familycard-10n.pages.dev' } },
     elRoomCode: { value: 'FC-101' },
     elDeviceName: { value: 'Phone-1' },
     houseListFeed: feedEl,
@@ -1119,7 +1135,7 @@ test('extension/content.js & bookmarklet/bookmarklet.js: portal survey timer aut
   const configs = [
     ['extension/content.js', [
       'normalizeBn', 'toBnDigits', 'normalizeDigits', 'PORTAL_TIMER_STORAGE_KEY', 'PORTAL_TIMER_PENDING_KEY',
-      'PORTAL_TIMER_HISTORY_KEY', 'FIRESTORE_SURVEY_TIMERS_LOG_BASE', 'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
+      'PORTAL_TIMER_HISTORY_KEY',
       'EDGE_SURVEY_TIMER_API', 'isFlushingPortalTimers', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
       'pendingPortalSubmitAt', 'formatPortalTimerClock', 'formatPortalTimerDurationLabel', 'getPortalTimerElapsedSec',
       'getPortalSurveyTimerState', 'savePortalSurveyTimerState', 'pushPortalTimerLocalHistory',
@@ -1130,7 +1146,6 @@ test('extension/content.js & bookmarklet/bookmarklet.js: portal survey timer aut
     ['bookmarklet/bookmarklet.js', [
       'normalizeBn', 'toBnDigits', 'normalizeDigits', 'PORTAL_TIMER_STORAGE_KEY', 'PORTAL_TIMER_PENDING_KEY',
       'PORTAL_TIMER_HISTORY_KEY', 'MAX_PORTAL_TIMER_AGE_MS', 'MAX_ENDED_TIMER_BADGE_AGE_MS',
-      'FIRESTORE_SURVEY_TIMERS_LOG_BASE', 'FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE',
       'EDGE_SURVEY_TIMER_API', 'isFlushingPortalTimers', 'activePortalTimer', 'portalTimerTickInterval', 'portalTimerHooksAttached',
       'pendingPortalSubmitAt', 'formatPortalTimerClock', 'formatPortalTimerDurationLabel', 'getPortalTimerElapsedSec',
       'getPortalSurveyTimerState', 'savePortalSurveyTimerState', 'pushPortalTimerLocalHistory', 'removePortalTimerLocalHistory',
@@ -1278,9 +1293,9 @@ test('bookmarklet: DeepSeek OCR failure does not throw prefModel ReferenceError 
   const mockFetch = async (url, init = {}) => {
     const u = String(url);
     calls.push({ url: u, headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
-    if (u.includes('fc_error_logs') || u.includes('FC_SYSTEM_LOGS')) {
+    if (u.includes('/api/error-logs')) {
       telemetry.push(init.body ? JSON.parse(init.body) : null);
-      return { ok: true, status: 200, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
     }
     if (u.includes('api.deepseek.com/chat/completions')) {
       const body = JSON.parse(init.body);
@@ -1327,8 +1342,8 @@ test('bookmarklet: DeepSeek OCR failure does not throw prefModel ReferenceError 
     'getDobYear', 'isDocDigitsValidForType', 'validateAndNormalizeOcrData',
     'BDT_PER_USD', 'DEFAULT_GEMINI_MODEL', 'INTERACTIONS_API_MODELS', 'AI_MODEL_CATALOG',
     'isDeepSeekPeakUtc', 'normalizeModelId', 'computeScanUsageAndCost',
-    'FIRESTORE_ERROR_LOGS_BASE', 'FIRESTORE_LOG_CHANNEL_BASE', 'FC_ERROR_LOGS_KEY',
-    '__fcRecentLogDedup', '__fcLogFallbackChannelOnly', 'getLocalErrorLogs', 'fcLogTelemetry',
+    'EDGE_ERROR_LOGS_API', 'FC_ERROR_LOGS_KEY',
+    '__fcRecentLogDedup', 'getLocalErrorLogs', 'fcLogTelemetry',
     'extractTextFromGeminiResponse', 'applyBilingualCompletionResult', 'buildBilingualCompletionPrompt',
     'completeBanglaOnlyOcrWithDeepSeek', 'completeBilingualWithGemini', 'callDeepSeekVisionOCR',
     'needsAccurateEscalation', 'mergeOcrResults', 'getOrderedGeminiModels',
@@ -1352,7 +1367,7 @@ test('bookmarklet: DeepSeek OCR failure does not throw prefModel ReferenceError 
     (err) => err && err.isVisionUnsupported === true && !/prefModel/.test(err.message)
   );
   await new Promise((r) => setTimeout(r, 15));
-  assert.ok(telemetry.length > 0 && telemetry[0].fields?.model?.stringValue === 'deepseek-flash', 'Logs exact DeepSeek model without prefModel ReferenceError');
+  assert.ok(telemetry.length > 0 && telemetry[0].model === 'deepseek-flash', 'Logs exact DeepSeek model without prefModel ReferenceError');
 
   // 3) runMultiProviderOCR in deepseek mode seamlessly falls back to Gemini Vision + DeepSeek JSON when Gemini key exists
   const multiRes = await ctx.runMultiProviderOCR({
@@ -1754,22 +1769,22 @@ test('Zero-hallucination OCR invariants & Gemini 3.x/4 compliance hold across al
   assert.ok(Array.isArray(appOut.data.ocr_warnings) && appOut.data.ocr_warnings.length >= 2, 'app.js must attach ocr_warnings');
 });
 
-test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossless merge, live sync, offline queue & portal GPS safety', async () => {
+test('Map system & GPS tracking audit fixes: ghost prevention, R2 lossless merge, live sync, offline queue & portal GPS safety', async () => {
   const appSrc = readRepoFile('app.js');
   const htmlSrc = readRepoFile('index.html');
   const cssSrc = readRepoFile('style.css');
-  const rulesSrc = readRepoFile('firestore.rules');
   const workerSrc = readRepoFile('cloudflare/worker.js');
   const serverSrc = readRepoFile('server/server.js');
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
   const extSrc = readRepoFile('extension/content.js');
 
-  // 1. Static invariants: currentDocument.exists=true on timer PATCHes, @keyframes ping, live track button, Esri fallback, Firestore rules bounds
-  assert.match(workerSrc, /HOUSES_BASE\}\/\$\{encodeURIComponent\(targetId\)\}\?\$\{docMask\}&currentDocument\.exists=true/, 'worker.js must use currentDocument.exists=true on surveyed_houses timer PATCH');
-  assert.match(serverSrc, /FIRESTORE_HOUSES_BASE\}\/\$\{encodeURIComponent\(targetId\)\}\?\$\{docMask\}&currentDocument\.exists=true/, 'server.js must use currentDocument.exists=true on surveyed_houses timer PATCH');
-  assert.match(appSrc, /family_cards\/\$\{encodeURIComponent\(targetId\)\}\?\$\{docMask\}&currentDocument\.exists=true/, 'app.js must use currentDocument.exists=true on family_cards timer PATCH');
-  assert.match(bmSrc, /family_cards\/\$\{encodeURIComponent\(targetId\)\}\?\$\{docMask\}&currentDocument\.exists=true/, 'bookmarklet.js must use currentDocument.exists=true on family_cards timer PATCH');
-  assert.match(extSrc, /family_cards\/\$\{encodeURIComponent\(targetId\)\}\?\$\{docMask\}&currentDocument\.exists=true/, 'content.js must use currentDocument.exists=true on family_cards timer PATCH');
+  // 1. Static invariants: R2 / local-store timer persistence, @keyframes ping, live track button, Esri fallback
+  assert.match(workerSrc, /cards\/docs\/\$\{tid\}\.json/, 'worker.js must update R2 card doc on timer sync');
+  assert.match(workerSrc, /houses\/docs\/\$\{tid\}\.json/, 'worker.js must update R2 house doc on timer sync');
+  assert.match(serverSrc, /store\.cards\[targetId\]/, 'server.js must update local store card on timer sync');
+  assert.match(appSrc, /EDGE_SURVEY_TIMER_API/, 'app.js must route timer sync through Edge API');
+  assert.match(bmSrc, /EDGE_SURVEY_TIMER_API/, 'bookmarklet.js must route timer sync through Edge API');
+  assert.match(extSrc, /EDGE_SURVEY_TIMER_API/, 'content.js must route timer sync through Edge API');
 
   assert.match(cssSrc, /@keyframes\s+ping\s*\{/, 'style.css must define @keyframes ping for pulsing GPS marker');
   assert.match(htmlSrc, /id="btnLiveGpsTrack"/, 'index.html must include live GPS tracking toggle button');
@@ -1777,27 +1792,23 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
   assert.match(htmlSrc, /data-filter="no_gps"/, 'index.html must include no_gps filter chip');
   assert.match(appSrc, /server\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery/, 'app.js satellite layer must include Esri World Imagery tileerror fallback');
   assert.match(appSrc, /socket\.on\(['"]survey-timer-saved['"]/, 'app.js must listen for Socket.io survey-timer-saved');
-  assert.match(rulesSrc, /function\s+hasValidHouseCoords\(\)/, 'firestore.rules must validate house coordinate bounds');
-  assert.match(rulesSrc, /function\s+hasHouseIdentity\(\)/, 'firestore.rules must require house identity on create to block ghost stubs');
+  assert.match(workerSrc, /lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180/, 'worker.js must validate house coordinate bounds');
 
-  // 2. Runtime verification on app.js map parsing, ghost filtering, lossless merge, pagination, Plus Code & distance
+  // 2. Runtime verification on app.js map parsing, ghost filtering, lossless merge, Plus Code & distance
   const mapCode = extractDeclCode(appSrc, [
     'toBnDigits', 'escapeHtml', 'TAG_CONFIG', 'isValidLatLng', 'calculateDistanceMeters',
-    'formatDistanceBn', 'encodePlusCode', 'isGhostTimerOnlyDoc', 'parseFirestoreDoc',
-    'mergeHouseIntoMap', 'fetchFirestoreCollectionAll', 'fetchAllSurveyHouses',
+    'formatDistanceBn', 'encodePlusCode', 'isGhostTimerOnlyDoc',
+    'mergeHouseIntoMap', 'fetchAllSurveyHouses',
   ], 'script');
 
   const housesMap = new Map();
   let renderCalled = 0;
-  let pageCalls = 0;
   let housesApiCalls = 0;
   const mapCtx = createSandbox({
     surveyHousesMap: housesMap,
     isStaticHost: true,
     EDGE_HOUSES_API: 'https://fs.test/api/houses',
     houseListFeed: null,
-    FIRESTORE_HOUSES_BASE: 'https://fs.test/surveyed_houses',
-    FIRESTORE_CARDS_BASE: 'https://fs.test/family_cards',
     PENDING_HOUSES_STORAGE_KEY: 'fc_pending_survey_houses_v1',
     navigator: { onLine: true },
     loadPendingOfflineHouses: () => [],
@@ -1832,68 +1843,7 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
           }),
         };
       }
-      pageCalls++;
-      if (u.includes('/surveyed_houses') && !u.includes('pageToken=')) {
-        return {
-          ok: true,
-          json: async () => ({
-            documents: [
-              {
-                name: 'projects/p/databases/(default)/documents/surveyed_houses/ghost_1',
-                fields: {
-                  survey_session_id: { stringValue: 'srv_1' },
-                  survey_duration_sec: { integerValue: '45' },
-                  survey_timer_status: { stringValue: 'ended' },
-                },
-              },
-              {
-                name: 'projects/p/databases/(default)/documents/surveyed_houses/5551234567',
-                fields: {
-                  lady_name: { stringValue: 'মোছাঃ রহিমা' },
-                  village: { stringValue: 'ভবানীপুর' },
-                  notes: { stringValue: 'সিম বায়োমেট্রিক বাকি' },
-                  mobile_number: { stringValue: '01711000000' },
-                  lat: { doubleValue: 23.757 },
-                  lng: { doubleValue: 89.644 },
-                  plus_code: { stringValue: '7MMFQJ4V+RJ' },
-                  issues: { arrayValue: { values: [{ stringValue: 'sim_not_own_nid' }] } },
-                },
-              },
-            ],
-            nextPageToken: 'pg2',
-          }),
-        };
-      }
-      if (u.includes('/surveyed_houses') && u.includes('pageToken=pg2')) {
-        return {
-          ok: true,
-          json: async () => ({
-            documents: [{
-              name: 'projects/p/databases/(default)/documents/surveyed_houses/house_pg2',
-              fields: {
-                lady_name: { stringValue: 'সালমা খাতুন' },
-                lat: { doubleValue: 23.758 },
-                lng: { doubleValue: 89.645 },
-              },
-            }],
-          }),
-        };
-      }
-      if (u.includes('/family_cards')) {
-        return {
-          ok: true,
-          json: async () => ({
-            documents: [{
-              name: 'projects/p/databases/(default)/documents/family_cards/5551234567',
-              fields: {
-                name_bn: { stringValue: 'মোছাঃ রহিমা' },
-                summary_readiness_pct: { integerValue: '95' },
-              },
-            }],
-          }),
-        };
-      }
-      return { ok: true, json: async () => ({ documents: [] }) };
+      return { ok: true, json: async () => ({ houses: [], cards: [] }) };
     },
   });
   vm.runInContext(mapCode, mapCtx, { filename: 'app.js' });
@@ -1903,11 +1853,6 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
   assert.equal(mapCtx.encodePlusCode(90, 180).length, 11, 'Extreme pole/antimeridian Plus Code must remain valid 11-char code');
   assert.ok(mapCtx.calculateDistanceMeters(23.757, 89.644, 23.758, 89.644) > 90);
   assert.ok(mapCtx.calculateDistanceMeters(23.757, 89.644, 23.758, 89.644) < 130);
-
-  // Paginated fetchFirestoreCollectionAll helper still loads page 2 via nextPageToken
-  const rawDocs = await mapCtx.fetchFirestoreCollectionAll('https://fs.test/surveyed_houses', 15);
-  assert.equal(rawDocs.length, 3);
-  assert.ok(pageCalls >= 2);
 
   // Authenticated /api/houses fetch filters ghost stub, maps plus_code -> plusCode, and preserves village/notes/coords on merge
   await mapCtx.fetchAllSurveyHouses();
@@ -2685,7 +2630,7 @@ test('Adversarial OCR audit: 5-file BN_NAME_WORD_MAP parity, Juktoborno reversal
   assert.match(readRepoFile('bookmarklet/bookmarklet.js'), /data\.needs_review\s*===\s*true/, 'bookmarklet/bookmarklet.js must alert operator on needs_review=true');
 });
 
-test('Multi-device Application Queue (/online-application-family-card, /api/applications, firestore.rules & bookmarklet zero-mismatch guard)', async () => {
+test('Multi-device Application Queue (/online-application-family-card, /api/applications R2 & bookmarklet zero-mismatch guard)', async () => {
   // 1. Syntax check & parity for new web clone page
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public/online-application-family-card/app.js')], { stdio: 'pipe' });
   const oaHtml = readRepoFile('public/online-application-family-card/index.html');
@@ -2695,54 +2640,28 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
   assert.match(readRepoFile('index.html'), /id="navTabObserver"/);
   assert.match(readRepoFile('index.html'), /href="\/online-application-family-card"/);
 
-  // 2. Firestore rules expose survey_applications and media subcollection
-  const rules = readRepoFile('firestore.rules');
-  assert.match(rules, /match\s+\/survey_applications\/\{appId\}/);
-  assert.match(rules, /match\s+\/media\/\{mediaId\}/);
+  // 2. Worker /api/applications backed by R2 (apps/docs, apps/media, indexes/apps_summary.json)
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  assert.match(workerSrc, /apps\/docs\/\$\{/);
+  assert.match(workerSrc, /apps\/media\/\$\{/);
+  assert.match(workerSrc, /R2_APPS_INDEX_KEY/);
 
   // 3. Cloudflare Worker /online-application-family-card canonical routing & /api/applications lifecycle
-  const workerSrc = readRepoFile('cloudflare/worker.js');
   const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
-  const fsStore = new Map();
+  const r2 = createMockR2Bucket();
   const wCtx = createSandbox({
     Response,
     Request,
     Headers,
     AbortController,
-    fetch: async (url, init = {}) => {
-      const u = String(url);
-      const method = (init.method || 'GET').toUpperCase();
-      if (u.includes('/documents/survey_applications')) {
-        const cleanUrl = u.split('?')[0];
-        const parts = cleanUrl.split('/documents/survey_applications')[1] || '';
-        if (!parts || parts === '/') {
-          return new Response(JSON.stringify({ documents: Array.from(fsStore.values()).filter(d => !d.name.includes('/media/')) }), { status: 200 });
-        }
-        const docPath = `survey_applications${parts}`;
-        if (method === 'GET') {
-          const doc = fsStore.get(docPath);
-          if (!doc) return new Response(JSON.stringify({ error: 'NOT_FOUND' }), { status: 404 });
-          return new Response(JSON.stringify(doc), { status: 200 });
-        }
-        if (method === 'PATCH') {
-          const body = JSON.parse(init.body || '{}');
-          const prev = fsStore.get(docPath) || { name: `projects/p/databases/(default)/documents/${docPath}`, fields: {} };
-          const merged = { ...prev, fields: { ...(prev.fields || {}), ...(body.fields || {}) } };
-          fsStore.set(docPath, merged);
-          return new Response(JSON.stringify(merged), { status: 200 });
-        }
-      }
-      return new Response('ok', { status: 200 });
-    },
-    Request,
-    Response,
-    Headers,
+    fetch: async () => new Response('ok', { status: 200 }),
   });
   vm.runInContext(modBody, wCtx);
 
   // 3a. Canonical ASSETS path for /online-application-family-card (no 308 loop)
   let requestedAssetsPath = '';
   const fakeEnv = {
+    FC_MEDIA: r2,
     ASSETS: {
       fetch: async (req) => {
         requestedAssetsPath = new URL(req.url).pathname;
@@ -2750,12 +2669,12 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
       },
     },
   };
-  const routeRes = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/online-application-family-card'), fakeEnv, { waitUntil() {} });
+  const routeRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/online-application-family-card'), fakeEnv, { waitUntil() {} });
   assert.equal(routeRes.status, 200);
   assert.equal(requestedAssetsPath, '/online-application-family-card/');
 
   // 3b. Upsert 13-digit NID -> canonicalizes to 17-digit APP_YYYY+13 + saves media bundle
-  const upsertRes = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+  const upsertRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -2770,7 +2689,7 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
       },
       media: { photoData: 'data:image/jpeg;base64,AAAA' },
     }),
-  }), {}, { waitUntil() {} });
+  }), fakeEnv, { waitUntil() {} });
   const upsertJson = await upsertRes.json();
   assert.equal(upsertJson.success, true);
   assert.equal(upsertJson.application.appId, 'APP_19862611234567890');
@@ -2778,39 +2697,39 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
   assert.equal(upsertJson.application.hasPhotos, true);
 
   // 3c. Claim lock conflict protection across devices
-  const claim1 = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+  const claim1 = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'claim', appId: 'APP_19862611234567890', claimedBy: 'bm_operator_1' }),
-  }), {}, { waitUntil() {} });
+  }), fakeEnv, { waitUntil() {} });
   assert.equal((await claim1.json()).application.queueStatus, 'in_progress');
 
-  const claimConflict = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+  const claimConflict = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'claim', appId: 'APP_19862611234567890', claimedBy: 'bm_other_device' }),
-  }), {}, { waitUntil() {} });
+  }), fakeEnv, { waitUntil() {} });
   assert.equal(claimConflict.status, 409);
 
   // 3d. Link govFamilyId & mark submitted -> blocks accidental duplicate overwrite
-  await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+  await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'submitted', appId: 'APP_19862611234567890', govFamilyId: '99887766' }),
-  }), {}, { waitUntil() {} });
+  }), fakeEnv, { waitUntil() {} });
 
-  const dupSubmitRes = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications', {
+  const dupSubmitRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       queue_status: 'queued',
       payload: { step1: { docType: 'nid', docNumber: '19862611234567890', dob: '1986-04-12' }, step2: { nameBn: 'মোছাঃ নুরজাহান নেছা' } },
     }),
-  }), {}, { waitUntil() {} });
+  }), fakeEnv, { waitUntil() {} });
   assert.equal(dupSubmitRes.status, 409);
 
   // 3e. Fetch single application with includeMedia=1
-  const mediaRes = await wCtx.__workerExport.fetch(new Request('https://familycard.afridi.app/api/applications?id=APP_19862611234567890&includeMedia=1'), {}, { waitUntil() {} });
+  const mediaRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?id=APP_19862611234567890&includeMedia=1'), fakeEnv, { waitUntil() {} });
   const mediaJson = await mediaRes.json();
   assert.equal(mediaJson.media.photoData, 'data:image/jpeg;base64,AAAA');
 
@@ -5188,9 +5107,9 @@ test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, 
   // Cancel confirmation dialog rolls back premature local history & pending queue entry
   assert.match(bmSrc, /removePortalTimerLocalHistory\(st\.sessionId\)/);
 
-  // persistPortalSurveyTimerToDb checks both Firestore log & collection responses
-  assert.match(bmSrc, /const \[fsRes, fsColRes\] = await Promise\.all/);
-  assert.match(bmSrc, /if \(\(fsRes && fsRes\.ok\) \|\| \(fsColRes && fsColRes\.ok\)\) synced = true/);
+  // persistPortalSurveyTimerToDb calls Edge timer API cleanly
+  assert.match(bmSrc, /for \(const apiUrl of \[EDGE_SURVEY_TIMER_API\]\)/);
+  assert.match(bmSrc, /if \(edgeRes && edgeRes\.ok\)/);
 
   // loadBmTimerModalList falls back to EDGE_SURVEY_TIMER_API and merges local + remote cleanly
   assert.match(bmSrc, /const edgeResp = await fetch\(`\$\{EDGE_SURVEY_TIMER_API\}\?limit=100/);
@@ -6712,43 +6631,53 @@ test('Next-Phase Upgrades: Batch Member Preview Modal, IndexedDB Offline Image &
   assert.match(extSrc, /'fc-ext-members-modal'/);
   assert.match(extSrc, /renderExtAnalyticsCard/);
 
-  // Verify Worker & Server aggregate _ocrStats + todayTotal in GET /api/applications
-  const fakeDocs = [
-    {
-      name: 'projects/x/databases/(default)/documents/survey_applications/APP_1000000001',
-      fields: {
-        app_id: { stringValue: 'APP_1000000001' },
-        canonical_doc_number: { stringValue: '1000000001' },
-        applicant_name_bn: { stringValue: 'রহিম' },
-        queue_status: { stringValue: 'submitted' },
-        collector_name: { stringValue: 'সুমন' },
-        updated_at_ms: { integerValue: String(Date.now()) },
-        payload_json: { stringValue: JSON.stringify({ _ocrStats: { correctedFields: [], hadWarnings: false, wasCleanOcr: true } }) }
-      }
-    },
-    {
-      name: 'projects/x/databases/(default)/documents/survey_applications/APP_1000000002',
-      fields: {
-        app_id: { stringValue: 'APP_1000000002' },
-        canonical_doc_number: { stringValue: '1000000002' },
-        applicant_name_bn: { stringValue: 'করিম' },
-        queue_status: { stringValue: 'queued' },
-        collector_name: { stringValue: 'সুমন' },
-        updated_at_ms: { integerValue: String(Date.now()) },
-        payload_json: { stringValue: JSON.stringify({ _ocrStats: { correctedFields: ['dob'], hadWarnings: false, wasCleanOcr: false } }) }
+  // Verify Worker & Server aggregate _ocrStats + todayTotal in GET /api/applications backed by R2
+  const appsR2 = createMockR2Bucket({
+    'indexes/apps_summary.json': {
+      apps: {
+        APP_1000000001: {
+          appId: 'APP_1000000001',
+          app_id: 'APP_1000000001',
+          canonicalDocNumber: '1000000001',
+          canonical_doc_number: '1000000001',
+          applicantNameBn: 'রহিম',
+          applicant_name_bn: 'রহিম',
+          queueStatus: 'submitted',
+          queue_status: 'submitted',
+          collectorName: 'সুমন',
+          collector_name: 'সুমন',
+          updatedAtMs: Date.now(),
+          updated_at_ms: Date.now(),
+          payload: { _ocrStats: { correctedFields: [], hadWarnings: false, wasCleanOcr: true } }
+        },
+        APP_1000000002: {
+          appId: 'APP_1000000002',
+          app_id: 'APP_1000000002',
+          canonicalDocNumber: '1000000002',
+          canonical_doc_number: '1000000002',
+          applicantNameBn: 'করিম',
+          applicant_name_bn: 'করিম',
+          queueStatus: 'queued',
+          queue_status: 'queued',
+          collectorName: 'সুমন',
+          collector_name: 'সুমন',
+          updatedAtMs: Date.now(),
+          updated_at_ms: Date.now(),
+          payload: { _ocrStats: { correctedFields: ['dob'], hadWarnings: false, wasCleanOcr: false } }
+        }
       }
     }
-  ];
+  });
   const workerSrc = readRepoFile('cloudflare/worker.js').replace(/\bexport\s+default\s*\{/, 'globalThis.__worker = {');
   const wSandbox = createSandbox({
     Request,
     Response,
     Headers,
-    fetch: async () => new Response(JSON.stringify({ documents: fakeDocs }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    fetch: async () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
   });
   vm.runInContext(workerSrc, wSandbox, { filename: 'cloudflare/worker.js' });
   const workerMod = wSandbox.__worker;
-  const res = await workerMod.fetch(new Request('https://example.com/api/applications'), { ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
+  const res = await workerMod.fetch(new Request('https://example.com/api/applications'), { FC_MEDIA: appsR2, ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
   const data = await res.json();
   assert.equal(data.success, true);
   assert.equal(data.summary.todayTotal, 2);
@@ -6770,6 +6699,20 @@ test('Next-Phase Upgrades: Batch Member Preview Modal, IndexedDB Offline Image &
 test('Full Audit Upgrades: deepseek-flash main model, lite=1 docHashes, learned corrections, burst scan, address cache & logic guard', async () => {
   // 1. Default main model deepseek-flash routing in Worker (both keys present -> DeepSeek first on image, Gemini->DeepSeek on PDF)
   const calls = [];
+  const fullAuditR2 = createMockR2Bucket({
+    'indexes/apps_summary.json': {
+      apps: {
+        APP_7770001112: {
+          appId: 'APP_7770001112',
+          canonicalDocNumber: '7770001112',
+          applicantNameBn: 'মোছাঃ আমেনা',
+          queueStatus: 'queued',
+          updatedAtMs: Date.now(),
+          payload: { media: { nidFrontData: 'data:image/jpeg;base64,HUGEBASE64' } }
+        }
+      }
+    }
+  });
   const workerSrc = readRepoFile('cloudflare/worker.js').replace(/\bexport\s+default\s*\{/, 'globalThis.__worker = {');
   const wCtx = createSandbox({
     Request,
@@ -6777,20 +6720,6 @@ test('Full Audit Upgrades: deepseek-flash main model, lite=1 docHashes, learned 
     Headers,
     fetch: async (url, init = {}) => {
       const u = String(url);
-      if (u.includes('firestore.googleapis.com')) {
-        return new Response(JSON.stringify({
-          documents: [{
-            name: 'projects/x/databases/(default)/documents/survey_applications/APP_7770001112',
-            fields: {
-              app_id: { stringValue: 'APP_7770001112' },
-              canonical_doc_number: { stringValue: '7770001112' },
-              applicant_name_bn: { stringValue: 'মোছাঃ আমেনা' },
-              queue_status: { stringValue: 'queued' },
-              payload_json: { stringValue: JSON.stringify({ media: { nidFrontData: 'data:image/jpeg;base64,HUGEBASE64' } }) }
-            }
-          }]
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
       const body = init.body ? JSON.parse(init.body) : {};
       calls.push({ url: u, body });
       if (u.includes('api.deepseek.com')) {
@@ -6852,7 +6781,7 @@ test('Full Audit Upgrades: deepseek-flash main model, lite=1 docHashes, learned 
       apiKey: 'AIza-test',
       deepseekApiKey: 'sk-test'
     })
-  }), { ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
+  }), { FC_MEDIA: fullAuditR2, ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
   const imgJson = await imgRes.json();
   assert.equal(imgJson.success, true);
   assert.ok(calls[0].url.includes('api.deepseek.com') && calls[0].body.model === 'deepseek-flash', 'Default economy mode with DeepSeek key must call deepseek-flash FIRST');
@@ -6869,13 +6798,13 @@ test('Full Audit Upgrades: deepseek-flash main model, lite=1 docHashes, learned 
       apiKey: 'AIza-test',
       deepseekApiKey: 'sk-test'
     })
-  }), { ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
+  }), { FC_MEDIA: fullAuditR2, ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
   const pdfJson = await pdfRes.json();
   assert.equal(pdfJson.success, true);
   assert.ok(calls[0].url.includes('generativelanguage.googleapis.com') && calls[0].body.systemInstruction && calls[0].body.generationConfig?.response_mime_type === 'application/json' && !('temperature' in (calls[0].body.generationConfig || {})), 'PDF Gemini route must pass systemInstruction and omit deprecated temperature=0');
 
   // lite=1 returns docHashes & strips base64 media payloads
-  const appsRes = await wMod.fetch(new Request('https://example.com/api/applications?lite=1'), { ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
+  const appsRes = await wMod.fetch(new Request('https://example.com/api/applications?lite=1'), { FC_MEDIA: fullAuditR2, ASSETS: { fetch: async () => new Response('ok') } }, { waitUntil: () => {} });
   const appsJson = await appsRes.json();
   assert.ok(Array.isArray(appsJson.summary?.docHashes) && appsJson.summary.docHashes.includes('7770001112'));
   assert.equal(appsJson.applications[0].payload.media.nidFrontData, '[cached]');
@@ -6959,13 +6888,13 @@ test('Deep Line-by-Line Audit Regression Suite: Hang/Scroll, Dropdown Lock, Post
   assert.match(webAppSrc, /elRoomCode\?\.value/, 'app.js must safely read elRoomCode?.value');
   assert.match(webAppSrc, /&lite=1/, 'app.js Team Observer must use &lite=1');
 
-  // 5. Backend parity (cloudflare/worker.js & server/server.js): ?doc= lookup, 413 payload_json guard, unknown schema enum, :runQuery Room Chat
+  // 5. Backend parity (cloudflare/worker.js & server/server.js): ?doc= lookup, 413 payload_json guard, unknown schema enum, persistent Room Chat
   for (const rel of ['cloudflare/worker.js', 'server/server.js']) {
     const bSrc = readRepoFile(rel);
     assert.match(bSrc, /'unknown'/, `${rel} OCR schema/guards must support 'unknown' doc_type`);
-    assert.match(bSrc, /:runQuery/, `${rel} Room Chat must use Firestore :runQuery descending`);
+    assert.match(bSrc, /cleared_at_ms/, `${rel} Room Chat must track cleared_at_ms filtering`);
     assert.match(bSrc, /status(?:\s*:\s*|\()413/, `${rel} must return HTTP 413 instead of slicing payload_json`);
-    assert.match(bSrc, /currentDocument\.updateTime/, `${rel} claim action must enforce optimistic concurrency via updateTime`);
+    assert.match(bSrc, /expectedUpdatedAtMs/, `${rel} claim/submit actions must enforce optimistic concurrency via expectedUpdatedAtMs`);
     assert.ok(!/collector_name[\s\S]{0,80}'সজীব'/.test(bSrc), `${rel} must not hardcode collector_name fallback to সজীব`);
   }
 });
@@ -7121,12 +7050,11 @@ test('Shared Reactive Household DAG, 10-Edge Kinship Graph, BDRIS Validation, D1
 // ============================================================================
 
 test('Wave 1-3 Sync, Room, Queue, Map & Smart Backup invariants across all surfaces', async () => {
-  // 1. firestore.rules: expanded family_cards key cap & UTF-8-safe byte caps
-  const rules = readRepoFile('firestore.rules');
-  assert.match(rules, /keys\(\)\.size\(\)\s*<=\s*120/, 'family_cards key cap raised to 120');
-  assert.match(rules, /text\.size\(\)\s*<=\s*12000/, 'room message text UTF-8 byte cap');
-  assert.match(rules, /payloadJson\.size\(\)\s*<=\s*130000/, 'room message payloadJson UTF-8 byte cap');
-  assert.match(rules, /payload_json\.size\(\)\s*<=\s*450000/, 'survey_applications payload_json UTF-8 byte cap');
+  // 1. Worker R2 payload/budget guards & UTF-8 helpers
+  const workerRulesCheckSrc = readRepoFile('cloudflare/worker.js');
+  assert.match(workerRulesCheckSrc, /strippedBytes\s*<=\s*430000/, 'survey_applications payload_json UTF-8 byte cap enforced');
+  assert.match(workerRulesCheckSrc, /PER_FIELD_CAP_BYTES/, 'Worker enforces per-field media caps');
+  assert.match(workerRulesCheckSrc, /MEDIA_BUDGET_BYTES\s*=\s*900000/, 'Worker enforces total 900KB media budget');
 
   // 2. app.js: isValidLatLng rejects null/empty strings & no fake Rajbari fallback in saveHouseSurveyRecord
   const appSrc = readRepoFile('app.js');
@@ -7146,7 +7074,7 @@ test('Wave 1-3 Sync, Room, Queue, Map & Smart Backup invariants across all surfa
   assert.match(workerSrc, /'application_queued'/, 'Worker allows application_queued room signal');
   assert.match(workerSrc, /'step9_members',\s*'step8_members',\s*'members'/, 'Worker stripMediaForLite strips step9_members, step8_members & members');
   assert.match(workerSrc, /serverTime:\s*nowMs/, 'Worker returns authoritative serverTime');
-  assert.match(workerSrc, /surveyed_houses/, 'Worker mirrors Clone App GPS to surveyed_houses');
+  assert.match(workerSrc, /houses\/docs\/\$\{houseDocId\}\.json/, 'Worker mirrors Clone App GPS to R2 houses store');
 
   // 4. Node server.js: Socket.IO room leave, UTF-8 helpers, blocked collector guard, surveyed_houses GPS mirror
   const srvSrc = readRepoFile('server/server.js');
@@ -7171,7 +7099,7 @@ test('Wave 1-3 Sync, Room, Queue, Map & Smart Backup invariants across all surfa
   const popSrc = readRepoFile('extension/popup.js');
   assert.ok(popSrc.indexOf('chrome.storage.local.set') < popSrc.indexOf('chrome.permissions.request'), 'Extension popup queues storage save before chrome.permissions.request');
   const bgSrc = readRepoFile('extension/background.js');
-  assert.match(bgSrc, /fetchWithTimeout/, 'Extension background error logger enforces timeout');
+  assert.match(bgSrc, /ctrl\.abort\(\),\s*6000/, 'Extension background error logger enforces 6s timeout');
   const extSrc2 = readRepoFile('extension/content.js');
   assert.match(extSrc2, /fc-ext-top-queue-bar/, 'Extension has Top Queue Bar parity');
   assert.match(extSrc2, /async function selectAndClaimExtApplication\(/, 'Extension can claim & lock queue applications');
@@ -7370,25 +7298,29 @@ test('Live Portal Bugfix Regression: keyboard-datepicker Vue/VeeValidate DOB syn
   assert.ok(emittedDp.some(([e, v]) => e === 'input' && v === '1937-02-03'), 'must re-emit ISO date to keyboard-datepicker');
 });
 
-test('P0 Fixes: Firestore lockdown, collector_access server move, per-field media caps, IDB draft media & DeepSeek+PDF fallback', async () => {
-  // 1. firestore.rules PII & collector_access lockdown
-  const rules = readRepoFile('firestore.rules');
-  assert.ok(!/allow\s+read\s*:\s*if\s+true\s*;/.test(rules), 'firestore.rules must not allow unauthenticated public PII reads');
-  assert.match(rules, /match\s+\/collector_access\/\{roomCode\}[\s\S]*allow read, write: if false;/, 'collector_access must be strictly locked from clients');
-  assert.match(rules, /!\('blocked_collectors' in request\.resource\.data\)/, 'room_channels must block client writes to blocked_collectors');
+test('P0 Fixes: R2 collector_access storage, per-field media caps, IDB draft media & DeepSeek+PDF fallback', async () => {
+  // 1. Verify Cloudflare Worker R2 collector_access & per-field media caps + MockR2Bucket ETag CAS
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  assert.match(workerSrc, /collector_access\/\$\{cleanRoom\}\.json/, 'collector_access must live in R2');
 
   // 2. Worker PDF + aiProvider='deepseek' falls back to Gemini when gKey exists, plus per-field media caps & mediaError propagation
-  const workerSrc = readRepoFile('cloudflare/worker.js');
   const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
-  const fsStore = new Map();
+  const r2 = createMockR2Bucket();
   let forceMediaFail = false;
   let geminiCalled = false;
+  const origPut = r2.put.bind(r2);
+  r2.put = async (key, val, opts) => {
+    if (forceMediaFail && String(key).startsWith('apps/media/')) {
+      throw new Error('R2 simulated media write error');
+    }
+    return origPut(key, val, opts);
+  };
   const wCtx = createSandbox({
     Response,
     Request,
     Headers,
     AbortController,
-    fetch: async (url, init = {}) => {
+    fetch: async (url) => {
       const u = String(url);
       if (u.includes('generativelanguage.googleapis.com')) {
         geminiCalled = true;
@@ -7396,36 +7328,11 @@ test('P0 Fixes: Firestore lockdown, collector_access server move, per-field medi
           candidates: [{ content: { parts: [{ text: JSON.stringify({ doc_type: 'nid', nid_number: '1234567890', name_bn: 'মোছাঃ রাহেলা', name_en: 'MST. RAHELA', dob: '01/01/1980', father_name_bn: 'মোঃ করিম', mother_name_bn: 'সালমা বেগম', gender: 'নারী', confidence: 'high' }) }] } }]
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
-      if (u.includes('/documents/collector_access/')) {
-        const cleanUrl = u.split('?')[0];
-        const room = cleanUrl.split('/documents/collector_access/')[1];
-        if ((init.method || 'GET').toUpperCase() === 'PATCH') {
-          const parsed = JSON.parse(init.body || '{}');
-          fsStore.set(`collector_access/${room}`, { name: `projects/p/databases/(default)/documents/collector_access/${room}`, fields: parsed.fields });
-          return new Response(JSON.stringify(fsStore.get(`collector_access/${room}`)), { status: 200 });
-        }
-        const doc = fsStore.get(`collector_access/${room}`);
-        return doc ? new Response(JSON.stringify(doc), { status: 200 }) : new Response('{}', { status: 404 });
-      }
-      if (u.includes('/documents/survey_applications')) {
-        const cleanUrl = u.split('?')[0];
-        const docPath = `survey_applications${cleanUrl.split('/documents/survey_applications')[1] || ''}`;
-        if ((init.method || 'GET').toUpperCase() === 'PATCH') {
-          if (docPath.includes('/media/') && forceMediaFail) {
-            return new Response('PERMISSION_DENIED', { status: 403 });
-          }
-          const parsed = JSON.parse(init.body || '{}');
-          const doc = { name: `projects/p/databases/(default)/documents/${docPath}`, fields: parsed.fields, updateTime: new Date().toISOString() };
-          fsStore.set(docPath, doc);
-          return new Response(JSON.stringify(doc), { status: 200 });
-        }
-        const doc = fsStore.get(docPath);
-        return doc ? new Response(JSON.stringify(doc), { status: 200 }) : new Response('{}', { status: 404 });
-      }
       return new Response('{}', { status: 200 });
     }
   });
-  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  vm.runInContext(modBody, wCtx);
+  const wEnv = { FC_MEDIA: r2, ASSETS: { fetch: async () => new Response('ok') } };
 
   // PDF with aiProvider='deepseek' + gKey must fallback to Gemini
   const pdfOcrRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/ocr-nid', {
@@ -7438,22 +7345,22 @@ test('P0 Fixes: Firestore lockdown, collector_access server move, per-field medi
       mimeType: 'application/pdf',
       image: 'data:application/pdf;base64,JVBERi0xLjQK'
     })
-  }), {}, {});
+  }), wEnv, { waitUntil() {} });
   const pdfJson = await pdfOcrRes.json();
   assert.equal(pdfOcrRes.status, 200, 'DeepSeek + PDF with Gemini key must fallback to Gemini successfully');
   assert.equal(geminiCalled, true);
   assert.equal(pdfJson.success, true);
 
-  // Collector block uses collector_access instead of room_channels
+  // Collector block persists in R2 collector_access/{room}.json
   const colRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/collectors', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ room: 'FC-900', collector: 'BadActor', action: 'block' })
-  }), {}, {});
+  }), wEnv, { waitUntil() {} });
   assert.equal(colRes.status, 200);
-  assert.ok(fsStore.has('collector_access/FC-900'), 'blocked_collectors must be stored in collector_access collection');
+  assert.ok(r2._store.has('collector_access/FC-900.json'), 'blocked_collectors must be stored in R2 collector_access');
 
-  // Oversized signature (>230KB) omitted independently without killing photo; HTTP 403 media error surfaced
+  // Oversized signature (>230KB) omitted independently without killing photo; R2 write error surfaced
   const oversizedSig = 'data:image/jpeg;base64,' + 'A'.repeat(240 * 1024);
   const validPhoto = 'data:image/jpeg;base64,' + 'B'.repeat(40 * 1024);
   const appSaveRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
@@ -7467,7 +7374,7 @@ test('P0 Fixes: Firestore lockdown, collector_access server move, per-field medi
       mobile_number: '01711111111',
       media: { photoData: validPhoto, signatureData: oversizedSig }
     })
-  }), {}, {});
+  }), wEnv, { waitUntil() {} });
   const appSaveJson = await appSaveRes.json();
   assert.equal(appSaveJson.success, true);
   assert.equal(appSaveJson.mediaSaved, true, 'valid photo must still save when oversized signature is omitted');
@@ -7485,14 +7392,14 @@ test('P0 Fixes: Firestore lockdown, collector_access server move, per-field medi
       mobile_number: '01722222222',
       media: { photoData: validPhoto }
     })
-  }), {}, {});
+  }), wEnv, { waitUntil() {} });
   const mediaErrJson = await mediaErrRes.json();
   assert.equal(mediaErrJson.mediaSaved, false);
-  assert.match(mediaErrJson.mediaError || '', /HTTP 403/);
+  assert.match(mediaErrJson.mediaError || '', /R2/);
 
   // 3. Server & Clone App P0 invariants
   const srvSrc = readRepoFile('server/server.js');
-  assert.match(srvSrc, /FIRESTORE_COLLECTOR_ACCESS_BASE/);
+  assert.match(srvSrc, /fc_store\.json/);
   assert.match(srvSrc, /signature_data:\s*230\s*\*\s*1024/);
   const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
   assert.match(cloneSrc, /async function saveOutboxLocal\(/);
@@ -7572,39 +7479,59 @@ test('P1 Fixes: Extension keyboard-datepicker ISO sync, interaction cooldown, sc
   assert.deepEqual(events, ['start1', 'end1', 'start2', 'end2'], 'withBookmarkletMenuLock must serialize overlapping dropdown calls');
   assert.ok(!/if \(isSelectingOwnership\) return resolve\(false\)/.test(bmSrc), 'selectVuetifyDropdown must not drop calls with bare boolean');
 
-  // 3. /api/applications optimistic updateTime conflict enforcement on submitted/release transitions
-  assert.match(workerSrc, /const precondition = \(!raw\.force && expectedUpdateTime\)/);
-  assert.match(srvSrc, /const precond = \(!raw\.force && curRawDoc\?\.updateTime\)/);
+  // 3. /api/applications optimistic updatedAtMs conflict enforcement via R2 CAS & local store
+  assert.match(workerSrc, /const expectedMs = Number\(raw\.expectedUpdatedAtMs/);
+  assert.match(srvSrc, /if \(!raw\.force && expectedUpdatedAtMs > 0 && Number\(existing\.updatedAtMs \|\| 0\) !== expectedUpdatedAtMs\)/);
 
   const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
-  let patchCount = 0;
+  const casR2 = createMockR2Bucket({
+    'indexes/apps_summary.json': {
+      apps: {
+        APP_999: {
+          appId: 'APP_999',
+          app_id: 'APP_999',
+          canonicalDocNumber: '9999999999',
+          canonical_doc_number: '9999999999',
+          queueStatus: 'queued',
+          queue_status: 'queued',
+          updatedAtMs: 2000000,
+          updated_at_ms: 2000000
+        }
+      }
+    }
+  });
   const wCtx = createSandbox({
     Response, Request, Headers, AbortController,
-    fetch: async (url, init = {}) => {
-      const u = String(url);
-      if (u.includes('/documents/survey_applications/APP_999')) {
-        if ((init.method || 'GET').toUpperCase() === 'GET') {
-          return new Response(JSON.stringify({
-            name: 'projects/p/databases/(default)/documents/survey_applications/APP_999',
-            updateTime: '2026-12-13T10:00:00.000Z',
-            fields: { app_id: { stringValue: 'APP_999' }, canonical_doc_number: { stringValue: '9999999999' }, queue_status: { stringValue: 'queued' } }
-          }), { status: 200 });
-        }
-        patchCount++;
-        assert.ok(u.includes('currentDocument.updateTime='), 'submitted transition PATCH must include currentDocument.updateTime');
-        return new Response('FAILED_PRECONDITION', { status: 412 });
-      }
-      return new Response('{}', { status: 404 });
-    }
+    fetch: async () => new Response('{}', { status: 404 })
   });
   vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
   const conflictRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'submitted', appId: 'APP_999', govFamilyId: '555555' })
-  }), {}, {});
-  assert.equal(conflictRes.status, 409, 'stale updateTime on submitted action must return 409 conflict');
-  assert.equal(patchCount, 1);
+    body: JSON.stringify({ action: 'submitted', appId: 'APP_999', govFamilyId: '555555', expectedUpdatedAtMs: 1000000 })
+  }), { FC_MEDIA: casR2, ASSETS: { fetch: async () => new Response('ok') } }, {});
+  assert.equal(conflictRes.status, 409, 'stale expectedUpdatedAtMs on submitted action must return 409 conflict');
+
+  // Verify ETag CAS retry logic on concurrent R2 mutation
+  let casAttempt = 0;
+  const raceR2 = createMockR2Bucket({ 'indexes/cas_test.json': { count: 0 } });
+  const origRacePut = raceR2.put.bind(raceR2);
+  raceR2.put = async (key, val, opts) => {
+    if (casAttempt === 0 && opts?.onlyIf?.etagMatches) {
+      casAttempt++;
+      await origRacePut(key, JSON.stringify({ count: 10 }));
+      return null; // Simulate concurrent ETag mismatch on first attempt
+    }
+    return origRacePut(key, val, opts);
+  };
+  const casOut = await wCtx.r2UpdateJsonWithCas(
+    { FC_MEDIA: raceR2 },
+    'indexes/cas_test.json',
+    () => ({ count: 0 }),
+    (cur) => ({ count: Number(cur.count || 0) + 1 })
+  );
+  assert.equal(casOut.ok, true);
+  assert.equal(casOut.data.count, 11, 'r2UpdateJsonWithCas must retry after ETag mismatch and increment latest value');
 });
 
 test('P2 Fixes: TD1 MRZ check-digit verification, legacy pre-2012 BRC warning relaxation, syllable translit & EXIF/rotation retry', () => {
@@ -7785,14 +7712,13 @@ test('P3: 429 Retry-After backoff, dead mirror removal, gitignore cleanup & shor
   assert.match(serverSrc, /app\.post\('\/api\/pairing-code'/);
   assert.match(serverSrc, /app\.get\('\/api\/pairing-code'/);
 
-  // Simulate Worker /api/pairing-code POST -> GET (ok) -> second GET (404 single-use)
+  // Simulate Worker pairing helper
   const workerCtx = createSandbox();
   workerCtx.env = {};
   workerCtx.crypto = crypto.webcrypto;
   const routeCode = extractDeclCode(workerSrc, [
-    'CORS_HEADERS', 'FIRESTORE_DOCS_BASE', 'FIRESTORE_COLLECTOR_ACCESS_BASE', 'WORKER_FS_TOKEN_CACHE',
-    'WORKER_PAIRING_CACHE', 'PAIRING_CODE_TTL_MS', 'generateWorkerPairingCode', 'normalizeWorkerRoomCode',
-    'workerFirestoreFetch'
+    'CORS_HEADERS', 'WORKER_PAIRING_CACHE', 'PAIRING_CODE_TTL_MS',
+    'generateWorkerPairingCode', 'normalizeWorkerRoomCode'
   ], 'module');
   vm.runInContext(routeCode, workerCtx, { filename: 'cloudflare/worker.js' });
   const c1 = workerCtx.generateWorkerPairingCode(8);
@@ -7806,12 +7732,8 @@ test('P3: 429 Retry-After backoff, dead mirror removal, gitignore cleanup & shor
   assert.match(cloneSrc, /const pcode = hParams\.get\('pair'\)/);
 });
 
-test('Firebase Project Consolidation: rajbari-city-app-16601 only, zero binary-ict refs remain', () => {
-  const firebaserc = JSON.parse(readRepoFile('.firebaserc'));
-  assert.equal(firebaserc?.projects?.default, 'rajbari-city-app-16601');
-
+test('Cloudflare R2 & Pages Consolidation: familycard-10n.pages.dev only, zero Firebase/Firestore refs remain', () => {
   const filesToCheck = [
-    '.firebaserc',
     'cloudflare/worker.js',
     'public/_worker.js',
     'app.js',
@@ -7824,18 +7746,26 @@ test('Firebase Project Consolidation: rajbari-city-app-16601 only, zero binary-i
     'public/bookmarklet/familycard.user.js',
     'bookmarklet/loader.min.js',
     'public/bookmarklet/loader.min.js',
-    'extension/manifest.json'
+    'bookmarklet/bookmarklet.js',
+    'extension/manifest.json',
+    'extension/background.js',
+    'extension/content.js',
+    'server/server.js'
   ];
   for (const rel of filesToCheck) {
     const txt = readRepoFile(rel);
     assert.doesNotMatch(txt, /binary-ict/i, `${rel} must not reference legacy binary-ict project`);
+    assert.doesNotMatch(txt, /firestore\.googleapis\.com/i, `${rel} must not reference removed firestore.googleapis.com`);
+    assert.doesNotMatch(txt, /rajbari-city-app-16601\.web\.app|rajbari-city-app-16601\.firebaseapp\.com/i, `${rel} must not reference removed Firebase hosting URLs`);
   }
 
-  assert.match(readRepoFile('cloudflare/worker.js'), /ORIGIN_BASE\s*=\s*'https:\/\/rajbari-city-app-16601\.web\.app'/);
-  assert.match(readRepoFile('extension/manifest.json'), /https:\/\/rajbari-city-app-16601\.web\.app\/\*/);
+  assert.equal(fs.existsSync(path.join(ROOT, 'firebase.json')), false, 'firebase.json must be removed after Cloudflare migration');
+  assert.equal(fs.existsSync(path.join(ROOT, '.firebaserc')), false, '.firebaserc must be removed after Cloudflare migration');
+  assert.equal(fs.existsSync(path.join(ROOT, 'firestore.rules')), false, 'firestore.rules must be removed after Cloudflare migration');
+  assert.doesNotMatch(readRepoFile('cloudflare/worker.js'), /\/api\/_migrate-r2/, 'temporary migration route must be removed');
 });
 
-test('Server Sync Parity: Worker & Node server expose /api/cards, /api/houses, and room-queue bridges', async () => {
+test('Server Sync Parity: Worker R2 & Node JSON Store expose /api/cards, /api/houses, and room-queue bridges', async () => {
   const workerSrc = readRepoFile('cloudflare/worker.js');
   assert.match(workerSrc, /if \(path === '\/api\/cards' \|\| path === '\/api\/sync-card'\)/);
   assert.match(workerSrc, /if \(path === '\/api\/houses'\)/);
@@ -7850,41 +7780,36 @@ test('Server Sync Parity: Worker & Node server expose /api/cards, /api/houses, a
   assert.match(serverSrc, /app\.post\('\/api\/houses'/);
   assert.match(serverSrc, /emitServerRoomSyncSignal/);
   assert.match(serverSrc, /mirrorServerStatusToHouseAndCard/);
+  assert.match(serverSrc, /storage:\s*'local-json'/);
 
-  // Verify server.js no longer uses unauthenticated bare fetch() against firestore.googleapis.com
-  const serverLines = serverSrc.split(/\r?\n/);
-  const bareFsFetchLines = [];
-  serverLines.forEach((ln, idx) => {
-    if (/fetch\s*\(/.test(ln) && !/serverFirestoreFetch/.test(ln)) {
-      const ctxSlice = serverLines.slice(Math.max(0, idx - 1), Math.min(serverLines.length, idx + 4)).join(' ');
-      if (/FIRESTORE_|firestore\.googleapis\.com/.test(ctxSlice)) {
-        bareFsFetchLines.push(`${idx + 1}: ${ln.trim()}`);
-      }
+  // Functional check of Worker normalizeStoredCardDoc / card fetch with MockR2Bucket
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const cardR2 = createMockR2Bucket({
+    'cards/docs/nid_19901234567890123.json': {
+      docId: 'nid_19901234567890123',
+      name_bn: 'অঞ্জলী রানী',
+      summary_readiness_pct: 92,
+      lat: 23.758,
+      has_photos: true
     }
   });
-  assert.deepEqual(bareFsFetchLines, [], 'server/server.js should use serverFirestoreFetch for all Firestore calls');
-
-  // Functional check of Worker parseWorkerFirestoreFields helper
-  const workerCtx = createSandbox();
-  const helperCode = extractDeclCode(workerSrc, ['parseWorkerFirestoreFields'], 'module');
-  vm.runInContext(helperCode, workerCtx, { filename: 'cloudflare/worker.js' });
-  const parsedCard = workerCtx.parseWorkerFirestoreFields({
-    name: 'projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/nid_19901234567890123',
-    fields: {
-      name_bn: { stringValue: 'অঞ্জলী রানী' },
-      summary_readiness_pct: { integerValue: '92' },
-      lat: { doubleValue: 23.758 },
-      has_photos: { booleanValue: true }
-    }
-  });
-  assert.equal(parsedCard.docId, 'nid_19901234567890123');
-  assert.equal(parsedCard.name_bn, 'অঞ্জলী রানী');
-  assert.equal(parsedCard.summary_readiness_pct, 92);
-  assert.equal(parsedCard.lat, 23.758);
-  assert.equal(parsedCard.has_photos, true);
+  const workerCtx = createSandbox({ Request, Response, Headers, fetch: async () => new Response('{}', { status: 200 }) });
+  vm.runInContext(modBody, workerCtx, { filename: 'cloudflare/worker.js' });
+  const cRes = await workerCtx.__workerExport.fetch(
+    new Request('https://familycard-10n.pages.dev/api/cards?nid=19901234567890123'),
+    { FC_MEDIA: cardR2, ASSETS: { fetch: async () => new Response('ok') } },
+    {}
+  );
+  const cJson = await cRes.json();
+  assert.equal(cJson.success, true);
+  assert.equal(cJson.docId, 'nid_19901234567890123');
+  assert.equal(cJson.card.name_bn, 'অঞ্জলী রানী');
+  assert.equal(cJson.card.summary_readiness_pct, 92);
+  assert.equal(cJson.card.lat, 23.758);
+  assert.equal(cJson.card.has_photos, true);
 });
 
-test('Client Sync Parity: Bookmarklet, Extension & Web App route cards/houses through authenticated server APIs', () => {
+test('Client Sync Parity: Bookmarklet, Extension & Web App route cards/houses through authenticated Edge APIs', () => {
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
   assert.match(bmSrc, /CARDS_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/cards'/);
   assert.match(bmSrc, /HOUSES_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/houses'/);

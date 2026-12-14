@@ -1,21 +1,89 @@
-// Cloudflare Worker for familycard-10n.pages.dev & familycard.fourdevs-pro.workers.dev
-// Edge API (Gemini NID & Birth Certificate OCR) + Zero-Lag Edge CDN Proxy backed by rajbari-city-app-16601.web.app
+// Cloudflare Worker for familycard-10n.pages.dev
+// Edge API (Gemini & DeepSeek OCR + Cloudflare R2 Storage + Pages Edge Assets)
 
-const ORIGIN_BASE = 'https://rajbari-city-app-16601.web.app';
+const PRIMARY_ORIGIN = 'https://familycard-10n.pages.dev';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-admin-token'
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-admin-token, x-migrate-secret'
 };
 
-const FIRESTORE_DOCS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents';
-const FIRESTORE_ROOMS_BASE = `${FIRESTORE_DOCS_BASE}/room_channels`;
-const FIRESTORE_COLLECTOR_ACCESS_BASE = `${FIRESTORE_DOCS_BASE}/collector_access`;
+const R2_HOUSES_INDEX_KEY = 'indexes/houses_compact.json';
+const R2_APPS_INDEX_KEY = 'indexes/apps_summary.json';
+const R2_TIMERS_RECENT_KEY = 'indexes/timers_recent.json';
+const R2_LOGS_RECENT_KEY = 'indexes/logs_recent.json';
 
-const WORKER_FS_TOKEN_CACHE = { token: '', expMs: 0, credKey: '' };
 const WORKER_PAIRING_CACHE = new Map();
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+
+function getMediaBucket(env = {}) {
+  const bucket = env && env.FC_MEDIA;
+  if (!bucket || typeof bucket.get !== 'function' || typeof bucket.put !== 'function') {
+    const err = new Error('Cloudflare R2 binding (FC_MEDIA) অনুপস্থিত।');
+    err.statusCode = 500;
+    throw err;
+  }
+  return bucket;
+}
+
+async function r2ReadWithEtag(env, key, defaultVal = null) {
+  const bucket = getMediaBucket(env);
+  const obj = await bucket.get(key);
+  if (!obj) return { exists: false, etag: '', data: typeof defaultVal === 'function' ? defaultVal() : defaultVal };
+  let data = null;
+  try {
+    data = typeof obj.json === 'function' ? await obj.json() : JSON.parse(await obj.text());
+  } catch (_) {
+    data = typeof defaultVal === 'function' ? defaultVal() : defaultVal;
+  }
+  return { exists: true, etag: obj.etag || '', data };
+}
+
+async function r2ReadJson(env, key, defaultVal = null) {
+  const res = await r2ReadWithEtag(env, key, defaultVal);
+  return res.data;
+}
+
+async function r2PutJson(env, key, data, opts = {}) {
+  const bucket = getMediaBucket(env);
+  const body = JSON.stringify(data);
+  const putOpts = {
+    httpMetadata: { contentType: 'application/json' },
+    ...(opts.onlyIf ? { onlyIf: opts.onlyIf } : {})
+  };
+  try {
+    return await bucket.put(key, body, putOpts);
+  } catch (err) {
+    if (opts.onlyIf && /precondition|412|etag|conflict/i.test(String(err?.message || err))) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function r2UpdateJsonWithCas(env, key, defaultFactory, mutatorFn, maxRetries = 6) {
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const cur = await r2ReadWithEtag(env, key, defaultFactory);
+    const out = await mutatorFn(cur.data, cur);
+    if (out && out.abort) {
+      return out.result !== undefined ? out.result : { ok: false, aborted: true, conflict: Boolean(out.conflict), status: out.status || 409, data: cur.data, error: out.error };
+    }
+    const nextData = out && 'data' in out ? out.data : out;
+    const onlyIf = cur.exists && cur.etag
+      ? { etagMatches: cur.etag }
+      : { etagDoesNotMatch: '*' };
+    const putRes = await r2PutJson(env, key, nextData, { onlyIf });
+    if (putRes) {
+      return out && out.result !== undefined ? out.result : { ok: true, data: nextData, etag: putRes.etag || '' };
+    }
+    const waitMs = 15 + Math.floor(Math.random() * 35) * (attempt + 1);
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  const conflictErr = new Error('একই সময়ে একাধিক আপডেটের কারণে রাইট কনফ্লিক্ট হয়েছে — আবার চেষ্টা করুন।');
+  conflictErr.statusCode = 409;
+  throw conflictErr;
+}
 
 function parseRetryAfterMs(headersOrRes, retryIdx = 0, maxCapMs = 6000) {
   const hdrs = headersOrRes && headersOrRes.headers ? headersOrRes.headers : headersOrRes;
@@ -61,79 +129,6 @@ function base64UrlEncodeBytes(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function resolveWorkerServiceAccount(env = {}) {
-  try {
-    const rawJson = String(env.FIREBASE_SERVICE_ACCOUNT_JSON || env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim();
-    if (rawJson) {
-      const parsed = JSON.parse(rawJson);
-      if (parsed?.client_email && parsed?.private_key) {
-        return { clientEmail: String(parsed.client_email).trim(), privateKey: String(parsed.private_key).replace(/\\n/g, '\n') };
-      }
-    }
-    const clientEmail = String(env.FIREBASE_CLIENT_EMAIL || '').trim();
-    const privateKey = String(env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
-    if (clientEmail && privateKey) return { clientEmail, privateKey };
-  } catch (e) {
-    console.error('[WorkerAuth] Invalid service account config:', e?.message || e);
-  }
-  return null;
-}
-
-async function getWorkerFirestoreAccessToken(env = {}) {
-  const sa = resolveWorkerServiceAccount(env);
-  if (!sa || !globalThis.crypto?.subtle) return '';
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (WORKER_FS_TOKEN_CACHE.token && WORKER_FS_TOKEN_CACHE.credKey === sa.clientEmail && Date.now() < WORKER_FS_TOKEN_CACHE.expMs - 60000) {
-    return WORKER_FS_TOKEN_CACHE.token;
-  }
-  try {
-    const pemBody = sa.privateKey.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
-    const keyBytes = Uint8Array.from(atob(pemBody), (c) => c.charCodeAt(0));
-    const cryptoKey = await globalThis.crypto.subtle.importKey(
-      'pkcs8',
-      keyBytes.buffer,
-      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      false,
-      ['sign']
-    );
-    const enc = new TextEncoder();
-    const hdrB64 = base64UrlEncodeBytes(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
-    const claimB64 = base64UrlEncodeBytes(enc.encode(JSON.stringify({
-      iss: sa.clientEmail,
-      scope: 'https://www.googleapis.com/auth/datastore',
-      aud: 'https://oauth2.googleapis.com/token',
-      iat: nowSec,
-      exp: nowSec + 3600
-    })));
-    const signingInput = `${hdrB64}.${claimB64}`;
-    const sigBuf = await globalThis.crypto.subtle.sign('RSASSA-PKCS1-v1_5', cryptoKey, enc.encode(signingInput));
-    const jwt = `${signingInput}.${base64UrlEncodeBytes(new Uint8Array(sigBuf))}`;
-    const tokRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${encodeURIComponent(jwt)}`
-    });
-    const tokJson = tokRes.ok ? await tokRes.json().catch(() => null) : null;
-    if (tokJson?.access_token) {
-      WORKER_FS_TOKEN_CACHE.token = tokJson.access_token;
-      WORKER_FS_TOKEN_CACHE.credKey = sa.clientEmail;
-      WORKER_FS_TOKEN_CACHE.expMs = Date.now() + (Number(tokJson.expires_in || 3600) * 1000);
-      return WORKER_FS_TOKEN_CACHE.token;
-    }
-  } catch (err) {
-    console.error('[WorkerAuth] OAuth token mint failed:', err?.message || err);
-  }
-  return '';
-}
-
-async function workerFirestoreFetch(env, url, init = {}) {
-  const tok = await getWorkerFirestoreAccessToken(env);
-  if (!tok) return fetch(url, init);
-  const headers = new Headers(init.headers || {});
-  if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${tok}`);
-  return fetch(url, { ...init, headers });
 }
 
 function normalizeWorkerRoomCode(room) {
@@ -204,19 +199,32 @@ function sanitizeWorkerPeerId(peerId) {
   return /^[0-9]/.test(clean) ? `p_${clean}` : clean;
 }
 
-function extractWorkerActivePeers(mf = {}, nowMs = Date.now()) {
-  const peerFields = mf?.peers?.mapValue?.fields;
-  if (!peerFields || typeof peerFields !== 'object') return [];
+function roomStateKey(room) {
+  return `rooms/${normalizeWorkerRoomCode(room)}/state.json`;
+}
+
+function defaultRoomState(room) {
+  const cleanRoom = normalizeWorkerRoomCode(room);
+  return {
+    room: cleanRoom,
+    meta: { room: cleanRoom, last_msg_id: '', last_sender: '', last_preview: '', cleared_at_ms: 0 },
+    peers: {},
+    messages: []
+  };
+}
+
+function extractWorkerActivePeers(peersMap = {}, nowMs = Date.now()) {
+  if (!peersMap || typeof peersMap !== 'object') return [];
+  const src = peersMap.peers && typeof peersMap.peers === 'object' ? peersMap.peers : peersMap;
   const out = [];
-  for (const [id, val] of Object.entries(peerFields)) {
-    const pf = val?.mapValue?.fields;
-    if (!pf) continue;
-    const seenAt = Number(pf.seenAt?.integerValue || pf.seenAt?.doubleValue || 0);
+  for (const [id, pf] of Object.entries(src)) {
+    if (!pf || typeof pf !== 'object') continue;
+    const seenAt = Number(pf.seenAt || 0);
     if (nowMs - seenAt <= 45000) {
       out.push({
         id,
-        name: pf.name?.stringValue || 'ডিভাইস',
-        client: pf.client?.stringValue || '',
+        name: String(pf.name || 'ডিভাইস'),
+        client: String(pf.client || ''),
         seenAt
       });
     }
@@ -224,113 +232,34 @@ function extractWorkerActivePeers(mf = {}, nowMs = Date.now()) {
   return out.sort((a, b) => b.seenAt - a.seenAt).slice(0, 20);
 }
 
-async function pruneWorkerPeersMapIfNeeded(room, peerFieldsObj, env = {}) {
-  if (!peerFieldsObj || typeof peerFieldsObj !== 'object') return;
-  const entries = Object.entries(peerFieldsObj);
-  if (entries.length <= 20) return;
-  const sorted = entries
-    .map(([id, val]) => ({
-      id,
-      val,
-      seenAt: Number(val?.mapValue?.fields?.seenAt?.integerValue || val?.mapValue?.fields?.seenAt?.doubleValue || 0)
-    }))
-    .sort((a, b) => b.seenAt - a.seenAt)
+function prunePeersObj(peersObj = {}, nowMs = Date.now()) {
+  const entries = Object.entries(peersObj || {})
+    .filter(([, v]) => v && typeof v === 'object')
+    .sort((a, b) => (Number(b[1].seenAt) || 0) - (Number(a[1].seenAt) || 0))
     .slice(0, 20);
-  const prunedFields = {};
-  for (const item of sorted) prunedFields[item.id] = item.val;
-  await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=peers`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields: { peers: { mapValue: { fields: prunedFields } } } })
-  }).catch(() => null);
+  const out = {};
+  for (const [k, v] of entries) out[k] = v;
+  return out;
 }
 
 async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = Date.now(), env = {}) {
+  const cleanRoom = normalizeWorkerRoomCode(room);
   const cleanId = sanitizeWorkerPeerId(peerId);
-  if (!cleanId) return null;
-  const peerEntry = {
-    mapValue: {
-      fields: {
-        name: { stringValue: clampUtf8String(String(peerName || 'ডিভাইস').slice(0, 50), 140) },
-        client: { stringValue: String(peerClient || 'web').slice(0, 24) },
-        seenAt: { integerValue: String(nowMs) }
+  if (!cleanId) return r2ReadJson(env, roomStateKey(cleanRoom), () => defaultRoomState(cleanRoom));
+  const res = await r2UpdateJsonWithCas(env, roomStateKey(cleanRoom), () => defaultRoomState(cleanRoom), (state) => {
+    const next = state && typeof state === 'object' ? { ...defaultRoomState(cleanRoom), ...state } : defaultRoomState(cleanRoom);
+    next.peers = {
+      ...(next.peers || {}),
+      [cleanId]: {
+        name: clampUtf8String(String(peerName || 'ডিভাইস').slice(0, 50), 140),
+        client: String(peerClient || 'web').slice(0, 24),
+        seenAt: nowMs
       }
-    }
-  };
-  const fields = {
-    room: { stringValue: room },
-    peers: {
-      mapValue: {
-        fields: {
-          [cleanId]: peerEntry
-        }
-      }
-    }
-  };
-  const res = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers.${encodeURIComponent(cleanId)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields })
+    };
+    next.peers = prunePeersObj(next.peers, nowMs);
+    return { data: next, result: next };
   }).catch(() => null);
-  if (res && res.ok) {
-    const json = await res.json().catch(() => null);
-    if (json?.fields?.peers?.mapValue?.fields && Object.keys(json.fields.peers.mapValue.fields).length > 20) {
-      await pruneWorkerPeersMapIfNeeded(room, json.fields.peers.mapValue.fields, env);
-    }
-    return json;
-  }
-  // Recover from 25-peer firestore.rules cap (HTTP 403/400) by pruning stale peers atomically
-  if (res && (res.status === 403 || res.status === 400)) {
-    const getRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`).catch(() => null);
-    const curDoc = getRes && getRes.ok ? await getRes.json().catch(() => null) : null;
-    const existingPeers = curDoc?.fields?.peers?.mapValue?.fields || {};
-    const sorted = Object.entries(existingPeers)
-      .filter(([id]) => id !== cleanId)
-      .map(([id, val]) => ({
-        id,
-        val,
-        seenAt: Number(val?.mapValue?.fields?.seenAt?.integerValue || val?.mapValue?.fields?.seenAt?.doubleValue || 0)
-      }))
-      .sort((a, b) => b.seenAt - a.seenAt)
-      .slice(0, 19);
-    const prunedFields = { [cleanId]: peerEntry };
-    for (const item of sorted) prunedFields[item.id] = item.val;
-    const retryRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fields: { room: { stringValue: room }, peers: { mapValue: { fields: prunedFields } } } })
-    }).catch(() => null);
-    if (retryRes && retryRes.ok) return await retryRes.json().catch(() => curDoc);
-    return curDoc;
-  }
-  return null;
-}
-
-async function fetchWorkerRoomMessageDocs(room, nowMs = Date.now(), env = {}) {
-  try {
-    const qRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}:runQuery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'messages' }],
-          orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
-          limit: 120
-        }
-      })
-    }).catch(() => null);
-    if (qRes && qRes.ok) {
-      const rows = await qRes.json().catch(() => null);
-      if (Array.isArray(rows)) {
-        return rows.map((r) => r && r.document).filter(Boolean);
-      }
-    }
-  } catch (_) {}
-  const listRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages?pageSize=200&t=${nowMs}`, {
-    headers: { 'Cache-Control': 'no-cache' }
-  }).catch(() => null);
-  const listJson = listRes && listRes.ok ? await listRes.json().catch(() => ({})) : {};
-  return Array.isArray(listJson.documents) ? listJson.documents : [];
+  return res || defaultRoomState(cleanRoom);
 }
 
 const BDT_PER_USD = 122;
@@ -527,8 +456,6 @@ function normalizeDigits(str) {
     return idx !== -1 ? idx : d;
   });
 }
-
-const FIRESTORE_ERROR_LOGS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/fc_error_logs';
 
 function hasBengaliScript(str) {
   return /[\u0980-\u09FF]/.test(String(str || ''));
@@ -1226,47 +1153,28 @@ function parseOcrJsonText(rawInput) {
   return normalizeOcrKeyAliases(parsed);
 }
 
-async function logWorkerErrorToFirebase(entry = {}, env = {}) {
+async function logWorkerErrorToR2(entry = {}, env = {}) {
   try {
+    if (!env || !env.FC_MEDIA) return;
     const nowMs = Date.now();
-    const id = `err_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
-    const fields = {
-      id: { stringValue: id },
-      source: { stringValue: String(entry.source || 'cloudflare-worker').slice(0, 60) },
-      level: { stringValue: String(entry.level || 'error').slice(0, 20) },
-      stage: { stringValue: String(entry.stage || 'ocr').slice(0, 80) },
-      message: { stringValue: String(entry.message || 'Unknown error').slice(0, 800) },
-      detail: { stringValue: String(entry.detail || '').slice(0, 1500) },
-      model: { stringValue: String(entry.model || '').slice(0, 80) },
-      ts: { integerValue: String(nowMs) },
-      createdAt: { stringValue: new Date(nowMs).toISOString() }
+    const id = String(entry.id || `err_${nowMs}_${Math.random().toString(36).slice(2, 7)}`).slice(0, 64);
+    const logItem = {
+      id,
+      source: String(entry.source || 'cloudflare-worker').slice(0, 60),
+      level: String(entry.level || 'error').slice(0, 20),
+      stage: String(entry.stage || 'ocr').slice(0, 80),
+      message: String(entry.message || 'Unknown error').slice(0, 800),
+      detail: String(entry.detail || '').slice(0, 1500),
+      model: String(entry.model || '').slice(0, 80),
+      ts: Number(entry.ts) || nowMs,
+      createdAt: entry.createdAt || new Date(nowMs).toISOString()
     };
-    const res = await workerFirestoreFetch(env, `${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fields })
-    }).catch(() => null);
-    if (!res || res.status === 403 || !res.ok) {
-      await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/FC_SYSTEM_LOGS/messages/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fields: {
-            id: { stringValue: id },
-            room: { stringValue: 'FC_SYSTEM_LOGS' },
-            type: { stringValue: 'system' },
-            text: { stringValue: `[${entry.level || 'error'}][${entry.source || 'worker'}] ${entry.message || ''}`.slice(0, 800) },
-            payloadJson: { stringValue: JSON.stringify({ ...entry, id, ts: nowMs }) },
-            senderName: { stringValue: String(entry.source || 'cloudflare-worker') },
-            senderClient: { stringValue: 'worker' },
-            senderId: { stringValue: 'worker' },
-            replyToJson: { stringValue: '' },
-            ts: { integerValue: String(nowMs) },
-            createdAt: { stringValue: new Date(nowMs).toISOString() }
-          }
-        })
-      }).catch(() => {});
-    }
+    await r2UpdateJsonWithCas(env, R2_LOGS_RECENT_KEY, () => ({ logs: [] }), (cur) => {
+      const list = Array.isArray(cur?.logs) ? cur.logs.filter((x) => x && x.id !== id) : [];
+      list.unshift(logItem);
+      list.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+      return { data: { logs: list.slice(0, 200) }, result: logItem };
+    });
   } catch (_) {}
 }
 
@@ -1975,61 +1883,52 @@ function validateAndNormalizeOcrData(parsed, body = {}) {
   return parsed;
 }
 
-const FIRESTORE_CARDS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards';
-const FIRESTORE_HOUSES_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses';
-
-function parseWorkerFirestoreFields(doc = {}) {
-  const f = doc?.fields || {};
+function compactSummaryEntry(docId, obj = {}) {
   const out = {};
-  for (const [k, v] of Object.entries(f)) {
-    if (!v || typeof v !== 'object') continue;
-    if (v.stringValue !== undefined) out[k] = v.stringValue;
-    else if (v.integerValue !== undefined) out[k] = Number(v.integerValue);
-    else if (v.doubleValue !== undefined) out[k] = Number(v.doubleValue);
-    else if (v.booleanValue !== undefined) out[k] = Boolean(v.booleanValue);
-    else if (v.timestampValue !== undefined) out[k] = v.timestampValue;
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (k === 'latest_backup_json' || k === 'backup_json' || k === 'payload_json' || v === undefined || v === null) continue;
+    out[k] = v;
   }
-  out.docId = doc?.name ? doc.name.split('/').pop() : (out.family_id || out.nid_number || '');
+  out.docId = String(obj.docId || docId || out.family_id || out.nid_number || '');
   return out;
 }
 
 async function emitWorkerRoomSyncSignal(env, roomCode, type, text, payloadObj = {}, senderOpts = {}) {
   try {
+    if (!env || !env.FC_MEDIA) return;
     const now = Date.now();
     const room = normalizeWorkerRoomCode(roomCode || 'FC-101');
     const msgId = makeWorkerRoomMsgId(now);
     const preview = clampUtf8String(String(text || type || 'sync').slice(0, 200), 200);
-    const msgFields = {
-      id: { stringValue: msgId },
-      room: { stringValue: room },
-      type: { stringValue: type || 'application_status' },
-      text: { stringValue: clampUtf8String(String(text || '').slice(0, 1200), 1200) },
-      payloadJson: { stringValue: JSON.stringify(payloadObj || {}) },
-      senderName: { stringValue: String(senderOpts.senderName || 'সিস্টেম সিঙ্ক').slice(0, 60) },
-      senderClient: { stringValue: String(senderOpts.senderClient || 'server').slice(0, 30) },
-      senderId: { stringValue: String(senderOpts.senderId || 'worker_sync').slice(0, 64) },
-      replyToJson: { stringValue: '' },
-      ts: { integerValue: String(now) },
-      createdAt: { stringValue: new Date(now).toISOString() }
-    };
-    await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}/messages/${encodeURIComponent(msgId)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fields: msgFields })
-    }).catch(() => {});
-    const metaFields = {
-      room: { stringValue: room },
-      last_msg_id: { stringValue: msgId },
-      last_sender: { stringValue: String(senderOpts.senderName || 'সিস্টেম সিঙ্ক').slice(0, 60) },
-      last_preview: { stringValue: preview },
-      updated_at: { timestampValue: new Date(now).toISOString() }
-    };
-    const metaMask = Object.keys(metaFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-    await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?${metaMask}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fields: metaFields })
-    }).catch(() => {});
+    const msg = normalizeWorkerRoomMsg({
+      id: msgId,
+      room,
+      type: type || 'application_status',
+      text: clampUtf8String(String(text || '').slice(0, 1200), 1200),
+      payload: payloadObj && typeof payloadObj === 'object' ? payloadObj : {},
+      senderName: String(senderOpts.senderName || 'সিস্টেম সিঙ্ক').slice(0, 60),
+      senderClient: String(senderOpts.senderClient || 'server').slice(0, 30),
+      senderId: String(senderOpts.senderId || 'worker_sync').slice(0, 64),
+      ts: now,
+      createdAt: new Date(now).toISOString()
+    }, room, { useServerTs: true, authoritativeTs: now });
+    await r2UpdateJsonWithCas(env, roomStateKey(room), () => defaultRoomState(room), (state) => {
+      const next = state && typeof state === 'object' ? { ...defaultRoomState(room), ...state } : defaultRoomState(room);
+      const msgs = Array.isArray(next.messages) ? next.messages.filter((m) => m && m.id !== msg.id) : [];
+      msgs.push(msg);
+      msgs.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+      next.messages = msgs.slice(-180);
+      next.meta = {
+        ...(next.meta || {}),
+        room,
+        last_msg_id: msg.id,
+        last_sender: msg.senderName || 'সিস্টেম সিঙ্ক',
+        last_preview: preview,
+        cleared_at_ms: Number(next.meta?.cleared_at_ms || 0),
+        updated_at: new Date(now).toISOString()
+      };
+      return { data: next, result: msg };
+    });
   } catch (err) {
     console.warn('[WorkerRoomSignal] error:', err?.message || err);
   }
@@ -2037,6 +1936,7 @@ async function emitWorkerRoomSyncSignal(env, roomCode, type, text, payloadObj = 
 
 async function mirrorApplicationStatusToHouseAndCard(env, app = {}, extra = {}) {
   try {
+    if (!env || !env.FC_MEDIA) return;
     if (!app || (!app.canonicalDocNumber && !app.govFamilyId && !app.appId)) return;
     const statusMap = {
       submitted: 'COMPLETED',
@@ -2046,98 +1946,116 @@ async function mirrorApplicationStatusToHouseAndCard(env, app = {}, extra = {}) 
     };
     const houseStatus = statusMap[String(app.queueStatus || '')] || 'IN_PROGRESS';
     const nowIso = new Date().toISOString();
-    const baseFields = {
-      survey_status: { stringValue: houseStatus },
-      updated_at: { timestampValue: nowIso }
-    };
-    if (app.govFamilyId) baseFields.family_id = { stringValue: String(app.govFamilyId).slice(0, 64) };
-    if (extra.fixNote) baseFields.notes = { stringValue: String(extra.fixNote).slice(0, 300) };
-    const mask = Object.keys(baseFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-    const ops = [];
     const candHouseIds = [];
-    if (app.canonicalDocNumber) candHouseIds.push(`nid_${app.canonicalDocNumber}`);
+    if (app.canonicalDocNumber) candHouseIds.push(`nid_${app.canonicalDocNumber}`, app.canonicalDocNumber);
     if (app.govFamilyId) candHouseIds.push(app.govFamilyId);
     if (app.appId && !candHouseIds.includes(app.appId)) candHouseIds.push(app.appId);
-    for (const hId of Array.from(new Set(candHouseIds))) {
-      ops.push(
-        workerFirestoreFetch(env, `${FIRESTORE_HOUSES_BASE}/${encodeURIComponent(hId)}?${mask}&currentDocument.exists=true`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields: baseFields })
-        }).catch(() => null),
-        workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(hId)}?${mask}&currentDocument.exists=true`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields: baseFields })
-        }).catch(() => null)
-      );
+    const uniqIds = Array.from(new Set(candHouseIds));
+
+    await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+      const houses = { ...(idx?.houses || {}) };
+      const cards = { ...(idx?.cards || {}) };
+      let changed = false;
+      for (const hId of uniqIds) {
+        if (houses[hId]) {
+          houses[hId] = {
+            ...houses[hId],
+            survey_status: houseStatus,
+            updated_at: nowIso,
+            ...(app.govFamilyId ? { family_id: String(app.govFamilyId).slice(0, 64) } : {}),
+            ...(extra.fixNote ? { notes: String(extra.fixNote).slice(0, 300) } : {})
+          };
+          changed = true;
+        }
+        if (cards[hId]) {
+          cards[hId] = {
+            ...cards[hId],
+            survey_status: houseStatus,
+            updated_at: nowIso,
+            ...(app.govFamilyId ? { family_id: String(app.govFamilyId).slice(0, 64) } : {}),
+            ...(extra.fixNote ? { notes: String(extra.fixNote).slice(0, 300) } : {})
+          };
+          changed = true;
+        }
+      }
+      if (!changed) return { abort: true, result: { ok: true, skipped: true } };
+      return { data: { houses, cards }, result: { ok: true } };
+    }).catch(() => {});
+
+    for (const hId of uniqIds) {
+      const card = await r2ReadJson(env, `cards/docs/${hId}.json`, null).catch(() => null);
+      if (card) {
+        await r2PutJson(env, `cards/docs/${hId}.json`, {
+          ...card,
+          survey_status: houseStatus,
+          updated_at: nowIso,
+          ...(app.govFamilyId ? { family_id: String(app.govFamilyId).slice(0, 64) } : {}),
+          ...(extra.fixNote ? { notes: String(extra.fixNote).slice(0, 300) } : {})
+        }).catch(() => {});
+      }
+      const house = await r2ReadJson(env, `houses/docs/${hId}.json`, null).catch(() => null);
+      if (house) {
+        await r2PutJson(env, `houses/docs/${hId}.json`, {
+          ...house,
+          survey_status: houseStatus,
+          updated_at: nowIso,
+          ...(app.govFamilyId ? { family_id: String(app.govFamilyId).slice(0, 64) } : {}),
+          ...(extra.fixNote ? { notes: String(extra.fixNote).slice(0, 300) } : {})
+        }).catch(() => {});
+      }
     }
-    await Promise.all(ops);
   } catch (err) {
     console.warn('[WorkerStatusMirror] error:', err?.message || err);
   }
 }
 
-async function syncWorkerToFirestore(data = {}, body = {}, env = {}) {
+async function syncWorkerToR2(data = {}, body = {}, env = {}) {
   try {
+    if (!env || !env.FC_MEDIA) return false;
     const rawId = normalizeDigits(body.familyId || data.family_id || data.nid_number || data.birth_reg_no || data.doc_number || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (!rawId || (!data.name_bn && !data.name_en)) return false;
-    const fields = {
-      doc_type: { stringValue: data.doc_type || 'nid' },
-      updated_at: { timestampValue: new Date().toISOString() }
+    const nowIso = new Date().toISOString();
+    const existing = await r2ReadJson(env, `cards/docs/${rawId}.json`, null).catch(() => null);
+    const patch = {
+      ...(existing && typeof existing === 'object' ? existing : {}),
+      docId: rawId,
+      doc_type: data.doc_type || 'nid',
+      updated_at: nowIso
     };
-    const optionalStrings = [
-      ['name_bn', data.name_bn],
-      ['name_en', data.name_en],
-      ['dob', data.dob],
-      ['gender', data.gender],
-      ['nid_number', data.nid_number],
-      ['birth_reg_no', data.birth_reg_no],
-      ['father_nid', data.father_nid],
-      ['mother_nid', data.mother_nid],
-      ['father_name_bn', data.father_name_bn],
-      ['father_name_en', data.father_name_en],
-      ['mother_name_bn', data.mother_name_bn],
-      ['mother_name_en', data.mother_name_en],
-      ['spouse_name_bn', data.spouse_name_bn],
-      ['spouse_name_en', data.spouse_name_en],
-      ['marital_status', data.marital_status],
-      ['religion', data.religion],
-      ['mobile_number', data.mobile_number],
-      ['ocr_model_used', data.ocr_model_used]
+    const optionalKeys = [
+      'name_bn', 'name_en', 'dob', 'gender', 'nid_number', 'birth_reg_no',
+      'father_nid', 'mother_nid', 'father_name_bn', 'father_name_en',
+      'mother_name_bn', 'mother_name_en', 'spouse_name_bn', 'spouse_name_en',
+      'marital_status', 'religion', 'mobile_number', 'ocr_model_used'
     ];
-    for (const [k, v] of optionalStrings) {
-      const clean = String(v || '').trim();
-      if (clean) fields[k] = { stringValue: clean };
+    for (const k of optionalKeys) {
+      const clean = String(data[k] || '').trim();
+      if (clean) patch[k] = clean;
     }
     const famId = normalizeDigits(body.familyId || data.family_id || '').replace(/[^0-9A-Za-z_-]/g, '');
-    if (famId) fields.family_id = { stringValue: famId };
+    if (famId) patch.family_id = famId;
     if (Number.isFinite(Number(body.lat)) && Number.isFinite(Number(body.lng)) && !(Number(body.lat) === 0 && Number(body.lng) === 0)) {
-      fields.lat = { doubleValue: Number(body.lat) };
-      fields.lng = { doubleValue: Number(body.lng) };
-      fields.accuracy = { integerValue: String(Math.max(1, Math.round(Number(body.accuracy) || 10))) };
-      if (body.plusCode) fields.plus_code = { stringValue: String(body.plusCode).slice(0, 32) };
-      fields.geo_recorded_at = { timestampValue: new Date(body.geoRecordedAt || Date.now()).toISOString() };
-      fields.location_source = { stringValue: String(body.locationSource || 'application_start').slice(0, 40) };
+      patch.lat = Number(body.lat);
+      patch.lng = Number(body.lng);
+      patch.accuracy = Math.max(1, Math.round(Number(body.accuracy) || 10));
+      if (body.plusCode) patch.plus_code = String(body.plusCode).slice(0, 32);
+      patch.geo_recorded_at = new Date(body.geoRecordedAt || Date.now()).toISOString();
+      patch.location_source = String(body.locationSource || 'application_start').slice(0, 40);
     }
-    const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-    const syncRes = await workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(rawId)}?${mask}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fields })
-    });
-    if (!syncRes.ok) {
-      console.warn('[WorkerFirestore] family_cards sync HTTP', syncRes.status);
-      return false;
-    }
+    await r2PutJson(env, `cards/docs/${rawId}.json`, patch);
+    await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+      const houses = { ...(idx?.houses || {}) };
+      const cards = { ...(idx?.cards || {}) };
+      cards[rawId] = compactSummaryEntry(rawId, patch);
+      return { data: { houses, cards }, result: { ok: true } };
+    }).catch(() => {});
     return true;
   } catch (err) {
-    console.error('[WorkerFirestore] family_cards sync error:', err?.message || err);
+    console.error('[WorkerR2] family_cards sync error:', err?.message || err);
     return false;
   }
 }
 
-const FIRESTORE_APPLICATIONS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
 const ALLOWED_APPLICATION_STATUSES = new Set(['draft', 'queued', 'in_progress', 'needs_fix', 'submitted']);
 
 function canonicalizeApplicationDocNumber(rawDocNumber = '', dob = '', docType = 'auto') {
@@ -2162,62 +2080,77 @@ function makeApplicationId(canonicalDocNumber = '', fallbackId = '') {
 }
 
 function parseSurveyApplicationDoc(doc = {}) {
-  const f = doc?.fields || {};
-  const str = (k) => String(f[k]?.stringValue || '');
-  const num = (k) => Number(f[k]?.integerValue ?? f[k]?.doubleValue ?? 0) || 0;
-  const bool = (k) => Boolean(f[k]?.booleanValue);
-  let payload = {};
-  const rawPayload = str('payload_json');
-  if (rawPayload) {
-    try { payload = JSON.parse(rawPayload); } catch (_) { payload = {}; }
+  if (!doc || typeof doc !== 'object') return {};
+  if (!doc.fields) {
+    let payload = doc.payload && typeof doc.payload === 'object' ? doc.payload : {};
+    if (!Object.keys(payload).length && typeof doc.payload_json === 'string' && doc.payload_json) {
+      try { payload = JSON.parse(doc.payload_json); } catch (_) { payload = {}; }
+    }
+    const appId = String(doc.appId || doc.app_id || doc._docId || '');
+    const canon = String(doc.canonicalDocNumber || doc.canonical_doc_number || '');
+    const dType = String(doc.docType || doc.doc_type || 'nid');
+    const nBn = String(doc.applicantNameBn || doc.applicant_name_bn || doc.name_bn || '');
+    const nEn = String(doc.applicantNameEn || doc.applicant_name_en || doc.name_en || '');
+    const mob = String(doc.mobileNumber || doc.mobile_number || '');
+    const qSt = String(doc.queueStatus || doc.queue_status || 'queued');
+    const cName = String(doc.collectorName || doc.collector_name || '');
+    const cId = String(doc.collectorId || doc.collector_id || '');
+    const rCode = String(doc.roomCode || doc.room_code || 'FC-101');
+    const clBy = String(doc.claimedBy || doc.claimed_by || '');
+    const gFid = String(doc.govFamilyId || doc.gov_family_id || '');
+    const fNote = String(doc.fixNote || doc.fix_note || '');
+    const rPct = Number(doc.readinessPct ?? doc.readiness_pct ?? 0) || 0;
+    const mCnt = Number(doc.memberCount ?? doc.member_count ?? 0) || 0;
+    const hPh = Boolean(doc.hasPhotos ?? doc.has_photos);
+    const pFlg = String(doc.photoFlags || doc.photo_flags || '');
+    return {
+      appId,
+      app_id: appId,
+      canonicalDocNumber: canon,
+      canonical_doc_number: canon,
+      docType: dType,
+      doc_type: dType,
+      applicantNameBn: nBn,
+      name_bn: nBn,
+      applicantNameEn: nEn,
+      name_en: nEn,
+      dob: String(doc.dob || ''),
+      mobileNumber: mob,
+      mobile_number: mob,
+      queueStatus: qSt,
+      queue_status: qSt,
+      collectorName: cName,
+      collector_name: cName,
+      collectorId: cId,
+      collector_id: cId,
+      roomCode: rCode,
+      room_code: rCode,
+      claimedBy: clBy,
+      claimed_by: clBy,
+      claimedAtMs: Number(doc.claimedAtMs ?? doc.claimed_at_ms ?? 0) || 0,
+      submittedAtMs: Number(doc.submittedAtMs ?? doc.submitted_at_ms ?? 0) || 0,
+      govFamilyId: gFid,
+      gov_family_id: gFid,
+      fixNote: fNote,
+      fix_note: fNote,
+      readinessPct: rPct,
+      readiness_pct: rPct,
+      memberCount: mCnt,
+      member_count: mCnt,
+      hasPhotos: hPh,
+      has_photos: hPh,
+      photoFlags: pFlg,
+      photo_flags: pFlg,
+      village: String(doc.village || ''),
+      lat: doc.lat !== null && doc.lat !== undefined ? Number(doc.lat) : null,
+      lng: doc.lng !== null && doc.lng !== undefined ? Number(doc.lng) : null,
+      plusCode: String(doc.plusCode || doc.plus_code || ''),
+      createdAtMs: Number(doc.createdAtMs ?? doc.created_at_ms ?? 0) || 0,
+      updatedAtMs: Number(doc.updatedAtMs ?? doc.updated_at_ms ?? 0) || 0,
+      payload
+    };
   }
-  const appId = str('app_id') || (doc.name ? doc.name.split('/').pop() : '');
-  return {
-    appId,
-    app_id: appId,
-    canonicalDocNumber: str('canonical_doc_number'),
-    canonical_doc_number: str('canonical_doc_number'),
-    docType: str('doc_type') || 'nid',
-    doc_type: str('doc_type') || 'nid',
-    applicantNameBn: str('applicant_name_bn'),
-    name_bn: str('applicant_name_bn'),
-    applicantNameEn: str('applicant_name_en'),
-    name_en: str('applicant_name_en'),
-    dob: str('dob'),
-    mobileNumber: str('mobile_number'),
-    mobile_number: str('mobile_number'),
-    queueStatus: str('queue_status') || 'queued',
-    queue_status: str('queue_status') || 'queued',
-    collectorName: str('collector_name'),
-    collector_name: str('collector_name'),
-    collectorId: str('collector_id'),
-    collector_id: str('collector_id'),
-    roomCode: str('room_code') || 'FC-101',
-    room_code: str('room_code') || 'FC-101',
-    claimedBy: str('claimed_by'),
-    claimed_by: str('claimed_by'),
-    claimedAtMs: num('claimed_at_ms'),
-    submittedAtMs: num('submitted_at_ms'),
-    govFamilyId: str('gov_family_id'),
-    gov_family_id: str('gov_family_id'),
-    fixNote: str('fix_note'),
-    fix_note: str('fix_note'),
-    readinessPct: num('readiness_pct'),
-    readiness_pct: num('readiness_pct'),
-    memberCount: num('member_count'),
-    member_count: num('member_count'),
-    hasPhotos: bool('has_photos'),
-    has_photos: bool('has_photos'),
-    photoFlags: str('photo_flags'),
-    photo_flags: str('photo_flags'),
-    village: str('village'),
-    lat: f.lat?.doubleValue !== undefined ? Number(f.lat.doubleValue) : null,
-    lng: f.lng?.doubleValue !== undefined ? Number(f.lng.doubleValue) : null,
-    plusCode: str('plus_code'),
-    createdAtMs: num('created_at_ms'),
-    updatedAtMs: num('updated_at_ms'),
-    payload
-  };
+  return {};
 }
 
 function stripLargePayloadFields(obj, depth = 0) {
@@ -2247,7 +2180,7 @@ function serializeSafePayloadJson(payloadObj) {
   return { ok: false, size: strippedBytes };
 }
 
-function buildSurveyApplicationFields(app) {
+function buildSurveyApplicationRecord(app) {
   let payloadJsonStr = typeof app.payload_json_str === 'string' ? app.payload_json_str : '';
   if (!payloadJsonStr) {
     const ser = serializeSafePayloadJson(app.payload || {});
@@ -2258,44 +2191,63 @@ function buildSurveyApplicationFields(app) {
     }
     payloadJsonStr = ser.json;
   }
-  const fields = {
-    app_id: { stringValue: String(app.app_id || '').slice(0, 96) },
-    canonical_doc_number: { stringValue: String(app.canonical_doc_number || '').slice(0, 32) },
-    doc_type: { stringValue: String(app.doc_type || 'nid').slice(0, 32) },
-    applicant_name_bn: { stringValue: String(app.applicant_name_bn || '').slice(0, 160) },
-    applicant_name_en: { stringValue: String(app.applicant_name_en || '').slice(0, 160) },
-    dob: { stringValue: String(app.dob || '').slice(0, 24) },
-    mobile_number: { stringValue: String(app.mobile_number || '').slice(0, 24) },
-    queue_status: { stringValue: String(app.queue_status || 'queued').slice(0, 24) },
-    collector_name: { stringValue: String(app.collector_name || 'ফিল্ড সহকারী').slice(0, 64) },
-    collector_id: { stringValue: String(app.collector_id || '').slice(0, 64) },
-    room_code: { stringValue: normalizeWorkerRoomCode(app.room_code || 'FC-101') },
-    claimed_by: { stringValue: String(app.claimed_by || '').slice(0, 64) },
-    claimed_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.claimed_at_ms) || 0))) },
-    submitted_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.submitted_at_ms) || 0))) },
-    gov_family_id: { stringValue: String(app.gov_family_id || '').slice(0, 64) },
-    fix_note: { stringValue: clampUtf8String(String(app.fix_note || '').slice(0, 400), 1400) },
-    readiness_pct: { integerValue: String(Math.max(0, Math.min(100, Math.round(Number(app.readiness_pct) || 0)))) },
-    member_count: { integerValue: String(Math.max(0, Math.round(Number(app.member_count) || 0))) },
-    has_photos: { booleanValue: Boolean(app.has_photos) },
-    photo_flags: { stringValue: String(app.photo_flags || '').slice(0, 80) },
-    village: { stringValue: String(app.village || '').slice(0, 120) },
-    plus_code: { stringValue: String(app.plus_code || '').slice(0, 32) },
-    created_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.created_at_ms) || Date.now()))) },
-    updated_at_ms: { integerValue: String(Math.max(0, Math.round(Number(app.updated_at_ms) || Date.now()))) },
-    payload_json: { stringValue: payloadJsonStr }
+  let parsedPayload = app.payload && typeof app.payload === 'object' ? stripLargePayloadFields(app.payload) : {};
+  if (!Object.keys(parsedPayload).length && payloadJsonStr) {
+    try { parsedPayload = JSON.parse(payloadJsonStr); } catch (_) { parsedPayload = {}; }
+  }
+  const appId = String(app.app_id || '').slice(0, 96);
+  const canon = String(app.canonical_doc_number || '').slice(0, 32);
+  const dType = String(app.doc_type || 'nid').slice(0, 32);
+  const nBn = String(app.applicant_name_bn || '').slice(0, 160);
+  const nEn = String(app.applicant_name_en || '').slice(0, 160);
+  const mob = String(app.mobile_number || '').slice(0, 24);
+  const qSt = String(app.queue_status || 'queued').slice(0, 24);
+  const cName = String(app.collector_name || 'ফিল্ড সহকারী').slice(0, 64);
+  const cId = String(app.collector_id || '').slice(0, 64);
+  const rCode = normalizeWorkerRoomCode(app.room_code || 'FC-101');
+  const clBy = String(app.claimed_by || '').slice(0, 64);
+  const clAt = Math.max(0, Math.round(Number(app.claimed_at_ms) || 0));
+  const subAt = Math.max(0, Math.round(Number(app.submitted_at_ms) || 0));
+  const gFid = String(app.gov_family_id || '').slice(0, 64);
+  const fNote = clampUtf8String(String(app.fix_note || '').slice(0, 400), 1400);
+  const rPct = Math.max(0, Math.min(100, Math.round(Number(app.readiness_pct) || 0)));
+  const mCnt = Math.max(0, Math.round(Number(app.member_count) || 0));
+  const hPh = Boolean(app.has_photos);
+  const pFlg = String(app.photo_flags || '').slice(0, 80);
+  const village = String(app.village || '').slice(0, 120);
+  const plusCode = String(app.plus_code || '').slice(0, 32);
+  const createdAtMs = Math.max(0, Math.round(Number(app.created_at_ms) || Date.now()));
+  const updatedAtMs = Math.max(0, Math.round(Number(app.updated_at_ms) || Date.now()));
+  const hasGps = app.lat !== null && app.lat !== undefined && app.lat !== '' && app.lng !== null && app.lng !== undefined && app.lng !== '' && Number.isFinite(Number(app.lat)) && Number.isFinite(Number(app.lng)) && !(Number(app.lat) === 0 && Number(app.lng) === 0);
+  return {
+    appId, app_id: appId,
+    canonicalDocNumber: canon, canonical_doc_number: canon,
+    docType: dType, doc_type: dType,
+    applicantNameBn: nBn, name_bn: nBn,
+    applicantNameEn: nEn, name_en: nEn,
+    dob: String(app.dob || '').slice(0, 24),
+    mobileNumber: mob, mobile_number: mob,
+    queueStatus: qSt, queue_status: qSt,
+    collectorName: cName, collector_name: cName,
+    collectorId: cId, collector_id: cId,
+    roomCode: rCode, room_code: rCode,
+    claimedBy: clBy, claimed_by: clBy,
+    claimedAtMs: clAt, submittedAtMs: subAt,
+    govFamilyId: gFid, gov_family_id: gFid,
+    fixNote: fNote, fix_note: fNote,
+    readinessPct: rPct, readiness_pct: rPct,
+    memberCount: mCnt, member_count: mCnt,
+    hasPhotos: hPh, has_photos: hPh,
+    photoFlags: pFlg, photo_flags: pFlg,
+    village,
+    lat: hasGps ? Number(app.lat) : null,
+    lng: hasGps ? Number(app.lng) : null,
+    ...(Number.isFinite(Number(app.accuracy)) && Number(app.accuracy) > 0 ? { accuracy: Math.round(Number(app.accuracy)) } : {}),
+    ...(app.geo_recorded_at ? { geo_recorded_at: String(app.geo_recorded_at).slice(0, 40) } : {}),
+    plusCode,
+    createdAtMs, updatedAtMs,
+    payload: parsedPayload
   };
-  if (app.lat !== null && app.lat !== undefined && app.lat !== '' && app.lng !== null && app.lng !== undefined && app.lng !== '' && Number.isFinite(Number(app.lat)) && Number.isFinite(Number(app.lng)) && !(Number(app.lat) === 0 && Number(app.lng) === 0)) {
-    fields.lat = { doubleValue: Number(app.lat) };
-    fields.lng = { doubleValue: Number(app.lng) };
-  }
-  if (Number.isFinite(Number(app.accuracy)) && Number(app.accuracy) > 0) {
-    fields.accuracy = { doubleValue: Math.round(Number(app.accuracy)) };
-  }
-  if (app.geo_recorded_at) {
-    fields.geo_recorded_at = { stringValue: String(app.geo_recorded_at).slice(0, 40) };
-  }
-  return fields;
 }
 
 export default {
@@ -2308,30 +2260,15 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    // Collector access control helpers (server-side collector_access collection; fallback read legacy room_channels)
-    const parseBlockedField = (docJson) => {
-      const rawList = docJson?.fields?.blocked_collectors?.stringValue || '';
-      if (!rawList) return [];
-      try {
-        const arr = JSON.parse(rawList);
-        return Array.isArray(arr) ? arr.map(x => String(x || '').trim()).filter(Boolean) : [];
-      } catch (_) {
-        return rawList.split(',').map(x => x.trim()).filter(Boolean);
-      }
-    };
-
+    // Collector access control helpers (stored in Cloudflare R2 collector_access/{room}.json)
     async function getRoomBlockedCollectors(roomCode) {
       const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
       try {
-        const accRes = await workerFirestoreFetch(env, `${FIRESTORE_COLLECTOR_ACCESS_BASE}/${encodeURIComponent(cleanRoom)}?t=${Date.now()}`);
-        if (accRes && accRes.ok) {
-          const accJson = await accRes.json().catch(() => ({}));
-          if (accJson?.fields?.blocked_collectors) return parseBlockedField(accJson);
+        const doc = await r2ReadJson(env, `collector_access/${cleanRoom}.json`, null);
+        if (doc && Array.isArray(doc.blocked_collectors)) {
+          return doc.blocked_collectors.map((x) => String(x || '').trim()).filter(Boolean);
         }
-        const rRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(cleanRoom)}?t=${Date.now()}`);
-        if (!rRes || !rRes.ok) return [];
-        const rJson = await rRes.json().catch(() => ({}));
-        return parseBlockedField(rJson);
+        return [];
       } catch (err) {
         console.warn('[CollectorAccess] read warning:', err?.message || err);
         return [];
@@ -2340,26 +2277,16 @@ export default {
 
     async function saveRoomBlockedCollectors(roomCode, list) {
       const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
-      const unique = Array.from(new Set((list || []).map(x => String(x || '').trim()).filter(Boolean))).slice(0, 60);
-      const patchFields = {
-        room_code: { stringValue: cleanRoom },
-        blocked_collectors: { stringValue: JSON.stringify(unique) },
-        updated_at_ms: { integerValue: String(Date.now()) }
-      };
-      const mask = Object.keys(patchFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+      const unique = Array.from(new Set((list || []).map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 60);
       try {
-        const pRes = await workerFirestoreFetch(env, `${FIRESTORE_COLLECTOR_ACCESS_BASE}/${encodeURIComponent(cleanRoom)}?${mask}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields: patchFields })
+        await r2PutJson(env, `collector_access/${cleanRoom}.json`, {
+          room_code: cleanRoom,
+          blocked_collectors: unique,
+          updated_at_ms: Date.now()
         });
-        if (!pRes.ok) {
-          const errTxt = await pRes.text().catch(() => '');
-          return { ok: false, blocked: unique, error: `collector_access HTTP ${pRes.status}: ${errTxt.slice(0, 120)}` };
-        }
         return { ok: true, blocked: unique };
       } catch (err) {
-        return { ok: false, blocked: unique, error: err?.message || 'collector_access network failure' };
+        return { ok: false, blocked: unique, error: err?.message || 'collector_access R2 write failure' };
       }
     }
 
@@ -3151,11 +3078,11 @@ ${JSON.stringify(sourceOnly)}`;
         }
         if (parsed && '_dsCompletionDone' in parsed) delete parsed._dsCompletionDone;
         validateAndNormalizeOcrData(parsed, body);
-        const syncPromise = syncWorkerToFirestore(parsed, body, env);
+        const syncPromise = syncWorkerToR2(parsed, body, env);
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(syncPromise);
         return Response.json({ success: true, data: parsed }, { headers: CORS_HEADERS });
       } catch (err) {
-        const logPromise = logWorkerErrorToFirebase({
+        const logPromise = logWorkerErrorToR2({
           source: 'cloudflare-worker',
           level: 'error',
           stage: 'api-extract-nid',
@@ -3166,7 +3093,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // Edge API: Cross-Device Room Messaging & Data Sharing (/api/room-messages)
+    // Edge API: Cross-Device Room Messaging & Data Sharing (/api/room-messages -> Cloudflare R2 CAS)
     if (path === '/api/room-messages') {
       const ROOM_RESP_HEADERS = {
         ...CORS_HEADERS,
@@ -3183,46 +3110,27 @@ ${JSON.stringify(sourceOnly)}`;
           const peerClient = String(url.searchParams.get('peerClient') || 'web').slice(0, 24);
           const nowMs = Date.now();
 
-          let metaJson = null;
-          if (peerId) {
-            metaJson = await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env);
-          }
-          if (!metaJson) {
-            const metaRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`, {
-              headers: { 'Cache-Control': 'no-cache' }
-            });
-            metaJson = metaRes.ok ? await metaRes.json().catch(() => ({})) : {};
-          }
-          const mf = metaJson?.fields || {};
-          const clearedAtMs = Number(mf.cleared_at_ms?.integerValue || 0);
+          const state = peerId
+            ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env)
+            : await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room));
+          const mf = state?.meta || {};
+          const clearedAtMs = Number(mf.cleared_at_ms || 0);
           const meta = {
             room,
-            last_msg_id: mf.last_msg_id?.stringValue || '',
-            last_sender: mf.last_sender?.stringValue || '',
-            last_preview: mf.last_preview?.stringValue || '',
+            last_msg_id: mf.last_msg_id || '',
+            last_sender: mf.last_sender || '',
+            last_preview: mf.last_preview || '',
             cleared_at_ms: clearedAtMs
           };
-          const peers = extractWorkerActivePeers(mf, nowMs);
+          const peers = extractWorkerActivePeers(state?.peers || {}, nowMs);
           if (metaOnly) {
             return Response.json({ success: true, room, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
-          const docs = await fetchWorkerRoomMessageDocs(room, nowMs, env);
-          let messages = docs.map((d) => {
-            const f = d.fields || {};
-            return normalizeWorkerRoomMsg({
-              id: f.id?.stringValue || d.name?.split('/').pop(),
-              room: f.room?.stringValue || room,
-              type: f.type?.stringValue || 'text',
-              text: f.text?.stringValue || '',
-              payloadJson: f.payloadJson?.stringValue || '',
-              senderName: f.senderName?.stringValue || '',
-              senderClient: f.senderClient?.stringValue || '',
-              senderId: f.senderId?.stringValue || '',
-              replyToJson: f.replyToJson?.stringValue || '',
-              ts: Number(f.ts?.integerValue || f.ts?.doubleValue || 0),
-              createdAt: f.createdAt?.stringValue || ''
-            }, room);
-          }).filter((m) => m.ts > clearedAtMs && (since <= 0 || m.ts > since)).sort((a, b) => a.ts - b.ts);
+          const rawMsgs = Array.isArray(state?.messages) ? state.messages : [];
+          const messages = rawMsgs
+            .map((m) => normalizeWorkerRoomMsg(m, room))
+            .filter((m) => m.ts > clearedAtMs && (since <= 0 || m.ts > since))
+            .sort((a, b) => a.ts - b.ts);
           return Response.json({ success: true, room, meta, peers, messages, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
         }
 
@@ -3235,123 +3143,69 @@ ${JSON.stringify(sourceOnly)}`;
           const peerClient = String(body.peerClient || body.senderClient || 'web').slice(0, 24);
 
           if (body.type === 'presence' || body.presenceOnly) {
-            let metaJson = peerId ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env) : null;
-            if (!metaJson) {
-              const metaRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?t=${nowMs}`, {
-                headers: { 'Cache-Control': 'no-cache' }
-              });
-              metaJson = metaRes.ok ? await metaRes.json().catch(() => ({})) : {};
-            }
-            const mf = metaJson?.fields || {};
+            const state = peerId
+              ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env)
+              : await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room));
+            const mf = state?.meta || {};
             const meta = {
               room,
-              last_msg_id: mf.last_msg_id?.stringValue || '',
-              last_sender: mf.last_sender?.stringValue || '',
-              last_preview: mf.last_preview?.stringValue || '',
-              cleared_at_ms: Number(mf.cleared_at_ms?.integerValue || 0)
+              last_msg_id: mf.last_msg_id || '',
+              last_sender: mf.last_sender || '',
+              last_preview: mf.last_preview || '',
+              cleared_at_ms: Number(mf.cleared_at_ms || 0)
             };
-            const peers = extractWorkerActivePeers(mf, nowMs);
+            const peers = extractWorkerActivePeers(state?.peers || {}, nowMs);
             return Response.json({ success: true, room, presence: true, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
 
           const msg = normalizeWorkerRoomMsg(body, room, { useServerTs: true, authoritativeTs: nowMs });
-          const rawPayloadJson = msg.payload ? JSON.stringify(msg.payload) : '';
-          const safePayloadJson = utf8ByteLength(rawPayloadJson) <= 125000 ? rawPayloadJson : '';
-          const fields = {
-            id: { stringValue: msg.id },
-            room: { stringValue: msg.room },
-            type: { stringValue: msg.type },
-            text: { stringValue: msg.text || '' },
-            payloadJson: { stringValue: safePayloadJson },
-            senderName: { stringValue: msg.senderName || '' },
-            senderClient: { stringValue: msg.senderClient || '' },
-            senderId: { stringValue: msg.senderId || '' },
-            replyToJson: { stringValue: msg.replyTo ? JSON.stringify(msg.replyTo) : '' },
-            ts: { integerValue: String(msg.ts) },
-            createdAt: { stringValue: msg.createdAt }
-          };
-          const writeRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}/messages/${encodeURIComponent(msg.id)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields })
-          });
-          if (!writeRes.ok) {
-            const errTxt = await writeRes.text().catch(() => '');
-            return Response.json({ success: false, error: `Room store error (${writeRes.status}): ${errTxt}` }, { status: 502, headers: ROOM_RESP_HEADERS });
-          }
           const preview = clampUtf8String((msg.text || (msg.type === 'nid_data' ? (msg.payload?.name_bn || msg.payload?.doc_number || 'NID ডেটা') : 'বার্তা')).slice(0, 120), 340);
-          const metaFields = {
-            room: { stringValue: msg.room },
-            last_msg_id: { stringValue: msg.id },
-            last_sender: { stringValue: msg.senderName || '' },
-            last_preview: { stringValue: preview },
-            updated_at: { timestampValue: new Date(nowMs).toISOString() }
-          };
-          const maskPaths = ['room', 'last_msg_id', 'last_sender', 'last_preview', 'updated_at'];
-          if (peerId) {
-            metaFields.peers = {
-              mapValue: {
-                fields: {
-                  [peerId]: {
-                    mapValue: {
-                      fields: {
-                        name: { stringValue: peerName },
-                        client: { stringValue: peerClient },
-                        seenAt: { integerValue: String(nowMs) }
-                      }
-                    }
-                  }
-                }
-              }
+          const savedState = await r2UpdateJsonWithCas(env, roomStateKey(msg.room), () => defaultRoomState(msg.room), (state) => {
+            const next = state && typeof state === 'object' ? { ...defaultRoomState(msg.room), ...state } : defaultRoomState(msg.room);
+            const msgs = Array.isArray(next.messages) ? next.messages.filter((m) => m && m.id !== msg.id) : [];
+            msgs.push(msg);
+            msgs.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+            next.messages = msgs.slice(-180);
+            next.meta = {
+              ...(next.meta || {}),
+              room: msg.room,
+              last_msg_id: msg.id,
+              last_sender: msg.senderName || '',
+              last_preview: preview,
+              cleared_at_ms: Number(next.meta?.cleared_at_ms || 0),
+              updated_at: new Date(nowMs).toISOString()
             };
-            maskPaths.push('peers.' + peerId);
-          }
-          const metaMask = maskPaths.map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          let metaPatchRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${metaMask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields: metaFields })
-          }).catch(() => null);
-          if (metaPatchRes && (metaPatchRes.status === 403 || metaPatchRes.status === 400) && peerId) {
-            await touchWorkerRoomPeer(msg.room, peerId, peerName, peerClient, nowMs, env);
-            const fallbackMask = ['room', 'last_msg_id', 'last_sender', 'last_preview', 'updated_at'].map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-            const fallbackFields = { ...metaFields };
-            delete fallbackFields.peers;
-            metaPatchRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(msg.room)}?${fallbackMask}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ fields: fallbackFields })
-            }).catch(() => null);
-          }
-          const metaPatchJson = metaPatchRes && metaPatchRes.ok ? await metaPatchRes.json().catch(() => ({})) : {};
-          if (metaPatchJson?.fields?.peers?.mapValue?.fields && Object.keys(metaPatchJson.fields.peers.mapValue.fields).length > 20) {
-            const prunePromise = pruneWorkerPeersMapIfNeeded(msg.room, metaPatchJson.fields.peers.mapValue.fields, env);
-            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(prunePromise);
-            else await prunePromise;
-          }
-          const peers = extractWorkerActivePeers(metaPatchJson?.fields || {}, nowMs);
+            if (peerId) {
+              next.peers = prunePeersObj({
+                ...(next.peers || {}),
+                [peerId]: { name: peerName, client: peerClient, seenAt: nowMs }
+              }, nowMs);
+            }
+            return { data: next, result: next };
+          });
+          const peers = extractWorkerActivePeers(savedState?.peers || {}, nowMs);
           return Response.json({ success: true, room: msg.room, message: msg, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
         }
 
         if (request.method === 'DELETE') {
           const room = normalizeWorkerRoomCode(url.searchParams.get('room'));
           const clearedAt = Date.now();
-          const metaFields = {
-            room: { stringValue: room },
-            last_msg_id: { stringValue: '' },
-            cleared_at_ms: { integerValue: String(clearedAt) },
-            updated_at: { timestampValue: new Date(clearedAt).toISOString() }
-          };
-          const metaMask = Object.keys(metaFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/${encodeURIComponent(room)}?${metaMask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields: metaFields })
+          await r2UpdateJsonWithCas(env, roomStateKey(room), () => defaultRoomState(room), (state) => {
+            const next = state && typeof state === 'object' ? { ...defaultRoomState(room), ...state } : defaultRoomState(room);
+            next.messages = [];
+            next.meta = {
+              ...(next.meta || {}),
+              room,
+              last_msg_id: '',
+              cleared_at_ms: clearedAt,
+              updated_at: new Date(clearedAt).toISOString()
+            };
+            return { data: next, result: next };
           });
           return Response.json({ success: true, room, cleared: true, clearedAt, serverTime: clearedAt }, { headers: ROOM_RESP_HEADERS });
         }
       } catch (err) {
-        return Response.json({ success: false, error: err.message }, { status: 500, headers: ROOM_RESP_HEADERS });
+        return Response.json({ success: false, error: err.message }, { status: err.statusCode || 500, headers: ROOM_RESP_HEADERS });
       }
     }
 
@@ -3365,7 +3219,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (request.method === 'POST') {
         try {
           const entry = await request.json().catch(() => ({}));
-          await logWorkerErrorToFirebase({ ...entry, source: entry.source || 'client-telemetry' }, env);
+          await logWorkerErrorToR2({ ...entry, source: entry.source || 'client-telemetry' }, env);
           return Response.json({ success: true }, { headers: LOG_HEADERS });
         } catch (err) {
           return Response.json({ success: false, error: err.message }, { status: 500, headers: LOG_HEADERS });
@@ -3373,94 +3227,10 @@ ${JSON.stringify(sourceOnly)}`;
       }
       if (request.method === 'GET') {
         try {
-          let logs = [];
-          const qRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}:runQuery`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
-            body: JSON.stringify({
-              structuredQuery: {
-                from: [{ collectionId: 'fc_error_logs' }],
-                orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
-                limit: 50
-              }
-            })
-          }).catch(() => null);
-          if (qRes && qRes.ok) {
-            const rows = await qRes.json().catch(() => null);
-            const docs = Array.isArray(rows) ? rows.map((r) => r && r.document).filter(Boolean) : [];
-            logs = docs.map((d) => {
-              const f = d.fields || {};
-              return {
-                id: f.id?.stringValue || d.name?.split('/').pop(),
-                source: f.source?.stringValue || '',
-                level: f.level?.stringValue || 'error',
-                stage: f.stage?.stringValue || '',
-                message: f.message?.stringValue || '',
-                detail: f.detail?.stringValue || '',
-                model: f.model?.stringValue || '',
-                ts: Number(f.ts?.integerValue || f.ts?.doubleValue || 0),
-                createdAt: f.createdAt?.stringValue || ''
-              };
-            });
-          }
-          if (!logs.length) {
-            const res = await workerFirestoreFetch(env, `${FIRESTORE_ERROR_LOGS_BASE}?pageSize=50&t=${Date.now()}`).catch(() => null);
-            if (res && res.ok) {
-              const j = await res.json().catch(() => ({}));
-              const docs = Array.isArray(j.documents) ? j.documents : [];
-              logs = docs.map((d) => {
-                const f = d.fields || {};
-                return {
-                  id: f.id?.stringValue || d.name?.split('/').pop(),
-                  source: f.source?.stringValue || '',
-                  level: f.level?.stringValue || 'error',
-                  stage: f.stage?.stringValue || '',
-                  message: f.message?.stringValue || '',
-                  detail: f.detail?.stringValue || '',
-                  model: f.model?.stringValue || '',
-                  ts: Number(f.ts?.integerValue || f.ts?.doubleValue || 0),
-                  createdAt: f.createdAt?.stringValue || ''
-                };
-              });
-            }
-          }
-          // Also merge recent FC_SYSTEM_LOGS fallback entries so fallback logs are never invisible
-          const fbRes = await workerFirestoreFetch(env, `${FIRESTORE_ROOMS_BASE}/FC_SYSTEM_LOGS:runQuery`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
-            body: JSON.stringify({
-              structuredQuery: {
-                from: [{ collectionId: 'messages' }],
-                orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
-                limit: 25
-              }
-            })
-          }).catch(() => null);
-          if (fbRes && fbRes.ok) {
-            const rows = await fbRes.json().catch(() => null);
-            const docs = Array.isArray(rows) ? rows.map((r) => r && r.document).filter(Boolean) : [];
-            const seen = new Set(logs.map((l) => l.id));
-            for (const d of docs) {
-              const f = d.fields || {};
-              const id = f.id?.stringValue || d.name?.split('/').pop();
-              if (!id || seen.has(id)) continue;
-              seen.add(id);
-              let payload = {};
-              try { payload = JSON.parse(f.payloadJson?.stringValue || '{}'); } catch (_) {}
-              logs.push({
-                id,
-                source: payload.source || f.senderName?.stringValue || 'system',
-                level: payload.level || 'error',
-                stage: payload.stage || '',
-                message: payload.message || f.text?.stringValue || '',
-                detail: payload.detail || '',
-                model: payload.model || '',
-                ts: Number(f.ts?.integerValue || f.ts?.doubleValue || 0),
-                createdAt: f.createdAt?.stringValue || ''
-              });
-            }
-          }
-          logs.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+          const rec = await r2ReadJson(env, R2_LOGS_RECENT_KEY, () => ({ logs: [] }));
+          const logs = (Array.isArray(rec?.logs) ? rec.logs : [])
+            .slice()
+            .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
           return Response.json({ success: true, logs: logs.slice(0, 50) }, { headers: LOG_HEADERS });
         } catch (err) {
           return Response.json({ success: false, error: err.message, logs: [] }, { status: 500, headers: LOG_HEADERS });
@@ -3468,15 +3238,12 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // Survey Timer API (detect, store, and fetch per-survey durations in Firestore)
+    // Survey Timer API (detect, store, and fetch per-survey durations in Cloudflare R2)
     if (path === '/api/survey-timer') {
       const TIMER_HEADERS = {
         ...CORS_HEADERS,
         'Cache-Control': 'no-store, no-cache, must-revalidate'
       };
-      const TIMERS_LOG_BASE = `${FIRESTORE_CARDS_BASE}/SURVEY_TIMERS/logs`;
-      const TIMERS_TOP_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_timers';
-      const HOUSES_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses';
       const fmtShort = (totalSec = 0) => {
         const sec = Math.max(0, Math.round(Number(totalSec) || 0));
         const hrs = Math.floor(sec / 3600);
@@ -3532,74 +3299,42 @@ ${JSON.stringify(sourceOnly)}`;
             durationLabel: String(raw.durationLabel || raw.duration_label || fmtShort(durationSec)).trim().slice(0, 40)
           };
 
-          const fields = {
-            session_id: { stringValue: entry.sessionId },
-            family_id: { stringValue: entry.familyId || '' },
-            doc_id: { stringValue: entry.docId || '' },
-            applicant_name: { stringValue: entry.applicantName || '' },
-            doc_type: { stringValue: entry.docType || '' },
-            source: { stringValue: entry.source || '' },
-            room_code: { stringValue: entry.roomCode || '' },
-            device_name: { stringValue: entry.deviceName || '' },
-            survey_status: { stringValue: entry.surveyStatus || '' },
-            timer_status: { stringValue: entry.status },
-            readiness_pct: { integerValue: String(entry.readinessPct) },
-            start_reason: { stringValue: entry.startReason },
-            end_reason: { stringValue: entry.endReason },
-            started_at_ms: { integerValue: String(entry.startedAtMs) },
-            ended_at_ms: { integerValue: String(entry.endedAtMs) },
-            started_at: { timestampValue: entry.startedAt },
-            ended_at: { timestampValue: entry.endedAt },
-            duration_ms: { integerValue: String(entry.durationMs) },
-            duration_sec: { integerValue: String(entry.durationSec) },
-            duration_label: { stringValue: entry.durationLabel }
-          };
-          const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
           const syncPromise = (async () => {
-            const ops = [
-              workerFirestoreFetch(env, `${TIMERS_LOG_BASE}/${encodeURIComponent(entry.sessionId)}?${mask}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ fields })
-              }).catch(() => null),
-              workerFirestoreFetch(env, `${TIMERS_TOP_BASE}/${encodeURIComponent(entry.sessionId)}?${mask}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ fields })
-              }).catch(() => null)
-            ];
+            await r2UpdateJsonWithCas(env, R2_TIMERS_RECENT_KEY, () => ({ timers: [] }), (cur) => {
+              const list = Array.isArray(cur?.timers) ? cur.timers.filter((x) => x && x.sessionId !== entry.sessionId) : [];
+              list.unshift(entry);
+              list.sort((a, b) => (Number(b.endedAtMs) || 0) - (Number(a.endedAtMs) || 0));
+              return { data: { timers: list.slice(0, 500) }, result: entry };
+            }).catch(() => {});
+
             const targetDocIds = skipDocPatch ? [] : Array.from(new Set([entry.familyId, entry.docId].filter((id) => id && id !== 'SURVEY_TIMERS')));
             if (targetDocIds.length > 0) {
-              const docFields = {
-                survey_session_id: { stringValue: entry.sessionId },
-                survey_started_at: { timestampValue: entry.startedAt },
-                survey_ended_at: { timestampValue: entry.endedAt },
-                survey_duration_sec: { integerValue: String(entry.durationSec) },
-                survey_duration_label: { stringValue: entry.durationLabel },
-                survey_timer_status: { stringValue: entry.status }
+              const timerMeta = {
+                survey_session_id: entry.sessionId,
+                survey_started_at: entry.startedAt,
+                survey_ended_at: entry.endedAt,
+                survey_duration_sec: entry.durationSec,
+                survey_duration_label: entry.durationLabel,
+                survey_timer_status: entry.status
               };
-              const docMask = Object.keys(docFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-              for (const targetId of targetDocIds) {
-                ops.push(
-                  workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ fields: docFields })
-                  }).catch(() => null),
-                  workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(targetId)}/logs/${encodeURIComponent(`timer_${entry.sessionId}`)}?${mask}`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ fields })
-                  }).catch(() => null),
-                  workerFirestoreFetch(env, `${HOUSES_BASE}/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ fields: docFields })
-                  }).catch(() => null)
-                );
+              await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+                const houses = { ...(idx?.houses || {}) };
+                const cards = { ...(idx?.cards || {}) };
+                let changed = false;
+                for (const tid of targetDocIds) {
+                  if (houses[tid]) { houses[tid] = { ...houses[tid], ...timerMeta }; changed = true; }
+                  if (cards[tid]) { cards[tid] = { ...cards[tid], ...timerMeta }; changed = true; }
+                }
+                if (!changed) return { abort: true, result: { ok: true } };
+                return { data: { houses, cards }, result: { ok: true } };
+              }).catch(() => {});
+              for (const tid of targetDocIds) {
+                const c = await r2ReadJson(env, `cards/docs/${tid}.json`, null).catch(() => null);
+                if (c) await r2PutJson(env, `cards/docs/${tid}.json`, { ...c, ...timerMeta }).catch(() => {});
+                const h = await r2ReadJson(env, `houses/docs/${tid}.json`, null).catch(() => null);
+                if (h) await r2PutJson(env, `houses/docs/${tid}.json`, { ...h, ...timerMeta }).catch(() => {});
               }
             }
-            await Promise.all(ops);
           })();
           if (ctx && typeof ctx.waitUntil === 'function') {
             ctx.waitUntil(syncPromise);
@@ -3618,66 +3353,12 @@ ${JSON.stringify(sourceOnly)}`;
           const parsedTimerLimit = parseInt(url.searchParams.get('limit') || '40', 10);
           const limit = Math.min(100, Math.max(1, Number.isFinite(parsedTimerLimit) ? parsedTimerLimit : 40));
           const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
-          let timers = [];
-          const parseTimerDoc = (d) => {
-            const f = d.fields || {};
-            return {
-              sessionId: f.session_id?.stringValue || d.name?.split('/').pop() || '',
-              familyId: f.family_id?.stringValue || '',
-              docId: f.doc_id?.stringValue || '',
-              applicantName: f.applicant_name?.stringValue || '',
-              docType: f.doc_type?.stringValue || '',
-              source: f.source?.stringValue || '',
-              roomCode: f.room_code?.stringValue || '',
-              deviceName: f.device_name?.stringValue || '',
-              surveyStatus: f.survey_status?.stringValue || '',
-              status: f.timer_status?.stringValue || 'ended',
-              readinessPct: Number(f.readiness_pct?.integerValue || 0),
-              startReason: f.start_reason?.stringValue || '',
-              endReason: f.end_reason?.stringValue || '',
-              startedAtMs: Number(f.started_at_ms?.integerValue || f.started_at_ms?.doubleValue || 0),
-              endedAtMs: Number(f.ended_at_ms?.integerValue || f.ended_at_ms?.doubleValue || 0),
-              startedAt: f.started_at?.timestampValue || '',
-              endedAt: f.ended_at?.timestampValue || '',
-              durationMs: Number(f.duration_ms?.integerValue || 0),
-              durationSec: Number(f.duration_sec?.integerValue || 0),
-              durationLabel: f.duration_label?.stringValue || ''
-            };
-          };
-          const qRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}:runQuery`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
-            body: JSON.stringify({
-              structuredQuery: {
-                from: [{ collectionId: 'survey_timers' }],
-                orderBy: [{ field: { fieldPath: 'ended_at_ms' }, direction: 'DESCENDING' }],
-                limit: 300
-              }
-            })
-          }).catch(() => null);
-          if (qRes && qRes.ok) {
-            const rows = await qRes.json().catch(() => null);
-            if (Array.isArray(rows)) {
-              timers = rows.map((r) => r && r.document).filter(Boolean).map(parseTimerDoc);
-            }
-          }
-          if (!timers.length) {
-            let pageToken = '';
-            for (let page = 0; page < 10; page++) {
-              const pageUrl = `${TIMERS_LOG_BASE}?pageSize=300&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-              const fsRes = await workerFirestoreFetch(env, pageUrl).catch(() => null);
-              if (!fsRes || !fsRes.ok) break;
-              const j = await fsRes.json().catch(() => ({}));
-              const docs = Array.isArray(j.documents) ? j.documents : [];
-              for (const d of docs) timers.push(parseTimerDoc(d));
-              if (!j.nextPageToken) break;
-              pageToken = j.nextPageToken;
-            }
-          }
+          const rec = await r2ReadJson(env, R2_TIMERS_RECENT_KEY, () => ({ timers: [] }));
+          let timers = Array.isArray(rec?.timers) ? rec.timers.slice() : [];
           if (roomFilter) {
-            timers = timers.filter((t) => t.roomCode === roomFilter);
+            timers = timers.filter((t) => String(t.roomCode || '') === roomFilter);
           }
-          timers.sort((a, b) => (b.endedAtMs || 0) - (a.endedAtMs || 0));
+          timers.sort((a, b) => (Number(b.endedAtMs) || 0) - (Number(a.endedAtMs) || 0));
           const sliced = timers.slice(0, limit);
           const completed = sliced.filter((t) => t.status === 'ended' || t.status === 'completed');
           const totalSec = completed.reduce((acc, t) => acc + (Number(t.durationSec) || 0), 0);
@@ -3694,7 +3375,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // Authenticated Family Cards & Cloud Backup API (/api/cards, /api/sync-card)
+    // Authenticated Family Cards & Cloud Backup API (/api/cards, /api/sync-card -> Cloudflare R2)
     if (path === '/api/cards' || path === '/api/sync-card') {
       const CARD_HEADERS = {
         ...CORS_HEADERS,
@@ -3725,17 +3406,14 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: false, error: 'id, fid বা nid প্যারামিটার দিন।' }, { status: 400, headers: CARD_HEADERS });
           }
           for (const cand of candIds) {
-            const res = await workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(cand)}?t=${Date.now()}`).catch(() => null);
-            if (res && res.ok) {
-              const docJson = await res.json().catch(() => null);
-              if (docJson && docJson.fields) {
-                const parsed = parseWorkerFirestoreFields(docJson);
-                let latestBackup = null;
-                if (parsed.latest_backup_json) {
-                  try { latestBackup = JSON.parse(parsed.latest_backup_json); } catch (_) { latestBackup = null; }
-                }
-                return Response.json({ success: true, found: true, docId: cand, card: parsed, latestBackup }, { headers: CARD_HEADERS });
+            const cardDoc = await r2ReadJson(env, `cards/docs/${cand}.json`, null).catch(() => null);
+            if (cardDoc && typeof cardDoc === 'object') {
+              const parsed = { ...cardDoc, docId: cardDoc.docId || cand };
+              let latestBackup = parsed.latestBackup || null;
+              if (!latestBackup && parsed.latest_backup_json) {
+                try { latestBackup = JSON.parse(parsed.latest_backup_json); } catch (_) { latestBackup = null; }
               }
+              return Response.json({ success: true, found: true, docId: cand, card: parsed, latestBackup }, { headers: CARD_HEADERS });
             }
           }
           return Response.json({ success: false, found: false, error: 'কার্ড/ব্যাকআপ পাওয়া যায়নি।' }, { status: 404, headers: CARD_HEADERS });
@@ -3753,95 +3431,106 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: false, error: 'docId/familyId বা nid প্রয়োজন।' }, { status: 400, headers: CARD_HEADERS });
           }
 
-          let fields = (body.fields && typeof body.fields === 'object') ? body.fields : null;
           const nowIso = new Date().toISOString();
-          if (!fields) {
-            fields = { updated_at: { timestampValue: nowIso } };
+          const existing = await r2ReadJson(env, `cards/docs/${docId}.json`, null).catch(() => null);
+          let nextCard = { ...(existing && typeof existing === 'object' ? existing : {}), docId, updated_at: nowIso };
+          if (body.fields && typeof body.fields === 'object') {
+            for (const [k, v] of Object.entries(body.fields)) {
+              if (v && typeof v === 'object' && ('stringValue' in v || 'integerValue' in v || 'doubleValue' in v || 'booleanValue' in v || 'timestampValue' in v)) {
+                if (v.stringValue !== undefined) nextCard[k] = v.stringValue;
+                else if (v.integerValue !== undefined) nextCard[k] = Number(v.integerValue);
+                else if (v.doubleValue !== undefined) nextCard[k] = Number(v.doubleValue);
+                else if (v.booleanValue !== undefined) nextCard[k] = Boolean(v.booleanValue);
+                else if (v.timestampValue !== undefined) nextCard[k] = v.timestampValue;
+              } else if (v !== undefined && v !== null) {
+                nextCard[k] = v;
+              }
+            }
+          } else if (body.backup && typeof body.backup === 'object') {
             const d = body.data || {};
-            const bk = body.backup || null;
+            const bk = body.backup;
+            const s1 = bk.step1 || {};
+            const s2 = bk.step2 || {};
             const setStr = (k, v, max = 400) => {
               const s = String(v ?? '').trim();
-              if (s) fields[k] = { stringValue: s.slice(0, max) };
+              if (s) nextCard[k] = s.slice(0, max);
             };
-            if (bk && typeof bk === 'object') {
-              const s1 = bk.step1 || {};
-              const s2 = bk.step2 || {};
-              setStr('family_id', bk.familyId || rawFid || docId, 64);
-              setStr('nid_number', rawNid || s1.docNumber || bk.nid || '', 32);
-              setStr('name_bn', s2.nameBn || d.name_bn || '', 150);
-              setStr('name_en', s2.nameEn || d.name_en || '', 150);
-              setStr('dob', s1.dob || d.dob || '', 32);
-              setStr('mobile_number', s2.mobile || d.mobile_number || '', 24);
-              setStr('backup_timestamp', bk.backupTimestamp || nowIso, 64);
-              fields.backup_timestamp = { timestampValue: bk.backupTimestamp || nowIso };
-              fields.summary_readiness_pct = { integerValue: String(Math.round(Number(bk.readinessPct) || 0)) };
-              if (bk.gps && typeof bk.gps.lat === 'number' && typeof bk.gps.lng === 'number') {
-                fields.lat = { doubleValue: Number(bk.gps.lat) };
-                fields.lng = { doubleValue: Number(bk.gps.lng) };
-                fields.accuracy = { integerValue: String(Math.max(1, Math.round(Number(bk.gps.accuracy) || 10))) };
-                setStr('plus_code', bk.gps.plusCode || '', 32);
-                fields.geo_recorded_at = { timestampValue: new Date(bk.gps.timestamp || Date.now()).toISOString() };
-              }
-              if (Number(bk.readinessPct || 0) >= 85 && (!Array.isArray(bk.blockers) || bk.blockers.length === 0)) {
-                fields.survey_status = { stringValue: 'COMPLETED' };
-              }
-              const serializedBk = body.latestBackupJson || JSON.stringify(bk);
-              fields.latest_backup_json = { stringValue: clampUtf8String(String(serializedBk), 420000) };
-            } else {
-              const syncedOk = await syncWorkerToFirestore(d, {
-                familyId: rawFid || docId,
-                lat: body.lat,
-                lng: body.lng,
-                accuracy: body.accuracy,
-                plusCode: body.plusCode,
-                geoRecordedAt: body.geoRecordedAt,
-                locationSource: body.locationSource
-              }, env);
-              return Response.json({ success: syncedOk, docId }, { status: syncedOk ? 200 : 502, headers: CARD_HEADERS });
+            setStr('family_id', bk.familyId || rawFid || docId, 64);
+            setStr('nid_number', rawNid || s1.docNumber || bk.nid || '', 32);
+            setStr('name_bn', s2.nameBn || d.name_bn || '', 150);
+            setStr('name_en', s2.nameEn || d.name_en || '', 150);
+            setStr('dob', s1.dob || d.dob || '', 32);
+            setStr('mobile_number', s2.mobile || d.mobile_number || '', 24);
+            nextCard.backup_timestamp = bk.backupTimestamp || nowIso;
+            nextCard.summary_readiness_pct = Math.round(Number(bk.readinessPct) || 0);
+            if (bk.gps && typeof bk.gps.lat === 'number' && typeof bk.gps.lng === 'number') {
+              nextCard.lat = Number(bk.gps.lat);
+              nextCard.lng = Number(bk.gps.lng);
+              nextCard.accuracy = Math.max(1, Math.round(Number(bk.gps.accuracy) || 10));
+              setStr('plus_code', bk.gps.plusCode || '', 32);
+              nextCard.geo_recorded_at = new Date(bk.gps.timestamp || Date.now()).toISOString();
             }
-          }
-          const mask = Object.keys(fields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          const pRes = await workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(docId)}?${mask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields })
-          });
-          if (!pRes.ok) {
-            const errTxt = await pRes.text().catch(() => '');
-            return Response.json({ success: false, error: `Firestore card save HTTP ${pRes.status}: ${errTxt.slice(0, 140)}` }, { status: pRes.status === 400 || pRes.status === 403 || pRes.status === 413 ? pRes.status : 502, headers: CARD_HEADERS });
+            if (Number(bk.readinessPct || 0) >= 85 && (!Array.isArray(bk.blockers) || bk.blockers.length === 0)) {
+              nextCard.survey_status = 'COMPLETED';
+            }
+            const serializedBk = body.latestBackupJson || JSON.stringify(bk);
+            nextCard.latest_backup_json = clampUtf8String(String(serializedBk), 420000);
+          } else {
+            const syncedOk = await syncWorkerToR2(body.data || {}, {
+              familyId: rawFid || docId,
+              lat: body.lat,
+              lng: body.lng,
+              accuracy: body.accuracy,
+              plusCode: body.plusCode,
+              geoRecordedAt: body.geoRecordedAt,
+              locationSource: body.locationSource
+            }, env);
+            return Response.json({ success: syncedOk, docId }, { status: syncedOk ? 200 : 502, headers: CARD_HEADERS });
           }
 
+          await r2PutJson(env, `cards/docs/${docId}.json`, nextCard);
+
           const bgWork = (async () => {
+            await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+              const houses = { ...(idx?.houses || {}) };
+              const cards = { ...(idx?.cards || {}) };
+              cards[docId] = compactSummaryEntry(docId, nextCard);
+              if (rawNid.length >= 10 && docId !== `nid_${rawNid}`) {
+                const nidEntry = {
+                  nid_number: rawNid,
+                  family_id: docId,
+                  ...(nextCard.name_bn ? { name_bn: nextCard.name_bn } : {}),
+                  ...(nextCard.dob ? { dob: nextCard.dob } : {}),
+                  ...(nextCard.mobile_number ? { mobile_number: nextCard.mobile_number } : {}),
+                  ...(nextCard.summary_readiness_pct !== undefined ? { summary_readiness_pct: nextCard.summary_readiness_pct } : {}),
+                  backup_timestamp: nextCard.backup_timestamp || nowIso
+                };
+                cards[`nid_${rawNid}`] = compactSummaryEntry(`nid_${rawNid}`, nidEntry);
+              }
+              return { data: { houses, cards }, result: { ok: true } };
+            }).catch(() => {});
+
             if (rawNid.length >= 10 && docId !== `nid_${rawNid}`) {
-              const nidFields = {
-                nid_number: { stringValue: rawNid },
-                family_id: { stringValue: docId },
-                ...(fields.name_bn ? { name_bn: fields.name_bn } : {}),
-                ...(fields.dob ? { dob: fields.dob } : {}),
-                ...(fields.mobile_number ? { mobile_number: fields.mobile_number } : {}),
-                ...(fields.summary_readiness_pct ? { summary_readiness_pct: fields.summary_readiness_pct } : {}),
-                backup_timestamp: fields.backup_timestamp || { timestampValue: nowIso },
-                ...(fields.latest_backup_json ? { latest_backup_json: fields.latest_backup_json } : {})
-              };
-              const nMask = Object.keys(nidFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-              await workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(`nid_${rawNid}`)}?${nMask}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ fields: nidFields })
+              const prevNidDoc = await r2ReadJson(env, `cards/docs/nid_${rawNid}.json`, null).catch(() => null);
+              await r2PutJson(env, `cards/docs/nid_${rawNid}.json`, {
+                ...(prevNidDoc && typeof prevNidDoc === 'object' ? prevNidDoc : {}),
+                docId: `nid_${rawNid}`,
+                nid_number: rawNid,
+                family_id: docId,
+                ...(nextCard.name_bn ? { name_bn: nextCard.name_bn } : {}),
+                ...(nextCard.dob ? { dob: nextCard.dob } : {}),
+                ...(nextCard.mobile_number ? { mobile_number: nextCard.mobile_number } : {}),
+                ...(nextCard.summary_readiness_pct !== undefined ? { summary_readiness_pct: nextCard.summary_readiness_pct } : {}),
+                backup_timestamp: nextCard.backup_timestamp || nowIso,
+                ...(nextCard.latest_backup_json ? { latest_backup_json: nextCard.latest_backup_json } : {})
               }).catch(() => {});
             }
+
             if (body.snapshot !== false && body.backup && typeof body.backup === 'object') {
-              const subUrl = `${FIRESTORE_CARDS_BASE}/${encodeURIComponent(docId)}/backups/bk_${Date.now()}?updateMask.fieldPaths=backup_json&updateMask.fieldPaths=timestamp&updateMask.fieldPaths=readiness_pct`;
-              await workerFirestoreFetch(env, subUrl, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  fields: {
-                    backup_json: { stringValue: clampUtf8String(JSON.stringify(body.backup), 420000) },
-                    timestamp: { timestampValue: body.backup.backupTimestamp || nowIso },
-                    readiness_pct: { integerValue: String(Math.round(Number(body.backup.readinessPct) || 0)) }
-                  }
-                })
+              await r2PutJson(env, `cards/backups/${docId}/bk_${Date.now()}.json`, {
+                backup_json: clampUtf8String(JSON.stringify(body.backup), 420000),
+                timestamp: body.backup.backupTimestamp || nowIso,
+                readiness_pct: Math.round(Number(body.backup.readinessPct) || 0)
               }).catch(() => {});
             }
           })();
@@ -3855,7 +3544,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // Authenticated Survey Houses & Map Data API (/api/houses)
+    // Authenticated Survey Houses & Map Data API (/api/houses -> Cloudflare R2)
     if (path === '/api/houses') {
       const HOUSE_HEADERS = {
         ...CORS_HEADERS,
@@ -3863,30 +3552,9 @@ ${JSON.stringify(sourceOnly)}`;
       };
       if (request.method === 'GET') {
         try {
-          const fetchCollectionCompact = async (baseUrl, maxPages = 10) => {
-            const list = [];
-            let pageToken = '';
-            for (let p = 0; p < maxPages; p++) {
-              const reqUrl = `${baseUrl}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-              const r = await workerFirestoreFetch(env, reqUrl).catch(() => null);
-              if (!r || !r.ok) break;
-              const j = await r.json().catch(() => ({}));
-              const docs = Array.isArray(j.documents) ? j.documents : [];
-              for (const d of docs) {
-                const parsed = parseWorkerFirestoreFields(d);
-                delete parsed.latest_backup_json;
-                delete parsed.backup_json;
-                if (parsed.docId) list.push(parsed);
-              }
-              if (!j.nextPageToken) break;
-              pageToken = j.nextPageToken;
-            }
-            return list;
-          };
-          const [houses, cards] = await Promise.all([
-            fetchCollectionCompact(FIRESTORE_HOUSES_BASE, 10),
-            fetchCollectionCompact(FIRESTORE_CARDS_BASE, 10)
-          ]);
+          const idx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
+          const houses = Object.entries(idx?.houses || {}).map(([id, h]) => compactSummaryEntry(id, h));
+          const cards = Object.entries(idx?.cards || {}).map(([id, c]) => compactSummaryEntry(id, c));
           return Response.json({ success: true, houses, cards }, { headers: HOUSE_HEADERS });
         } catch (err) {
           return Response.json({ success: false, error: err.message, houses: [], cards: [] }, { status: 500, headers: HOUSE_HEADERS });
@@ -3901,68 +3569,64 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: false, error: 'house docId প্রয়োজন।' }, { status: 400, headers: HOUSE_HEADERS });
           }
           const nowIso = raw.updated_at || new Date().toISOString();
-          const fields = {
-            updated_at: { timestampValue: nowIso },
-            survey_status: { stringValue: String(raw.survey_status || 'INCOMPLETE_ACTIONABLE').slice(0, 48) }
-          };
           const cleanName = String(raw.ladyName || raw.lady_name || raw.primary_lady_name_bn || '').trim().slice(0, 140);
-          if (cleanName) {
-            fields.lady_name = { stringValue: cleanName };
-            fields.primary_lady_name_bn = { stringValue: cleanName };
-          }
           const cleanNid = normalizeDigits(raw.nid_number || raw.nid || '').replace(/[^0-9]/g, '').slice(0, 24);
           const cleanFid = normalizeDigits(raw.family_id || raw.familyId || '').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 64);
-          if (cleanNid) fields.nid_number = { stringValue: cleanNid };
-          if (cleanFid) fields.family_id = { stringValue: cleanFid };
-          if (raw.contactPhone || raw.contact_phone || raw.mobile_number) {
-            fields.contact_phone = { stringValue: String(raw.contactPhone || raw.contact_phone || raw.mobile_number).trim().slice(0, 32) };
+          const patch = {
+            docId,
+            updated_at: nowIso,
+            survey_status: String(raw.survey_status || 'INCOMPLETE_ACTIONABLE').slice(0, 48)
+          };
+          if (cleanName) {
+            patch.lady_name = cleanName;
+            patch.primary_lady_name_bn = cleanName;
           }
-          if (raw.village) fields.village = { stringValue: String(raw.village).trim().slice(0, 120) };
-          if (raw.notes) fields.notes = { stringValue: String(raw.notes).trim().slice(0, 600) };
-          if (raw.source) fields.source = { stringValue: String(raw.source).trim().slice(0, 48) };
-          if (raw.room_code || body.room) fields.room_code = { stringValue: normalizeWorkerRoomCode(raw.room_code || body.room) };
-          if (raw.collector_name || raw.collectorName) fields.collector_name = { stringValue: String(raw.collector_name || raw.collectorName).trim().slice(0, 64) };
+          if (cleanNid) patch.nid_number = cleanNid;
+          if (cleanFid) patch.family_id = cleanFid;
+          if (raw.contactPhone || raw.contact_phone || raw.mobile_number) {
+            patch.contact_phone = String(raw.contactPhone || raw.contact_phone || raw.mobile_number).trim().slice(0, 32);
+          }
+          if (raw.village) patch.village = String(raw.village).trim().slice(0, 120);
+          if (raw.notes) patch.notes = String(raw.notes).trim().slice(0, 600);
+          if (raw.source) patch.source = String(raw.source).trim().slice(0, 48);
+          if (raw.room_code || body.room) patch.room_code = normalizeWorkerRoomCode(raw.room_code || body.room);
+          if (raw.collector_name || raw.collectorName) patch.collector_name = String(raw.collector_name || raw.collectorName).trim().slice(0, 64);
           if (Array.isArray(raw.missing_items) && raw.missing_items.length) {
-            fields.missing_items = { stringValue: raw.missing_items.slice(0, 20).join(',') };
+            patch.missing_items = raw.missing_items.slice(0, 20).join(',');
           } else if (typeof raw.missing_items === 'string' && raw.missing_items.trim()) {
-            fields.missing_items = { stringValue: raw.missing_items.trim().slice(0, 300) };
+            patch.missing_items = raw.missing_items.trim().slice(0, 300);
           }
           const lat = Number(raw.lat);
           const lng = Number(raw.lng);
           if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-            fields.lat = { doubleValue: lat };
-            fields.lng = { doubleValue: lng };
-            fields.accuracy = { integerValue: String(Math.max(1, Math.round(Number(raw.accuracy) || 15))) };
-            if (raw.plusCode || raw.plus_code) fields.plus_code = { stringValue: String(raw.plusCode || raw.plus_code).slice(0, 32) };
-            fields.geo_recorded_at = { timestampValue: raw.geo_recorded_at || nowIso };
-          }
-          const mask = Object.keys(fields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          const encId = encodeURIComponent(docId);
-          const [hRes, cRes] = await Promise.all([
-            workerFirestoreFetch(env, `${FIRESTORE_HOUSES_BASE}/${encId}?${mask}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ fields })
-            }).catch(() => null),
-            workerFirestoreFetch(env, `${FIRESTORE_CARDS_BASE}/${encId}?${mask}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ fields })
-            }).catch(() => null)
-          ]);
-          if (!(hRes && hRes.ok) && !(cRes && cRes.ok)) {
-            return Response.json({ success: false, error: `বাড়ি সেভ ব্যর্থ (HTTP ${hRes?.status || cRes?.status || 502})` }, { status: 502, headers: HOUSE_HEADERS });
+            patch.lat = lat;
+            patch.lng = lng;
+            patch.accuracy = Math.max(1, Math.round(Number(raw.accuracy) || 15));
+            if (raw.plusCode || raw.plus_code) patch.plus_code = String(raw.plusCode || raw.plus_code).slice(0, 32);
+            patch.geo_recorded_at = raw.geo_recorded_at || nowIso;
           }
 
+          await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+            const houses = { ...(idx?.houses || {}) };
+            const cards = { ...(idx?.cards || {}) };
+            houses[docId] = compactSummaryEntry(docId, { ...(houses[docId] || {}), ...patch });
+            cards[docId] = compactSummaryEntry(docId, { ...(cards[docId] || {}), ...patch });
+            if (cleanFid && cleanNid && docId !== `nid_${cleanNid}` && houses[`nid_${cleanNid}`]) {
+              houses[`nid_${cleanNid}`] = { ...houses[`nid_${cleanNid}`], family_id: cleanFid, updated_at: nowIso };
+            }
+            return { data: { houses, cards }, result: { ok: true } };
+          });
+
           const postWork = (async () => {
+            const prevHouse = await r2ReadJson(env, `houses/docs/${docId}.json`, null).catch(() => null);
+            await r2PutJson(env, `houses/docs/${docId}.json`, { ...(prevHouse || {}), ...patch }).catch(() => {});
+            const prevCard = await r2ReadJson(env, `cards/docs/${docId}.json`, null).catch(() => null);
+            await r2PutJson(env, `cards/docs/${docId}.json`, { ...(prevCard || {}), ...patch }).catch(() => {});
             if (cleanFid && cleanNid && docId !== `nid_${cleanNid}`) {
-              const linkFields = { family_id: { stringValue: cleanFid }, updated_at: { timestampValue: nowIso } };
-              const linkMask = Object.keys(linkFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-              await workerFirestoreFetch(env, `${FIRESTORE_HOUSES_BASE}/${encodeURIComponent(`nid_${cleanNid}`)}?${linkMask}&currentDocument.exists=true`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ fields: linkFields })
-              }).catch(() => {});
+              const nidHouse = await r2ReadJson(env, `houses/docs/nid_${cleanNid}.json`, null).catch(() => null);
+              if (nidHouse) {
+                await r2PutJson(env, `houses/docs/nid_${cleanNid}.json`, { ...nidHouse, family_id: cleanFid, updated_at: nowIso }).catch(() => {});
+              }
             }
             if (body.emitRoom !== false && (body.room || raw.room_code)) {
               const rCode = normalizeWorkerRoomCode(body.room || raw.room_code);
@@ -3975,7 +3639,7 @@ ${JSON.stringify(sourceOnly)}`;
                 contactPhone: raw.contactPhone || raw.contact_phone || raw.mobile_number || '',
                 village: raw.village || '',
                 ...(Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng, accuracy: Math.max(1, Math.round(Number(raw.accuracy) || 15)), plusCode: raw.plusCode || raw.plus_code || '' } : {}),
-                survey_status: fields.survey_status.stringValue,
+                survey_status: patch.survey_status,
                 updated_at: nowIso
               }, {
                 senderName: body.senderName || raw.collector_name || 'ফিল্ড ডিভাইস',
@@ -3987,14 +3651,14 @@ ${JSON.stringify(sourceOnly)}`;
           if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(postWork);
           else await postWork;
 
-          return Response.json({ success: true, docId, house: { ...raw, docId, updated_at: nowIso } }, { headers: HOUSE_HEADERS });
+          return Response.json({ success: true, docId, house: { ...raw, ...patch } }, { headers: HOUSE_HEADERS });
         } catch (err) {
           return Response.json({ success: false, error: err.message }, { status: 400, headers: HOUSE_HEADERS });
         }
       }
     }
 
-    // Multi-Device Application Queue API (Web Clone Form <-> Bookmarklet Top Queue Bar)
+    // Multi-Device Application Queue API (Web Clone Form <-> Bookmarklet Top Queue Bar -> Cloudflare R2 CAS)
     if (path === '/api/applications') {
       const APP_HEADERS = {
         ...CORS_HEADERS,
@@ -4009,91 +3673,56 @@ ${JSON.stringify(sourceOnly)}`;
           const includeMedia = url.searchParams.get('includeMedia') === '1';
 
           if (singleId) {
-            const docRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(singleId)}?t=${Date.now()}`).catch(() => null);
-            if (!docRes || !docRes.ok) {
+            let docObj = await r2ReadJson(env, `apps/docs/${singleId}.json`, null).catch(() => null);
+            if (!docObj) {
+              const idx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+              docObj = idx?.apps?.[singleId] || null;
+            }
+            if (!docObj) {
               return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
             }
-            const docJson = await docRes.json().catch(() => null);
-            const application = parseSurveyApplicationDoc(docJson);
+            const application = parseSurveyApplicationDoc(docObj);
             let media = null;
             if (includeMedia) {
-              const mRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(singleId)}/media/bundle?t=${Date.now()}`).catch(() => null);
-              if (mRes && mRes.ok) {
-                const mDoc = await mRes.json().catch(() => null);
-                const mf = mDoc?.fields || {};
+              const mDoc = await r2ReadJson(env, `apps/media/${singleId}.json`, null).catch(() => null);
+              if (mDoc && typeof mDoc === 'object') {
                 media = {
-                  photoData: mf.photo_data?.stringValue || '',
-                  signatureData: mf.signature_data?.stringValue || '',
-                  houseData: mf.house_data?.stringValue || '',
-                  nidFrontData: mf.nid_front_data?.stringValue || '',
-                  nidBackData: mf.nid_back_data?.stringValue || ''
+                  photoData: mDoc.photoData || mDoc.photo_data || '',
+                  signatureData: mDoc.signatureData || mDoc.signature_data || '',
+                  houseData: mDoc.houseData || mDoc.house_data || '',
+                  nidFrontData: mDoc.nidFrontData || mDoc.nid_front_data || '',
+                  nidBackData: mDoc.nidBackData || mDoc.nid_back_data || ''
                 };
               }
             }
             return Response.json({ success: true, application, media }, { headers: APP_HEADERS });
           }
 
+          const idx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const allAppsRaw = Object.values(idx?.apps || {});
           if (nidCheck || String(rawDocParam || '').trim()) {
             let foundApp = null;
             if (nidCheck) {
               const directIds = [`APP_${nidCheck}`];
               if (nidCheck.length === 17) directIds.push(`APP_${nidCheck.slice(4)}`);
               for (const candId of directIds) {
-                const docRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(candId)}?t=${Date.now()}`).catch(() => null);
-                if (docRes && docRes.ok) {
-                  const docJson = await docRes.json().catch(() => null);
-                  if (docJson && docJson.fields) {
-                    foundApp = parseSurveyApplicationDoc(docJson);
-                    break;
-                  }
+                if (idx?.apps?.[candId]) {
+                  foundApp = parseSurveyApplicationDoc(idx.apps[candId]);
+                  break;
                 }
               }
               if (!foundApp) {
-                const qRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}:runQuery`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    structuredQuery: {
-                      from: [{ collectionId: 'survey_applications' }],
-                      where: {
-                        fieldFilter: {
-                          field: { fieldPath: 'canonical_doc_number' },
-                          op: 'EQUAL',
-                          value: { stringValue: nidCheck }
-                        }
-                      },
-                      limit: 1
-                    }
-                  })
-                }).catch(() => null);
-                if (qRes && qRes.ok) {
-                  const rows = await qRes.json().catch(() => null);
-                  const hitDoc = Array.isArray(rows) ? rows.find((r) => r && r.document)?.document : null;
-                  if (hitDoc) foundApp = parseSurveyApplicationDoc(hitDoc);
-                }
-              }
-              if (!foundApp && (nidCheck.length === 13 || nidCheck.length === 17)) {
-                let pageToken = '';
-                for (let page = 0; page < 8 && !foundApp; page++) {
-                  const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-                  const fsRes = await workerFirestoreFetch(env, pageUrl).catch(() => null);
-                  if (!fsRes || !fsRes.ok) break;
-                  const j = await fsRes.json().catch(() => ({}));
-                  const docs = Array.isArray(j.documents) ? j.documents : [];
-                  for (const d of docs) {
-                    const parsedApp = parseSurveyApplicationDoc(d);
-                    const cDoc = parsedApp.canonicalDocNumber || '';
-                    if (
-                      cDoc === nidCheck ||
-                      (nidCheck.length === 13 && cDoc.length === 17 && cDoc.endsWith(nidCheck)) ||
-                      (nidCheck.length === 17 && cDoc.length === 13 && nidCheck.endsWith(cDoc))
-                    ) {
-                      foundApp = parsedApp;
-                      break;
-                    }
+                for (const rawApp of allAppsRaw) {
+                  const parsedApp = parseSurveyApplicationDoc(rawApp);
+                  const cDoc = parsedApp.canonicalDocNumber || '';
+                  if (
+                    cDoc === nidCheck ||
+                    (nidCheck.length === 13 && cDoc.length === 17 && cDoc.endsWith(nidCheck)) ||
+                    (nidCheck.length === 17 && cDoc.length === 13 && nidCheck.endsWith(cDoc))
+                  ) {
+                    foundApp = parsedApp;
+                    break;
                   }
-                  if (!j.nextPageToken) break;
-                  pageToken = j.nextPageToken;
                 }
               }
             }
@@ -4112,42 +3741,7 @@ ${JSON.stringify(sourceOnly)}`;
           const collectorFilter = String(url.searchParams.get('collector') || '').trim();
           const liteMode = url.searchParams.get('lite') === '1';
 
-          let allApps = [];
-          const qAppsRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}:runQuery`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
-            body: JSON.stringify({
-              structuredQuery: {
-                from: [{ collectionId: 'survey_applications' }],
-                orderBy: [{ field: { fieldPath: 'updated_at_ms' }, direction: 'DESCENDING' }],
-                limit: 600
-              }
-            })
-          }).catch(() => null);
-          if (qAppsRes && qAppsRes.ok) {
-            const rows = await qAppsRes.json().catch(() => null);
-            if (Array.isArray(rows)) {
-              for (const r of rows) {
-                if (r && r.document) allApps.push(parseSurveyApplicationDoc(r.document));
-              }
-            }
-          }
-          if (!allApps.length) {
-            let pageToken = '';
-            for (let page = 0; page < 8; page++) {
-              const pageUrl = `${FIRESTORE_APPLICATIONS_BASE}?pageSize=200&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-              const fsRes = await workerFirestoreFetch(env, pageUrl).catch(() => null);
-              if (!fsRes || !fsRes.ok) break;
-              const j = await fsRes.json().catch(() => ({}));
-              const docs = Array.isArray(j.documents) ? j.documents : [];
-              for (const d of docs) {
-                allApps.push(parseSurveyApplicationDoc(d));
-              }
-              if (!j.nextPageToken) break;
-              pageToken = j.nextPageToken;
-            }
-          }
-
+          let allApps = allAppsRaw.map((a) => parseSurveyApplicationDoc(a));
           if (roomFilter) {
             allApps = allApps.filter((a) => a.roomCode === roomFilter);
           }
@@ -4294,95 +3888,106 @@ ${JSON.stringify(sourceOnly)}`;
             if (!targetId) {
               return Response.json({ success: false, error: 'appId প্রয়োজন।' }, { status: 400, headers: APP_HEADERS });
             }
-            const curRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?t=${now}`).catch(() => null);
-            if (!curRes || !curRes.ok) {
-              return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
-            }
-            const curDocJson = await curRes.json().catch(() => ({}));
-            const existing = parseSurveyApplicationDoc(curDocJson);
-            const expectedUpdateTime = typeof curDocJson?.updateTime === 'string' ? curDocJson.updateTime : '';
 
-            const actionColName = String(raw.collector_name || raw.collectorName || '').trim();
-            if (actionColName) {
-              const actionRoom = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existing.roomCode || 'FC-101');
-              const blocked = await getRoomBlockedCollectors(actionRoom);
-              if (blocked.some(b => b.toLowerCase() === actionColName.toLowerCase())) {
-                return Response.json({ success: false, error: `সহকারী "${actionColName}"-এর এক্সেস স্থগিত করা হয়েছে।` }, { status: 403, headers: APP_HEADERS });
+            const casOutcome = await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), async (idx) => {
+              const appsMap = { ...(idx?.apps || {}) };
+              const rawExisting = appsMap[targetId];
+              if (!rawExisting) {
+                return { abort: true, result: { ok: false, status: 404, error: 'আবেদনটি পাওয়া যায়নি।' } };
               }
-            }
+              const existing = parseSurveyApplicationDoc(rawExisting);
+              const expectedMs = Number(raw.expectedUpdatedAtMs ?? raw.expected_updated_at_ms ?? 0);
+              if (!raw.force && expectedMs > 0 && existing.updatedAtMs && Number(existing.updatedAtMs) !== expectedMs) {
+                return {
+                  abort: true,
+                  result: {
+                    ok: false,
+                    status: 409,
+                    conflict: true,
+                    locked: action === 'claim',
+                    error: 'এই আবেদনটি একই সময়ে অন্য ডিভাইসে ক্লেইম বা আপডেট হয়েছে — রিফ্রেশ করে আবার চেষ্টা করুন।',
+                    application: existing
+                  }
+                };
+              }
+              const actionColName = String(raw.collector_name || raw.collectorName || '').trim();
+              if (actionColName) {
+                const actionRoom = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existing.roomCode || 'FC-101');
+                const blocked = await getRoomBlockedCollectors(actionRoom);
+                if (blocked.some(b => b.toLowerCase() === actionColName.toLowerCase())) {
+                  return { abort: true, result: { ok: false, status: 403, error: `সহকারী "${actionColName}"-এর এক্সেস স্থগিত করা হয়েছে।` } };
+                }
+              }
 
-            const patchFields = { updated_at_ms: { integerValue: String(now) } };
-
-            if (action === 'claim') {
-              const actor = String(raw.claimedBy || raw.claimed_by || 'operator').slice(0, 64);
-              const lockAgeMs = now - (existing.claimedAtMs || 0);
-              if (
-                !raw.force
-                && existing.queueStatus === 'in_progress'
-                && existing.claimedBy
-                && existing.claimedBy !== actor
-                && lockAgeMs < 15 * 60 * 1000
-              ) {
-                return Response.json({
-                  success: false,
-                  locked: true,
-                  error: `এই আবেদনটি ইতিমধ্যেই অন্য ডিভাইসে (${existing.claimedBy}) চলমান আছে।`,
-                  application: existing
-                }, { status: 409, headers: APP_HEADERS });
+              const nextRec = { ...existing, updatedAtMs: now };
+              if (action === 'claim') {
+                const actor = String(raw.claimedBy || raw.claimed_by || 'operator').slice(0, 64);
+                const lockAgeMs = now - (existing.claimedAtMs || 0);
+                if (
+                  !raw.force
+                  && existing.queueStatus === 'in_progress'
+                  && existing.claimedBy
+                  && existing.claimedBy !== actor
+                  && lockAgeMs < 15 * 60 * 1000
+                ) {
+                  return {
+                    abort: true,
+                    result: {
+                      ok: false,
+                      status: 409,
+                      locked: true,
+                      error: `এই আবেদনটি ইতিমধ্যেই অন্য ডিভাইসে (${existing.claimedBy}) চলমান আছে।`,
+                      application: existing
+                    }
+                  };
+                }
+                nextRec.queueStatus = nextRec.queue_status = 'in_progress';
+                nextRec.claimedBy = nextRec.claimed_by = actor;
+                nextRec.claimedAtMs = now;
+                nextRec.fixNote = nextRec.fix_note = '';
+              } else if (action === 'release') {
+                nextRec.queueStatus = nextRec.queue_status = 'queued';
+                nextRec.claimedBy = nextRec.claimed_by = '';
+                nextRec.claimedAtMs = 0;
+              } else if (action === 'needs_fix') {
+                nextRec.queueStatus = nextRec.queue_status = 'needs_fix';
+                nextRec.claimedBy = nextRec.claimed_by = '';
+                const fNote = String(raw.fixNote || raw.fix_note || 'তথ্য সংশোধন প্রয়োজন').slice(0, 400);
+                nextRec.fixNote = nextRec.fix_note = fNote;
+              } else if (action === 'link_family_id') {
+                const gfid = normalizeDigits(raw.govFamilyId || raw.gov_family_id || '').replace(/[^0-9]/g, '').slice(0, 64);
+                if (gfid) nextRec.govFamilyId = nextRec.gov_family_id = gfid;
+              } else if (action === 'submitted') {
+                const gfid = normalizeDigits(raw.govFamilyId || raw.gov_family_id || existing.govFamilyId || '').replace(/[^0-9]/g, '').slice(0, 64);
+                nextRec.queueStatus = nextRec.queue_status = 'submitted';
+                nextRec.submittedAtMs = now;
+                if (gfid) nextRec.govFamilyId = nextRec.gov_family_id = gfid;
+                if (raw.payload && typeof raw.payload === 'object') {
+                  nextRec.payload = stripLargePayloadFields({ ...(existing.payload || {}), ...raw.payload });
+                }
+                if (Number.isFinite(Number(raw.memberCount)) && Number(raw.memberCount) > 0) {
+                  const mc = Math.round(Number(raw.memberCount));
+                  nextRec.memberCount = nextRec.member_count = mc;
+                }
               }
-              patchFields.queue_status = { stringValue: 'in_progress' };
-              patchFields.claimed_by = { stringValue: actor };
-              patchFields.claimed_at_ms = { integerValue: String(now) };
-              patchFields.fix_note = { stringValue: '' };
-            } else if (action === 'release') {
-              patchFields.queue_status = { stringValue: 'queued' };
-              patchFields.claimed_by = { stringValue: '' };
-              patchFields.claimed_at_ms = { integerValue: '0' };
-            } else if (action === 'needs_fix') {
-              patchFields.queue_status = { stringValue: 'needs_fix' };
-              patchFields.claimed_by = { stringValue: '' };
-              patchFields.fix_note = { stringValue: String(raw.fixNote || raw.fix_note || 'তথ্য সংশোধন প্রয়োজন').slice(0, 400) };
-            } else if (action === 'link_family_id') {
-              const gfid = normalizeDigits(raw.govFamilyId || raw.gov_family_id || '').replace(/[^0-9]/g, '').slice(0, 64);
-              if (gfid) patchFields.gov_family_id = { stringValue: gfid };
-            } else if (action === 'submitted') {
-              const gfid = normalizeDigits(raw.govFamilyId || raw.gov_family_id || existing.govFamilyId || '').replace(/[^0-9]/g, '').slice(0, 64);
-              patchFields.queue_status = { stringValue: 'submitted' };
-              patchFields.submitted_at_ms = { integerValue: String(now) };
-              if (gfid) patchFields.gov_family_id = { stringValue: gfid };
-              if (raw.payload && typeof raw.payload === 'object') {
-                const mergedPayload = stripLargePayloadFields({ ...(existing.payload || {}), ...raw.payload });
-                const serialized = serializeBoundedPayload(mergedPayload);
-                patchFields.payload_json = { stringValue: serialized.json };
-              }
-              if (Number.isFinite(Number(raw.memberCount)) && Number(raw.memberCount) > 0) {
-                patchFields.member_count = { integerValue: String(Math.round(Number(raw.memberCount))) };
-              }
-            }
-
-            const mask = Object.keys(patchFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-            const precondition = (!raw.force && expectedUpdateTime)
-              ? `&currentDocument.updateTime=${encodeURIComponent(expectedUpdateTime)}`
-              : '';
-            const pRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(targetId)}?${mask}${precondition}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ fields: patchFields })
+              appsMap[targetId] = nextRec;
+              return { data: { apps: appsMap }, result: { ok: true, application: nextRec } };
             });
-            if (!pRes.ok) {
-              if ([400, 409, 412].includes(pRes.status)) {
-                return Response.json({
-                  success: false,
-                  conflict: true,
-                  locked: action === 'claim',
-                  error: 'এই আবেদনটি একই সময়ে অন্য ডিভাইসে ক্লেইম বা আপডেট হয়েছে — রিফ্রেশ করে আবার চেষ্টা করুন।'
-                }, { status: 409, headers: APP_HEADERS });
-              }
-              return Response.json({ success: false, error: `Firestore HTTP ${pRes.status}` }, { status: 502, headers: APP_HEADERS });
+
+            if (!casOutcome || !casOutcome.ok) {
+              return Response.json({
+                success: false,
+                ...(casOutcome?.conflict ? { conflict: true } : {}),
+                ...(casOutcome?.locked ? { locked: true } : {}),
+                error: casOutcome?.error || 'আবেদন আপডেট ব্যর্থ হয়েছে।',
+                ...(casOutcome?.application ? { application: casOutcome.application } : {})
+              }, { status: casOutcome?.status || 409, headers: APP_HEADERS });
             }
-            const updatedDoc = parseSurveyApplicationDoc(await pRes.json().catch(() => ({})));
+
+            const updatedDoc = casOutcome.application;
             const actionRoom = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || updatedDoc.roomCode || 'FC-101');
             const bgSync = (async () => {
+              await r2PutJson(env, `apps/docs/${targetId}.json`, updatedDoc).catch(() => {});
               await mirrorApplicationStatusToHouseAndCard(env, updatedDoc, { fixNote: updatedDoc.fixNote });
               await emitWorkerRoomSyncSignal(env, actionRoom, 'application_status', `🔄 কিউ আপডেট: ${updatedDoc.applicantNameBn || updatedDoc.canonicalDocNumber || updatedDoc.appId} (${updatedDoc.queueStatus})`, {
                 appId: updatedDoc.appId,
@@ -4428,11 +4033,8 @@ ${JSON.stringify(sourceOnly)}`;
           }
 
           const appId = makeApplicationId(canonicalDoc, raw.appId || raw.app_id);
-          const existingRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?t=${now}`).catch(() => null);
-          let existingApp = null;
-          if (existingRes && existingRes.ok) {
-            existingApp = parseSurveyApplicationDoc(await existingRes.json().catch(() => ({})));
-          }
+          const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const existingApp = idxBefore?.apps?.[appId] ? parseSurveyApplicationDoc(idxBefore.apps[appId]) : null;
 
           if (raw.checkDuplicateOnly) {
             return Response.json({ success: true, exists: Boolean(existingApp), application: existingApp }, { headers: APP_HEADERS });
@@ -4442,12 +4044,15 @@ ${JSON.stringify(sourceOnly)}`;
             if (raw.source === 'bookmarklet' && (raw.govFamilyId || raw.gov_family_id)) {
               const gfid = normalizeDigits(raw.govFamilyId || raw.gov_family_id).replace(/[^0-9]/g, '').slice(0, 64);
               if (gfid && gfid !== existingApp.govFamilyId) {
-                await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?updateMask.fieldPaths=gov_family_id&updateMask.fieldPaths=updated_at_ms`, {
-                  method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ fields: { gov_family_id: { stringValue: gfid }, updated_at_ms: { integerValue: String(now) } } })
+                await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+                  const appsMap = { ...(idx?.apps || {}) };
+                  if (appsMap[appId]) {
+                    appsMap[appId] = { ...appsMap[appId], govFamilyId: gfid, gov_family_id: gfid, updatedAtMs: now };
+                  }
+                  return { data: { apps: appsMap }, result: { ok: true } };
                 }).catch(() => {});
                 existingApp.govFamilyId = gfid;
+                await r2PutJson(env, `apps/docs/${appId}.json`, existingApp).catch(() => {});
               }
               return Response.json({ success: true, updatedExisting: true, application: existingApp }, { headers: APP_HEADERS });
             }
@@ -4501,11 +4106,11 @@ ${JSON.stringify(sourceOnly)}`;
               nid_back_data: 380 * 1024
             };
             const rawMediaItems = [
-              { key: 'photo_data', flag: 'photo', val: media.photoData ? String(media.photoData) : '' },
-              { key: 'signature_data', flag: 'signature', val: media.signatureData ? String(media.signatureData) : '' },
-              { key: 'house_data', flag: 'house', val: media.houseData ? String(media.houseData) : '' },
-              { key: 'nid_front_data', flag: 'nid_ref', val: media.nidFrontData ? String(media.nidFrontData) : '' },
-              { key: 'nid_back_data', flag: 'nid_back', val: media.nidBackData ? String(media.nidBackData) : '' }
+              { key: 'photo_data', camel: 'photoData', flag: 'photo', val: media.photoData ? String(media.photoData) : '' },
+              { key: 'signature_data', camel: 'signatureData', flag: 'signature', val: media.signatureData ? String(media.signatureData) : '' },
+              { key: 'house_data', camel: 'houseData', flag: 'house', val: media.houseData ? String(media.houseData) : '' },
+              { key: 'nid_front_data', camel: 'nidFrontData', flag: 'nid_ref', val: media.nidFrontData ? String(media.nidFrontData) : '' },
+              { key: 'nid_back_data', camel: 'nidBackData', flag: 'nid_back', val: media.nidBackData ? String(media.nidBackData) : '' }
             ].filter((it) => Boolean(it.val));
 
             const byteLen = (s) => new TextEncoder().encode(s).length;
@@ -4533,30 +4138,22 @@ ${JSON.stringify(sourceOnly)}`;
               }
             }
             if (keptItems.length > 0) {
-              const mediaFields = {
-                app_id: { stringValue: appId },
-                updated_at_ms: { integerValue: String(now) }
-              };
-              for (const it of keptItems) {
-                mediaFields[it.key] = { stringValue: it.val };
-              }
-              const mMask = Object.keys(mediaFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
               try {
-                const mRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}/media/bundle?${mMask}`, {
-                  method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ fields: mediaFields })
-                });
-                if (mRes && mRes.ok) {
+                const prevMedia = await r2ReadJson(env, `apps/media/${appId}.json`, () => ({ app_id: appId })).catch(() => ({ app_id: appId }));
+                const nextMedia = { ...(prevMedia || {}), app_id: appId, updated_at_ms: now };
+                for (const it of keptItems) {
+                  nextMedia[it.key] = it.val;
+                  nextMedia[it.camel] = it.val;
+                }
+                const putRes = await r2PutJson(env, `apps/media/${appId}.json`, nextMedia);
+                if (putRes) {
                   mediaSavedOk = true;
                   for (const it of keptItems) uploadedMediaFlags.push(it.flag);
                 } else {
-                  const errTxt = mRes ? await mRes.text().catch(() => '') : '';
-                  mediaError = `Firestore media PATCH HTTP ${mRes ? mRes.status : 'unknown'}${errTxt ? `: ${errTxt.slice(0, 120)}` : ''}`;
-                  console.error('[WorkerApplications] Media bundle save failed:', mediaError);
+                  mediaError = 'Cloudflare R2 media bundle save failed';
                 }
               } catch (mErr) {
-                mediaError = `Firestore media PATCH network error: ${mErr?.message || mErr}`;
+                mediaError = `R2 media save error: ${mErr?.message || mErr}`;
                 console.error('[WorkerApplications] Media bundle save error:', mediaError);
               }
             } else if (mediaErrors.length) {
@@ -4573,7 +4170,7 @@ ${JSON.stringify(sourceOnly)}`;
           const mobileNumber = normalizeDigits(step2.mobile || raw.mobile_number || payload.mobile_number || '').replace(/[^0-9]/g, '').slice(0, 15);
           const village = String(step4.village || raw.village || '').trim();
 
-          const normalizedPayload = {
+          const normalizedPayload = stripLargePayloadFields({
             ...payload,
             app_id: appId,
             canonical_doc_number: canonicalDoc,
@@ -4582,7 +4179,7 @@ ${JSON.stringify(sourceOnly)}`;
             step1: { ...step1, docType, docNumber: canonicalDoc, dob },
             step2: { ...step2, nameBn, nameEn, mobile: mobileNumber },
             step9_members: members
-          };
+          });
           const serializedPayload = serializeSafePayloadJson(normalizedPayload);
           if (!serializedPayload.ok) {
             return Response.json({
@@ -4593,7 +4190,7 @@ ${JSON.stringify(sourceOnly)}`;
 
           const declaredTotal = Number(raw.member_count ?? raw.memberCount ?? payload.step5?.totalMembers ?? 0) || 0;
           const computedMemberCount = Math.max(declaredTotal, (nameBn || nameEn || canonicalDoc) ? (members.length + 1) : members.length);
-          const appRecord = {
+          const savedParsed = buildSurveyApplicationRecord({
             app_id: appId,
             canonical_doc_number: canonicalDoc,
             doc_type: docType,
@@ -4607,7 +4204,7 @@ ${JSON.stringify(sourceOnly)}`;
             room_code: normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existingApp?.roomCode || 'FC-101'),
             claimed_by: queueStatus === 'queued' ? '' : (existingApp?.claimedBy || ''),
             claimed_at_ms: queueStatus === 'queued' ? 0 : (existingApp?.claimedAtMs || 0),
-            submitted_at_ms: existingApp?.submittedAtMs || 0,
+            submitted_at_ms: queueStatus === 'submitted' ? (existingApp?.submittedAtMs || now) : (existingApp?.submittedAtMs || 0),
             gov_family_id: String(raw.gov_family_id || raw.govFamilyId || existingApp?.govFamilyId || '').trim(),
             fix_note: queueStatus === 'queued' ? '' : (existingApp?.fixNote || ''),
             readiness_pct: Number(raw.readiness_pct ?? raw.readinessPct ?? existingApp?.readinessPct ?? 0) || 0,
@@ -4624,22 +4221,15 @@ ${JSON.stringify(sourceOnly)}`;
             updated_at_ms: now,
             payload: normalizedPayload,
             payload_json_str: serializedPayload.json
-          };
-
-          const fields = buildSurveyApplicationFields(appRecord);
-          const mask = Object.keys(fields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          const saveRes = await workerFirestoreFetch(env, `${FIRESTORE_APPLICATIONS_BASE}/${encodeURIComponent(appId)}?${mask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields })
           });
-          if (!saveRes.ok) {
-            const errTxt = await saveRes.text().catch(() => '');
-            return Response.json({ success: false, error: `ডাটাবেসে সেভ ব্যর্থ (HTTP ${saveRes.status}): ${errTxt.slice(0, 140)}` }, { status: 502, headers: APP_HEADERS });
-          }
 
-          const savedParsed = parseSurveyApplicationDoc(await saveRes.json().catch(() => ({})));
-          // Live map & room bridge: mirror valid Clone App GPS coordinates to surveyed_houses + room signal
+          await r2PutJson(env, `apps/docs/${appId}.json`, savedParsed);
+          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+            const appsMap = { ...(idx?.apps || {}) };
+            appsMap[appId] = savedParsed;
+            return { data: { apps: appsMap }, result: { ok: true } };
+          });
+
           const validLat = savedParsed.lat !== null && Number.isFinite(Number(savedParsed.lat)) && Number(savedParsed.lat) >= -90 && Number(savedParsed.lat) <= 90;
           const validLng = savedParsed.lng !== null && Number.isFinite(Number(savedParsed.lng)) && Number(savedParsed.lng) >= -180 && Number(savedParsed.lng) <= 180;
           const hasValidGps = validLat && validLng && !(Number(savedParsed.lat) === 0 && Number(savedParsed.lng) === 0) && Boolean(nameBn || nameEn);
@@ -4647,33 +4237,33 @@ ${JSON.stringify(sourceOnly)}`;
           const houseDocId = canonicalDoc ? `nid_${canonicalDoc}` : appId;
           const mirrorTask = (async () => {
             if (hasValidGps) {
-              const houseFields = {
-                lady_name: { stringValue: (nameBn || nameEn).slice(0, 120) },
-                primary_lady_name_bn: { stringValue: (nameBn || nameEn).slice(0, 120) },
-                nid_number: { stringValue: canonicalDoc },
-                ...(savedParsed.govFamilyId ? { family_id: { stringValue: savedParsed.govFamilyId } } : {}),
-                contact_phone: { stringValue: mobileNumber },
-                village: { stringValue: village.slice(0, 120) },
-                lat: { doubleValue: Number(savedParsed.lat) },
-                lng: { doubleValue: Number(savedParsed.lng) },
-                plus_code: { stringValue: savedParsed.plusCode || '' },
-                survey_status: { stringValue: houseStatus },
-                room_code: { stringValue: savedParsed.roomCode || 'FC-101' },
-                collector_name: { stringValue: savedParsed.collectorName || '' },
-                source: { stringValue: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app' },
-                geo_recorded_at: { stringValue: appRecord.geo_recorded_at || new Date(now).toISOString() },
-                updated_at: { timestampValue: new Date(now).toISOString() }
+              const housePatch = {
+                docId: houseDocId,
+                lady_name: (nameBn || nameEn).slice(0, 120),
+                primary_lady_name_bn: (nameBn || nameEn).slice(0, 120),
+                nid_number: canonicalDoc,
+                ...(savedParsed.govFamilyId ? { family_id: savedParsed.govFamilyId } : {}),
+                contact_phone: mobileNumber,
+                village: village.slice(0, 120),
+                lat: Number(savedParsed.lat),
+                lng: Number(savedParsed.lng),
+                plus_code: savedParsed.plusCode || '',
+                survey_status: houseStatus,
+                room_code: savedParsed.roomCode || 'FC-101',
+                collector_name: savedParsed.collectorName || '',
+                source: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app',
+                geo_recorded_at: savedParsed.geo_recorded_at || new Date(now).toISOString(),
+                updated_at: new Date(now).toISOString(),
+                ...(Number.isFinite(Number(savedParsed.accuracy)) && Number(savedParsed.accuracy) > 0 ? { accuracy: Math.round(Number(savedParsed.accuracy)) } : {})
               };
-              if (Number.isFinite(Number(appRecord.accuracy)) && Number(appRecord.accuracy) > 0) {
-                houseFields.accuracy = { doubleValue: Math.round(Number(appRecord.accuracy)) };
-              }
-              const hMask = Object.keys(houseFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-              const hRes = await workerFirestoreFetch(env, `${FIRESTORE_DOCS_BASE}/surveyed_houses/${encodeURIComponent(houseDocId)}?${hMask}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ fields: houseFields })
-              }).catch((err) => { console.error('[WorkerMirror] surveyed_houses error:', err?.message || err); return null; });
-              if (hRes && !hRes.ok) console.warn('[WorkerMirror] surveyed_houses HTTP', hRes.status);
+              const prevH = await r2ReadJson(env, `houses/docs/${houseDocId}.json`, null).catch(() => null);
+              await r2PutJson(env, `houses/docs/${houseDocId}.json`, { ...(prevH || {}), ...housePatch }).catch(() => {});
+              await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+                const houses = { ...(idx?.houses || {}) };
+                const cards = { ...(idx?.cards || {}) };
+                houses[houseDocId] = compactSummaryEntry(houseDocId, { ...(houses[houseDocId] || {}), ...housePatch });
+                return { data: { houses, cards }, result: { ok: true } };
+              }).catch(() => {});
             } else {
               await mirrorApplicationStatusToHouseAndCard(env, savedParsed);
             }
@@ -4791,38 +4381,21 @@ ${JSON.stringify(sourceOnly)}`;
           gmodel: String(body.gmodel || '').trim().slice(0, 64),
           token: String(body.token || '').trim().slice(0, 128),
           createdAtMs: now,
-          expiresAtMs: now + PAIRING_CODE_TTL_MS
+          expiresAtMs: now + PAIRING_CODE_TTL_MS,
+          used: false
         };
         if (!pairing.gkey && !pairing.dkey && !pairing.token && !pairing.collectorName) {
           return Response.json({ success: false, error: 'পেয়ারিং তথ্য খালি।' }, { status: 400, headers: PAIR_HEADERS });
         }
         const code = generateWorkerPairingCode(8);
         WORKER_PAIRING_CACHE.set(code, pairing);
-
-        const fsDocUrl = `${FIRESTORE_COLLECTOR_ACCESS_BASE}/pair_${encodeURIComponent(code)}`;
-        const fsRes = await workerFirestoreFetch(env, fsDocUrl, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fields: {
-              room: { stringValue: pairing.room },
-              collector_name: { stringValue: pairing.collectorName },
-              gkey: { stringValue: pairing.gkey },
-              dkey: { stringValue: pairing.dkey },
-              provider: { stringValue: pairing.provider },
-              gmodel: { stringValue: pairing.gmodel },
-              token: { stringValue: pairing.token },
-              created_at_ms: { integerValue: String(pairing.createdAtMs) },
-              expires_at_ms: { integerValue: String(pairing.expiresAtMs) }
-            }
-          })
-        }).catch(() => null);
+        const putRes = await r2PutJson(env, `pairing/${code}.json`, pairing).catch(() => null);
         return Response.json({
           success: true,
           code,
           expiresAtMs: pairing.expiresAtMs,
           ttlSeconds: Math.round(PAIRING_CODE_TTL_MS / 1000),
-          persisted: Boolean(fsRes && fsRes.ok)
+          persisted: Boolean(putRes)
         }, { headers: PAIR_HEADERS });
       }
 
@@ -4831,37 +4404,26 @@ ${JSON.stringify(sourceOnly)}`;
         if (!code || code.length < 4 || code.length > 16) {
           return Response.json({ success: false, error: 'সঠিক পেয়ারিং কোড দিন।' }, { status: 400, headers: PAIR_HEADERS });
         }
-        let rec = WORKER_PAIRING_CACHE.get(code) || null;
-        if (rec) WORKER_PAIRING_CACHE.delete(code);
+        const cachedRec = WORKER_PAIRING_CACHE.get(code) || null;
+        if (cachedRec) WORKER_PAIRING_CACHE.delete(code);
 
-        const fsDocUrl = `${FIRESTORE_COLLECTOR_ACCESS_BASE}/pair_${encodeURIComponent(code)}`;
-        const fsRead = await workerFirestoreFetch(env, fsDocUrl, { cache: 'no-store' }).catch(() => null);
-        if (fsRead && fsRead.ok) {
-          const doc = await fsRead.json().catch(() => null);
-          const f = doc?.fields;
-          if (f) {
-            const expMs = Number(f.expires_at_ms?.integerValue || 0);
-            const delUrl = doc.updateTime
-              ? `${fsDocUrl}?currentDocument.updateTime=${encodeURIComponent(doc.updateTime)}`
-              : fsDocUrl;
-            const delRes = await workerFirestoreFetch(env, delUrl, { method: 'DELETE' }).catch(() => null);
-            if (delRes && (delRes.status === 404 || delRes.status === 409 || delRes.status === 412)) {
-              return Response.json({ success: false, error: 'পেয়ারিং কোড ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 409, headers: PAIR_HEADERS });
-            }
-            rec = {
-              room: f.room?.stringValue || 'FC-101',
-              collectorName: f.collector_name?.stringValue || '',
-              gkey: f.gkey?.stringValue || '',
-              dkey: f.dkey?.stringValue || '',
-              provider: f.provider?.stringValue || '',
-              gmodel: f.gmodel?.stringValue || '',
-              token: f.token?.stringValue || '',
-              createdAtMs: Number(f.created_at_ms?.integerValue || 0),
-              expiresAtMs: expMs
-            };
+        const pKey = `pairing/${code}.json`;
+        const cur = await r2ReadWithEtag(env, pKey, null).catch(() => ({ exists: false, data: null }));
+        let rec = cur.exists ? cur.data : cachedRec;
+        if (cur.exists && cur.data) {
+          if (cur.data.used) {
+            return Response.json({ success: false, error: 'পেয়ারিং কোড ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 409, headers: PAIR_HEADERS });
           }
+          const consumedPut = await r2PutJson(env, pKey, { ...cur.data, used: true, usedAtMs: now }, {
+            onlyIf: cur.etag ? { etagMatches: cur.etag } : undefined
+          }).catch(() => null);
+          if (!consumedPut) {
+            return Response.json({ success: false, error: 'পেয়ারিং কোড ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 409, headers: PAIR_HEADERS });
+          }
+          const delPromise = getMediaBucket(env).delete(pKey).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delPromise);
         }
-        if (!rec) {
+        if (!rec || rec.used) {
           return Response.json({ success: false, error: 'পেয়ারিং কোড পাওয়া যায়নি বা ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 404, headers: PAIR_HEADERS });
         }
         if (Date.now() > Number(rec.expiresAtMs || 0)) {
@@ -4876,14 +4438,17 @@ ${JSON.stringify(sourceOnly)}`;
       return Response.json({
         status: 'online',
         edge: 'cloudflare-worker',
+        hosting: 'cloudflare-pages',
+        storage: 'cloudflare-r2',
+        primaryOrigin: PRIMARY_ORIGIN,
         hasEnvApiKey: Boolean(env.GEMINI_API_KEY),
         hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY),
+        hasR2Storage: Boolean(env.FC_MEDIA),
         providers: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-argon', 'gemini-3.1-flash-lite', 'deepseek-flash'],
         bdtPerUsd: BDT_PER_USD,
         deepSeekPeakNow: isDeepSeekPeakUtc(),
         pricing: AI_MODEL_CATALOG,
-        features: ['room_messaging', 'cloud_room_sync', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control'],
-        upstream: ORIGIN_BASE
+        features: ['room_messaging', 'cloud_room_sync', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control', 'cloudflare_r2_storage']
       }, { headers: CORS_HEADERS });
     }
 
@@ -4927,20 +4492,10 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // Static & Bookmarklet Assets via global Firebase CDN upstream with full CORS (Worker mode)
     if (path === '/bookmarklet/extension.zip' || path === '/extension.zip') {
-      return Response.redirect(ORIGIN_BASE + '/extension.zip', 302);
+      return Response.redirect(PRIMARY_ORIGIN + '/extension.zip', 302);
     }
 
-    const upstreamRes = await fetch(ORIGIN_BASE + targetPath + url.search);
-    const outHeaders = new Headers(upstreamRes.headers);
-    outHeaders.set('Access-Control-Allow-Origin', '*');
-    if (shouldNoCache) {
-      outHeaders.set('Cache-Control', 'no-cache, no-store, must-revalidate');
-    }
-    return new Response(upstreamRes.body, {
-      status: upstreamRes.status,
-      headers: outHeaders
-    });
+    return Response.json({ success: false, error: 'Not Found' }, { status: 404, headers: CORS_HEADERS });
   }
 };

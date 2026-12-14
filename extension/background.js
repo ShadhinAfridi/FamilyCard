@@ -401,8 +401,7 @@ function extractTextFromGeminiResponse(res) {
   return '';
 }
 
-const FIRESTORE_ERROR_LOGS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/fc_error_logs';
-const FIRESTORE_ROOMS_FALLBACK_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels';
+const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
 
 function hasBengaliScript(str) {
   return /[\u0980-\u09FF]/.test(String(str || ''));
@@ -1020,54 +1019,28 @@ async function logBackendErrorToFirebase(entry = {}) {
     const id = `extbg_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
     const safeMsg = sanitizeOcrSecretText(entry.message || '').slice(0, 800);
     const safeDetail = sanitizeOcrSecretText(entry.detail || '').slice(0, 1500);
-    const safeEntry = { ...entry, message: safeMsg, detail: safeDetail, id, ts: nowMs };
-    const fields = {
-      id: { stringValue: id },
-      source: { stringValue: String(entry.source || 'extension-background').slice(0, 60) },
-      level: { stringValue: String(entry.level || 'error').slice(0, 20) },
-      stage: { stringValue: String(entry.stage || 'ocr').slice(0, 80) },
-      message: { stringValue: safeMsg },
-      detail: { stringValue: safeDetail },
-      model: { stringValue: String(entry.model || '').slice(0, 80) },
-      ts: { integerValue: String(nowMs) },
-      createdAt: { stringValue: new Date(nowMs).toISOString() }
+    const payload = {
+      id,
+      source: String(entry.source || 'extension-background').slice(0, 60),
+      level: String(entry.level || 'error').slice(0, 20),
+      stage: String(entry.stage || 'ocr').slice(0, 80),
+      message: safeMsg,
+      detail: safeDetail,
+      model: String(entry.model || '').slice(0, 80),
+      ts: nowMs,
+      createdAt: new Date(nowMs).toISOString()
     };
-    const fetchWithTimeout = async (url, init, ms = 6000) => {
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const tm = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
-      try {
-        return await fetch(url, { ...init, ...(ctrl ? { signal: ctrl.signal } : {}) });
-      } catch (_) {
-        return null;
-      } finally {
-        if (tm) clearTimeout(tm);
-      }
-    };
-    const res = await fetchWithTimeout(`${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fields })
-    }, 6000);
-    if (!res || res.status === 403 || !res.ok) {
-      await fetchWithTimeout(`${FIRESTORE_ROOMS_FALLBACK_BASE}/FC_SYSTEM_LOGS/messages/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tm = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
+    try {
+      await fetch(EDGE_ERROR_LOGS_API, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fields: {
-            id: { stringValue: id },
-            room: { stringValue: 'FC_SYSTEM_LOGS' },
-            type: { stringValue: 'system' },
-            text: { stringValue: `[${entry.level || 'error'}][${entry.source || 'extension-bg'}] ${safeMsg}`.slice(0, 800) },
-            payloadJson: { stringValue: sanitizeOcrSecretText(JSON.stringify(safeEntry)) },
-            senderName: { stringValue: String(entry.source || 'extension-background') },
-            senderClient: { stringValue: 'extension' },
-            senderId: { stringValue: 'ext_bg' },
-            replyToJson: { stringValue: '' },
-            ts: { integerValue: String(nowMs) },
-            createdAt: { stringValue: new Date(nowMs).toISOString() }
-          }
-        })
-      }, 6000);
+        body: JSON.stringify(payload),
+        ...(ctrl ? { signal: ctrl.signal } : {})
+      });
+    } finally {
+      if (tm) clearTimeout(tm);
     }
   } catch (_) {}
 }

@@ -554,9 +554,7 @@
   const FC_ERROR_LOGS_KEY = 'fc_error_logs';
   const CARDS_API_BASE = 'https://familycard-10n.pages.dev/api/cards';
   const HOUSES_API_BASE = 'https://familycard-10n.pages.dev/api/houses';
-  const FIRESTORE_ERROR_LOGS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/fc_error_logs';
-  const FIRESTORE_LOG_CHANNEL_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels/FC_SYSTEM_LOGS/messages';
-  let __fcExtLogChannelOnly = false;
+  const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
   const __fcExtRecentDedup = new Map();
 
   function getLocalErrorLogs() {
@@ -625,50 +623,12 @@
             .finally(() => clearTimeout(tm))
             .catch(() => null);
         };
-        const fields = {
-          id: { stringValue: entry.id },
-          source: { stringValue: entry.source },
-          level: { stringValue: entry.level },
-          stage: { stringValue: entry.stage },
-          message: { stringValue: entry.message },
-          detail: { stringValue: entry.detail },
-          model: { stringValue: entry.model },
-          familyId: { stringValue: entry.familyId },
-          ts: { integerValue: String(nowMs) },
-          createdAt: { stringValue: entry.createdAt }
-        };
-        let synced = false;
-        if (!__fcExtLogChannelOnly) {
-          const res = await fetchWithTimeout(`${FIRESTORE_ERROR_LOGS_BASE}/${encodeURIComponent(entry.id)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields })
-          });
-          if (res && res.ok) synced = true;
-          else if (res && res.status === 403) __fcExtLogChannelOnly = true;
-        }
-        if (!synced) {
-          const fbRes = await fetchWithTimeout(`${FIRESTORE_LOG_CHANNEL_BASE}/${encodeURIComponent(entry.id)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              fields: {
-                id: { stringValue: entry.id },
-                room: { stringValue: 'FC_SYSTEM_LOGS' },
-                type: { stringValue: 'system' },
-                text: { stringValue: `[${entry.level}][${entry.source}][${entry.stage}] ${entry.message}`.slice(0, 800) },
-                payloadJson: { stringValue: JSON.stringify(entry) },
-                senderName: { stringValue: 'Extension-Telemetry' },
-                senderClient: { stringValue: 'extension' },
-                senderId: { stringValue: entry.familyId || 'ext' },
-                replyToJson: { stringValue: '' },
-                ts: { integerValue: String(nowMs) },
-                createdAt: { stringValue: entry.createdAt }
-              }
-            })
-          });
-          if (fbRes && fbRes.ok) synced = true;
-        }
+        const res = await fetchWithTimeout(EDGE_ERROR_LOGS_API, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(entry)
+        });
+        const synced = Boolean(res && res.ok);
         if (synced) {
           entry.synced = true;
           const listNow = getLocalErrorLogs();
@@ -1131,10 +1091,10 @@
         <div id="fc-house-note-btn" title="বাড়ির লোকেশন ও সমস্যা নোট" style="background:linear-gradient(135deg, #d97706, #b45309); cursor:pointer;">
           <span>📍 বাড়ি নোট</span>
         </div>
-        <div id="fc-backup-btn" title="ধাপ ১-১১ এর সম্পূর্ণ তথ্য ফায়ারবেসে ব্যাকআপ রাখুন" style="background:linear-gradient(135deg, #2563eb, #1d4ed8); cursor:pointer;">
+        <div id="fc-backup-btn" title="ধাপ ১-১১ এর সম্পূর্ণ তথ্য ক্লাউডে ব্যাকআপ রাখুন" style="background:linear-gradient(135deg, #2563eb, #1d4ed8); cursor:pointer;">
           <span>☁️ ব্যাকআপ</span>
         </div>
-        <div id="fc-trace-btn" title="স্টেপ ১–১২ ফিল্ড ট্রেস ও Firebase লগ">
+        <div id="fc-trace-btn" title="স্টেপ ১–১২ ফিল্ড ট্রেস ও ক্লাউড লগ">
           <span>🗺️ ট্রেস</span>
         </div>
         <div id="fc-chat-btn" title="একই রুমের অন্য ডিভাইসের সাথে মেসেজ ও NID শেয়ার করুন">
@@ -3747,14 +3707,12 @@
       const cleanMemDoc = normalizeDigits(String(memberData.doc_number || memberData.nid_number || '')).replace(/[^0-9A-Za-z_-]/g, '').slice(0, 32);
       const memberDocId = `member_${memberIndex}_${cleanMemDoc || Date.now()}`.slice(0, 64);
 
-      const fields = {
-        member_index: { integerValue: String(memberIndex) },
-        doc_type: { stringValue: memberData.doc_type || 'nid' },
-        marital_status: { stringValue: memberData.marital_status || memberData.marital_status_suggestion || 'বিবাহিত' },
-        religion: { stringValue: memberData.religion || 'ইসলাম' },
-        synced_at: { timestampValue: new Date().toISOString() }
-      };
-      const optStrs = {
+      const memberPayload = {
+        member_index: memberIndex,
+        doc_type: memberData.doc_type || 'nid',
+        marital_status: memberData.marital_status || memberData.marital_status_suggestion || 'বিবাহিত',
+        religion: memberData.religion || 'ইসলাম',
+        synced_at: new Date().toISOString(),
         doc_number: memberData.doc_number || memberData.nid_number || '',
         name_bn: memberData.name_bn || '',
         name_en: memberData.name_en || '',
@@ -3769,25 +3727,25 @@
         spouse_name_en: memberData.spouse_name_en || '',
         ocr_model_used: memberData.ocr_model_used || ''
       };
-      for (const [k, v] of Object.entries(optStrs)) {
-        if (String(v || '').trim()) fields[k] = { stringValue: String(v).trim() };
-      }
-      const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanId)}/members/${encodeURIComponent(memberDocId)}?${updateMask}`;
-
-      const res = await fetch(url, {
-        method: 'PATCH',
+      const res = await fetch(CARDS_API_BASE, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields })
+        body: JSON.stringify({
+          familyId: cleanId,
+          fields: {
+            [`member_${memberIndex}`]: { stringValue: JSON.stringify(memberPayload) },
+            [memberDocId]: { stringValue: JSON.stringify(memberPayload) }
+          }
+        })
       });
       if (!res.ok) {
-        console.warn('[FamilyCard Extension] Firestore member sync HTTP error:', res.status);
+        console.warn('[FamilyCard Extension] R2 member sync HTTP error:', res.status);
         return false;
       }
-      console.log('[FamilyCard Extension] Member synced to Firestore:', memberDocId);
+      console.log('[FamilyCard Extension] Member synced to R2:', memberDocId);
       return true;
     } catch (err) {
-      console.warn('[FamilyCard Extension] Firestore member sync notice:', err.message);
+      console.warn('[FamilyCard Extension] R2 member sync notice:', err.message);
       return false;
     }
   }
@@ -4251,7 +4209,6 @@
   }
 
   // --- Cross-Device Room Messaging & Cloud/Socket Bridge ---
-  const ROOM_FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels';
   const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/room-messages';
   const SILENT_ROOM_MSG_TYPES = new Set(['survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status']);
   function normalizeRoomCode(r) {
@@ -4490,22 +4447,7 @@
       roomMsgMap.clear();
       renderChatFeed();
       if (socket && socket.connected) socket.emit('clear-room-messages', { room: roomCode });
-      const delRes = await fetch(`${ROOM_EDGE_API}?room=${encodeURIComponent(roomCode)}`, { method: 'DELETE', cache: 'no-store' }).catch(() => null);
-      if (!delRes || !delRes.ok) {
-        const metaFields = {
-          room: { stringValue: roomCode },
-          last_msg_id: { stringValue: '' },
-          cleared_at_ms: { integerValue: String(clearedAt) },
-          updated_at: { timestampValue: new Date().toISOString() }
-        };
-        const mask = Object.keys(metaFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-        await fetch(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(roomCode)}?${mask}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields: metaFields }),
-          cache: 'no-store'
-        }).catch(() => {});
-      }
+      await fetch(`${ROOM_EDGE_API}?room=${encodeURIComponent(roomCode)}`, { method: 'DELETE', cache: 'no-store' }).catch(() => null);
       lastRoomMetaSig = `${roomCode}||${clearedAt}`;
       showToast(`🗑️ রুম "${roomCode}" চ্যাট ক্লিয়ার হয়েছে`);
     };
@@ -4848,114 +4790,6 @@
       } catch (_) {}
     }
 
-    // 2. Fallback: Direct Firestore REST (atomic peer PATCH + 403 read-only fallback + :runQuery DESC)
-    try {
-      const nowMs = Date.now();
-      const peerFields = {
-        room: { stringValue: targetRoom },
-        peers: {
-          mapValue: {
-            fields: {
-              [myClientId]: {
-                mapValue: {
-                  fields: {
-                    name: { stringValue: String(myDeviceName || 'পিসি-এক্সটেনশন').slice(0, 50) },
-                    client: { stringValue: 'extension' },
-                    seenAt: { integerValue: String(nowMs) }
-                  }
-                }
-              }
-            }
-          }
-        }
-      };
-      let metaRes = await fetchRoomTimeout(
-        `${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}?updateMask.fieldPaths=room&updateMask.fieldPaths=peers.${encodeURIComponent(myClientId)}`,
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields: peerFields }),
-          cache: 'no-store'
-        },
-        8000
-      ).catch(() => null);
-      if (targetRoom !== roomCode) return;
-      if (!metaRes || (!metaRes.ok && (metaRes.status === 403 || metaRes.status === 400))) {
-        metaRes = await fetchRoomTimeout(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}?t=${Date.now()}`, { cache: 'no-store' }, 8000).catch(() => null);
-        if (targetRoom !== roomCode) return;
-      }
-      if (metaRes && metaRes.ok) {
-        const mj = await metaRes.json().catch(() => ({}));
-        const mf = mj?.fields || {};
-        const clearedAt = Number(mf.cleared_at_ms?.integerValue || 0);
-        const lastId = mf.last_msg_id?.stringValue || '';
-        const sig = `${targetRoom}|${lastId}|${clearedAt}`;
-        if (clearedAt > lastRoomClearedMs) {
-          lastRoomClearedMs = clearedAt;
-          for (const [k, v] of roomMsgMap.entries()) {
-            if (v.ts <= lastRoomClearedMs) roomMsgMap.delete(k);
-          }
-          renderChatFeed();
-        }
-        renderPeersStatus(extractActivePeersFromFields(mf, nowMs), targetRoom);
-        if (!forceFull && sig === lastRoomMetaSig && roomBootstrapped) return;
-        let docs = null;
-        const qRes = await fetchRoomTimeout(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}:runQuery`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          cache: 'no-store',
-          body: JSON.stringify({
-            structuredQuery: {
-              from: [{ collectionId: 'messages' }],
-              orderBy: [{ field: { fieldPath: 'ts' }, direction: 'DESCENDING' }],
-              limit: 100
-            }
-          })
-        }, 8000).catch(() => null);
-        if (targetRoom !== roomCode) return;
-        if (qRes && qRes.ok) {
-          const rows = await qRes.json().catch(() => []);
-          docs = Array.isArray(rows) ? rows.map((r) => r && r.document).filter(Boolean) : [];
-        } else {
-          const listRes = await fetchRoomTimeout(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(targetRoom)}/messages?pageSize=100&t=${Date.now()}`, { cache: 'no-store' }, 8000).catch(() => null);
-          if (targetRoom !== roomCode) return;
-          if (listRes && listRes.ok) {
-            const lj = await listRes.json().catch(() => ({}));
-            docs = Array.isArray(lj.documents) ? lj.documents : [];
-          }
-        }
-        if (Array.isArray(docs)) {
-          const wasBootstrapped = roomBootstrapped;
-          let anyNew = false;
-          docs.forEach((d) => {
-            const f = d.fields || {};
-            const id = f.id?.stringValue || d.name?.split('/').pop();
-            let payload = null;
-            try { if (f.payloadJson?.stringValue) payload = JSON.parse(f.payloadJson.stringValue); } catch (_) {}
-            let replyTo = null;
-            try { if (f.replyToJson?.stringValue) replyTo = JSON.parse(f.replyToJson.stringValue); } catch (_) {}
-            const added = processIncomingRoomMsg({
-              id,
-              room: targetRoom,
-              type: f.type?.stringValue || 'text',
-              text: f.text?.stringValue || '',
-              payload,
-              replyTo,
-              senderName: f.senderName?.stringValue || 'ডিভাইস',
-              senderClient: f.senderClient?.stringValue || '',
-              senderId: f.senderId?.stringValue || '',
-              ts: Number(f.ts?.integerValue || f.ts?.doubleValue || 0)
-            }, !wasBootstrapped);
-            if (added) anyNew = true;
-          });
-          roomBootstrapped = true;
-          lastRoomMetaSig = sig;
-          if (anyNew || !wasBootstrapped) renderChatFeed();
-          return;
-        }
-      }
-    } catch (_) {}
-
     const stEl = document.getElementById('fc-chat-status');
     if (stEl) {
       stEl.style.color = '#991b1b';
@@ -5023,64 +4857,6 @@
             delivered = true;
             if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, targetRoom);
           }
-        }
-      } catch (_) {}
-    }
-
-    if (!delivered && !socketAcked) {
-      try {
-        const fields = {
-          id: { stringValue: msg.id },
-          room: { stringValue: msg.room },
-          type: { stringValue: msg.type },
-          text: { stringValue: String(msg.text || '').slice(0, 3500) },
-          payloadJson: { stringValue: msg.payload ? JSON.stringify(msg.payload).slice(0, 42000) : '' },
-          senderName: { stringValue: String(msg.senderName || 'ডিভাইস').slice(0, 60) },
-          senderClient: { stringValue: msg.senderClient },
-          senderId: { stringValue: msg.senderId },
-          replyToJson: { stringValue: msg.replyTo ? JSON.stringify(msg.replyTo).slice(0, 1200) : '' },
-          ts: { integerValue: String(msg.ts) },
-          createdAt: { stringValue: msg.createdAt }
-        };
-        const wRes = await fetch(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(msg.room)}/messages/${encodeURIComponent(msg.id)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields }),
-          cache: 'no-store'
-        });
-        if (wRes.ok) {
-          delivered = true;
-          const preview = (msg.text || msg.payload?.name_bn || msg.payload?.doc_number || 'ডেটা').slice(0, 120);
-          const metaFields = {
-            room: { stringValue: msg.room },
-            last_msg_id: { stringValue: msg.id },
-            last_sender: { stringValue: msg.senderName },
-            last_preview: { stringValue: preview },
-            updated_at: { timestampValue: new Date().toISOString() },
-            peers: {
-              mapValue: {
-                fields: {
-                  [myClientId]: {
-                    mapValue: {
-                      fields: {
-                        name: { stringValue: String(myDeviceName || 'পিসি-এক্সটেনশন').slice(0, 50) },
-                        client: { stringValue: 'extension' },
-                        seenAt: { integerValue: String(ts) }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          };
-          const mask = ['room', 'last_msg_id', 'last_sender', 'last_preview', 'updated_at', `peers.${myClientId}`]
-            .map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          await fetch(`${ROOM_FIRESTORE_BASE}/${encodeURIComponent(msg.room)}?${mask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields: metaFields }),
-            cache: 'no-store'
-          }).catch(() => {});
         }
       } catch (_) {}
     }
@@ -5944,7 +5720,7 @@
     return found || null;
   }
 
-  // Authenticated Server Card Sync (rajbari-city-app-16601 via /api/cards)
+  // Authenticated Server Card Sync (Cloudflare R2 via /api/cards)
   async function syncToFirestore(data) {
     try {
       const docId = getSafeFamilyDocId(data);
@@ -6997,25 +6773,18 @@
       } catch (_) {}
     }
     if (navigator.onLine !== false) {
-      for (const docId of [`nid_${nid}`, nid]) {
-        try {
-          const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}`;
-          const ac = new AbortController();
-          const tm = setTimeout(() => ac.abort(), 6000);
-          const resp = await fetch(url, { signal: ac.signal });
-          clearTimeout(tm);
-          if (!resp.ok) continue;
-          const doc = await resp.json();
-          const jsonStr = doc?.fields?.latest_backup_json?.stringValue;
-          if (jsonStr) {
-            const b = JSON.parse(jsonStr);
-            if (b) {
-              candidates.push({ backup: b, source: docId.startsWith('nid_') ? 'FirestoreNID' : 'FirestoreLegacy', ts: parseTs(b) });
-              break;
-            }
+      try {
+        const ac = new AbortController();
+        const tm = setTimeout(() => ac.abort(), 7000);
+        const resp = await fetch(`${CARDS_API_BASE}?nid=${encodeURIComponent(nid)}`, { cache: 'no-store', signal: ac.signal });
+        clearTimeout(tm);
+        if (resp.ok) {
+          const j = await resp.json().catch(() => null);
+          if (j && j.latestBackup) {
+            candidates.push({ backup: j.latestBackup, source: 'CloudCardAPI', ts: parseTs(j.latestBackup) });
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
     }
     candidates.sort((a, b) => (b.ts || 0) - (a.ts || 0));
     const best = candidates[0] || null;
@@ -9162,14 +8931,12 @@
         updateMask.push('updateMask.fieldPaths=house_photo_url');
       }
 
-      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanId)}?${updateMask.join('&')}`;
-
-      await fetch(url, {
-        method: 'PATCH',
+      const res = await fetch(CARDS_API_BASE, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields })
+        body: JSON.stringify({ familyId: cleanId, fields })
       });
-      console.log('[FamilyCard Extension] Section 3 media synced to Firestore for family ID:', cleanId);
+      console.log('[FamilyCard Extension] Section 3 media synced to R2 for family ID:', cleanId, res.ok);
 
       const cloudStatEl = document.getElementById('fc-s3-cloud-stat');
       if (cloudStatEl) {
@@ -10888,18 +10655,16 @@
         updateMask.push('updateMask.fieldPaths=section5_abroad_trans');
       }
 
-      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanId)}?${updateMask.join('&')}`;
-
-      const res = await fetch(url, {
-        method: 'PATCH',
+      const res = await fetch(CARDS_API_BASE, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields })
+        body: JSON.stringify({ familyId: cleanId, fields })
       });
       if (!res.ok) {
-        console.warn('[FamilyCard Extension] Firestore cross-match sync HTTP error:', res.status);
+        console.warn('[FamilyCard Extension] R2 cross-match sync HTTP error:', res.status);
         return false;
       }
-      console.log('[FamilyCard Extension] Section 5 & Cross-Match data synced to Firestore for family ID:', cleanId);
+      console.log('[FamilyCard Extension] Section 5 & Cross-Match data synced to R2 for family ID:', cleanId);
 
       const cloudEl = document.getElementById('fc-cm-cloud-stat');
       if (cloudEl) {
@@ -12689,18 +12454,16 @@
       if (hash === lastMoneySyncHash) return true;
       lastMoneySyncHash = hash;
 
-      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanId)}?${updateMask.join('&')}`;
-
-      const res = await fetch(url, {
-        method: 'PATCH',
+      const res = await fetch(CARDS_API_BASE, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields })
+        body: JSON.stringify({ familyId: cleanId, fields })
       });
       if (!res.ok) {
         if (lastMoneySyncHash === hash) lastMoneySyncHash = '';
         return false;
       }
-      console.log('[FamilyCard] Money distribution synced to Firestore:', cleanId);
+      console.log('[FamilyCard] Money distribution synced to R2:', cleanId);
       return true;
     } catch (err) {
       lastMoneySyncHash = '';
@@ -13677,7 +13440,7 @@
     elLogList.innerHTML = logs.slice(0, 15).map((l) => {
       const cls = l.level === 'warn' ? 'warn' : (l.level === 'info' ? 'info' : '');
       const tStr = l.createdAt ? new Date(l.createdAt).toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-      const syncTag = l.synced ? '☁️ Firebase' : '💾 Local';
+      const syncTag = l.synced ? '☁️ R2' : '💾 Local';
       return `
         <div class="fc-log-row ${cls}">
           <div style="display:flex; justify-content:space-between; gap:6px; font-weight:800; margin-bottom:2px;">
@@ -13716,14 +13479,14 @@
         <button type="button" class="fc-trace-filter-btn ${_extTraceModeFilter === 'all' ? 'active' : ''}" data-ext-mode="all">সব ফিল্ড</button>
         <button type="button" class="fc-trace-filter-btn ${_extTraceModeFilter === 'missing' ? 'active' : ''}" data-ext-mode="missing">⚠️ বাকি/জরুরি</button>
         <button type="button" class="fc-trace-filter-btn ${_extTraceModeFilter === 'links' ? 'active' : ''}" data-ext-mode="links">🔗 ক্রস-স্টেপ লিঙ্ক</button>
-        <button type="button" class="fc-trace-filter-btn ${_extTraceModeFilter === 'logs' ? 'active' : ''}" data-ext-mode="logs">🐞 Firebase লগ</button>
+        <button type="button" class="fc-trace-filter-btn ${_extTraceModeFilter === 'logs' ? 'active' : ''}" data-ext-mode="logs">🐞 ক্লাউড লগ</button>
       </div>
     `;
 
     if (_extTraceModeFilter === 'logs') {
       html += `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-          <b style="font-size:11.5px;">🐞 সিস্টেম ও AI এরর লগ (Firebase সিঙ্কড)</b>
+          <b style="font-size:11.5px;">🐞 সিস্টেম ও AI এরর লগ (Cloudflare R2 সিঙ্কড)</b>
           <div style="display:flex; gap:4px;">
             <button type="button" id="fc-ext-log-test" class="fc-trace-jump-btn">🧪 টেস্ট</button>
             <button type="button" id="fc-ext-log-clear" class="fc-trace-jump-btn" style="color:#991b1b; border-color:#fecaca; background:#fef2f2;">🗑️ মুছুন</button>
@@ -13769,7 +13532,7 @@
       renderExtLogList();
       const lt = body.querySelector('#fc-ext-log-test');
       const lc = body.querySelector('#fc-ext-log-clear');
-      if (lt) lt.onclick = async () => { await fcLogTelemetry('info', 'manual-test', 'Extension Firebase telemetry verified ✅'); renderExtLogList(); };
+      if (lt) lt.onclick = async () => { await fcLogTelemetry('info', 'manual-test', 'Extension Cloudflare telemetry verified ✅'); renderExtLogList(); };
       if (lc) lc.onclick = () => { clearLocalErrorLogs(); showToast('🗑️ লগ পরিষ্কার হয়েছে'); };
     }
     const rf = body.querySelector('#fc-ext-trace-refresh');
@@ -13803,7 +13566,7 @@
       tm.innerHTML = `
         <div class="fc-modal-container" style="max-width: 560px;">
           <div class="fc-modal-header" style="background: linear-gradient(135deg, #1e3a8a, #0f766e);">
-            <h3>🗺️ স্টেপ ১–১২ ফিল্ড ট্রেস ও Firebase লগ</h3>
+            <h3>🗺️ স্টেপ ১–১২ ফিল্ড ট্রেস ও ক্লাউড লগ</h3>
             <span class="fc-modal-close" id="fc-trace-close">&times;</span>
           </div>
           <div class="fc-modal-body" id="fc-trace-body" style="max-height:82vh; overflow-y:auto;"></div>
@@ -14100,8 +13863,6 @@
   const PORTAL_TIMER_STORAGE_KEY = 'fc_portal_active_survey_timer_v1';
   const PORTAL_TIMER_PENDING_KEY = 'fc_portal_pending_survey_timers_v1';
   const PORTAL_TIMER_HISTORY_KEY = 'fc_portal_survey_timer_history_v1';
-  const FIRESTORE_SURVEY_TIMERS_LOG_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/SURVEY_TIMERS/logs';
-  const FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_timers';
   const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
   let isFlushingPortalTimers = false;
 
@@ -14347,80 +14108,6 @@
         if (edgeRes && edgeRes.ok) {
           synced = true;
           break;
-        }
-      } catch (_) {}
-    }
-
-    // 2. Fallback: direct Firestore only if Edge APIs failed
-    if (!synced) {
-      const fields = {
-        session_id: { stringValue: payload.sessionId },
-        family_id: { stringValue: payload.familyId },
-        doc_id: { stringValue: payload.docId },
-        applicant_name: { stringValue: payload.applicantName },
-        doc_type: { stringValue: payload.docType },
-        source: { stringValue: payload.source },
-        room_code: { stringValue: payload.roomCode },
-        device_name: { stringValue: payload.deviceName },
-        survey_status: { stringValue: payload.surveyStatus },
-        timer_status: { stringValue: 'ended' },
-        readiness_pct: { integerValue: String(payload.readinessPct) },
-        start_reason: { stringValue: payload.startReason },
-        end_reason: { stringValue: payload.endReason },
-        started_at_ms: { integerValue: String(payload.startedAtMs) },
-        ended_at_ms: { integerValue: String(payload.endedAtMs) },
-        started_at: { timestampValue: new Date(payload.startedAtMs).toISOString() },
-        ended_at: { timestampValue: new Date(payload.endedAtMs).toISOString() },
-        duration_ms: { integerValue: String(payload.durationMs) },
-        duration_sec: { integerValue: String(payload.durationSec) },
-        duration_label: { stringValue: payload.durationLabel }
-      };
-      const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-      try {
-        const bodyStr = JSON.stringify({ fields });
-        const [fsRes, fsColRes] = await Promise.all([
-          fetch(`${FIRESTORE_SURVEY_TIMERS_LOG_BASE}/${encodeURIComponent(payload.sessionId)}?${mask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: bodyStr,
-            keepalive: true
-          }).catch(() => null),
-          fetch(`${FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE}/${encodeURIComponent(payload.sessionId)}?${mask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: bodyStr,
-            keepalive: true
-          }).catch(() => null)
-        ]);
-        if ((fsRes && fsRes.ok) || (fsColRes && fsColRes.ok)) synced = true;
-
-        const targetDocIds = !opts.skipDocPatch
-          ? Array.from(new Set([payload.familyId, payload.docId].filter((id) => id && id !== 'SURVEY_TIMERS')))
-          : [];
-        if (targetDocIds.length > 0) {
-          const docFields = {
-            survey_session_id: { stringValue: payload.sessionId },
-            survey_started_at: { timestampValue: new Date(payload.startedAtMs).toISOString() },
-            survey_ended_at: { timestampValue: new Date(payload.endedAtMs).toISOString() },
-            survey_duration_sec: { integerValue: String(payload.durationSec) },
-            survey_duration_label: { stringValue: payload.durationLabel },
-            survey_timer_status: { stringValue: 'ended' }
-          };
-          const docMask = Object.keys(docFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          for (const targetId of targetDocIds) {
-            fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(targetId)}?${docMask}&currentDocument.exists=true`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ fields: docFields }),
-              keepalive: true
-            }).catch(() => {});
-            fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(targetId)}/logs/${encodeURIComponent(`timer_${payload.sessionId}`)}?${mask}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: bodyStr,
-              keepalive: true
-            }).catch(() => {});
-          }
         }
       } catch (_) {}
     }
@@ -14821,33 +14508,6 @@
         }
       } catch (_) {}
     }
-    // 2. Fallback: Direct Firestore survey_timers logs
-    if (remoteArr.length === 0) {
-      try {
-        let pageToken = '';
-        for (let page = 0; page < 10; page++) {
-          const resp = await fetch(`${FIRESTORE_SURVEY_TIMERS_LOG_BASE}?pageSize=300&t=${Date.now()}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, { cache: 'no-store' }).catch(() => null);
-          if (!resp || !resp.ok) break;
-          const j = await resp.json().catch(() => ({}));
-          const docs = Array.isArray(j.documents) ? j.documents : [];
-          for (const d of docs) {
-            const f = d.fields || {};
-            remoteArr.push({
-              sessionId: f.session_id?.stringValue || d.name?.split('/').pop() || '',
-              familyId: f.family_id?.stringValue || '',
-              docId: f.doc_id?.stringValue || '',
-              applicantName: f.applicant_name?.stringValue || '',
-              source: f.source?.stringValue || '',
-              endedAtMs: Number(f.ended_at_ms?.integerValue || f.ended_at_ms?.doubleValue || 0),
-              durationSec: Number(f.duration_sec?.integerValue || 0),
-              durationLabel: f.duration_label?.stringValue || ''
-            });
-          }
-          if (!j.nextPageToken) break;
-          pageToken = j.nextPageToken;
-        }
-      } catch (_) {}
-    }
     const merged = new Map();
     for (const x of [...localArr, ...remoteArr]) {
       if (x && x.sessionId) merged.set(x.sessionId, x);
@@ -14881,7 +14541,6 @@
   const EXT_COLLECTORS_API_BASES = [
     'https://familycard-10n.pages.dev/api/collectors'
   ];
-  const EXT_FIRESTORE_APPS_DIRECT = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/survey_applications';
   const EXT_ACTIVE_APP_SESSION_KEY = 'fc_bm_active_locked_app_v1';
   const EXT_PENDING_SUBMITTED_KEY = 'fc_bm_pending_submitted_apps_v1';
 
@@ -15235,56 +14894,6 @@
       renderExtTopQueueBar();
       return;
     }
-    try {
-      const qRes = await fetch('https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents:runQuery', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        cache: 'no-store',
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: 'survey_applications' }],
-            orderBy: [{ field: { fieldPath: 'updated_at_ms' }, direction: 'DESCENDING' }],
-            limit: 100
-          }
-        })
-      }).catch(() => null);
-      if (mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
-      let docs = [];
-      if (qRes && qRes.ok) {
-        const rows = await qRes.json().catch(() => []);
-        docs = Array.isArray(rows) ? rows.map((r) => r && r.document).filter(Boolean) : [];
-      } else {
-        const fsRes = await fetch(`${EXT_FIRESTORE_APPS_DIRECT}?pageSize=100&t=${Date.now()}`, { cache: 'no-store' });
-        if (!fsRes.ok || mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
-        const j = await fsRes.json().catch(() => ({}));
-        docs = Array.isArray(j.documents) ? j.documents : [];
-      }
-      extTopQueueApps = docs.filter((d) => {
-        const r = d?.fields?.room_code?.stringValue || '';
-        return Boolean(r) && normalizeRoomCode(r) === targetRoom;
-      }).map((d) => {
-        const f = d.fields || {};
-        let payload = {};
-        try { payload = JSON.parse(f.payload_json?.stringValue || '{}'); } catch (_) {}
-        return {
-          appId: f.app_id?.stringValue || d.name?.split('/').pop() || '',
-          canonicalDocNumber: f.canonical_doc_number?.stringValue || '',
-          docType: f.doc_type?.stringValue || 'nid',
-          applicantNameBn: f.applicant_name_bn?.stringValue || '',
-          applicantNameEn: f.applicant_name_en?.stringValue || '',
-          dob: f.dob?.stringValue || '',
-          mobileNumber: f.mobile_number?.stringValue || '',
-          queueStatus: f.queue_status?.stringValue || 'queued',
-          claimedBy: f.claimed_by?.stringValue || '',
-          collectorName: f.collector_name?.stringValue || '',
-          govFamilyId: f.gov_family_id?.stringValue || '',
-          updatedAtMs: Number(f.updated_at_ms?.integerValue || 0),
-          payload
-        };
-      }).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
-      reconcile(extTopQueueApps);
-      renderExtTopQueueBar();
-    } catch (_) {}
   }
 
   function verifyExtPortalMatchesActiveApp() {

@@ -1,6 +1,5 @@
-# Firebase
-.firebase/
-.firebaserc
+# Local server runtime store
+server/data/
 
 node_modules/
 package-lock.json

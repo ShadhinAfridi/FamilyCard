@@ -3,7 +3,7 @@
 
   const API_ORIGIN = window.location.origin;
   const EDGE_API_FALLBACK = 'https://familycard-10n.pages.dev';
-  const IS_STATIC_HOST = /(?:rajbari-city-app-16601\.web\.app|rajbari-city-app-16601\.firebaseapp\.com|github\.io)$/i.test(window.location.hostname || '') || !/^https?:/i.test(API_ORIGIN);
+  const IS_STATIC_HOST = /github\.io$/i.test(window.location.hostname || '') || !/^https?:/i.test(API_ORIGIN);
 
   function normalizeRoomCode(room) {
     const clean = String(room || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);

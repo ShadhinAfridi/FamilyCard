@@ -63,21 +63,34 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.logo-badge > div {
+  min-width: 0;
 }
 
 .logo-badge .icon {
   font-size: 32px;
+  flex-shrink: 0;
 }
 
 .logo-badge h1 {
   font-size: 1.15rem;
   font-weight: 700;
   color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .logo-badge p {
   font-size: 0.75rem;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-pill {
@@ -89,12 +102,15 @@ body {
   font-size: 0.8rem;
   font-weight: 700;
   flex-shrink: 0;
+  max-width: 52%;
   white-space: nowrap;
 }
 
 .status-pill .label {
   line-height: 1.2;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-connected {
@@ -2468,6 +2484,32 @@ textarea {
   body {
     padding: 8px 8px calc(84px + env(safe-area-inset-bottom, 0px));
   }
+  .app-header {
+    position: sticky;
+    top: 4px;
+    z-index: 940;
+    padding: 8px 10px;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .logo-badge {
+    gap: 8px;
+  }
+  .logo-badge .icon {
+    font-size: 26px;
+  }
+  .logo-badge h1 {
+    font-size: 1.02rem;
+  }
+  .logo-badge p {
+    font-size: 0.7rem;
+  }
+  .status-pill {
+    padding: 4px 9px;
+    font-size: 0.74rem;
+  }
   input[type="text"],
   input[type="tel"],
   input[type="password"],
@@ -2544,6 +2586,15 @@ textarea {
   }
   .fc-modal-footer .btn {
     width: 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .logo-badge p {
+    display: none;
+  }
+  .status-pill {
+    max-width: 48%;
   }
 }
 

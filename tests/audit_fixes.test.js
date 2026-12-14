@@ -4214,8 +4214,9 @@ test('Speed, Accuracy, Unified Theme & Batch OCR upgrades: prefix-safe dropdowns
   assert.match(bmCss, /border-bottom:\s*3px solid #2dd4bf/);
 
   // 3. Mobile camera HD + batch OCR checks
+  assert.match(appSrc, /width:\s*\{\s*ideal:\s*2560\s*\},\s*height:\s*\{\s*ideal:\s*1920\s*\}/);
   assert.match(appSrc, /width:\s*\{\s*ideal:\s*1920\s*\},\s*height:\s*\{\s*ideal:\s*1080\s*\}/);
-  assert.match(appSrc, /const maxEdge = 1600;/);
+  assert.match(appSrc, /const maxEdge = ocrCamFrameMode === 'a4' \? 2200 : 1800;/);
   assert.match(appSrc, /ব্যাচ সদস্য স্ক্যান চলছে/);
   assert.match(appHtml, /id="oaMemberFileInput"[^>]*multiple/);
 });
@@ -7844,4 +7845,29 @@ test('Client Sync Parity: Bookmarklet, Extension & Web App route cards/houses th
   assert.match(webSrc, /fetchTeamObserverApplications\(\)/);
   assert.doesNotMatch(extractDeclCode(webSrc, ['fetchAllSurveyHouses'], 'script'), /fetchFirestoreCollectionAll/);
   assert.doesNotMatch(extractDeclCode(webSrc, ['syncHouseRecordToCloud'], 'script'), /FIRESTORE_HOUSES_BASE/);
+});
+
+test('Step 3 & Camera Crop Parity: Clone App, Bookmarklet, and Web App enforce 1:1 applicant photo, guide-rect crop, EXIF normalization, and Member 1 ori.txt sync', () => {
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const cloneCss = readRepoFile('public/online-application-family-card/style.css');
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+  assert.match(cloneJs, /photo:\s*\['inpPhoto',\s*'photoData',\s*600,\s*600,\s*1,\s*252 \* 1024\]/);
+  assert.match(cloneJs, /signature:\s*\['inpSignature',\s*'signatureData',\s*600,\s*240,\s*2\.5,\s*220 \* 1024\]/);
+  assert.match(cloneJs, /house:\s*\['inpHouse',\s*'houseData',\s*600,\s*400,\s*1\.5,\s*252 \* 1024\]/);
+  assert.match(cloneJs, /function computeGuideCropRect\(vid, guideEl\)/);
+  assert.match(cloneJs, /function applyOaCamGuideMode\(target = camTarget/);
+  assert.match(cloneCss, /\.oa-cam-guide\.mode-photo\s*\{[\s\S]*aspect-ratio:\s*1 \/ 1;/);
+  assert.match(cloneCss, /\.oa-cam-guide\.mode-signature\s*\{[\s\S]*aspect-ratio:\s*5 \/ 2;/);
+  assert.match(cloneCss, /\.oa-cam-guide\.mode-house\s*\{[\s\S]*aspect-ratio:\s*3 \/ 2;/);
+  assert.match(cloneHtml, /id="oaCamFrameSwitch"/);
+
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /const FC_S3_SLOT_SPECS = \{[\s\S]*cropAspect:\s*1[\s\S]*cropAspect:\s*2\.5[\s\S]*cropAspect:\s*1\.5/);
+  assert.match(bmSrc, /async function openBmStep3PhotoCapture\(tab9Root, slotKey = 'photo'\)/);
+  assert.match(bmSrc, /alreadyOptimized:\s*true/);
+  assert.match(bmSrc, /const selfFillPayload = \{[\s\S]*literacy:[\s\S]*education: derivedSelfEdu[\s\S]*is_student:[\s\S]*health_status:[\s\S]*annual_income:/);
+
+  const webSrc = readRepoFile('app.js');
+  assert.match(webSrc, /function parseWebJpegExifOrientation\(arrayBuffer\)/);
+  assert.match(webSrc, /const maxDim = frameMode === 'a4' \? 2200 : 1800;/);
 });

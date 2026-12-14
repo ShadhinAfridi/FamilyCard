@@ -339,14 +339,14 @@
         <span class="oa-step-badge warn" id="badgeStep3">ছবি বাকি</span>
       </div>
       <div class="oa-step-body">
-        <p style="margin:0; font-size:0.78rem; color:#475569;">শুধু JPG/PNG · সর্বোচ্চ ২০০ KB · বাড়ির ছবি সর্বোচ্চ ৬০০×৪০০ পিক্সেল (অটো-কম্প্রেস হবে)। বুকমার্কলেটে ধাপ ৩-এ অটো-অ্যাটাচ হবে।</p>
+        <p style="margin:0; font-size:0.78rem; color:#475569;">শুধু JPG/PNG · সর্বোচ্চ ২০০ KB · আবেদনকারীর ছবি <b>১:১ বর্গাকার</b> (৬০০×৬০০), স্বাক্ষর <b>৫:২</b> (৬০০×২৪০), বাড়ির ছবি <b>৩:২</b> (সর্বোচ্চ ৬০০×৪০০ পিক্সেল)। ক্যামেরা/গ্যালারি থেকে অটো-ক্রপ ও হাই-রেজ অপ্টিমাইজ হবে।</p>
         <div class="oa-photo-grid">
           <div class="oa-photo-slot oa-photo-slot--primary" id="slotPhotoBox">
-            <strong style="font-size:0.82rem; color:#0f172a;">👤 আবেদনকারীর ছবি*</strong>
-            <small id="prevPhotoMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB</small>
-            <div class="oa-photo-placeholder" id="prevPhotoEmpty" aria-label="ছবি এখনো নেওয়া হয়নি">
+            <strong style="font-size:0.82rem; color:#0f172a;">👤 আবেদনকারীর ছবি* (১:১)</strong>
+            <small id="prevPhotoMeta" style="font-size:0.7rem; color:#64748b;">১:১ · ≤ ২০০ KB</small>
+            <div class="oa-photo-placeholder oa-photo-placeholder--photo" id="prevPhotoEmpty" aria-label="ছবি এখনো নেওয়া হয়নি">
               <span class="oa-photo-placeholder-ico">👤</span>
-              <span class="oa-photo-placeholder-txt">খালি অবস্থা · ছবি তুলুন</span>
+              <span class="oa-photo-placeholder-txt">১:১ বর্গাকার ছবি · তুলুন</span>
             </div>
             <img id="prevPhoto" alt="Applicant Photo">
             <input type="file" id="inpPhoto" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
@@ -358,10 +358,10 @@
           </div>
           <div class="oa-photo-slot" id="slotSignatureBox">
             <strong style="font-size:0.8rem;">✍️ স্বাক্ষর (ঐচ্ছিক)</strong>
-            <small id="prevSignatureMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB</small>
+            <small id="prevSignatureMeta" style="font-size:0.7rem; color:#64748b;">৫:২ · ≤ ২০০ KB</small>
             <div class="oa-photo-placeholder oa-photo-placeholder--sig" id="prevSignatureEmpty" aria-label="স্বাক্ষর এখনো নেওয়া হয়নি">
               <span class="oa-photo-placeholder-ico">✍️</span>
-              <span class="oa-photo-placeholder-txt">খালি · স্বাক্ষর</span>
+              <span class="oa-photo-placeholder-txt">৫:২ স্বাক্ষর ফ্রেম</span>
             </div>
             <img id="prevSignature" alt="Signature">
             <input type="file" id="inpSignature" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
@@ -373,10 +373,10 @@
           </div>
           <div class="oa-photo-slot" id="slotHouseBox">
             <strong style="font-size:0.8rem;">🏠 বাড়ির ছবি (ঐচ্ছিক)</strong>
-            <small id="prevHouseMeta" style="font-size:0.7rem; color:#64748b;">≤ ২০০ KB · ৬০০×৪০০</small>
-            <div class="oa-photo-placeholder" id="prevHouseEmpty" aria-label="বাড়ির ছবি এখনো নেওয়া হয়নি">
+            <small id="prevHouseMeta" style="font-size:0.7rem; color:#64748b;">৩:২ · ৬০০×৪০০ · ≤ ২০০ KB</small>
+            <div class="oa-photo-placeholder oa-photo-placeholder--house" id="prevHouseEmpty" aria-label="বাড়ির ছবি এখনো নেওয়া হয়নি">
               <span class="oa-photo-placeholder-ico">🏠</span>
-              <span class="oa-photo-placeholder-txt">খালি · বাড়ির ছবি</span>
+              <span class="oa-photo-placeholder-txt">৩:২ বাড়ির ছবি</span>
             </div>
             <img id="prevHouse" alt="House Photo">
             <input type="file" id="inpHouse" accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png" style="display:none;">
@@ -962,11 +962,15 @@
   <div id="oaCamBox" class="oa-cam-box" role="dialog" aria-modal="true" aria-label="NID ও জন্ম সনদ ক্যামেরা স্ক্যানার">
     <div class="oa-cam-topbar">
       <span id="oaCamTargetLabel" class="oa-cam-target-pill">🪪 মূল আবেদনকারীর NID/BRC স্ক্যান</span>
+      <div id="oaCamFrameSwitch" class="oa-cam-frame-switch" role="group" aria-label="স্ক্যান ফ্রেম নির্বাচন">
+        <button type="button" class="oa-cam-frame-btn active" data-cam-frame="id">🪪 কার্ড</button>
+        <button type="button" class="oa-cam-frame-btn" data-cam-frame="a4">📄 সনদ A4</button>
+      </div>
       <button type="button" id="btnCloseCamTop" class="oa-cam-tool-btn" aria-label="ক্যামেরা বন্ধ করুন">✕ বন্ধ</button>
     </div>
     <div class="oa-cam-stage">
       <video id="oaVideo" playsinline autoplay muted></video>
-      <div class="oa-cam-guide"><span>NID / জন্ম সনদ নীল ফ্রেমের ভেতর স্থির রাখুন</span></div>
+      <div id="oaCamGuide" class="oa-cam-guide mode-id"><span>NID / জন্ম সনদ নীল ফ্রেমের ভেতর স্থির রাখুন</span></div>
       <div id="oaCamFlash" class="oa-cam-flash"></div>
     </div>
     <div class="oa-cam-controls">

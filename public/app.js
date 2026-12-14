@@ -1826,7 +1826,7 @@ function captureCroppedCameraFrame(videoElem, frameEl, frameMode = 'id', quality
   // Note: videoElem.getBoundingClientRect() already includes active CSS transform scale(),
   // and hardware zoom modifies the video track directly, so no extra sw/sh division is needed.
 
-  const maxDim = frameMode === 'a4' ? 2000 : 1440;
+  const maxDim = frameMode === 'a4' ? 2200 : 1800;
   const downScale = Math.min(1, maxDim / Math.max(sw, sh));
   const outW = Math.max(1, Math.round(sw * downScale));
   const outH = Math.max(1, Math.round(sh * downScale));
@@ -1982,20 +1982,94 @@ async function processIncomingFile(file) {
     }
   }
 
+function parseWebJpegExifOrientation(arrayBuffer) {
+  try {
+    const view = new DataView(arrayBuffer);
+    if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return 1;
+    let offset = 2;
+    while (offset + 4 <= view.byteLength) {
+      const marker = view.getUint16(offset, false);
+      offset += 2;
+      if (marker === 0xFFE1) {
+        if (offset + 8 > view.byteLength || view.getUint32(offset + 2, false) !== 0x45786966) return 1;
+        const tiffStart = offset + 8;
+        const little = view.getUint16(tiffStart, false) === 0x4949;
+        const ifdOffset = view.getUint32(tiffStart + 4, little);
+        const dirStart = tiffStart + ifdOffset;
+        if (dirStart + 2 > view.byteLength) return 1;
+        const entries = view.getUint16(dirStart, little);
+        for (let i = 0; i < entries; i++) {
+          const ent = dirStart + 2 + i * 12;
+          if (ent + 10 > view.byteLength) break;
+          if (view.getUint16(ent, little) === 0x0112) {
+            const val = view.getUint16(ent + 8, little);
+            return (val >= 1 && val <= 8) ? val : 1;
+          }
+        }
+        return 1;
+      } else if ((marker & 0xFF00) !== 0xFF00) break;
+      else {
+        if (offset + 2 > view.byteLength) break;
+        offset += view.getUint16(offset, false);
+      }
+    }
+  } catch (_) {}
+  return 1;
+}
+
+function applyWebCanvasExifOrientation(ctx, width, height, orientation) {
+  if (!ctx || !orientation || orientation === 1) return;
+  switch (orientation) {
+    case 2: ctx.transform(-1, 0, 0, 1, width, 0); break;
+    case 3: ctx.transform(-1, 0, 0, -1, width, height); break;
+    case 4: ctx.transform(1, 0, 0, -1, 0, height); break;
+    case 5: ctx.transform(0, 1, 1, 0, 0, 0); break;
+    case 6: ctx.transform(0, 1, -1, 0, height, 0); break;
+    case 7: ctx.transform(0, -1, -1, 0, height, width); break;
+    case 8: ctx.transform(0, -1, 1, 0, 0, width); break;
+    default: break;
+  }
+}
+
   const reader = new FileReader();
   reader.onerror = () => alert('ফাইল পড়া যায়নি।');
-  reader.onload = (event) => {
-    originalUploadDataUrl = event.target.result;
+  reader.onload = async (event) => {
+    let rawDataUrl = event.target.result;
+    let exifOrientation = 1;
+    try {
+      if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+        exifOrientation = parseWebJpegExifOrientation(await file.arrayBuffer());
+      }
+    } catch (_) {}
     const img = new Image();
     img.onerror = () => alert('ছবিটি পড়া যাচ্ছে না — অনুগ্রহ করে সঠিক JPG বা PNG দিন।');
     img.onload = () => {
-      const maxDim = currentFrameMode === 'a4' ? 2000 : 1440;
-      selectedFileBase64 = downscaleImage(img, maxDim, currentFrameMode === 'a4' ? 0.88 : 0.85);
+      let uprightSource = img;
+      if (exifOrientation > 1) {
+        const swap = exifOrientation >= 5 && exifOrientation <= 8;
+        const w0 = img.naturalWidth || img.width || 1;
+        const h0 = img.naturalHeight || img.height || 1;
+        const uCv = document.createElement('canvas');
+        uCv.width = swap ? h0 : w0;
+        uCv.height = swap ? w0 : h0;
+        const uCtx = uCv.getContext('2d');
+        uCtx.fillStyle = '#FFFFFF';
+        uCtx.fillRect(0, 0, uCv.width, uCv.height);
+        uCtx.save();
+        applyWebCanvasExifOrientation(uCtx, w0, h0, exifOrientation);
+        uCtx.drawImage(img, 0, 0, w0, h0);
+        uCtx.restore();
+        uprightSource = uCv;
+        rawDataUrl = uCv.toDataURL('image/jpeg', 0.94);
+      }
+      originalUploadDataUrl = rawDataUrl;
+      const maxDim = currentFrameMode === 'a4' ? 2200 : 1800;
+      selectedFileBase64 = downscaleImage(uprightSource, maxDim, 0.90);
       filePreview.src = selectedFileBase64;
       filePreviewContainer.style.display = 'block';
       dropZone.style.display = 'none';
     };
-    img.src = originalUploadDataUrl;
+    img.src = rawDataUrl;
   };
   reader.readAsDataURL(file);
 }

@@ -2269,9 +2269,9 @@
 
   function updatePhotoPreviews() {
     const map = [
-      ['photoData', 'prevPhoto', 'prevPhotoEmpty', 'slotPhotoBox', 'photo', 'prevPhotoMeta', '≤ ২০০ KB'],
-      ['signatureData', 'prevSignature', 'prevSignatureEmpty', 'slotSignatureBox', 'signature', 'prevSignatureMeta', '≤ ২০০ KB'],
-      ['houseData', 'prevHouse', 'prevHouseEmpty', 'slotHouseBox', 'house', 'prevHouseMeta', '≤ ২০০ KB · ৬০০×৪০০']
+      ['photoData', 'prevPhoto', 'prevPhotoEmpty', 'slotPhotoBox', 'photo', 'prevPhotoMeta', '১:১ · ≤ ২০০ KB'],
+      ['signatureData', 'prevSignature', 'prevSignatureEmpty', 'slotSignatureBox', 'signature', 'prevSignatureMeta', '৫:২ · ≤ ২০০ KB'],
+      ['houseData', 'prevHouse', 'prevHouseEmpty', 'slotHouseBox', 'house', 'prevHouseMeta', '৩:২ · ৬০০×৪০০ · ≤ ২০০ KB']
     ];
     for (const [k, imgId, emptyId, slotId, actionKey, metaId, hint] of map) {
       const img = $(imgId);
@@ -2374,8 +2374,21 @@
     });
   }
 
-  function compressImageFile(file, maxW = 480, maxH = 480, quality = 0.68, maxBase64Chars = 160 * 1024) {
+  function encodeCanvasUnderBase64Cap(canvas, qualities = [0.92, 0.86, 0.80, 0.72, 0.62, 0.50, 0.38], hardCap = 252 * 1024) {
+    let lastOut = '';
+    const uniqueQ = Array.from(new Set(qualities.filter((q) => Number.isFinite(q) && q > 0 && q <= 1)));
+    for (let i = 0; i < uniqueQ.length; i++) {
+      const out = canvas.toDataURL('image/jpeg', uniqueQ[i]);
+      lastOut = out;
+      if (out.length <= hardCap) return out;
+    }
+    return lastOut;
+  }
+
+  function compressImageFile(file, maxW = 480, maxH = 480, quality = 0.88, maxBase64Chars = 252 * 1024, opts = {}) {
     const hardCap = Number(maxBase64Chars) > 0 ? Number(maxBase64Chars) : 380 * 1024;
+    const cropAspect = Number(opts?.cropAspect) > 0 ? Number(opts.cropAspect) : 0;
+    const enhanceDoc = opts?.enhanceDoc !== undefined ? Boolean(opts.enhanceDoc) : (maxW >= 1200 && !cropAspect);
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('ফাইল পড়া যায়নি'));
@@ -2390,17 +2403,46 @@
         const img = new Image();
         img.onerror = () => reject(new Error('ইমেজ লোড হয়নি'));
         img.onload = () => {
-          const srcW = swapDims ? (img.height || 1) : (img.width || 1);
-          const srcH = swapDims ? (img.width || 1) : (img.height || 1);
+          const natW = img.naturalWidth || img.width || 1;
+          const natH = img.naturalHeight || img.height || 1;
+          const srcW = swapDims ? natH : natW;
+          const srcH = swapDims ? natW : natH;
+
+          // Normalize EXIF orientation onto an upright offscreen canvas so crop math is always exact
+          const uprightCv = document.createElement('canvas');
+          uprightCv.width = srcW;
+          uprightCv.height = srcH;
+          const uCtx = uprightCv.getContext('2d');
+          uCtx.fillStyle = '#FFFFFF';
+          uCtx.fillRect(0, 0, srcW, srcH);
+          uCtx.imageSmoothingEnabled = true;
+          uCtx.imageSmoothingQuality = 'high';
+          uCtx.save();
+          applyCanvasExifOrientation(uCtx, natW, natH, orientation);
+          uCtx.drawImage(img, 0, 0, natW, natH);
+          uCtx.restore();
+
+          // Optional center-crop region matching portal aspect ratio (1:1 applicant, 5:2 sig, 3:2 house)
+          let sx = 0, sy = 0, sw = srcW, sh = srcH;
+          if (cropAspect > 0) {
+            const curAspect = srcW / srcH;
+            if (curAspect > cropAspect * 1.01) {
+              sw = Math.max(1, Math.round(srcH * cropAspect));
+              sx = Math.max(0, Math.round((srcW - sw) / 2));
+            } else if (curAspect < cropAspect * 0.99) {
+              sh = Math.max(1, Math.round(srcW / cropAspect));
+              sy = Math.max(0, Math.round((srcH - sh) / 2));
+            }
+          }
+
           let curMaxW = maxW;
           let curMaxH = maxH;
           let lastOut = '';
+          const qualities = Array.from(new Set([quality, 0.84, 0.78, 0.70, 0.60, 0.48, 0.36]));
           for (let pass = 0; pass < 6; pass++) {
-            const scale = Math.min(1, curMaxW / srcW, curMaxH / srcH);
-            const w = Math.max(64, Math.round(srcW * scale));
-            const h = Math.max(48, Math.round(srcH * scale));
-            const drawW = swapDims ? h : w;
-            const drawH = swapDims ? w : h;
+            const scale = Math.min(1, curMaxW / sw, curMaxH / sh);
+            const w = Math.max(64, Math.round(sw * scale));
+            const h = Math.max(48, Math.round(sh * scale));
             const cv = document.createElement('canvas');
             cv.width = w;
             cv.height = h;
@@ -2409,22 +2451,16 @@
             ctx.fillRect(0, 0, w, h);
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
-            if (curMaxW >= 1200 && 'filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
-            ctx.save();
-            applyCanvasExifOrientation(ctx, drawW, drawH, orientation);
-            ctx.drawImage(img, 0, 0, drawW, drawH);
-            ctx.restore();
+            if (enhanceDoc && 'filter' in ctx) ctx.filter = 'contrast(1.08) brightness(1.02) saturate(1.04)';
+            ctx.drawImage(uprightCv, sx, sy, sw, sh, 0, 0, w, h);
             if ('filter' in ctx) ctx.filter = 'none';
-            const qualities = Array.from(new Set([quality, 0.56, 0.44, 0.34, 0.25, 0.18]));
-            for (let i = 0; i < qualities.length; i++) {
-              const out = cv.toDataURL('image/jpeg', qualities[i]);
-              lastOut = out;
-              if (out.length <= hardCap) {
-                return resolve(out);
-              }
+            const out = encodeCanvasUnderBase64Cap(cv, qualities, hardCap);
+            lastOut = out;
+            if (out && out.length <= hardCap) {
+              return resolve(out);
             }
-            curMaxW = Math.max(120, Math.round(curMaxW * 0.72));
-            curMaxH = Math.max(80, Math.round(curMaxH * 0.72));
+            curMaxW = Math.max(160, Math.round(curMaxW * 0.8));
+            curMaxH = Math.max(100, Math.round(curMaxH * 0.8));
           }
           if (lastOut && lastOut.length <= hardCap) return resolve(lastOut);
           return reject(new Error(`ইমেজটি সর্বোচ্চ সীমা (${Math.round(hardCap / 1024)} KB)-এর নিচে কম্প্রেস করা যায়নি`));
@@ -4039,7 +4075,7 @@
         reader.onload = () => runOcrForDataUrl(reader.result, 'applicant');
         reader.readAsDataURL(f);
       } else {
-        const dataUrl = await compressImageFile(f, 1440, 1440, 0.86, 650 * 1024);
+        const dataUrl = await compressImageFile(f, 1600, 1600, 0.90, 650 * 1024, { enhanceDoc: true });
         runOcrForDataUrl(dataUrl, 'applicant');
       }
     });
@@ -4057,7 +4093,7 @@
             reader.onerror = () => rej(new Error('PDF পড়া যায়নি'));
             reader.readAsDataURL(file);
           })
-          : compressImageFile(file, 1440, 1440, 0.86, 650 * 1024)
+          : compressImageFile(file, 1600, 1600, 0.90, 650 * 1024, { enhanceDoc: true })
       );
       if (files.length === 1) {
         const dataUrl = await readOcrInput(files[0]);
@@ -4117,18 +4153,59 @@
       }
     }
 
-    const photoInputs = { photo: ['inpPhoto', 'photoData', 360, 440], signature: ['inpSignature', 'signatureData', 360, 160], house: ['inpHouse', 'houseData', 600, 400] };
+    // Step 3 photos: 1:1 square for applicant photo (600x600), 5:2 for signature (600x240), 3:2 for house (600x400), crisp quality <= 190 KB binary
+    const photoInputs = {
+      photo: ['inpPhoto', 'photoData', 600, 600, 1, 252 * 1024],
+      signature: ['inpSignature', 'signatureData', 600, 240, 2.5, 220 * 1024],
+      house: ['inpHouse', 'houseData', 600, 400, 1.5, 252 * 1024]
+    };
+    let ocrCamFrameMode = 'id';
+
+    function applyOaCamGuideMode(target = camTarget, explicitFrame = null) {
+      const guide = $('oaCamGuide') || document.querySelector('#oaCamBox .oa-cam-guide');
+      const switcher = $('oaCamFrameSwitch');
+      const isStep3Photo = Boolean(photoInputs[target]);
+      if (switcher) switcher.style.display = isStep3Photo ? 'none' : 'inline-flex';
+      if (!isStep3Photo && explicitFrame) {
+        ocrCamFrameMode = explicitFrame === 'a4' ? 'a4' : 'id';
+      }
+      const modeClass = target === 'photo'
+        ? 'mode-photo'
+        : (target === 'signature'
+          ? 'mode-signature'
+          : (target === 'house'
+            ? 'mode-house'
+            : (ocrCamFrameMode === 'a4' ? 'mode-a4' : 'mode-id')));
+      if (guide) {
+        guide.classList.remove('mode-id', 'mode-a4', 'mode-photo', 'mode-signature', 'mode-house');
+        guide.classList.add(modeClass);
+        const guideTxt = guide.querySelector('span');
+        if (guideTxt) {
+          guideTxt.textContent = target === 'photo'
+            ? 'আবেদনকারীর মুখমণ্ডল ১:১ বর্গাকার ফ্রেমে রাখুন'
+            : (target === 'signature'
+              ? 'সাদা কাগজে স্বাক্ষরটি ৫:২ ফ্রেমের ভেতর রাখুন'
+              : (target === 'house'
+                ? 'পুরো বসতঘর ৩:২ ফ্রেমের ভেতর রাখুন'
+                : (ocrCamFrameMode === 'a4'
+                  ? 'A4 জন্ম নিবন্ধন সনদ নীল ফ্রেমে রাখুন (বাইরের অংশ ক্রপ হবে)'
+                  : 'NID কার্ড নীল ফ্রেমের ভেতর রাখুন (বাইরের অংশ ক্রপ হবে)')));
+        }
+      }
+      document.querySelectorAll('#oaCamFrameSwitch [data-cam-frame]').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-cam-frame') === ocrCamFrameMode);
+      });
+    }
 
     async function processStep3PhotoFile(key, file) {
       const cfg = photoInputs[key];
       if (!cfg || !file) return false;
-      const [, dataKey, w, h] = cfg;
-      const maxChars = dataKey === 'signatureData' ? Math.min(110 * 1024, 230 * 1024) : Math.min(160 * 1024, 380 * 1024);
+      const [, dataKey, w, h, cropAspect, maxChars] = cfg;
       try {
-        activeMedia[dataKey] = await compressImageFile(file, w, h, 0.68, maxChars);
+        activeMedia[dataKey] = await compressImageFile(file, w, h, 0.90, maxChars, { cropAspect, enhanceDoc: false });
         updatePhotoPreviews();
         persistDraftSafe(collectFormPayload());
-        showOaToast('✅ ছবি সংযুক্ত ও অপ্টিমাইজ হয়েছে!', 'ok');
+        showOaToast('✅ ছবি ক্রপ ও হাই-রেজ অপ্টিমাইজ হয়েছে!', 'ok');
         return true;
       } catch (err) {
         showBanner($('oaSaveStatusBanner'), `⚠️ ছবি প্রসেসিং ব্যর্থ: ${escapeHtml(err?.message || 'অনুগ্রহ করে ছোট/স্পষ্ট ছবি দিন')}`, 'err');
@@ -4141,37 +4218,42 @@
       const box = $('oaCamBox');
       const targetLbl = $('oaCamTargetLabel');
       const snapBtn = $('btnSnapCam');
-      const guideTxt = document.querySelector('#oaCamBox .oa-cam-guide span');
       const camLabels = {
         member: '👨‍👩‍👧 সদস্য ২+ এর NID / জন্ম সনদ স্ক্যান',
-        photo: '👤 আবেদনকারীর ছবি তুলুন (ধাপ ৩)',
-        signature: '✍️ আবেদনকারীর স্বাক্ষর তুলুন (ধাপ ৩)',
-        house: '🏠 বাড়ির ছবি তুলুন (ধাপ ৩)'
+        photo: '👤 আবেদনকারীর ছবি (১:১)',
+        signature: '✍️ স্বাক্ষর তুলুন (৫:২)',
+        house: '🏠 বাড়ির ছবি তুলুন (৩:২)'
       };
       if (targetLbl) {
-        targetLbl.textContent = camLabels[target] || '🪪 মূল আবেদনকারীর NID / জন্ম সনদ স্ক্যান';
+        targetLbl.textContent = camLabels[target] || '🪪 মূল আবেদনকারীর NID/BRC স্ক্যান';
       }
-      if (guideTxt) {
-        guideTxt.textContent = target === 'photo'
-          ? 'আবেদনকারীর মুখমণ্ডল ফ্রেমের ভেতর স্থির রাখুন'
-          : (target === 'signature'
-            ? 'সাদা কাগজে স্বাক্ষরটি ফ্রেমের ভেতর রাখুন'
-            : (target === 'house'
-              ? 'পুরো বসতঘর ফ্রেমের ভেতর রাখুন'
-              : 'NID / জন্ম সনদ নীল ফ্রেমের ভেতর স্থির রাখুন'));
-      }
+      applyOaCamGuideMode(target);
       if (snapBtn) {
         snapBtn.textContent = target === 'member'
           ? '📸 সদস্যের ছবি তুলুন'
-          : (target === 'photo' || target === 'signature' || target === 'house' ? '📸 ছবি সেভ করুন' : '📸 ছবি তুলুন');
+          : (target === 'photo' || target === 'signature' || target === 'house' ? '📸 ক্রপ ও সেভ করুন' : '📸 ছবি তুলুন');
         snapBtn.disabled = false;
       }
       try {
         if (camStream) camStream.getTracks().forEach((t) => t.stop());
-        camStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
-        });
+        const camConstraints = [
+          { video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1920 } }, audio: false },
+          { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+          { video: { facingMode: 'environment' }, audio: false },
+          { video: true, audio: false }
+        ];
+        camStream = null;
+        for (const c of camConstraints) {
+          try {
+            camStream = await navigator.mediaDevices.getUserMedia(c);
+            if (camStream) break;
+          } catch (ce) {
+            if (ce && (ce.name === 'NotAllowedError' || ce.name === 'NotFoundError' || ce.name === 'PermissionDeniedError')) break;
+          }
+        }
+        if (!camStream) throw new Error('No camera stream');
         $('oaVideo').srcObject = camStream;
+        try { await $('oaVideo').play(); } catch (_) {}
         if (box) {
           box.style.display = 'flex';
           box.classList.add('is-open');
@@ -4191,6 +4273,9 @@
         else $('oaOcrFileInput')?.click();
       }
     }
+    document.querySelectorAll('#oaCamFrameSwitch [data-cam-frame]').forEach((btn) => {
+      btn.addEventListener('click', () => applyOaCamGuideMode(camTarget, btn.getAttribute('data-cam-frame') || 'id'));
+    });
     $('btnScanApplicantCam').addEventListener('click', () => startLiveOcrCamera('applicant'));
     if ($('btnScanMemberCam')) {
       $('btnScanMemberCam').addEventListener('click', () => startLiveOcrCamera('member'));
@@ -4225,6 +4310,24 @@
         stopLiveOcrCamera();
       }
     });
+    function computeGuideCropRect(vid, guideEl) {
+      const natW = vid.videoWidth || 1;
+      const natH = vid.videoHeight || 1;
+      const vRect = vid.getBoundingClientRect();
+      const fRect = guideEl ? guideEl.getBoundingClientRect() : null;
+      if (fRect && vRect.width > 0 && vRect.height > 0 && fRect.width > 0 && fRect.height > 0) {
+        const scale = Math.max(vRect.width / natW, vRect.height / natH);
+        const offsetX = (natW * scale - vRect.width) / 2;
+        const offsetY = (natH * scale - vRect.height) / 2;
+        const sx = Math.max(0, Math.min(natW - 1, Math.round((fRect.left - vRect.left + offsetX) / scale)));
+        const sy = Math.max(0, Math.min(natH - 1, Math.round((fRect.top - vRect.top + offsetY) / scale)));
+        const sw = Math.max(1, Math.min(natW - sx, Math.round(fRect.width / scale)));
+        const sh = Math.max(1, Math.min(natH - sy, Math.round(fRect.height / scale)));
+        return { sx, sy, sw, sh };
+      }
+      return { sx: 0, sy: 0, sw: natW, sh: natH };
+    }
+
     $('btnSnapCam').addEventListener('click', () => {
       const vid = $('oaVideo');
       if (!vid.videoWidth) return;
@@ -4236,31 +4339,63 @@
         setTimeout(() => flash.classList.remove('active'), 160);
       }
       const curTarget = camTarget;
-      const isStep3Photo = Boolean(photoInputs[curTarget]);
-      const maxEdge = 1600;
-      const effEdge = isStep3Photo ? 960 : maxEdge;
-      const scale = Math.min(1, effEdge / Math.max(vid.videoWidth, vid.videoHeight));
+      const step3Cfg = photoInputs[curTarget] || null;
+      const guideEl = $('oaCamGuide') || document.querySelector('#oaCamBox .oa-cam-guide');
+      let { sx, sy, sw, sh } = computeGuideCropRect(vid, guideEl);
+
+      // Enforce exact portal aspect ratio (1:1 photo, 5:2 sig, 3:2 house)
+      if (step3Cfg) {
+        const targetAspect = step3Cfg[4];
+        const curAspect = sw / Math.max(1, sh);
+        if (curAspect > targetAspect * 1.02) {
+          const nw = Math.max(1, Math.round(sh * targetAspect));
+          sx += Math.round((sw - nw) / 2);
+          sw = nw;
+        } else if (curAspect < targetAspect * 0.98) {
+          const nh = Math.max(1, Math.round(sw / targetAspect));
+          sy += Math.round((sh - nh) / 2);
+          sh = nh;
+        }
+      }
+
       const cv = document.createElement('canvas');
-      cv.width = Math.max(1, Math.round(vid.videoWidth * scale));
-      cv.height = Math.max(1, Math.round(vid.videoHeight * scale));
+      let outW, outH;
+      if (step3Cfg) {
+        const downScale = Math.min(1, step3Cfg[2] / sw, step3Cfg[3] / sh);
+        outW = Math.max(64, Math.round(sw * downScale));
+        outH = Math.max(48, Math.round(sh * downScale));
+      } else {
+        const maxEdge = ocrCamFrameMode === 'a4' ? 2200 : 1800;
+        const downScale = Math.min(1, maxEdge / Math.max(sw, sh));
+        outW = Math.max(1, Math.round(sw * downScale));
+        outH = Math.max(1, Math.round(sh * downScale));
+      }
+      cv.width = outW;
+      cv.height = outH;
       const ctx = cv.getContext('2d');
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.fillRect(0, 0, outW, outH);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      if (!isStep3Photo && 'filter' in ctx) ctx.filter = 'contrast(1.10) brightness(1.03) saturate(1.04)';
-      ctx.drawImage(vid, 0, 0, cv.width, cv.height);
+      if (!step3Cfg && 'filter' in ctx) ctx.filter = 'contrast(1.08) brightness(1.02) saturate(1.04)';
+      ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, outW, outH);
       if ('filter' in ctx) ctx.filter = 'none';
-      if (isStep3Photo) {
+
+      if (step3Cfg) {
+        const [, dataKey, , , , maxChars] = step3Cfg;
+        const encoded = encodeCanvasUnderBase64Cap(cv, [0.92, 0.86, 0.80, 0.72, 0.62, 0.50, 0.38], maxChars);
         stopLiveOcrCamera();
-        cv.toBlob(async (blob) => {
-          if (!blob) return;
-          const file = new File([blob], `${curTarget}_${Date.now()}.jpg`, { type: 'image/jpeg' });
-          await processStep3PhotoFile(curTarget, file);
-        }, 'image/jpeg', 0.88);
+        if (encoded && encoded.length <= maxChars) {
+          activeMedia[dataKey] = encoded;
+          updatePhotoPreviews();
+          persistDraftSafe(collectFormPayload());
+          showOaToast(`✅ ক্রপকৃত ছবি (${outW}×${outH}) হাই-রেজে সংযুক্ত হয়েছে!`, 'ok');
+        } else {
+          showBanner($('oaSaveStatusBanner'), '⚠️ ছবিটি ২০০ KB সীমার মধ্যে রাখা যায়নি — আবার তুলুন', 'err');
+        }
         return;
       }
-      const dataUrl = cv.toDataURL('image/jpeg', 0.86);
+      const dataUrl = encodeCanvasUnderBase64Cap(cv, [0.92, 0.86, 0.78], 650 * 1024);
       stopLiveOcrCamera();
       runOcrForDataUrl(dataUrl, curTarget);
     });

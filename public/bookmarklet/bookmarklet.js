@@ -5715,7 +5715,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       sh = Math.max(1, Math.min(natH - sy, sh));
     }
 
-    const maxDim = frameMode === 'a4' ? 1920 : 1440;
+    const maxDim = frameMode === 'a4' ? 2200 : 1800;
     const downScale = Math.min(1, maxDim / Math.max(sw, sh));
     const outW = Math.max(1, Math.round(sw * downScale));
     const outH = Math.max(1, Math.round(sh * downScale));
@@ -5738,7 +5738,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       alert('ক্যামেরা প্রস্তুত নয়, অনুগ্রহ করে কিছুক্ষণ অপেক্ষা করুন।');
       return;
     }
-    const base64Data = captureCroppedBmCameraFrame(videoElem, cropFrameElem, currentBmFrameMode, 0.86);
+    const base64Data = captureCroppedBmCameraFrame(videoElem, cropFrameElem, currentBmFrameMode, 0.90);
     if (!base64Data) return;
 
     if (bmBurstModeActive) {
@@ -5794,8 +5794,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     if (typeof window !== 'undefined') window.__fcLastCapturedImageMeta = null;
 
     try {
-      const maxDim = currentBmFrameMode === 'a4' ? 1920 : 1440;
-      const base64Data = await compressImage(file, maxDim, currentBmFrameMode === 'a4' ? 0.88 : 0.85);
+      const maxDim = currentBmFrameMode === 'a4' ? 2200 : 1800;
+      const base64Data = await compressImage(file, maxDim, 0.90);
       if (String(base64Data).startsWith('data:application/pdf')) {
         imgPreview.removeAttribute('src');
         imgPreview.alt = `📄 PDF: ${file.name || 'document.pdf'}`;
@@ -13189,52 +13189,143 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   // --- SECTION 3: IMAGE GUARDIAN & COMPLIANCE SYSTEM ---
-  // Compresses and resizes camera/gallery images to strictly satisfy portal requirements:
-  // - Applicant Photo & Signature: < 195 KB, JPEG
-  // - House Photo: < 195 KB, strictly <= 600x400 resolution
-  function compressAndFitImage(file, maxW, maxH, maxBytes = 190 * 1024, preserveIfCompliant = false) {
+  // Compresses, crops, and normalizes EXIF orientation for camera/gallery images:
+  // - Applicant Photo: 1:1 (600x600), < 195 KB, JPEG
+  // - Signature: 5:2 (600x240), < 195 KB, JPEG
+  // - House Photo: 3:2 (<= 600x400), < 195 KB, JPEG
+  const FC_S3_SLOT_SPECS = {
+    photo: { id: 'image', title: '👤 আবেদনকারীর ছবি (১:১)', fname: 'applicant_photo.jpg', maxW: 600, maxH: 600, cropAspect: 1, aspectCss: '1 / 1', guideHint: 'মুখমণ্ডল ১:১ বর্গাকার সবুজ ফ্রেমের ভেতর রাখুন', borderColor: '#22c55e', maxWidthCss: 'min(76%, 290px)' },
+    signature: { id: 'signature', title: '✍️ স্বাক্ষর তুলুন (৫:২)', fname: 'signature.jpg', maxW: 600, maxH: 240, cropAspect: 2.5, aspectCss: '5 / 2', guideHint: 'সাদা কাগজে স্বাক্ষর ৫:২ ফ্রেমের ভেতর রাখুন', borderColor: '#f59e0b', maxWidthCss: '90%' },
+    house: { id: 'house_image', title: '🏠 বাড়ির ছবি (৩:২ · ৬০০×৪০০)', fname: 'house.jpg', maxW: 600, maxH: 400, cropAspect: 1.5, aspectCss: '3 / 2', guideHint: 'পুরো বসতঘর ৩:২ ফ্রেমের ভেতর রাখুন', borderColor: '#38bdf8', maxWidthCss: '90%' }
+  };
+
+  function parseBmJpegExifOrientation(arrayBuffer) {
+    try {
+      const view = new DataView(arrayBuffer);
+      if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return 1;
+      let offset = 2;
+      while (offset + 4 <= view.byteLength) {
+        const marker = view.getUint16(offset, false);
+        offset += 2;
+        if (marker === 0xFFE1) {
+          if (offset + 8 > view.byteLength || view.getUint32(offset + 2, false) !== 0x45786966) return 1;
+          const tiffStart = offset + 8;
+          const little = view.getUint16(tiffStart, false) === 0x4949;
+          const ifdOffset = view.getUint32(tiffStart + 4, little);
+          const dirStart = tiffStart + ifdOffset;
+          if (dirStart + 2 > view.byteLength) return 1;
+          const entries = view.getUint16(dirStart, little);
+          for (let i = 0; i < entries; i++) {
+            const ent = dirStart + 2 + i * 12;
+            if (ent + 10 > view.byteLength) break;
+            if (view.getUint16(ent, little) === 0x0112) {
+              const val = view.getUint16(ent + 8, little);
+              return (val >= 1 && val <= 8) ? val : 1;
+            }
+          }
+          return 1;
+        } else if ((marker & 0xFF00) !== 0xFF00) break;
+        else {
+          if (offset + 2 > view.byteLength) break;
+          offset += view.getUint16(offset, false);
+        }
+      }
+    } catch (_) {}
+    return 1;
+  }
+
+  function applyBmCanvasExifOrientation(ctx, width, height, orientation) {
+    if (!ctx || !orientation || orientation === 1) return;
+    switch (orientation) {
+      case 2: ctx.transform(-1, 0, 0, 1, width, 0); break;
+      case 3: ctx.transform(-1, 0, 0, -1, width, height); break;
+      case 4: ctx.transform(1, 0, 0, -1, 0, height); break;
+      case 5: ctx.transform(0, 1, 1, 0, 0, 0); break;
+      case 6: ctx.transform(0, 1, -1, 0, height, 0); break;
+      case 7: ctx.transform(0, -1, -1, 0, height, width); break;
+      case 8: ctx.transform(0, -1, 1, 0, 0, width); break;
+      default: break;
+    }
+  }
+
+  function compressAndFitImage(file, maxW, maxH, maxBytes = 190 * 1024, preserveIfCompliant = false, opts = {}) {
+    const cropAspect = Number(opts?.cropAspect) > 0 ? Number(opts.cropAspect) : 0;
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = reject;
-      reader.onload = (e) => {
+      reader.onload = async (e) => {
+        let orientation = 1;
+        try {
+          if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+            orientation = parseBmJpegExifOrientation(await file.arrayBuffer());
+          }
+        } catch (_) {}
+        const swapDims = orientation >= 5 && orientation <= 8;
         const img = new Image();
         img.onerror = reject;
         img.onload = () => {
-          let width = img.naturalWidth || img.width;
-          let height = img.naturalHeight || img.height;
-          if (!width || !height) {
+          const natW = img.naturalWidth || img.width;
+          const natH = img.naturalHeight || img.height;
+          if (!natW || !natH) {
             reject(new Error('Invalid image dimensions'));
             return;
           }
-
+          const uprightW = swapDims ? natH : natW;
+          const uprightH = swapDims ? natW : natH;
           const isCleanType = /^image\/(jpeg|png)$/i.test(file.type || '') && /\.(jpe?g|png)$/i.test(file.name || '');
-          if (preserveIfCompliant && isCleanType && file.size <= maxBytes && width <= maxW && height <= maxH) {
+          const aspectMatch = !cropAspect || Math.abs((uprightW / uprightH) - cropAspect) <= cropAspect * 0.03;
+          if (preserveIfCompliant && orientation === 1 && aspectMatch && isCleanType && file.size <= maxBytes && uprightW <= maxW && uprightH <= maxH) {
             resolve({
               file,
-              width,
-              height,
+              width: uprightW,
+              height: uprightH,
               sizeKb: Math.max(1, Math.round(file.size / 1024)),
               passthrough: true
             });
             return;
           }
 
-          // Downscale proportionally if larger than maximum bounds
-          if (width > maxW || height > maxH) {
-            const ratio = Math.min(maxW / width, maxH / height);
-            width = Math.max(1, Math.round(width * ratio));
-            height = Math.max(1, Math.round(height * ratio));
+          const uprightCv = document.createElement('canvas');
+          uprightCv.width = uprightW;
+          uprightCv.height = uprightH;
+          const uCtx = uprightCv.getContext('2d');
+          uCtx.fillStyle = '#ffffff';
+          uCtx.fillRect(0, 0, uprightW, uprightH);
+          uCtx.imageSmoothingEnabled = true;
+          uCtx.imageSmoothingQuality = 'high';
+          uCtx.save();
+          applyBmCanvasExifOrientation(uCtx, natW, natH, orientation);
+          uCtx.drawImage(img, 0, 0, natW, natH);
+          uCtx.restore();
+
+          let sx = 0, sy = 0, sw = uprightW, sh = uprightH;
+          if (cropAspect > 0) {
+            const curAspect = uprightW / uprightH;
+            if (curAspect > cropAspect * 1.01) {
+              sw = Math.max(1, Math.round(uprightH * cropAspect));
+              sx = Math.max(0, Math.round((uprightW - sw) / 2));
+            } else if (curAspect < cropAspect * 0.99) {
+              sh = Math.max(1, Math.round(uprightW / cropAspect));
+              sy = Math.max(0, Math.round((uprightH - sh) / 2));
+            }
           }
 
+          const ratio = Math.min(1, maxW / sw, maxH / sh);
+          let width = Math.max(1, Math.round(sw * ratio));
+          let height = Math.max(1, Math.round(sh * ratio));
+
           const canvas = document.createElement('canvas');
-          let quality = 0.88;
+          const qualityLadder = [0.92, 0.86, 0.80, 0.72, 0.62, 0.50, 0.38];
+          let qIdx = 0;
           function drawScaled(w, h) {
             canvas.width = w;
             canvas.height = h;
             const ctx = canvas.getContext('2d');
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, w, h);
-            ctx.drawImage(img, 0, 0, w, h);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(uprightCv, sx, sy, sw, sh, 0, 0, w, h);
           }
           drawScaled(width, height);
 
@@ -13245,15 +13336,15 @@ ${JSON.stringify(sourceOnly)}`;
                 return;
               }
               if (blob.size > maxBytes) {
-                if (quality > 0.28) {
-                  quality -= 0.12;
+                if (qIdx + 1 < qualityLadder.length) {
+                  qIdx++;
                   tryEncode();
                   return;
                 }
-                if (width > 140 && height > 100) {
-                  width = Math.round(width * 0.78);
-                  height = Math.round(height * 0.78);
-                  quality = 0.72;
+                if (width > 160 && height > 100) {
+                  width = Math.max(64, Math.round(width * 0.8));
+                  height = Math.max(48, Math.round(height * 0.8));
+                  qIdx = 1;
                   drawScaled(width, height);
                   tryEncode();
                   return;
@@ -13271,7 +13362,7 @@ ${JSON.stringify(sourceOnly)}`;
                 sizeKb: Math.max(1, Math.round(blob.size / 1024)),
                 passthrough: false
               });
-            }, 'image/jpeg', quality);
+            }, 'image/jpeg', qualityLadder[qIdx]);
           }
           tryEncode();
         };
@@ -13298,20 +13389,20 @@ ${JSON.stringify(sourceOnly)}`;
         return;
       }
 
-      const isHouse = (slotType === 'house');
-      const isSig = (slotType === 'signature');
-      const maxW = isHouse ? 600 : 800;
-      const maxH = isHouse ? 400 : (isSig ? 400 : 800);
+      const spec = FC_S3_SLOT_SPECS[slotType] || FC_S3_SLOT_SPECS.photo;
+      const maxW = spec.maxW;
+      const maxH = spec.maxH;
+      const cropAspect = spec.cropAspect;
       const maxBytes = 190 * 1024;
       const needsFormatConvert = !/^image\/(jpeg|png)$/i.test(file.type || '') || !/\.(jpe?g|png)$/i.test(file.name || '');
 
-      // Intercept oversized, non-JPG/PNG, or house photos in capture phase BEFORE Vue/Vuetify rejects them
-      if (file.size > maxBytes || isHouse || needsFormatConvert) {
+      // Intercept oversized, non-JPG/PNG, house, or uncropped applicant photos BEFORE Vue/Vuetify rejects them
+      if (file.size > maxBytes || slotType === 'house' || slotType === 'photo' || needsFormatConvert) {
         e.stopImmediatePropagation();
         try {
           inputEl.__isOptimizing = true;
-          const label = isHouse ? 'বাড়ির ছবি' : (isSig ? 'স্বাক্ষর' : 'আবেদনকারীর ছবি');
-          const result = await compressAndFitImage(file, maxW, maxH, maxBytes, !needsFormatConvert && file.size <= maxBytes);
+          const label = slotType === 'house' ? 'বাড়ির ছবি' : (slotType === 'signature' ? 'স্বাক্ষর' : 'আবেদনকারীর ছবি');
+          const result = await compressAndFitImage(file, maxW, maxH, maxBytes, !needsFormatConvert && file.size <= maxBytes, { cropAspect });
 
           if (!result.passthrough) {
             const dt = new DataTransfer();
@@ -13492,15 +13583,17 @@ ${JSON.stringify(sourceOnly)}`;
 
     const html = `
       <div class="fc-s3v-head">
-        <span>🛡️ <b>স্টেপ ৩ ভ্যালিডেশন: ছবি, স্বাক্ষর ও বাড়ির ছবি</b> <small style="opacity:0.8;">(JPG/PNG · ≤২০০ KB · বাড়ি ≤৬০০×৪০০)</small></span>
+        <span>🛡️ <b>স্টেপ ৩ ভ্যালিডেশন: ছবি (১:১), স্বাক্ষর (৫:২) ও বাড়ির ছবি (৩:২)</b> <small style="opacity:0.8;">(JPG/PNG · ≤২০০ KB · বাড়ি ≤৬০০×৪০০)</small></span>
         <span class="fc-s2-pill ${pillCls}">${toBnDigits(mediaState.completedCount)}/৩ ভ্যালিডেটেড</span>
       </div>
       <div class="fc-s3v-grid">${chipHtml}</div>
       ${mediaState.issues.length ? `<div style="font-size:11px; color:#b45309; font-weight:700;">⏳ করণীয়: ${escapeHtml(mediaState.issues.join(' • '))}</div>` : '<div style="font-size:11px; color:#15803d; font-weight:700;">✅ ৩টি প্রয়োজনীয় ছবিই সরকারি শর্ত অনুযায়ী ১০০% আপলোড সম্পন্ন!</div>'}
       <div class="fc-s2-actions">
-        <button type="button" class="fc-s2-btn" style="background:#0f766e;" data-s3-act="capture-photo">📷 আবেদনকারীর ছবি তুলুন</button>
-        <button type="button" class="fc-s2-btn" style="background:#0284c7;" data-s3-act="pick-photo">🖼️ গ্যালারি থেকে ছবি</button>
-        <button type="button" class="fc-s2-btn primary" data-s3-act="validate">🔍 স্টেপ ৩ যাচাই করুন</button>
+        <button type="button" class="fc-s2-btn" style="background:#0f766e;" data-s3-act="capture-photo">📷 ছবি (১:১)</button>
+        <button type="button" class="fc-s2-btn" style="background:#0284c7;" data-s3-act="pick-photo">🖼️ গ্যালারি</button>
+        <button type="button" class="fc-s2-btn" style="background:#b45309;" data-s3-act="capture-signature">✍️ স্বাক্ষর</button>
+        <button type="button" class="fc-s2-btn" style="background:#0369a1;" data-s3-act="capture-house">🏠 বাড়ি</button>
+        <button type="button" class="fc-s2-btn primary" data-s3-act="validate">🔍 যাচাই করুন</button>
       </div>
     `;
 
@@ -13522,8 +13615,9 @@ ${JSON.stringify(sourceOnly)}`;
         const actEl = e.target.closest('[data-s3-act]');
         if (!actEl) return;
         const act = actEl.getAttribute('data-s3-act');
-        if (act === 'capture-photo') {
-          if (typeof openBmStep3PhotoCapture === 'function') openBmStep3PhotoCapture(tab9, 'photo');
+        if (act === 'capture-photo' || act === 'capture-signature' || act === 'capture-house') {
+          const slotKey = act.replace('capture-', '');
+          if (typeof openBmStep3PhotoCapture === 'function') openBmStep3PhotoCapture(tab9, slotKey);
           return;
         }
         if (act === 'pick-photo') {
@@ -13543,42 +13637,51 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  async function applyStep3PhotoDataUrlToPortal(tab9Root, dataUrl) {
+  async function applyStep3PhotoDataUrlToPortal(tab9Root, dataUrl, slotKey = 'photo', opts = {}) {
     if (!dataUrl) return false;
+    const spec = FC_S3_SLOT_SPECS[slotKey] || FC_S3_SLOT_SPECS.photo;
     const scope = tab9Root || document.querySelector('[data-family-card-tab="9"]') || document;
     const fileInputs = Array.from(scope.querySelectorAll('input[type="file"]'));
-    const target = scope.querySelector('#image')
-      || document.getElementById('image')
-      || fileInputs.find((inp) => /ছবি|photo/i.test(inp.closest('.fc-media-col, .col, .v-input, div')?.textContent || ''))
-      || fileInputs[0];
+    const reBySlot = slotKey === 'signature' ? /স্বাক্ষর|signature/i : (slotKey === 'house' ? /বাড়ির|বাড়ি|বাড়ির|house/i : /ছবি|photo/i);
+    const idxBySlot = slotKey === 'signature' ? 1 : (slotKey === 'house' ? 2 : 0);
+    const target = scope.querySelector(`#${spec.id}`)
+      || document.getElementById(spec.id)
+      || fileInputs.find((inp) => reBySlot.test(inp.closest('.fc-media-col, .col, .v-input, div')?.textContent || ''))
+      || fileInputs[idxBySlot];
     if (!target) {
-      showToast('⚠️ স্টেপ ৩ ছবি ইনপুট (#image) খুঁজে পাওয়া যায়নি।');
+      showToast(`⚠️ স্টেপ ৩ ইনপুট (#${spec.id}) খুঁজে পাওয়া যায়নি।`);
       return false;
     }
-    const ok = await applyDataUrlToFileInput(target, dataUrl, `applicant_photo_${Date.now()}.jpg`, {
-      maxW: 600,
-      maxH: 720,
-      maxBytes: 190 * 1024
+    const baseFname = (spec.fname || 'photo.jpg').replace(/\.jpg$/i, `_${Date.now()}.jpg`);
+    const ok = await applyDataUrlToFileInput(target, dataUrl, baseFname, {
+      maxW: spec.maxW,
+      maxH: spec.maxH,
+      cropAspect: spec.cropAspect,
+      maxBytes: 190 * 1024,
+      alreadyOptimized: Boolean(opts.alreadyOptimized)
     });
     if (ok) {
-      if (lastExtractedData && typeof lastExtractedData === 'object') {
+      if (slotKey === 'photo' && lastExtractedData && typeof lastExtractedData === 'object') {
         lastExtractedData.applicant_photo_data = dataUrl;
       }
       if (activeLockedMedia && typeof activeLockedMedia === 'object') {
-        activeLockedMedia.photoData = dataUrl;
+        if (slotKey === 'signature') activeLockedMedia.signatureData = dataUrl;
+        else if (slotKey === 'house') activeLockedMedia.houseData = dataUrl;
+        else activeLockedMedia.photoData = dataUrl;
       }
       setTimeout(() => {
         try { traceSection3Media(); } catch (_) {}
         try { updateSummaryBadge(true); } catch (_) {}
       }, 250);
-      showToast('✅ আবেদনকারীর ছবি স্টেপ ৩-এ সংযুক্ত ও অপ্টিমাইজ হয়েছে!');
+      showToast(`✅ ${spec.title} স্টেপ ৩-এ ক্রপ ও সংযুক্ত হয়েছে!`);
     } else {
       showToast('⚠️ ছবি সংযুক্ত করা যায়নি — পোর্টালের আপলোড বাটন ব্যবহার করুন।');
     }
     return ok;
   }
 
-  function pickBmStep3PhotoFile(tab9Root) {
+  function pickBmStep3PhotoFile(tab9Root, slotKey = 'photo') {
+    const spec = FC_S3_SLOT_SPECS[slotKey] || FC_S3_SLOT_SPECS.photo;
     let hiddenInp = document.getElementById('fc-s3-photo-file-picker');
     if (!hiddenInp) {
       hiddenInp = document.createElement('input');
@@ -13593,12 +13696,13 @@ ${JSON.stringify(sourceOnly)}`;
       hiddenInp.value = '';
       if (!f) return;
       try {
+        const fitted = await compressAndFitImage(f, spec.maxW, spec.maxH, 190 * 1024, false, { cropAspect: spec.cropAspect });
         const reader = new FileReader();
         reader.onload = async () => {
           const rawUrl = String(reader.result || '');
-          if (rawUrl) await applyStep3PhotoDataUrlToPortal(tab9Root, rawUrl);
+          if (rawUrl) await applyStep3PhotoDataUrlToPortal(tab9Root, rawUrl, slotKey, { alreadyOptimized: true });
         };
-        reader.readAsDataURL(f);
+        reader.readAsDataURL(fitted.file);
       } catch (_) {
         showToast('⚠️ ছবি পড়া যায়নি।');
       }
@@ -13606,7 +13710,8 @@ ${JSON.stringify(sourceOnly)}`;
     hiddenInp.click();
   }
 
-  async function openBmStep3PhotoCapture(tab9Root) {
+  async function openBmStep3PhotoCapture(tab9Root, slotKey = 'photo') {
+    const spec = FC_S3_SLOT_SPECS[slotKey] || FC_S3_SLOT_SPECS.photo;
     let camStream = null;
     let facing = 'environment';
     let camModal = document.getElementById('fc-s3-cam-modal');
@@ -13616,19 +13721,21 @@ ${JSON.stringify(sourceOnly)}`;
     camModal.id = 'fc-s3-cam-modal';
     camModal.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,0.88);display:flex;align-items:center;justify-content:center;padding:12px;';
     camModal.innerHTML = `
-      <div style="width:100%;max-width:440px;background:#0f172a;color:#fff;border-radius:16px;padding:12px;border:1.5px solid #38bdf8;box-shadow:0 20px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:10px;">
+      <div style="width:100%;max-width:460px;background:#0f172a;color:#fff;border-radius:16px;padding:12px;border:1.5px solid ${spec.borderColor};box-shadow:0 20px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong style="font-size:13.5px;">👤 আবেদনকারীর ছবি তুলুন (ধাপ ৩)</strong>
+          <strong style="font-size:13.5px;">${spec.title}</strong>
           <button type="button" id="fc-s3-cam-close" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:8px;padding:4px 10px;cursor:pointer;font-weight:700;">✕ বন্ধ</button>
         </div>
-        <div style="position:relative;width:100%;aspect-ratio:3/4;max-height:58vh;background:#020617;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;">
-          <video id="fc-s3-cam-video" playsinline autoplay muted style="width:100%;height:100%;object-fit:cover;"></video>
-          <div style="position:absolute;inset:12%;border:2px dashed rgba(56,189,248,0.85);border-radius:14px;pointer-events:none;"></div>
+        <div style="position:relative;width:100%;aspect-ratio:4/3;max-height:58vh;background:#020617;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;">
+          <video id="fc-s3-cam-video" playsinline autoplay muted style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;"></video>
+          <div id="fc-s3-cam-guide" style="position:relative;width:${spec.maxWidthCss};max-height:86%;aspect-ratio:${spec.aspectCss};border:2.5px dashed ${spec.borderColor};border-radius:12px;pointer-events:none;box-shadow:0 0 0 9999px rgba(2,6,23,0.58);z-index:2;display:flex;align-items:flex-end;justify-content:center;padding-bottom:6px;">
+            <span style="background:rgba(15,23,42,0.86);color:#fff;font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:6px;">${spec.guideHint}</span>
+          </div>
         </div>
         <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">
           <button type="button" id="fc-s3-cam-flip" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:10px;padding:8px 11px;cursor:pointer;font-size:12px;font-weight:700;">🔄 ক্যামেরা</button>
-          <button type="button" id="fc-s3-cam-snap" style="flex:1;background:#059669;color:#fff;border:none;border-radius:10px;padding:9px 14px;cursor:pointer;font-size:13px;font-weight:800;">📸 ছবি তুলুন</button>
-          <button type="button" id="fc-s3-cam-gallery" style="background:#0284c7;color:#fff;border:none;border-radius:10px;padding:8px 11px;cursor:pointer;font-size:12px;font-weight:700;">🖼️ গ্যালারি</button>
+          <button type="button" id="fc-s3-cam-snap" style="flex:1;background:#059669;color:#fff;border:none;border-radius:10px;padding:9px 14px;cursor:pointer;font-size:13px;font-weight:800;">📸 ক্রপ ও সেভ</button>
+          <button type="button" id="fc-s3-cam-gallery" style="background:#0284c7;color:#fff;border:none;border-radius:10px;padding:8px 11px;cursor:pointer;font-size:12px;font-weight:700;">🖼️ ফাইল</button>
         </div>
       </div>
     `;
@@ -13651,10 +13758,21 @@ ${JSON.stringify(sourceOnly)}`;
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
         throw new Error('No getUserMedia');
       }
-      camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 960 } },
-        audio: false
-      });
+      const candidates = [
+        { video: { facingMode: { ideal: facing }, width: { ideal: 2560 }, height: { ideal: 1920 } }, audio: false },
+        { video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+        { video: { facingMode: facing }, audio: false },
+        { video: true, audio: false }
+      ];
+      for (const c of candidates) {
+        try {
+          camStream = await navigator.mediaDevices.getUserMedia(c);
+          if (camStream) break;
+        } catch (ce) {
+          if (ce && (ce.name === 'NotAllowedError' || ce.name === 'NotFoundError' || ce.name === 'PermissionDeniedError')) break;
+        }
+      }
+      if (!camStream) throw new Error('No camera stream');
       const vid = document.getElementById('fc-s3-cam-video');
       if (vid) {
         vid.srcObject = camStream;
@@ -13663,27 +13781,63 @@ ${JSON.stringify(sourceOnly)}`;
     };
 
     document.getElementById('fc-s3-cam-close').onclick = () => { stopCam(); camModal.remove(); };
-    document.getElementById('fc-s3-cam-gallery').onclick = () => { stopCam(); camModal.remove(); pickBmStep3PhotoFile(tab9Root); };
+    document.getElementById('fc-s3-cam-gallery').onclick = () => { stopCam(); camModal.remove(); pickBmStep3PhotoFile(tab9Root, slotKey); };
     document.getElementById('fc-s3-cam-flip').onclick = async () => {
       facing = facing === 'environment' ? 'user' : 'environment';
       try { await startStream(); } catch (_) { showToast('⚠️ অন্য ক্যামেরা পাওয়া যায়নি'); }
     };
     document.getElementById('fc-s3-cam-snap').onclick = async () => {
       const vid = document.getElementById('fc-s3-cam-video');
+      const guideEl = document.getElementById('fc-s3-cam-guide');
       if (!vid || !vid.videoWidth) return;
+      const natW = vid.videoWidth;
+      const natH = vid.videoHeight;
+      const vRect = vid.getBoundingClientRect();
+      const fRect = guideEl ? guideEl.getBoundingClientRect() : null;
+      let sx = 0, sy = 0, sw = natW, sh = natH;
+      if (fRect && vRect.width > 0 && vRect.height > 0 && fRect.width > 0 && fRect.height > 0) {
+        const scale = Math.max(vRect.width / natW, vRect.height / natH);
+        const offsetX = (natW * scale - vRect.width) / 2;
+        const offsetY = (natH * scale - vRect.height) / 2;
+        sx = Math.max(0, Math.min(natW - 1, Math.round((fRect.left - vRect.left + offsetX) / scale)));
+        sy = Math.max(0, Math.min(natH - 1, Math.round((fRect.top - vRect.top + offsetY) / scale)));
+        sw = Math.max(1, Math.min(natW - sx, Math.round(fRect.width / scale)));
+        sh = Math.max(1, Math.min(natH - sy, Math.round(fRect.height / scale)));
+      }
+      if (spec.cropAspect > 0) {
+        const curAspect = sw / Math.max(1, sh);
+        if (curAspect > spec.cropAspect * 1.02) {
+          const nw = Math.max(1, Math.round(sh * spec.cropAspect));
+          sx += Math.round((sw - nw) / 2);
+          sw = nw;
+        } else if (curAspect < spec.cropAspect * 0.98) {
+          const nh = Math.max(1, Math.round(sw / spec.cropAspect));
+          sy += Math.round((sh - nh) / 2);
+          sh = nh;
+        }
+      }
+      const downScale = Math.min(1, spec.maxW / sw, spec.maxH / sh);
+      const outW = Math.max(64, Math.round(sw * downScale));
+      const outH = Math.max(48, Math.round(sh * downScale));
       const cv = document.createElement('canvas');
-      const maxEdge = 900;
-      const sc = Math.min(1, maxEdge / Math.max(vid.videoWidth, vid.videoHeight));
-      cv.width = Math.max(1, Math.round(vid.videoWidth * sc));
-      cv.height = Math.max(1, Math.round(vid.videoHeight * sc));
+      cv.width = outW;
+      cv.height = outH;
       const ctx = cv.getContext('2d');
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, cv.width, cv.height);
-      ctx.drawImage(vid, 0, 0, cv.width, cv.height);
-      const dataUrl = cv.toDataURL('image/jpeg', 0.88);
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, outW, outH);
+      const maxBytes = 190 * 1024;
+      let dataUrl = '';
+      for (const q of [0.92, 0.86, 0.80, 0.72, 0.62, 0.50, 0.38]) {
+        dataUrl = cv.toDataURL('image/jpeg', q);
+        const bytes = Math.ceil((dataUrl.split(',')[1] || '').length * 0.75);
+        if (bytes <= maxBytes) break;
+      }
       stopCam();
       camModal.remove();
-      await applyStep3PhotoDataUrlToPortal(tab9Root, dataUrl);
+      await applyStep3PhotoDataUrlToPortal(tab9Root, dataUrl, slotKey, { alreadyOptimized: true });
     };
 
     try {
@@ -13693,7 +13847,7 @@ ${JSON.stringify(sourceOnly)}`;
       stopCam();
       camModal.remove();
       showToast('📷 লাইভ ক্যামেরা চালু হয়নি — ফাইল/ক্যামেরা পিকার খোলা হচ্ছে');
-      pickBmStep3PhotoFile(tab9Root);
+      pickBmStep3PhotoFile(tab9Root, slotKey);
     }
   }
 
@@ -22122,10 +22276,11 @@ ${JSON.stringify(sourceOnly)}`;
     return true;
   }
 
-  function fitDataUrlForPortalSlot(dataUrl, maxW = 800, maxH = 800, maxBytes = 192 * 1024) {
+  function fitDataUrlForPortalSlot(dataUrl, maxW = 600, maxH = 600, maxBytes = 192 * 1024, opts = {}) {
     if (!dataUrl || typeof Image === 'undefined' || typeof document === 'undefined' || !String(dataUrl).startsWith('data:image/')) {
       return Promise.resolve(dataUrl);
     }
+    const cropAspect = Number(opts?.cropAspect) > 0 ? Number(opts.cropAspect) : 0;
     return new Promise((resolve) => {
       const img = new Image();
       img.onerror = () => resolve(dataUrl);
@@ -22134,22 +22289,38 @@ ${JSON.stringify(sourceOnly)}`;
           const w0 = img.naturalWidth || img.width || maxW;
           const h0 = img.naturalHeight || img.height || maxH;
           const approxBytes = Math.ceil((String(dataUrl).split(',')[1] || '').length * 0.75);
-          if (w0 <= maxW && h0 <= maxH && approxBytes <= maxBytes && /^data:image\/jpe?g/i.test(dataUrl)) {
+          const aspectMatch = !cropAspect || Math.abs((w0 / Math.max(1, h0)) - cropAspect) <= cropAspect * 0.03;
+          if (w0 <= maxW && h0 <= maxH && approxBytes <= maxBytes && aspectMatch && /^data:image\/jpe?g/i.test(dataUrl)) {
             return resolve(dataUrl);
           }
-          const scale = Math.min(1, maxW / w0, maxH / h0);
-          const cw = Math.max(1, Math.round(w0 * scale));
-          const ch = Math.max(1, Math.round(h0 * scale));
+          let sx = 0, sy = 0, sw = w0, sh = h0;
+          if (cropAspect > 0) {
+            const curAspect = w0 / Math.max(1, h0);
+            if (curAspect > cropAspect * 1.01) {
+              sw = Math.max(1, Math.round(h0 * cropAspect));
+              sx = Math.max(0, Math.round((w0 - sw) / 2));
+            } else if (curAspect < cropAspect * 0.99) {
+              sh = Math.max(1, Math.round(w0 / cropAspect));
+              sy = Math.max(0, Math.round((h0 - sh) / 2));
+            }
+          }
+          const scale = Math.min(1, maxW / sw, maxH / sh);
+          const cw = Math.max(1, Math.round(sw * scale));
+          const ch = Math.max(1, Math.round(sh * scale));
           const canvas = document.createElement('canvas');
           canvas.width = cw;
           canvas.height = ch;
           const ctx = canvas.getContext('2d');
           if (!ctx) return resolve(dataUrl);
-          ctx.drawImage(img, 0, 0, cw, ch);
-          for (const q of [0.78, 0.62, 0.48, 0.35]) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+          for (const q of [0.92, 0.86, 0.80, 0.72, 0.62, 0.50, 0.38]) {
             const out = canvas.toDataURL('image/jpeg', q);
             const outBytes = Math.ceil((out.split(',')[1] || '').length * 0.75);
-            if (outBytes <= maxBytes || q === 0.35) return resolve(out);
+            if (outBytes <= maxBytes || q === 0.38) return resolve(out);
           }
           resolve(dataUrl);
         } catch (_) {
@@ -22163,7 +22334,9 @@ ${JSON.stringify(sourceOnly)}`;
   async function applyDataUrlToFileInput(inputEl, dataUrl, fileName, opts = {}) {
     if (!inputEl || !dataUrl || typeof DataTransfer === 'undefined') return false;
     try {
-      const fittedUrl = await fitDataUrlForPortalSlot(dataUrl, opts.maxW || 800, opts.maxH || 800, opts.maxBytes || (192 * 1024));
+      const fittedUrl = opts.alreadyOptimized
+        ? dataUrl
+        : await fitDataUrlForPortalSlot(dataUrl, opts.maxW || 600, opts.maxH || 600, opts.maxBytes || (192 * 1024), { cropAspect: opts.cropAspect });
       let file = null;
       const m = String(fittedUrl || '').match(/^data:([^;,]+);base64,(.+)$/i);
       if (m) {
@@ -22196,9 +22369,9 @@ ${JSON.stringify(sourceOnly)}`;
     let attached = 0;
 
     const slotSpecs = [
-      { slot: curState?.photo, id: 'image', idx: 0, re: /ছবি|photo/i, dataUrl: activeLockedMedia.photoData, fname: 'applicant_photo.jpg', maxW: 600, maxH: 720 },
-      { slot: curState?.signature, id: 'signature', idx: 1, re: /স্বাক্ষর|signature/i, dataUrl: activeLockedMedia.signatureData, fname: 'signature.jpg', maxW: 500, maxH: 220 },
-      { slot: curState?.house, id: 'house_image', idx: 2, re: /বাড়ির|বাড়ি|বাড়ির|house/i, dataUrl: activeLockedMedia.houseData, fname: 'house.jpg', maxW: 600, maxH: 400 }
+      { slot: curState?.photo, id: 'image', idx: 0, re: /ছবি|photo/i, dataUrl: activeLockedMedia.photoData, fname: 'applicant_photo.jpg', maxW: 600, maxH: 600, cropAspect: 1 },
+      { slot: curState?.signature, id: 'signature', idx: 1, re: /স্বাক্ষর|signature/i, dataUrl: activeLockedMedia.signatureData, fname: 'signature.jpg', maxW: 600, maxH: 240, cropAspect: 2.5 },
+      { slot: curState?.house, id: 'house_image', idx: 2, re: /বাড়ির|বাড়ি|বাড়ির|house/i, dataUrl: activeLockedMedia.houseData, fname: 'house.jpg', maxW: 600, maxH: 400, cropAspect: 1.5 }
     ];
 
     for (const sp of slotSpecs) {
@@ -22207,7 +22380,7 @@ ${JSON.stringify(sourceOnly)}`;
       const target = tab9.querySelector(`#${sp.id}`)
         || fileInputs.find((inp) => sp.re.test(inp.closest('.fc-media-col, .col, .v-input, div')?.textContent || ''))
         || fileInputs[sp.idx];
-      if (target && await applyDataUrlToFileInput(target, sp.dataUrl, sp.fname, { maxW: sp.maxW, maxH: sp.maxH })) {
+      if (target && await applyDataUrlToFileInput(target, sp.dataUrl, sp.fname, { maxW: sp.maxW, maxH: sp.maxH, cropAspect: sp.cropAspect })) {
         attached++;
       }
     }
@@ -22714,16 +22887,26 @@ ${JSON.stringify(sourceOnly)}`;
         let allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
         const selfCard = allCards.find(isSelfPortalCard) || null;
         if (selfCard && (forceRefill || selfCard.dataset.fcMemberAppId !== appId)) {
-          // Fix D5: Apply Member 1 Self overrides (occupation / safetyNet / govCardType / socialTraining) if captured in Clone App
-          if (p.selfMember && typeof p.selfMember === 'object' && Object.keys(p.selfMember).length > 0) {
-            await fillMemberCard(selfCard, {
-              occupation: p.selfMember.occupation || '',
-              disability: p.selfMember.disability || '',
-              safety_net: p.selfMember.safetyNet || '',
-              gov_card_type: p.selfMember.govCardType || '',
-              social_training: p.selfMember.socialTraining || '',
-              govt_job: p.selfMember.govtJob || ''
-            });
+          // Apply all enabled ori.txt Member 1 (Self) fields synced from Clone App or Step 8 head_education
+          const sm = (p.selfMember && typeof p.selfMember === 'object') ? p.selfMember : {};
+          const headEduBucket = p.step8_eligibility?.head_education || '';
+          const derivedSelfEdu = sm.education
+            || (/১৩|স্নাতক|স্নাতকোত্তর/.test(headEduBucket) ? 'স্নাতক (সম্মান)' : (/৬-১২|উচ্চ/.test(headEduBucket) ? 'উচ্চ মাধ্যমিক / এইচএসসি' : (/১-৫|প্রাথমিক/.test(headEduBucket) ? 'পঞ্চম শ্রেণি' : (/নিরক্ষর/.test(headEduBucket) ? 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই' : ''))));
+          const selfFillPayload = {
+            literacy: sm.literacy || (derivedSelfEdu && derivedSelfEdu.includes('কোনো প্রাতিষ্ঠানিক') ? 'লিখতে ও পড়তে জানেন না' : ''),
+            education: derivedSelfEdu,
+            is_student: sm.isStudent || '',
+            occupation: sm.occupation || '',
+            health_status: sm.healthStatus || '',
+            annual_income: sm.annualIncome !== undefined ? sm.annualIncome : '',
+            disability: sm.disability || '',
+            safety_net: sm.safetyNet || '',
+            gov_card_type: sm.govCardType || '',
+            social_training: sm.socialTraining || '',
+            govt_job: sm.govtJob || ''
+          };
+          if (Object.values(selfFillPayload).some((v) => v !== '')) {
+            await fillMemberCard(selfCard, selfFillPayload);
           }
           await applyMemberSmartDefaults(selfCard, { force: false });
           selfCard.dataset.fcMemberAppId = appId;

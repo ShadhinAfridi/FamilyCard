@@ -57,7 +57,8 @@ const FIRESTORE_SURVEY_TIMERS_COLLECTION_BASE = 'https://firestore.googleapis.co
 const EDGE_ROOM_API = 'https://familycard-10n.pages.dev/api/room-messages';
 const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
 const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
-const isStaticHost = /(?:^|\.)(?:binary-ict\.web\.app|binary-ict\.firebaseapp\.com|github\.io|familycard\.afridi\.app)$/i.test(window.location.hostname || '');
+const EDGE_HOUSES_API = 'https://familycard-10n.pages.dev/api/houses';
+const isStaticHost = /(?:^|\.)(?:rajbari-city-app-16601\.web\.app|rajbari-city-app-16601\.firebaseapp\.com|github\.io)$/i.test(window.location.hostname || '');
 
 const SURVEY_TIMER_STORAGE_KEY = 'fc_mobile_active_survey_timer_v1';
 const SURVEY_TIMER_PENDING_KEY = 'fc_mobile_pending_survey_timers_v1';
@@ -837,7 +838,9 @@ function renderRoomChat() {
   if (!elRoomChatFeed) return;
   const wasNearBottom = elRoomChatFeed.scrollHeight <= elRoomChatFeed.clientHeight + 24
     || (elRoomChatFeed.scrollHeight - elRoomChatFeed.scrollTop - elRoomChatFeed.clientHeight) < 64;
-  const msgs = Array.from(roomMsgMap.values()).filter(m => m.ts > lastClearedAtMs).sort((a, b) => a.ts - b.ts);
+  const msgs = Array.from(roomMsgMap.values())
+    .filter(m => m.ts > lastClearedAtMs && m.type !== 'application_queued' && m.type !== 'application_status')
+    .sort((a, b) => a.ts - b.ts);
   if (msgs.length === 0) {
     elRoomChatFeed.innerHTML = '<div style="text-align:center; color:#475569; font-size:0.82rem; padding:18px 8px;">এখনো কোনো মেসেজ নেই। নিচে লিখে বা NID স্ক্যান শেয়ার করুন!</div>';
     return;
@@ -941,10 +944,15 @@ function handleIncomingRoomMessage(rawMsg, opts = {}) {
       }
     }
   }
+  if ((rawMsg.type === 'application_queued' || rawMsg.type === 'application_status' || rawMsg.type === 'survey_house_saved') && !existed && !isBootstrap) {
+    if (typeof fetchTeamObserverApplications === 'function') {
+      fetchTeamObserverApplications();
+    }
+  }
   roomMsgMap.set(rawMsg.id, rawMsg);
   if (!existed) {
     if (!skipRender) renderRoomChat();
-    if (!isBootstrap && rawMsg.senderId !== MY_CLIENT_ID && elChatUnreadBadge && rawMsg.type !== 'survey_house_saved' && rawMsg.type !== 'survey_timer_ended') {
+    if (!isBootstrap && rawMsg.senderId !== MY_CLIENT_ID && elChatUnreadBadge && rawMsg.type !== 'survey_house_saved' && rawMsg.type !== 'survey_timer_ended' && rawMsg.type !== 'application_queued' && rawMsg.type !== 'application_status') {
       const cur = Number(elChatUnreadBadge.dataset.count || 0) + 1;
       elChatUnreadBadge.dataset.count = String(cur);
       elChatUnreadBadge.textContent = String(cur);
@@ -4475,23 +4483,33 @@ function buildHouseFirestoreFields(houseObj) {
 
 async function syncHouseRecordToFirestore(houseObj) {
   if (!houseObj || !houseObj.docId) return false;
-  const fields = buildHouseFirestoreFields(houseObj);
-  const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-  const docIdEnc = encodeURIComponent(houseObj.docId);
-  const bodyStr = JSON.stringify({ fields });
-  const [cardRes, houseRes] = await Promise.all([
-    fetch(`${FIRESTORE_CARDS_BASE}/${docIdEnc}?${updateMask}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: bodyStr
-    }).catch(() => null),
-    fetch(`${FIRESTORE_HOUSES_BASE}/${docIdEnc}?${updateMask}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: bodyStr
-    }).catch(() => null)
-  ]);
-  return Boolean((cardRes && cardRes.ok) || (houseRes && houseRes.ok));
+  const endpoints = [];
+  if (!isStaticHost && typeof window !== 'undefined' && window.location?.origin) {
+    endpoints.push(`${window.location.origin}/api/houses`);
+  }
+  endpoints.push(EDGE_HOUSES_API);
+  const room = normalizeRoomCode(elRoomCode?.value || houseObj.room_code || 'FC-101');
+  const bodyStr = JSON.stringify({
+    docId: houseObj.docId,
+    room,
+    emitRoom: false,
+    house: {
+      ...houseObj,
+      room_code: houseObj.room_code || room,
+      updated_at: houseObj.updated_at || new Date().toISOString()
+    }
+  });
+  for (const ep of endpoints) {
+    try {
+      const res = await fetch(ep, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr
+      }).catch(() => null);
+      if (res && res.ok) return true;
+    } catch (_) {}
+  }
+  return false;
 }
 
 let isFlushingSurveyHouses = false;
@@ -4572,26 +4590,39 @@ function mergeCloneApplicationsIntoMap(apps = []) {
   return mergedAny;
 }
 
-// Fetch all surveyed houses, family cards & Clone App GPS applications from Firestore
+// Fetch all surveyed houses, family cards & Clone App GPS applications via authenticated /api/houses
 async function fetchAllSurveyHouses() {
   lastMapFetchAtMs = Date.now();
   try {
     const pendingOffline = loadPendingOfflineHouses();
+    const endpoints = [];
+    if (!isStaticHost && typeof window !== 'undefined' && window.location?.origin) {
+      endpoints.push(`${window.location.origin}/api/houses`);
+    }
+    endpoints.push(EDGE_HOUSES_API);
 
-    const [houseDocs, cardDocs] = await Promise.all([
-      fetchFirestoreCollectionAll(FIRESTORE_HOUSES_BASE, 15),
-      fetchFirestoreCollectionAll(FIRESTORE_CARDS_BASE, 15)
-    ]);
+    let housesList = [];
+    let cardsList = [];
+    for (const ep of endpoints) {
+      try {
+        const res = await fetch(`${ep}?t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+        if (!res || !res.ok) continue;
+        const j = await res.json().catch(() => null);
+        if (j && j.success && (Array.isArray(j.houses) || Array.isArray(j.cards))) {
+          housesList = Array.isArray(j.houses) ? j.houses : [];
+          cardsList = Array.isArray(j.cards) ? j.cards : [];
+          break;
+        }
+      } catch (_) {}
+    }
 
     // 1. Load surveyed_houses first
-    houseDocs.forEach(d => {
-      const parsed = parseFirestoreDoc(d);
+    housesList.forEach(parsed => {
       if (parsed && parsed.docId) mergeHouseIntoMap(parsed, { preferIncoming: true });
     });
 
     // 2. Merge family_cards WITHOUT clobbering newer surveyed_houses edits
-    cardDocs.forEach(d => {
-      const parsed = parseFirestoreDoc(d);
+    cardsList.forEach(parsed => {
       if (parsed && parsed.docId) mergeHouseIntoMap(parsed, { preferIncoming: false });
     });
 

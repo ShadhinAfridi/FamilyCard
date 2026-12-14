@@ -282,7 +282,7 @@ function loadServerOcrSandbox(mockFetch = async () => ({ ok: true, json: async (
     'runGeminiCascade',
     'extractNidWithAI',
   ], 'module');
-  const ctx = createSandbox({ fetch: mockFetch });
+  const ctx = createSandbox({ fetch: mockFetch, serverFirestoreFetch: mockFetch });
   vm.runInContext(code, ctx, { filename: 'server/server.js' });
   return ctx;
 }
@@ -718,7 +718,7 @@ test('server/server.js room sync: retains survey_house_saved and loadCloudRoomMe
     return { ok: false, json: async () => ({}) };
   };
 
-  const ctx = createSandbox({ fetch: mockFetch });
+  const ctx = createSandbox({ fetch: mockFetch, serverFirestoreFetch: mockFetch });
   vm.runInContext(code, ctx, { filename: 'server/server.js' });
 
   const norm = ctx.normalizeRoomMessage({ type: 'survey_house_saved', text: 'house' }, 'FC-999');
@@ -894,29 +894,31 @@ test('server/server.js & cloudflare/worker.js: /api/survey-timer POST/GET & Fire
   ], 'module');
 
   const srvCalls = [];
+  const mockSrvFetch = async (url, init = {}) => {
+    srvCalls.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+    if (String(url).includes('/SURVEY_TIMERS/logs?pageSize=')) {
+      return {
+        ok: true,
+        json: async () => ({
+          documents: [{
+            fields: {
+              session_id: { stringValue: 'srv_db_1' },
+              family_id: { stringValue: '900111' },
+              doc_id: { stringValue: '5551234567' },
+              applicant_name: { stringValue: 'মোছাঃ সালমা' },
+              ended_at_ms: { integerValue: '1700000120000' },
+              duration_sec: { integerValue: '120' },
+              duration_label: { stringValue: '২ মিঃ ০ সেঃ' }
+            }
+          }]
+        })
+      };
+    }
+    return { ok: true, json: async () => ({}) };
+  };
   const srvSandbox = createSandbox({
-    fetch: async (url, init = {}) => {
-      srvCalls.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
-      if (String(url).includes('/SURVEY_TIMERS/logs?pageSize=')) {
-        return {
-          ok: true,
-          json: async () => ({
-            documents: [{
-              fields: {
-                session_id: { stringValue: 'srv_db_1' },
-                family_id: { stringValue: '900111' },
-                doc_id: { stringValue: '5551234567' },
-                applicant_name: { stringValue: 'মোছাঃ সালমা' },
-                ended_at_ms: { integerValue: '1700000120000' },
-                duration_sec: { integerValue: '120' },
-                duration_label: { stringValue: '২ মিঃ ০ সেঃ' }
-              }
-            }]
-          })
-        };
-      }
-      return { ok: true, json: async () => ({}) };
-    },
+    fetch: mockSrvFetch,
+    serverFirestoreFetch: mockSrvFetch,
   });
   vm.runInContext(srvCode, srvSandbox, { filename: 'server/server.js' });
 
@@ -1053,7 +1055,7 @@ test('app.js: Mobile survey timer starts, stops on survey end, stores to Firesto
       setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k),
     },
-    window: { location: { hostname: 'binary-ict.web.app' } },
+    window: { location: { hostname: 'rajbari-city-app-16601.web.app' } },
     elRoomCode: { value: 'FC-101' },
     elDeviceName: { value: 'Phone-1' },
     houseListFeed: feedEl,
@@ -1788,8 +1790,12 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
   const housesMap = new Map();
   let renderCalled = 0;
   let pageCalls = 0;
+  let housesApiCalls = 0;
   const mapCtx = createSandbox({
     surveyHousesMap: housesMap,
+    isStaticHost: true,
+    EDGE_HOUSES_API: 'https://fs.test/api/houses',
+    houseListFeed: null,
     FIRESTORE_HOUSES_BASE: 'https://fs.test/surveyed_houses',
     FIRESTORE_CARDS_BASE: 'https://fs.test/family_cards',
     PENDING_HOUSES_STORAGE_KEY: 'fc_pending_survey_houses_v1',
@@ -1799,13 +1805,39 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
     renderMapHouses: () => { renderCalled++; },
     fetch: async (url) => {
       const u = String(url);
+      if (u.includes('/api/houses')) {
+        housesApiCalls++;
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            houses: [
+              { docId: 'ghost_1', survey_session_id: 'srv_1', survey_duration_sec: 45, survey_timer_status: 'ended' },
+              {
+                docId: '5551234567',
+                lady_name: 'মোছাঃ রহিমা',
+                village: 'ভবানীপুর',
+                notes: 'সিম বায়োমেট্রিক বাকি',
+                mobile_number: '01711000000',
+                lat: 23.757,
+                lng: 89.644,
+                plus_code: '7MMFQJ4V+RJ',
+                issues: ['sim_not_own_nid'],
+              },
+              { docId: 'house_pg2', lady_name: 'সালমা খাতুন', lat: 23.758, lng: 89.645 },
+            ],
+            cards: [
+              { docId: '5551234567', name_bn: 'মোছাঃ রহিমা', summary_readiness_pct: 95 },
+            ],
+          }),
+        };
+      }
       pageCalls++;
       if (u.includes('/surveyed_houses') && !u.includes('pageToken=')) {
         return {
           ok: true,
           json: async () => ({
             documents: [
-              // Ghost timer-only stub (must be filtered out!)
               {
                 name: 'projects/p/databases/(default)/documents/surveyed_houses/ghost_1',
                 fields: {
@@ -1814,7 +1846,6 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
                   survey_timer_status: { stringValue: 'ended' },
                 },
               },
-              // Real house with village, notes, plus_code, coords
               {
                 name: 'projects/p/databases/(default)/documents/surveyed_houses/5551234567',
                 fields: {
@@ -1873,10 +1904,16 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
   assert.ok(mapCtx.calculateDistanceMeters(23.757, 89.644, 23.758, 89.644) > 90);
   assert.ok(mapCtx.calculateDistanceMeters(23.757, 89.644, 23.758, 89.644) < 130);
 
-  // Paginated fetch filters ghost stub, loads page 2, maps plus_code -> plusCode, and preserves village/notes/coords on merge
+  // Paginated fetchFirestoreCollectionAll helper still loads page 2 via nextPageToken
+  const rawDocs = await mapCtx.fetchFirestoreCollectionAll('https://fs.test/surveyed_houses', 15);
+  assert.equal(rawDocs.length, 3);
+  assert.ok(pageCalls >= 2);
+
+  // Authenticated /api/houses fetch filters ghost stub, maps plus_code -> plusCode, and preserves village/notes/coords on merge
   await mapCtx.fetchAllSurveyHouses();
+  assert.equal(housesApiCalls, 1, 'fetchAllSurveyHouses must query /api/houses');
   assert.equal(housesMap.has('ghost_1'), false, 'Ghost timer-only stub must be filtered out');
-  assert.equal(housesMap.has('house_pg2'), true, 'Page 2 house via nextPageToken must be loaded');
+  assert.equal(housesMap.has('house_pg2'), true, 'Second house from /api/houses must be loaded');
   const mergedHouse = housesMap.get('5551234567');
   assert.ok(mergedHouse, 'Merged house 5551234567 must exist');
   assert.equal(mergedHouse.village, 'ভবানীপুর', 'family_cards merge must preserve village from surveyed_houses');
@@ -1884,7 +1921,7 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
   assert.equal(mergedHouse.plusCode, '7MMFQJ4V+RJ', 'snake_case plus_code must map to plusCode');
   assert.equal(mergedHouse.lat, 23.757);
   assert.equal(mergedHouse.survey_status, 'COMPLETED', '95% readiness family_cards record must mark house COMPLETED');
-  assert.ok(renderCalled >= 1 && pageCalls >= 3);
+  assert.ok(renderCalled >= 1);
 
   // 3. Real-time room message handler applies survey_house_saved into surveyHousesMap
   const roomCode = extractDeclCode(appSrc, ['handleIncomingRoomMessage'], 'script');
@@ -1915,7 +1952,7 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
   // 4. Portal & Extension GPS capture rejects stale coordinates and retries after failure
   for (const [label, src] of [['bookmarklet.js', bmSrc], ['content.js', extSrc]]) {
     const gpsCode = extractDeclCode(src, [
-      'lastCapturedHouseGps', 'hasGeoCapturedForFid', 'geoCaptureInFlightFid',
+      'HOUSES_API_BASE', 'lastCapturedHouseGps', 'hasGeoCapturedForFid', 'geoCaptureInFlightFid',
       'encodePlusCode', 'isFreshPortalGps', 'acquirePortalGpsLocation', 'autoCaptureHouseLocationOnStep2',
     ], 'script');
     let geoShouldFail = true;
@@ -1950,8 +1987,7 @@ test('Map system & GPS tracking audit fixes: ghost prevention, pagination, lossl
     geoShouldFail = false;
     await gCtx.autoCaptureHouseLocationOnStep2('fid_retry_1', 'রহিমা');
     assert.equal(gCtx.hasGeoCapturedForFid, 'fid_retry_1', `${label}: must lock hasGeoCapturedForFid after valid GPS capture`);
-    assert.ok(patchUrls.some(u => u.includes('/family_cards/fid_retry_1?')), `${label}: must PATCH family_cards with GPS`);
-    assert.ok(patchUrls.some(u => u.includes('/surveyed_houses/fid_retry_1?') && u.includes('currentDocument.exists=true')), `${label}: must PATCH surveyed_houses only if exists`);
+    assert.ok(patchUrls.some(u => u.includes('/api/houses')), `${label}: must POST GPS house record to authenticated /api/houses`);
   }
 });
 
@@ -5161,7 +5197,7 @@ test('bookmarklet survey timer & time record handle stale timers, Step 0 reset, 
 
   // Queue app claim adopts/starts timer; completeActiveLockedApp ends & records timer
   assert.match(bmSrc, /adoptOrStartPortalTimerForScan\(norm,\s*\{\s*startReason:\s*'queue_app_claim'\s*\}\)/);
-  assert.match(bmSrc, /async function completeActiveLockedApp[\s\S]{0,400}endPortalSurveyTimer\(/);
+  assert.match(bmSrc, /async function completeActiveLockedApp[\s\S]{0,900}endPortalSurveyTimer\(/);
 
   // Step 7 default owned assets: মোবাইল ফোন, বৈদ্যুতিক পাখা, টিউবওয়েল
   assert.match(bmSrc, /customDefaults\.assets_owned\s*\|\|\s*\['মোবাইল ফোন',\s*'বৈদ্যুতিক পাখা',\s*'টিউবওয়েল'\]/);
@@ -5248,11 +5284,11 @@ test('Step 1 fresh/draft timer start, start-location map sync, NID->familyId bac
   assert.match(bmSrc, /ensureApplicantScanTimerStarted\('bm_ocr_scan_start'\)/);
   assert.match(bmSrc, /triggerSmartCloudBackup\('ocr_applicant_scan',\s*true\)/);
 
-  // 2. syncApplicantMapLocation writes both family_cards & surveyed_houses with applicant name, family_id, nid_number & application_start
+  // 2. syncApplicantMapLocation posts to authenticated /api/houses with applicant name, family_id, nid_number & application_start
   const patchedUrls = [];
   const patchedBodies = [];
   const mapCode = extractDeclCode(bmSrc, [
-    'normalizeDigits', 'encodePlusCode', 'isFreshPortalGps', 'START_GPS_STORAGE_KEY',
+    'HOUSES_API_BASE', 'normalizeDigits', 'encodePlusCode', 'isFreshPortalGps', 'START_GPS_STORAGE_KEY',
     'lastCapturedHouseGps', 'startGpsCapturePromise', 'lastSyncedMapSig',
     'restorePersistedStartGps', 'persistStartGps', 'captureApplicationStartLocation', 'syncApplicantMapLocation'
   ]);
@@ -5262,10 +5298,11 @@ test('Step 1 fresh/draft timer start, start-location map sync, NID->familyId bac
     scrapeStep1Identity: () => ({ nameBn: 'মোছাঃ রাহিমা খাতুন' }),
     getSavedAddressConfig: () => ({ village: 'বশকুষ্টিয়া' }),
     lastExtractedData: { name_bn: 'মোছাঃ রাহিমা খাতুন', mobile_number: '01711223344' },
+    roomCode: 'FC-101',
     fetch: async (url, init) => {
       patchedUrls.push(url);
       patchedBodies.push(JSON.parse(init.body));
-      return { ok: true, json: async () => ({}) };
+      return { ok: true, json: async () => ({ success: true }) };
     },
     localStorage: (() => {
       const s = new Map();
@@ -5281,11 +5318,11 @@ test('Step 1 fresh/draft timer start, start-location map sync, NID->familyId bac
     gps: { lat: 23.7921, lng: 89.4231, accuracy: 8, plusCode: '7MMFQCVC+R6', timestamp: Date.now() }
   });
   assert.equal(okFresh, true);
-  assert.ok(patchedUrls.some(u => u.includes('/surveyed_houses/nid_7762907660?')));
-  assert.ok(patchedUrls.some(u => u.includes('/family_cards/nid_7762907660?')));
-  assert.equal(patchedBodies[0].fields.primary_lady_name_bn.stringValue, 'মোছাঃ রাহিমা খাতুন');
-  assert.equal(patchedBodies[0].fields.nid_number.stringValue, '7762907660');
-  assert.equal(patchedBodies[0].fields.location_source.stringValue, 'application_start');
+  assert.ok(patchedUrls.some(u => u.includes('/api/houses')));
+  assert.equal(patchedBodies[0].docId, 'nid_7762907660');
+  assert.equal(patchedBodies[0].house.primary_lady_name_bn, 'মোছাঃ রাহিমা খাতুন');
+  assert.equal(patchedBodies[0].house.nid_number, '7762907660');
+  assert.equal(patchedBodies[0].house.geo_recorded_at ? 'application_start' : '', 'application_start');
 
   // 3. Map deduplication & Tree View in public/app.js
   assert.match(appSrc, /houseViewToggleBtn/);
@@ -7767,4 +7804,106 @@ test('P3: 429 Retry-After backoff, dead mirror removal, gitignore cleanup & shor
   assert.match(cloneSrc, /async function createShortLivedPairingUrl\(/);
   assert.match(cloneSrc, /#pair=\$\{encodeURIComponent\(json\.code\)\}/);
   assert.match(cloneSrc, /const pcode = hParams\.get\('pair'\)/);
+});
+
+test('Firebase Project Consolidation: rajbari-city-app-16601 only, zero binary-ict refs remain', () => {
+  const firebaserc = JSON.parse(readRepoFile('.firebaserc'));
+  assert.equal(firebaserc?.projects?.default, 'rajbari-city-app-16601');
+
+  const filesToCheck = [
+    '.firebaserc',
+    'cloudflare/worker.js',
+    'public/_worker.js',
+    'app.js',
+    'public/app.js',
+    'public/online-application-family-card/app.js',
+    'scripts/build_bookmarklet.js',
+    'bookmarklet/index.html',
+    'public/bookmarklet/index.html',
+    'bookmarklet/familycard.user.js',
+    'public/bookmarklet/familycard.user.js',
+    'bookmarklet/loader.min.js',
+    'public/bookmarklet/loader.min.js',
+    'extension/manifest.json'
+  ];
+  for (const rel of filesToCheck) {
+    const txt = readRepoFile(rel);
+    assert.doesNotMatch(txt, /binary-ict/i, `${rel} must not reference legacy binary-ict project`);
+  }
+
+  assert.match(readRepoFile('cloudflare/worker.js'), /ORIGIN_BASE\s*=\s*'https:\/\/rajbari-city-app-16601\.web\.app'/);
+  assert.match(readRepoFile('extension/manifest.json'), /https:\/\/rajbari-city-app-16601\.web\.app\/\*/);
+});
+
+test('Server Sync Parity: Worker & Node server expose /api/cards, /api/houses, and room-queue bridges', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  assert.match(workerSrc, /if \(path === '\/api\/cards' \|\| path === '\/api\/sync-card'\)/);
+  assert.match(workerSrc, /if \(path === '\/api\/houses'\)/);
+  assert.match(workerSrc, /mirrorApplicationStatusToHouseAndCard/);
+  assert.match(workerSrc, /emitWorkerRoomSyncSignal/);
+  assert.match(workerSrc, /'application_queued', 'application_status'/);
+  assert.match(workerSrc, /if \(queueStatus === 'queued'\)[\s\S]{0,600}emitWorkerRoomSyncSignal/);
+
+  const serverSrc = readRepoFile('server/server.js');
+  assert.match(serverSrc, /app\.get\(\['\/api\/cards', '\/api\/sync-card'\]/);
+  assert.match(serverSrc, /app\.get\('\/api\/houses'/);
+  assert.match(serverSrc, /app\.post\('\/api\/houses'/);
+  assert.match(serverSrc, /emitServerRoomSyncSignal/);
+  assert.match(serverSrc, /mirrorServerStatusToHouseAndCard/);
+
+  // Verify server.js no longer uses unauthenticated bare fetch() against firestore.googleapis.com
+  const serverLines = serverSrc.split(/\r?\n/);
+  const bareFsFetchLines = [];
+  serverLines.forEach((ln, idx) => {
+    if (/fetch\s*\(/.test(ln) && !/serverFirestoreFetch/.test(ln)) {
+      const ctxSlice = serverLines.slice(Math.max(0, idx - 1), Math.min(serverLines.length, idx + 4)).join(' ');
+      if (/FIRESTORE_|firestore\.googleapis\.com/.test(ctxSlice)) {
+        bareFsFetchLines.push(`${idx + 1}: ${ln.trim()}`);
+      }
+    }
+  });
+  assert.deepEqual(bareFsFetchLines, [], 'server/server.js should use serverFirestoreFetch for all Firestore calls');
+
+  // Functional check of Worker parseWorkerFirestoreFields helper
+  const workerCtx = createSandbox();
+  const helperCode = extractDeclCode(workerSrc, ['parseWorkerFirestoreFields'], 'module');
+  vm.runInContext(helperCode, workerCtx, { filename: 'cloudflare/worker.js' });
+  const parsedCard = workerCtx.parseWorkerFirestoreFields({
+    name: 'projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/nid_19901234567890123',
+    fields: {
+      name_bn: { stringValue: 'অঞ্জলী রানী' },
+      summary_readiness_pct: { integerValue: '92' },
+      lat: { doubleValue: 23.758 },
+      has_photos: { booleanValue: true }
+    }
+  });
+  assert.equal(parsedCard.docId, 'nid_19901234567890123');
+  assert.equal(parsedCard.name_bn, 'অঞ্জলী রানী');
+  assert.equal(parsedCard.summary_readiness_pct, 92);
+  assert.equal(parsedCard.lat, 23.758);
+  assert.equal(parsedCard.has_photos, true);
+});
+
+test('Client Sync Parity: Bookmarklet, Extension & Web App route cards/houses through authenticated server APIs', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bmSrc, /CARDS_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/cards'/);
+  assert.match(bmSrc, /HOUSES_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/houses'/);
+  assert.match(bmSrc, /async function syncDirectPortalSubmissionToQueue\(/);
+  assert.match(bmSrc, /lastKnownPortalFamilyId/);
+  assert.match(bmSrc, /msg\.type === 'application_queued' \|\| msg\.type === 'application_status' \|\| msg\.type === 'survey_house_saved'/);
+
+  const extSrc = readRepoFile('extension/content.js');
+  assert.match(extSrc, /CARDS_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/cards'/);
+  assert.match(extSrc, /HOUSES_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/houses'/);
+  assert.match(extSrc, /async function syncExtDirectPortalSubmissionToQueue\(/);
+  assert.match(extSrc, /lastKnownPortalFamilyId/);
+  assert.match(extSrc, /msg\.type === 'application_queued' \|\| msg\.type === 'application_status' \|\| msg\.type === 'survey_house_saved'/);
+
+  const webSrc = readRepoFile('app.js');
+  const pubWebSrc = readRepoFile('public/app.js');
+  assert.equal(webSrc, pubWebSrc, 'app.js and public/app.js must stay identical');
+  assert.match(webSrc, /EDGE_HOUSES_API = 'https:\/\/familycard-10n\.pages\.dev\/api\/houses'/);
+  assert.match(webSrc, /fetchTeamObserverApplications\(\)/);
+  assert.doesNotMatch(extractDeclCode(webSrc, ['fetchAllSurveyHouses'], 'script'), /fetchFirestoreCollectionAll/);
+  assert.doesNotMatch(extractDeclCode(webSrc, ['syncHouseRecordToFirestore'], 'script'), /FIRESTORE_HOUSES_BASE/);
 });

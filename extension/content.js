@@ -552,6 +552,8 @@
   };
 
   const FC_ERROR_LOGS_KEY = 'fc_error_logs';
+  const CARDS_API_BASE = 'https://familycard-10n.pages.dev/api/cards';
+  const HOUSES_API_BASE = 'https://familycard-10n.pages.dev/api/houses';
   const FIRESTORE_ERROR_LOGS_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/fc_error_logs';
   const FIRESTORE_LOG_CHANNEL_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels/FC_SYSTEM_LOGS/messages';
   let __fcExtLogChannelOnly = false;
@@ -892,16 +894,15 @@
   }
 
   async function fetchFirestoreApplicant(familyId) {
-    const fid = normalizeDigits(familyId || '').replace(/[^0-9]/g, '');
+    const fid = normalizeDigits(familyId || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (!fid) return null;
     try {
-      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(fid)}?t=${Date.now()}`;
-      const res = await fetch(url, { cache: 'no-store' });
+      const res = await fetch(`${CARDS_API_BASE}?fid=${encodeURIComponent(fid)}`, { cache: 'no-store' });
       if (!res.ok) return null;
-      const doc = await res.json().catch(() => null);
-      const f = doc?.fields;
+      const json = await res.json().catch(() => null);
+      const f = json?.card;
       if (!f) return null;
-      const str = (k) => f[k]?.stringValue || '';
+      const str = (k) => String(f[k] || '');
       const loaded = normalizeApplicantPayload({
         family_id: str('family_id') || fid,
         doc_type: str('doc_type') || 'nid',
@@ -4252,7 +4253,7 @@
   // --- Cross-Device Room Messaging & Cloud/Socket Bridge ---
   const ROOM_FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/room_channels';
   const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/room-messages';
-  const SILENT_ROOM_MSG_TYPES = new Set(['survey_house_saved', 'survey_timer_ended', 'application_queued']);
+  const SILENT_ROOM_MSG_TYPES = new Set(['survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status']);
   function normalizeRoomCode(r) {
     const clean = String(r || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
     return clean.length >= 2 ? clean : 'FC-101';
@@ -4739,7 +4740,7 @@
     const isNew = !roomMsgMap.has(msg.id);
     roomMsgMap.set(msg.id, msg);
     if (isNew && !isBootstrap && msg.senderId !== myClientId) {
-      if (msg.type === 'application_queued') {
+      if (msg.type === 'application_queued' || msg.type === 'application_status' || msg.type === 'survey_house_saved') {
         if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
         return isNew;
       }
@@ -5919,6 +5920,7 @@
   // Fast, layout-thrashing-free family ID lookup with short-lived cache
   let cachedFamilyIdVal = null;
   let cachedFamilyIdAt = 0;
+  let lastKnownPortalFamilyId = '';
 
   function scrapeFamilyId(forceRefresh = false) {
     const now = Date.now();
@@ -5936,63 +5938,38 @@
       const m = (header.textContent || '').match(/পরিবার আইডি:\s*([০-৯0-9]+)/);
       if (m) found = normalizeDigits(m[1]);
     }
+    if (found) lastKnownPortalFamilyId = found;
     cachedFamilyIdVal = found || '';
     cachedFamilyIdAt = now;
     return found || null;
   }
 
-  // Direct Firestore REST API Sync (rajbari-city-app-16601)
+  // Authenticated Server Card Sync (rajbari-city-app-16601 via /api/cards)
   async function syncToFirestore(data) {
     try {
       const docId = getSafeFamilyDocId(data);
       if (!docId) {
-        console.warn('[FamilyCard Extension] Skipped Firestore sync: no family_id or document number');
+        console.warn('[FamilyCard Extension] Skipped card sync: no family_id or document number');
         return false;
       }
       const familyId = scrapeFamilyId() || data.family_id || '';
-      const fields = {
-        doc_type: { stringValue: data.doc_type || 'nid' },
-        marital_status: { stringValue: data.marital_status || 'বিবাহিত' },
-        religion: { stringValue: data.religion || 'ইসলাম' },
-        synced_at: { timestampValue: new Date().toISOString() }
-      };
-      const optStrs = {
-        nid_number: data.nid_number || '',
-        birth_reg_no: data.birth_reg_no || '',
-        name_bn: data.name_bn || '',
-        name_en: data.name_en || '',
-        dob: data.dob || '',
-        gender: data.gender || '',
-        father_name_bn: data.father_name_bn || '',
-        father_name_en: data.father_name_en || '',
-        mother_name_bn: data.mother_name_bn || '',
-        mother_name_en: data.mother_name_en || '',
-        spouse_name_bn: data.spouse_name_bn || '',
-        spouse_name_en: data.spouse_name_en || '',
-        mobile_number: data.mobile_number || '',
-        ocr_model_used: data.ocr_model_used || ''
-      };
-      for (const [k, v] of Object.entries(optStrs)) {
-        if (String(v || '').trim()) fields[k] = { stringValue: String(v).trim() };
-      }
-      if (familyId) fields.family_id = { stringValue: normalizeDigits(familyId) };
-
-      const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-      const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}?${updateMask}`;
-
-      const res = await fetch(url, {
-        method: 'PATCH',
+      const res = await fetch(CARDS_API_BASE, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields })
+        body: JSON.stringify({
+          familyId: familyId || docId,
+          nid: normalizeDigits(data.nid_number || data.birth_reg_no || data.doc_number || '').replace(/[^0-9]/g, ''),
+          data: { ...data, family_id: familyId || data.family_id || docId }
+        })
       });
       if (!res.ok) {
-        console.warn('[FamilyCard Extension] Firestore sync HTTP error:', res.status);
+        console.warn('[FamilyCard Extension] Server card sync HTTP error:', res.status);
         return false;
       }
-      console.log('[FamilyCard Extension] Firestore synced:', docId);
+      console.log('[FamilyCard Extension] Server card synced:', docId);
       return true;
     } catch (e) {
-      console.warn('[FamilyCard Extension] Firestore sync notice:', e.message);
+      console.warn('[FamilyCard Extension] Server card sync notice:', e.message);
       return false;
     }
   }
@@ -6446,46 +6423,43 @@
     if (surveyorName) fields.surveyor_name = { stringValue: surveyorName };
     const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
     const bodyStr = JSON.stringify({ fields });
+    const housePayload = {
+      docId,
+      family_id: cleanFid,
+      nid_number: cleanNid,
+      ladyName: applicantName,
+      primary_lady_name_bn: applicantName,
+      contactPhone: mobile,
+      village,
+      surveyor_name: surveyorName,
+      survey_status: surveyStatus,
+      lat: Number(loc.lat),
+      lng: Number(loc.lng),
+      accuracy: Math.max(1, Math.round(Number(loc.accuracy) || 10)),
+      plusCode,
+      room_code: typeof roomCode === 'string' ? roomCode : 'FC-101',
+      source: 'application_start',
+      geo_recorded_at: new Date(loc.timestamp || Date.now()).toISOString(),
+      updated_at: nowIso
+    };
     try {
-      const [r1, r2] = await Promise.all([
-        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}?${mask}`, {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: bodyStr
-        }).catch(() => null),
-        fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent(docId)}?${mask}`, {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: bodyStr
-        }).catch(() => null)
-      ]);
-      const bothOk = Boolean(r1 && r1.ok && r2 && r2.ok);
-      if (bothOk) {
+      const hRes = await fetch(HOUSES_API_BASE, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ docId, house: housePayload, emitRoom: false })
+      }).catch(() => null);
+      const ok = Boolean(hRes && hRes.ok);
+      if (ok) {
         lastSyncedMapSig = sig;
-        if (cleanNid && docId !== `nid_${cleanNid}`) {
-          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent('nid_' + cleanNid)}?${mask}`, {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: bodyStr
-          }).catch(() => {});
-        }
         if (typeof sendRoomMessage === 'function') {
           sendRoomMessage({
             type: 'survey_house_saved',
             text: `📍 ${applicantName} (${plusCode})`,
-            payload: {
-              docId,
-              ladyName: applicantName,
-              primary_lady_name_bn: applicantName,
-              nid_number: cleanNid,
-              mobile_number: mobile,
-              village,
-              surveyor_name: surveyorName,
-              survey_status: surveyStatus,
-              lat: Number(loc.lat),
-              lng: Number(loc.lng),
-              accuracy: Math.round(Number(loc.accuracy) || 10),
-              plusCode,
-              updated_at: nowIso
-            }
+            payload: housePayload
           }).catch(() => {});
         }
       }
-      return bothOk;
+      return ok;
     } catch (_) {
       return false;
     }
@@ -6520,29 +6494,26 @@
       hasGeoCapturedForFid = fid;
     } else {
       try {
-        const cardMask = 'updateMask.fieldPaths=lat&updateMask.fieldPaths=lng&updateMask.fieldPaths=accuracy&updateMask.fieldPaths=plus_code&updateMask.fieldPaths=geo_recorded_at';
         const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
-        const bodyStr = JSON.stringify({
-          fields: {
-            lat: { doubleValue: loc.lat },
-            lng: { doubleValue: loc.lng },
-            accuracy: { integerValue: String(loc.accuracy) },
-            plus_code: { stringValue: loc.plusCode },
-            geo_recorded_at: { timestampValue: new Date(loc.timestamp || Date.now()).toISOString() }
-          }
-        });
-        const [r1] = await Promise.all([
-          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}?${cardMask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: bodyStr
-          }).catch(() => null),
-          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent(cleanFid)}?${cardMask}&currentDocument.exists=true`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: bodyStr
-          }).catch(() => null)
-        ]);
+        const r1 = await fetch(HOUSES_API_BASE, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            docId: cleanFid,
+            emitRoom: false,
+            house: {
+              docId: cleanFid,
+              family_id: cleanFid,
+              lady_name: ladyName || cleanFid,
+              lat: Number(loc.lat),
+              lng: Number(loc.lng),
+              accuracy: Math.max(1, Math.round(Number(loc.accuracy) || 10)),
+              plusCode: loc.plusCode,
+              survey_status: 'IN_PROGRESS',
+              geo_recorded_at: new Date(loc.timestamp || Date.now()).toISOString()
+            }
+          })
+        }).catch(() => null);
         if (r1 && r1.ok) hasGeoCapturedForFid = fid;
       } catch (_) {}
     }
@@ -6716,19 +6687,20 @@
         }
         const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
         const bodyStr = JSON.stringify({ fields });
-        const [r1, r2] = await Promise.all([
-          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(rawId)}?${mask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: bodyStr
-          }).catch(() => null),
-          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/surveyed_houses/${encodeURIComponent(rawId)}?${mask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: bodyStr
-          }).catch(() => null)
-        ]);
-        syncedCloud = Boolean((r1 && r1.ok) || (r2 && r2.ok));
+        const hRes = await fetch(HOUSES_API_BASE, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            docId: rawId,
+            emitRoom: false,
+            house: {
+              ...houseObj,
+              geo_recorded_at: hasFreshGps ? new Date(modalGps.timestamp || nowMs).toISOString() : undefined,
+              room_code: roomCode
+            }
+          })
+        }).catch(() => null);
+        syncedCloud = Boolean(hRes && hRes.ok);
 
         sendRoomMessage({
           type: 'survey_house_saved',
@@ -7188,53 +7160,26 @@
       }
       pendingFields = fields;
 
-      const updateMask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-      const rootUrl = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}?${updateMask}`;
-
       const ac = new AbortController();
-      const tm = setTimeout(() => ac.abort(), 7500);
+      const tm = setTimeout(() => ac.abort(), 8500);
 
-      const resp = await fetch(rootUrl, {
-        method: 'PATCH',
+      const resp = await fetch(CARDS_API_BASE, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields }),
+        body: JSON.stringify({
+          fid: cleanFid,
+          familyId: cleanFid,
+          nid: primaryNid || '',
+          backup: backupData,
+          latestBackupJson: safeCloudJson,
+          fields,
+          snapshot: true
+        }),
         signal: ac.signal
       });
       clearTimeout(tm);
 
       if (resp.ok) {
-        if (primaryNid && cleanFid !== `nid_${primaryNid}`) {
-          const nidDocFields = {
-            nid_number: { stringValue: primaryNid },
-            family_id: { stringValue: cleanFid },
-            summary_readiness_pct: { integerValue: String(backupData.readinessPct || 0) },
-            backup_timestamp: { timestampValue: backupData.backupTimestamp },
-            latest_backup_json: { stringValue: safeCloudJson }
-          };
-          if (s2.nameBn) nidDocFields.name_bn = { stringValue: s2.nameBn };
-          if (backupData.step1.dob) nidDocFields.dob = { stringValue: backupData.step1.dob };
-          if (s2.mobile) nidDocFields.mobile_number = { stringValue: s2.mobile };
-          const nidMask = Object.keys(nidDocFields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent('nid_' + primaryNid)}?${nidMask}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields: nidDocFields })
-          }).catch(() => {});
-        }
-        // Also push a subcollection snapshot record asynchronously
-        const subUrl = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(cleanFid)}/backups/bk_${Date.now()}?updateMask.fieldPaths=backup_json&updateMask.fieldPaths=timestamp&updateMask.fieldPaths=readiness_pct`;
-        fetch(subUrl, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fields: {
-              backup_json: { stringValue: safeCloudJson },
-              timestamp: { timestampValue: backupData.backupTimestamp },
-              readiness_pct: { integerValue: String(backupData.readinessPct || 0) }
-            }
-          })
-        }).catch(() => {});
-
         updateBackupUIBadge();
         return true;
       } else {
@@ -7865,27 +7810,23 @@
       for (const item of queue) {
         const flushedQueuedAt = Number(item.queuedAt || 0);
         try {
-          const updateMask = Object.keys(item.fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
-          const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(item.fid)}?${updateMask}`;
+          const nidVal = normalizeDigits(item.fields?.nid_number?.stringValue || '').replace(/[^0-9]/g, '');
           const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
           const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
-          const r = await fetch(url, {
-            method: 'PATCH',
+          const r = await fetch(CARDS_API_BASE, {
+            method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fields: item.fields }),
+            body: JSON.stringify({
+              fid: item.fid,
+              nid: nidVal,
+              fields: item.fields,
+              snapshot: false
+            }),
             ...(ctrl ? { signal: ctrl.signal } : {})
           });
           if (tm) clearTimeout(tm);
           if (r.ok) {
             syncedCount += 1;
-            const nidVal = normalizeDigits(item.fields?.nid_number?.stringValue || '').replace(/[^0-9]/g, '');
-            if (nidVal && item.fid !== `nid_${nidVal}`) {
-              fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent('nid_' + nidVal)}?${updateMask}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ fields: item.fields })
-              }).catch(() => {});
-            }
             const latestIdb = await listOfflineBackupsFromIdb();
             const curRow = latestIdb.find((x) => x && x.fid === item.fid);
             if (!curRow || Number(curRow.queuedAt || 0) <= flushedQueuedAt) {
@@ -7931,20 +7872,15 @@
     showToast(`⏳ আইডি ${toBnDigits(fid)}-এর ক্লাউড ব্যাকআপ খোঁজা হচ্ছে...`);
     let backupObj = null;
 
-    // 1. Try cloud Firestore first (both familyId and nid_ prefixed doc)
+    // 1. Try authenticated cloud backup API first (/api/cards)
     const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
-    for (const candidateDocId of Array.from(new Set([cleanFid, `nid_${cleanFid}`])).filter(Boolean)) {
-      if (backupObj) break;
-      try {
-        const url = `https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(candidateDocId)}`;
-        const res = await fetch(url, { cache: 'no-store' });
-        if (res.ok) {
-          const doc = await res.json().catch(() => null);
-          const jsonStr = doc?.fields?.latest_backup_json?.stringValue;
-          if (jsonStr) backupObj = JSON.parse(jsonStr);
-        }
-      } catch (_) {}
-    }
+    try {
+      const res = await fetch(`${CARDS_API_BASE}?fid=${encodeURIComponent(cleanFid)}`, { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json?.latestBackup) backupObj = json.latestBackup;
+      }
+    } catch (_) {}
 
     // 2. Try IndexedDB fallback (when offline or cloud unavailable)
     if (!backupObj && typeof listOfflineBackupsFromIdb === 'function') {
@@ -14068,12 +14004,11 @@
         fields.accuracy = { integerValue: String(lastCapturedHouseGps.accuracy || 10) };
         fields.plus_code = { stringValue: lastCapturedHouseGps.plusCode || '' };
       }
-      const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
       try {
-        const resp = await fetch(`https://firestore.googleapis.com/v1/projects/rajbari-city-app-16601/databases/(default)/documents/family_cards/${encodeURIComponent(docId)}?${mask}`, {
-          method: 'PATCH',
+        const resp = await fetch(CARDS_API_BASE, {
+          method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields })
+          body: JSON.stringify({ fid: docId, fields, snapshot: false })
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         showToast(`☁️ সারসংক্ষেপ ক্লাউডে সংরক্ষিত (আইডি: ${docId})`);
@@ -14598,6 +14533,7 @@
 
   function resetActiveSurveyState(reason = 'reset') {
     lastExtractedData = null;
+    lastKnownPortalFamilyId = '';
     if (typeof window !== 'undefined') {
       window.__fcStep0FilledKey = '';
       window.__fcStep1FilledKey = '';
@@ -14683,8 +14619,9 @@
           endPortalSurveyTimer('portal_success_toast');
           if (typeof activeLockedApp !== 'undefined' && activeLockedApp && typeof completeExtActiveLockedApp === 'function') {
             completeExtActiveLockedApp('portal_success_toast');
-          } else if (typeof resetActiveSurveyState === 'function') {
-            resetActiveSurveyState('portal_success_toast');
+          } else {
+            if (typeof syncExtDirectPortalSubmissionToQueue === 'function') syncExtDirectPortalSubmissionToQueue('portal_success_toast');
+            if (typeof resetActiveSurveyState === 'function') resetActiveSurveyState('portal_success_toast');
           }
         }
         return;
@@ -14712,8 +14649,9 @@
       if (st && st.status === 'running') endPortalSurveyTimer('portal_submit_navigated');
       if (typeof activeLockedApp !== 'undefined' && activeLockedApp && typeof completeExtActiveLockedApp === 'function') {
         completeExtActiveLockedApp('portal_submit_navigated');
-      } else if (typeof resetActiveSurveyState === 'function') {
-        resetActiveSurveyState('portal_submit_navigated');
+      } else {
+        if (typeof syncExtDirectPortalSubmissionToQueue === 'function') syncExtDirectPortalSubmissionToQueue('portal_submit_navigated');
+        if (typeof resetActiveSurveyState === 'function') resetActiveSurveyState('portal_submit_navigated');
       }
     }
   }
@@ -14772,8 +14710,9 @@
           });
           if (typeof activeLockedApp !== 'undefined' && activeLockedApp && typeof completeExtActiveLockedApp === 'function') {
             completeExtActiveLockedApp('portal_submit_confirmed');
-          } else if (typeof resetActiveSurveyState === 'function') {
-            resetActiveSurveyState('portal_submit_confirmed');
+          } else {
+            if (typeof syncExtDirectPortalSubmissionToQueue === 'function') syncExtDirectPortalSubmissionToQueue('portal_submit_confirmed');
+            if (typeof resetActiveSurveyState === 'function') resetActiveSurveyState('portal_submit_confirmed');
           }
         }
       }
@@ -15646,12 +15585,62 @@
     }
   }
 
+  async function syncExtDirectPortalSubmissionToQueue(reason = 'portal_submit_direct') {
+    try {
+      const govFamilyId = scrapeFamilyId() || lastKnownPortalFamilyId || (lastExtractedData && lastExtractedData.family_id) || '';
+      const s1Doc = normalizeDigits(lastExtractedData?.nid_number || lastExtractedData?.birth_reg_no || lastExtractedData?.doc_number || '').replace(/[^0-9]/g, '');
+      const s1Dob = lastExtractedData?.dob || '';
+      if (!s1Doc || s1Doc.length < 10) return false;
+      const matched = (topQueueApps || []).find((a) => a && a.canonicalDocNumber && docVariantsOverlap(a.canonicalDocNumber, a.dob || '', s1Doc, s1Dob));
+      if (matched && matched.appId) {
+        const res = await callExtAppsApi('', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'submitted',
+            appId: matched.appId,
+            govFamilyId: govFamilyId || matched.govFamilyId || '',
+            reason
+          })
+        }).catch(() => null);
+        if (res && res.ok) {
+          fetchExtTopQueueApplications(true);
+          return true;
+        }
+      }
+      const upsertRes = await callExtAppsApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'upsert',
+          source: 'bookmarklet',
+          queueStatus: 'submitted',
+          govFamilyId,
+          roomCode: roomCode || 'FC-101',
+          collectorName: (typeof myDeviceName === 'string' && myDeviceName) || 'এক্সটেনশন অপারেটর',
+          claimedBy: myClientId || 'extension',
+          payload: {
+            step1: { docType: lastExtractedData?.doc_type || 'nid', docNumber: s1Doc, dob: s1Dob, gender: lastExtractedData?.gender || 'নারী' },
+            step2: { nameBn: lastExtractedData?.name_bn || '', nameEn: lastExtractedData?.name_en || '', mobile: lastExtractedData?.mobile_number || '' }
+          }
+        })
+      }).catch(() => null);
+      if (upsertRes && upsertRes.ok) {
+        fetchExtTopQueueApplications(true);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function completeExtActiveLockedApp(reason = 'portal_submit') {
     if (!activeLockedApp || isCompletingExtApp) return;
     isCompletingExtApp = true;
     try {
       const appId = activeLockedApp.appId;
-      const govFamilyId = scrapeFamilyId() || activeLockedApp.govFamilyId || '';
+      const govFamilyId = scrapeFamilyId() || activeLockedApp.govFamilyId || lastKnownPortalFamilyId || (lastExtractedData && lastExtractedData.family_id) || '';
       const applicantName = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
       endPortalSurveyTimer(reason || 'portal_submit_complete', {
         familyId: govFamilyId,

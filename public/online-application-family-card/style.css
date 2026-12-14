@@ -395,6 +395,13 @@ body.oa-cam-open {
   z-index: 2;
   transition: aspect-ratio 0.16s ease, width 0.16s ease;
 }
+.oa-cam-guide.mode-id {
+  width: 88%;
+  height: auto;
+  max-height: 82%;
+  aspect-ratio: 85.6 / 53.98;
+  border-color: #38bdf8;
+}
 .oa-cam-guide.mode-a4 {
   width: auto;
   height: 86%;

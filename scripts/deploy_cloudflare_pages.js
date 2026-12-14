@@ -3,7 +3,9 @@ import path from 'path';
 import { createBLAKE3 } from 'hash-wasm';
 
 const envJwt = process.env.CF_PAGES_UPLOAD_JWT;
-const argvJwt = process.argv[2];
+const argvArgs = process.argv.slice(2);
+const FORCE_UPLOAD = argvArgs.includes('--force') || process.env.CF_FORCE_UPLOAD === '1';
+const argvJwt = argvArgs.find(a => !a.startsWith('--'));
 if (!envJwt && argvJwt) {
   console.warn('[Security Warning] Passing JWT via CLI argument can leak in process lists/shell history. Prefer setting CF_PAGES_UPLOAD_JWT environment variable.');
 }
@@ -95,8 +97,10 @@ async function main() {
   }
 
   const checkData = await checkRes.json();
-  const missingHashes = new Set(checkData.result || []);
-  console.log(`Missing hashes count: ${missingHashes.size}`);
+  const missingHashes = FORCE_UPLOAD
+    ? new Set(allHashes)
+    : new Set(checkData.result || []);
+  console.log(`Missing hashes count: ${missingHashes.size}${FORCE_UPLOAD ? ' (forced full upload)' : ''}`);
 
   if (missingHashes.size > 0) {
     console.log('4. Uploading missing assets...');

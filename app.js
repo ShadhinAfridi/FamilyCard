@@ -3675,7 +3675,7 @@ function buildHousePopupHtml(h) {
       ${h.notes ? `<div class="fc-popup-notes">📝 ${escapeHtml(h.notes)}</div>` : ''}
       <div style="display:flex; gap:5px; margin-top:8px;">
         ${navUrl ? `<a href="${navUrl}" target="_blank" rel="noopener" class="fc-popup-btn" style="flex:1;">🧭 দিকনির্দেশনা</a>` : ''}
-        <button type="button" class="fc-popup-btn fc-popup-edit-btn" data-doc-id="${escapeHtml(h.docId)}" style="background:#0f766e; flex:1; border:none; cursor:pointer;">✏️ এডিট</button>
+        <button type="button" class="fc-popup-btn fc-popup-edit-btn" data-doc-id="${escapeHtml(h.docId)}">✏️ এডিট</button>
       </div>
     </div>
   `;

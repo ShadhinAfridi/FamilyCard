@@ -4209,7 +4209,9 @@ test('Speed, Accuracy, Unified Theme & Batch OCR upgrades: prefix-safe dropdowns
   assert.match(bmSrc, /data-s11-jump-tab=/);
   assert.match(bmSrc, /--fc-navy:\s*#0b1e3b/);
   assert.match(bmSrc, /--fc-teal:\s*#0f766e/);
-  assert.match(bmHtml, /border-bottom:\s*3px solid #2dd4bf/);
+  const bmCss = readRepoFile('bookmarklet/style.css');
+  assert.match(bmHtml, /href="\/bookmarklet\/style\.css/);
+  assert.match(bmCss, /border-bottom:\s*3px solid #2dd4bf/);
 
   // 3. Mobile camera HD + batch OCR checks
   assert.match(appSrc, /width:\s*\{\s*ideal:\s*1920\s*\},\s*height:\s*\{\s*ideal:\s*1080\s*\}/);
@@ -7127,16 +7129,22 @@ test('Wave 1-3 UI/UX Redesign invariants (Clone Site, Bookmarklet Installer, Mai
   assert.deepEqual(pillOrder, ['1', '2', '9', '3', '5', '8'], 'Clone Site visible step pills must match actual DOM step order');
   assert.match(cloneJs, /oa-cam-open/, 'Clone Site JS must toggle body.oa-cam-open scroll lock');
 
-  // 2. Wave 1B — Bookmarklet Installer: intact textarea code, no 180-char truncation, click guard on drag link
+  // 2. Wave 1B — Bookmarklet Installer: dedicated style.css, intact textarea code, no 180-char truncation, click guard on drag link
   const instHtml = readRepoFile('bookmarklet/index.html');
+  const instCss = readRepoFile('bookmarklet/style.css');
+  assert.match(instHtml, /href="\/bookmarklet\/style\.css/, 'Installer must link external /bookmarklet/style.css');
+  assert.match(instCss, /\.mode-tabs\s*\{/, 'Installer style.css must style .mode-tabs');
+  assert.match(instHtml, /href="\/favicon\.svg"/, 'Installer must link /favicon.svg');
   assert.match(instHtml, /<textarea[^>]*id="codePreview"/, 'Installer #codePreview must be a readonly textarea');
   assert.ok(!instHtml.includes('substring(0, 180)'), 'Installer must NOT truncate #codePreview to 180 chars');
   assert.match(instHtml, /dragLink\.addEventListener\('click'[\s\S]{0,160}preventDefault\(\)/, 'Installer drag link must prevent self-injection on click');
   assert.match(instHtml, /role="tablist"/, 'Installer must use proper ARIA tabs');
+  assert.match(cloneCss, /\.oa-photo-placeholder--sig\s*\{/, 'Clone Site style.css must define .oa-photo-placeholder--sig');
 
   // 3. Wave 2 — Main Web App: scalable viewport, scanner first, capture above options, modal dialog & scroll lock, guarded map pin mode
   const mainHtml = readRepoFile('index.html');
   const mainCss = readRepoFile('style.css');
+  assert.match(mainCss, /\.fc-popup-edit-btn\s*\{/, 'Main Web App style.css must define .fc-popup-edit-btn');
   const mainJs = readRepoFile('app.js');
 
   assert.ok(!/user-scalable=no|maximum-scale=1/.test(mainHtml), 'Main Web App viewport must allow pinch-to-zoom');

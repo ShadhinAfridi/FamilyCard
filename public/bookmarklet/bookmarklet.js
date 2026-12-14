@@ -2692,18 +2692,20 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     }
     .fc-bm-close-btn:hover { background: rgba(255,255,255,0.28); }
     .fc-bm-tabs {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding: 8px 12px;
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 8px 12px;
       background: #e2e8f0; border-bottom: 1px solid #cbd5e1; flex-shrink: 0;
     }
     .fc-bm-tab-btn {
-      padding: 7px 6px; border: 1px solid transparent; border-radius: 9px; background: transparent;
-      color: #334155; font-size: 11.5px; font-weight: 700; cursor: pointer; transition: all 0.16s ease;
+      padding: 7px 4px; border: 1px solid transparent; border-radius: 8px; background: transparent;
+      color: #334155; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.16s ease;
+      white-space: normal; line-height: 1.2; text-align: center;
     }
     .fc-bm-tab-btn.active {
       background: #ffffff; color: var(--fc-royal); border-color: #cbd5e1; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
     }
     .fc-bm-body {
       padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex: 1; min-height: 0;
+      scrollbar-width: thin; scrollbar-color: #94a3b8 transparent;
     }
     .fc-bm-pane { display: none; flex-direction: column; gap: 10px; }
     .fc-bm-pane.active { display: flex !important; }
@@ -2798,36 +2800,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     @keyframes fc-bm-spin { to { transform: rotate(360deg); } }
 
     /* --- Unified Glass Drawer & Inline Section Toolbars (v2.2 Theme) --- */
-    .fc-s2-btn {
-      padding: 6px 11px; border: none; border-radius: 8px; font-size: 11.5px; font-weight: 700;
-      cursor: pointer; color: #fff; background: #334155; display: inline-flex; align-items: center; gap: 4px;
-      transition: transform 0.12s ease, filter 0.12s ease; box-shadow: 0 1px 3px rgba(15,23,42,0.12);
-    }
-    .fc-s2-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
-    .fc-s2-btn:active { transform: scale(0.97); }
-    .fc-s2-btn.primary { background: linear-gradient(135deg, #0f766e, #115e59) !important; border-color: #0f766e !important; color: #fff !important; }
-    .fc-s2-btn.accent { background: linear-gradient(135deg, #1c3b68, #0369a1) !important; border-color: #0369a1 !important; color: #fff !important; }
     .fc-s2-pill { padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
     .fc-s2-pill.ok { background: #dcfce7; color: #166534; border-color: #86efac; }
-    .fc-bm-body {
-      overflow-y: auto;
-      scrollbar-width: thin;
-      scrollbar-color: #94a3b8 transparent;
-    }
-    .fc-bm-tabs {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-      gap: 4px !important;
-    }
-    .fc-bm-tab-btn {
-      font-size: 11px !important;
-      padding: 7px 4px !important;
-      white-space: normal;
-      line-height: 1.2;
-      text-align: center;
-      border-radius: 8px !important;
-      transition: all 0.16s ease;
-    }
     .fc-bm-progress-wrap {
       width: 100%; max-width: 340px; margin: 10px auto 4px;
       background: #e2e8f0; border-radius: 999px; height: 9px; overflow: hidden;
@@ -2969,12 +2943,14 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     .fc-s2-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     .fc-s2-btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-      min-height: 33px; padding: 6px 11px; border-radius: 8px; border: 1px solid rgba(15, 23, 42, 0.12);
-      color: #fff; font-size: 11.5px; font-weight: 700; cursor: pointer;
+      min-height: 36px; padding: 6px 11px; border-radius: 8px; border: 1px solid rgba(15, 23, 42, 0.12);
+      color: #fff; background: #334155; font-size: 11.5px; font-weight: 700; cursor: pointer;
       box-shadow: 0 2px 5px rgba(15, 23, 42, 0.08); transition: transform 0.12s ease, filter 0.12s ease;
     }
     .fc-s2-btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
     .fc-s2-btn:active { transform: scale(0.98); }
+    .fc-s2-btn.primary { background: linear-gradient(135deg, #0f766e, #115e59) !important; border-color: #0f766e !important; color: #fff !important; }
+    .fc-s2-btn.accent { background: linear-gradient(135deg, #1c3b68, #0369a1) !important; border-color: #0369a1 !important; color: #fff !important; }
     .fc-s2-meta {
       background: rgba(255, 255, 255, 0.78); border: 1px solid #dbeafe; border-radius: 9px;
       padding: 8px 10px; font-size: 11.5px; color: #334155; line-height: 1.5; margin-top: 4px;
@@ -3033,15 +3009,6 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
     }
     .fc-s2-pre-del:hover { background: #ef4444; color: #ffffff; }
-    .fc-s2-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-    .fc-s2-title { font-weight: 800; color: var(--fc-royal); font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .fc-s2-badge { padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; background: #dcfce7; color: #166534; border: 1px solid #86efac; }
-    .fc-s2-badge.warn { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
-    .fc-s2-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-    .fc-s2-meta {
-      margin-top: 7px; padding: 6px 9px; background: rgba(255,255,255,0.86); border: 1px solid #bfdbfe;
-      border-radius: 8px; font-size: 11px; color: #1e293b; line-height: 1.45;
-    }
 
     /* --- Section 3 Media Tracer & Guardian HUD --- */
     #fc-section3-hud {
@@ -3166,6 +3133,10 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       border-radius: 6px; padding: 2px 7px; font-size: 10.5px; font-weight: 700; cursor: pointer;
     }
     .fc-cm-jump-btn:hover { background: #ccfbf1; }
+    @media (max-width: 660px) {
+      #fc-section3-hud { width: calc(100vw - 20px); max-width: 310px; right: 10px; bottom: 130px; }
+      #fc-crossmatch-hud { width: calc(100vw - 20px); max-width: 310px; left: 10px; bottom: 184px; }
+    }
     #fc-section5-toolbar {
       margin-bottom: 12px; padding: 10px 12px; border-radius: 10px;
       background: linear-gradient(135deg, #f0fdfa 0%, #eff6ff 100%);

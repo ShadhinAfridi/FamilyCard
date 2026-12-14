@@ -540,6 +540,21 @@ input[type="text"]:focus, input[type="password"]:focus, input[type="tel"]:focus,
   align-items: center;
   gap: 8px;
   background: #f8fafc;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.drop-zone:hover {
+  border-color: #2563eb;
+  background: #f1f5f9;
+}
+
+.drop-zone.dragover {
+  border-color: #2563eb;
+  background: #eff6ff;
+  border-style: solid;
+  transform: scale(1.01);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.15);
 }
 
 .upload-icon {
@@ -1602,24 +1617,6 @@ input[type="text"]:focus, input[type="password"]:focus, input[type="tel"]:focus,
 
 
 
-.drop-zone {
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.drop-zone:hover {
-  border-color: #2563eb;
-  background: #f1f5f9;
-}
-
-.drop-zone.dragover {
-  border-color: #2563eb;
-  background: #eff6ff;
-  border-style: solid;
-  transform: scale(1.01);
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.15);
-}
-
 /* Single-Survey Timer Bar & DB History */
 .survey-timer-bar {
   background: #ffffff;
@@ -2349,9 +2346,59 @@ textarea {
   border-color: #8b5cf6 !important;
 }
 
-/* Toast Above Modal Overlay */
+/* Toast Above Modal Overlay & Clear Mobile Bottom Nav */
 .map-toast {
   z-index: 10050 !important;
+}
+@media (max-width: 640px) {
+  .map-toast {
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+/* Missing Component Helpers: Popup Edit, House Actions, Timer History/Refresh, Camera Labels */
+.fc-popup-edit-btn {
+  background: linear-gradient(135deg, #0f766e, #115e59) !important;
+  color: #ffffff !important;
+  border: none !important;
+  cursor: pointer;
+  flex: 1;
+}
+.fc-popup-edit-btn:hover {
+  filter: brightness(1.07);
+}
+.fc-house-center-btn {
+  border-color: #0369a1;
+  color: #0369a1;
+}
+.fc-house-center-btn:hover {
+  background: #e0f2fe;
+}
+.fc-house-edit-btn {
+  font-weight: 700;
+}
+.timer-btn.history,
+.timer-btn.refresh {
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1.5px solid #cbd5e1;
+}
+.timer-btn.history:hover,
+.timer-btn.refresh:hover {
+  background: #e2e8f0;
+  border-color: #94a3b8;
+}
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+.camera-controls-bar .tool-icon {
+  font-size: 1rem;
+  line-height: 1;
+}
+.camera-controls-bar .tool-label {
+  white-space: nowrap;
 }
 
 /* Offline / Error Empty State Card */

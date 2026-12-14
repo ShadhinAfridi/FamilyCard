@@ -86,6 +86,8 @@ async function build() {
   const distUserScriptPath = path.join(rootDir, 'bookmarklet', 'familycard.user.js');
   const srcIndexPath = path.join(rootDir, 'bookmarklet', 'index.html');
   const publicIndexPath = path.join(rootDir, 'public', 'bookmarklet', 'index.html');
+  const srcStylePath = path.join(rootDir, 'bookmarklet', 'style.css');
+  const publicStylePath = path.join(rootDir, 'public', 'bookmarklet', 'style.css');
 
   fs.mkdirSync(path.dirname(publicMinPath), { recursive: true });
   fs.writeFileSync(distMinPath, bookmarkletCode, 'utf8');
@@ -109,6 +111,10 @@ async function build() {
   fs.writeFileSync(publicSrcPath, srcCode, 'utf8');
   console.log(`[Build] Written ${publicSrcPath} (${srcCode.length} chars)`);
 
+  if (fs.existsSync(srcStylePath)) {
+    fs.copyFileSync(srcStylePath, publicStylePath);
+    console.log(`[Build] Synced ${publicStylePath}`);
+  }
   if (fs.existsSync(srcIndexPath)) {
     fs.copyFileSync(srcIndexPath, publicIndexPath);
     console.log(`[Build] Synced ${publicIndexPath}`);

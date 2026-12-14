@@ -149,11 +149,11 @@
         </div>
         <div id="filePreviewContainer" style="display: none;">
           <img id="filePreview" alt="NID Preview">
-          <div style="display:flex; gap:6px; justify-content:center; margin-top:8px; flex-wrap:wrap;">
-            <button type="button" id="btnCropUploadId" class="btn btn-outline" style="font-size:0.78rem; padding:7px 10px;">✂️ ID কার্ড ক্রপ</button>
-            <button type="button" id="btnCropUploadA4" class="btn btn-outline" style="font-size:0.78rem; padding:7px 10px;">✂️ A4 ক্রপ</button>
-            <button type="button" id="btnResetUpload" class="btn btn-outline" style="font-size:0.78rem; padding:7px 10px;">↩️ পূর্ণ ছবি</button>
-            <button type="button" id="btnChangeUpload" class="btn btn-outline" style="font-size:0.78rem; padding:7px 10px;">🔄 অন্য ফাইল বাছুন</button>
+          <div class="upload-crop-actions">
+            <button type="button" id="btnCropUploadId" class="btn btn-outline btn-sm">✂️ ID কার্ড ক্রপ</button>
+            <button type="button" id="btnCropUploadA4" class="btn btn-outline btn-sm">✂️ A4 ক্রপ</button>
+            <button type="button" id="btnResetUpload" class="btn btn-outline btn-sm">↩️ পূর্ণ ছবি</button>
+            <button type="button" id="btnChangeUpload" class="btn btn-outline btn-sm">🔄 অন্য ফাইল বাছুন</button>
           </div>
         </div>
       </div>
@@ -353,7 +353,7 @@
             <input type="password" id="deepseekApiKey" placeholder="sk-...">
             <button type="button" id="btnToggleDsKey" class="pw-toggle-btn" aria-label="DeepSeek API Key দেখুন/লুকান" title="দেখুন/লুকান">👁️</button>
           </div>
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:8px;">
             <small>আপনার কী ও ডিফল্ট ব্রাউজারে সেভ থাকে।</small>
             <button type="button" id="btnSaveDefaults" class="btn btn-secondary" style="padding:8px 12px; font-size:12.5px;">💾 ডিফল্ট সেভ করুন</button>
           </div>

@@ -23,6 +23,10 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+html {
+  overflow-x: clip;
+}
+
 body {
   background: var(--bg);
   color: var(--text);
@@ -31,11 +35,13 @@ body {
   display: flex;
   justify-content: center;
   min-height: 100dvh;
+  overflow-x: clip;
 }
 
 .app-container {
   width: 100%;
-  max-width: 680px;
+  max-width: 720px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -720,6 +726,11 @@ input[type="text"]:focus, input[type="password"]:focus, input[type="tel"]:focus,
   font-size: 0.78rem;
   color: var(--text-muted);
   padding: 8px 0;
+}
+
+.app-footer code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Room Messaging Card (Companion Web App) */
@@ -2433,6 +2444,107 @@ textarea {
 }
 .fc-error-state .btn {
   margin-top: 10px;
+}
+
+.upload-crop-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.upload-crop-actions .btn-sm {
+  min-height: 40px;
+}
+
+@media (min-width: 640px) {
+  .result-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  body {
+    padding: 8px 8px calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+  input[type="text"],
+  input[type="tel"],
+  input[type="password"],
+  textarea,
+  select.select-input,
+  .search-input-wrap input,
+  .chat-compose-row input,
+  .house-sort-select {
+    font-size: 16px !important;
+  }
+  .chat-compose-row input {
+    min-width: 0;
+  }
+  .room-chat-hdr,
+  .room-chat-hdr h3 {
+    flex-wrap: wrap;
+  }
+  .map-wrapper {
+    height: clamp(270px, 44dvh, 380px);
+  }
+}
+
+@media (max-width: 480px) {
+  .app-container {
+    gap: 10px;
+  }
+  .card {
+    padding: 12px;
+  }
+  .app-header {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .logo-badge .icon {
+    font-size: 26px;
+  }
+  .logo-badge h1 {
+    font-size: 1.02rem;
+  }
+  .logo-badge p {
+    font-size: 0.7rem;
+  }
+  .timer-meta {
+    white-space: normal;
+    overflow: visible;
+    line-height: 1.35;
+  }
+  .timer-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .camera-container {
+    max-height: min(46dvh, 340px);
+  }
+  .camera-container.mode-a4 {
+    max-height: min(56dvh, 440px);
+  }
+  .camera-stability-badge {
+    max-width: calc(100% - 16px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.68rem;
+  }
+  .upload-crop-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .map-btns-row .btn-sm {
+    flex: 1 1 calc(50% - 6px);
+    min-height: 40px;
+  }
+  .fc-modal-footer {
+    flex-direction: column-reverse;
+  }
+  .fc-modal-footer .btn {
+    width: 100%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -19,12 +19,14 @@
 }
 
 * { box-sizing: border-box; }
+html { overflow-x: clip; }
 body {
   margin: 0;
   font-family: var(--font-bn);
   background: var(--bg);
   color: var(--text);
   line-height: 1.5;
+  overflow-x: clip;
   padding-bottom: calc(116px + env(safe-area-inset-bottom));
 }
 body.oa-cam-open {
@@ -95,6 +97,7 @@ body.oa-cam-open {
 
 .oa-wrap {
   max-width: 820px;
+  min-width: 0;
   margin: 0 auto;
   padding: 12px;
   display: flex;
@@ -122,7 +125,7 @@ body.oa-cam-open {
 
 .oa-step-pills {
   position: sticky;
-  top: 52px;
+  top: 60px;
   z-index: 45;
   display: flex;
   gap: 6px;
@@ -133,6 +136,9 @@ body.oa-cam-open {
   backdrop-filter: blur(8px);
   border-bottom: 1px solid #e2e8f0;
   scrollbar-width: thin;
+}
+@media (max-width: 560px) {
+  .oa-step-pills { top: 52px; }
 }
 .oa-step-pill {
   flex: 0 0 auto;
@@ -508,8 +514,22 @@ body.oa-cam-open {
   transform: scale(0.95);
 }
 @media (max-width: 440px) {
-  .oa-cam-shutter-btn { min-width: 136px; padding: 10px 18px; font-size: 0.9rem; }
-  .oa-cam-tool-btn { padding: 8px 9px; font-size: 0.74rem; }
+  .oa-wrap { padding: 8px; gap: 10px; }
+  .oa-card { padding: 12px; }
+  .oa-step-body { padding: 11px; }
+  .oa-cam-controls { gap: 6px; }
+  .oa-cam-side-group { gap: 5px; }
+  .oa-cam-shutter-btn { min-width: 124px; min-height: 52px; padding: 10px 14px; font-size: 0.88rem; }
+  .oa-cam-tool-btn { min-height: 40px; padding: 7px 8px; font-size: 0.72rem; }
+}
+@media (max-width: 640px) {
+  .oa-field input:not([type="checkbox"]):not([type="radio"]),
+  .oa-field select,
+  .oa-field textarea {
+    font-size: 16px;
+  }
+  .oa-photo-actions { max-width: 280px; }
+  .oa-photo-actions .oa-btn { flex: 1 1 110px; }
 }
 
 .oa-chips { display: flex; flex-wrap: wrap; gap: 8px; }

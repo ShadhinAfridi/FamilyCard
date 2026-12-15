@@ -51,10 +51,12 @@ const elChatReplyText = document.getElementById('chatReplyText');
 const elBtnChatCancelReply = document.getElementById('btnChatCancelReply');
 
 const EDGE_ROOM_API = 'https://familycard-10n.pages.dev/api/room-messages';
+const EDGE_EVENTS_API = 'https://familycard-10n.pages.dev/api/events';
 const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
 const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
 const EDGE_HOUSES_API = 'https://familycard-10n.pages.dev/api/houses';
 const isStaticHost = /(?:^|\.)github\.io$/i.test(window.location.hostname || '');
+const fcBroadcastChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fc_realtime_sync_v1') : null;
 
 const SURVEY_TIMER_STORAGE_KEY = 'fc_mobile_active_survey_timer_v1';
 const SURVEY_TIMER_PENDING_KEY = 'fc_mobile_pending_survey_timers_v1';
@@ -501,16 +503,60 @@ let lastExtractedNid = null;
 const roomMsgMap = new Map();
 let lastRoomMetaSig = '';
 let lastClearedAtMs = 0;
+let lastSeenRoomMsgTs = 0;
+let lastSeenAppsVer = 0;
+let lastSeenHousesVer = 0;
+let lastSeenTimersVer = 0;
 let roomBootstrapped = false;
 let roomJoinDebounce = null;
 let pendingReplyMsg = null;
 let roomPollTimer = null;
+let roomEventSource = null;
+let roomEventSourceRoom = '';
+let sseLastEventAtMs = 0;
+let sseReconnectTimer = null;
+let observerRefreshDebounce = null;
+let housesRefreshDebounce = null;
 let unreadBadgeTimer = null;
 let roomFetchInFlight = false;
 let roomFetchTarget = '';
 let roomFetchSeq = 0;
 let lastJoinedRoom = '';
 let socketOcrTimeout = null;
+
+function scheduleObserverRefresh(delayMs = 100) {
+  if (observerRefreshDebounce) return;
+  observerRefreshDebounce = setTimeout(() => {
+    observerRefreshDebounce = null;
+    if (typeof fetchTeamObserverApplications === 'function') {
+      fetchTeamObserverApplications();
+    }
+  }, delayMs);
+}
+
+function scheduleHousesDeltaRefresh(delayMs = 180) {
+  if (housesRefreshDebounce) return;
+  housesRefreshDebounce = setTimeout(() => {
+    housesRefreshDebounce = null;
+    if (typeof fetchAllSurveyHouses === 'function') {
+      fetchAllSurveyHouses({ deltaOnly: typeof surveyHousesMap !== 'undefined' && surveyHousesMap.size > 0 });
+    }
+  }, delayMs);
+}
+
+function emitLocalBroadcast(type, extra = {}) {
+  try {
+    if (fcBroadcastChan) {
+      fcBroadcastChan.postMessage({
+        type,
+        room: normalizeRoomCode(elRoomCode?.value || 'FC-101'),
+        senderId: MY_CLIENT_ID,
+        ts: Date.now(),
+        ...extra
+      });
+    }
+  } catch (_) {}
+}
 
 function clearSocketOcrTimeout() {
   if (socketOcrTimeout) {
@@ -719,7 +765,7 @@ function renderRoomChat() {
   const wasNearBottom = elRoomChatFeed.scrollHeight <= elRoomChatFeed.clientHeight + 24
     || (elRoomChatFeed.scrollHeight - elRoomChatFeed.scrollTop - elRoomChatFeed.clientHeight) < 64;
   const msgs = Array.from(roomMsgMap.values())
-    .filter(m => m.ts > lastClearedAtMs && m.type !== 'application_queued' && m.type !== 'application_status')
+    .filter(m => m.ts > lastClearedAtMs && m.type !== 'application_queued' && m.type !== 'application_status' && m.type !== 'collector_access')
     .sort((a, b) => a.ts - b.ts);
   if (msgs.length === 0) {
     elRoomChatFeed.innerHTML = '<div style="text-align:center; color:#475569; font-size:0.82rem; padding:18px 8px;">এখনো কোনো মেসেজ নেই। নিচে লিখে বা NID স্ক্যান শেয়ার করুন!</div>';
@@ -824,15 +870,18 @@ function handleIncomingRoomMessage(rawMsg, opts = {}) {
       }
     }
   }
-  if ((rawMsg.type === 'application_queued' || rawMsg.type === 'application_status' || rawMsg.type === 'survey_house_saved') && !existed && !isBootstrap) {
-    if (typeof fetchTeamObserverApplications === 'function') {
+  if ((rawMsg.type === 'application_queued' || rawMsg.type === 'application_status' || rawMsg.type === 'survey_house_saved' || rawMsg.type === 'collector_access') && !existed && !isBootstrap) {
+    if (typeof scheduleObserverRefresh === 'function') {
+      scheduleObserverRefresh(100);
+    } else if (typeof fetchTeamObserverApplications === 'function') {
       fetchTeamObserverApplications();
     }
   }
+  if (typeof lastSeenRoomMsgTs !== 'undefined' && ts > lastSeenRoomMsgTs) lastSeenRoomMsgTs = ts;
   roomMsgMap.set(rawMsg.id, rawMsg);
   if (!existed) {
     if (!skipRender) renderRoomChat();
-    if (!isBootstrap && rawMsg.senderId !== MY_CLIENT_ID && elChatUnreadBadge && rawMsg.type !== 'survey_house_saved' && rawMsg.type !== 'survey_timer_ended' && rawMsg.type !== 'application_queued' && rawMsg.type !== 'application_status') {
+    if (!isBootstrap && rawMsg.senderId !== MY_CLIENT_ID && elChatUnreadBadge && rawMsg.type !== 'survey_house_saved' && rawMsg.type !== 'survey_timer_ended' && rawMsg.type !== 'application_queued' && rawMsg.type !== 'application_status' && rawMsg.type !== 'collector_access') {
       const cur = Number(elChatUnreadBadge.dataset.count || 0) + 1;
       elChatUnreadBadge.dataset.count = String(cur);
       elChatUnreadBadge.textContent = String(cur);
@@ -850,7 +899,7 @@ function renderPeersStatus(peers = [], roomCode = normalizeRoomCode(elRoomCode.v
 
   if (others.length > 0) {
     const summaryNames = others.slice(0, 3).map((p) => {
-      const tag = p.client === 'bookmarklet' ? 'বুকমার্কলেট' : (p.client === 'extension' ? 'এক্সটেনশন' : (p.client || 'ওয়েব'));
+      const tag = p.client === 'bookmarklet' ? 'বুকমার্কলেট' : (p.client === 'clone_app' ? 'ক্লোন ফর্ম' : (p.client === 'extension' ? 'এক্সটেনশন' : (p.client || 'ওয়েব')));
       return `${p.name || 'ডিভাইস'} (${tag})`;
     }).join(', ');
     const more = others.length > 3 ? ` +${others.length - 3}` : '';
@@ -882,17 +931,48 @@ function renderPeersStatus(peers = [], roomCode = normalizeRoomCode(elRoomCode.v
   }
 }
 
+function reconcileServerMetaVersions(metaObj = {}, isInitial = false) {
+  if (!metaObj || typeof metaObj !== 'object') return;
+  const appsV = Number(metaObj.apps_ver || 0);
+  const housesV = Number(metaObj.houses_ver || 0);
+  const timersV = Number(metaObj.timers_ver || 0);
+  if (appsV > 0) {
+    if (!isInitial && lastSeenAppsVer > 0 && appsV > lastSeenAppsVer) {
+      scheduleObserverRefresh(90);
+    }
+    if (appsV > lastSeenAppsVer) lastSeenAppsVer = appsV;
+  }
+  if (housesV > 0) {
+    if (!isInitial && lastSeenHousesVer > 0 && housesV > lastSeenHousesVer) {
+      scheduleHousesDeltaRefresh(150);
+    }
+    if (housesV > lastSeenHousesVer) lastSeenHousesVer = housesV;
+  }
+  if (timersV > 0) {
+    if (!isInitial && lastSeenTimersVer > 0 && timersV > lastSeenTimersVer) {
+      const histPanel = document.getElementById('surveyTimerHistoryPanel');
+      if (histPanel && histPanel.style.display !== 'none' && typeof fetchWebSurveyTimerHistory === 'function') {
+        fetchWebSurveyTimerHistory();
+      }
+    }
+    if (timersV > lastSeenTimersVer) lastSeenTimersVer = timersV;
+  }
+}
+
 async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, metaObj = null, peers = null, forceFull = false, source = 'edge' }) {
   const clearedAt = Number(metaObj?.cleared_at_ms ?? 0);
   const lastId = String(metaObj?.last_msg_id ?? '');
-  const sig = `${targetRoom}|${lastId}|${clearedAt}`;
+  const syncSeq = Number(metaObj?.sync_seq ?? 0);
+  const sig = `${targetRoom}|${lastId}|${clearedAt}|${syncSeq}`;
   if (clearedAt > lastClearedAtMs) {
     lastClearedAtMs = clearedAt;
+    if (clearedAt > lastSeenRoomMsgTs) lastSeenRoomMsgTs = clearedAt;
     for (const [k, v] of roomMsgMap.entries()) {
       if (v.ts <= lastClearedAtMs) roomMsgMap.delete(k);
     }
     renderRoomChat();
   }
+  reconcileServerMetaVersions(metaObj || {}, !roomBootstrapped);
   const activePeers = Array.isArray(peers) ? peers : [];
   renderPeersStatus(activePeers, targetRoom);
 
@@ -902,8 +982,9 @@ async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, metaObj = null,
   if (source === 'edge' && roomBootstrapped && !forceFull) {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const tmr = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+    const sinceParam = lastSeenRoomMsgTs > 0 ? `&since=${encodeURIComponent(lastSeenRoomMsgTs)}` : '';
     const fullRes = await fetch(
-      `${EDGE_ROOM_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=0&t=${Date.now()}`,
+      `${EDGE_ROOM_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=0${sinceParam}&t=${Date.now()}`,
       { cache: 'no-store', ...(ctrl ? { signal: ctrl.signal } : {}) }
     ).catch(() => null);
     if (tmr) clearTimeout(tmr);
@@ -921,9 +1002,11 @@ async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, metaObj = null,
       if (Array.isArray(fullJson.peers)) {
         renderPeersStatus(fullJson.peers, targetRoom);
       }
+      reconcileServerMetaVersions(fullJson.meta || {}, false);
       const fLast = String(fullJson.meta?.last_msg_id ?? lastId);
       const fCleared = Number(fullJson.meta?.cleared_at_ms ?? clearedAt);
-      lastRoomMetaSig = `${targetRoom}|${fLast}|${fCleared}`;
+      const fSeq = Number(fullJson.meta?.sync_seq ?? syncSeq);
+      lastRoomMetaSig = `${targetRoom}|${fLast}|${fCleared}|${fSeq}`;
       roomBootstrapped = true;
       return true;
     }
@@ -931,8 +1014,86 @@ async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, metaObj = null,
   return false;
 }
 
+function disconnectRoomEventStream() {
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+  if (roomEventSource) {
+    try { roomEventSource.close(); } catch (_) {}
+    roomEventSource = null;
+  }
+  roomEventSourceRoom = '';
+}
+
+function connectRoomEventStream(forceReconnect = false) {
+  if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
+  const targetRoom = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+  if (!forceReconnect && roomEventSource && roomEventSourceRoom === targetRoom && roomEventSource.readyState !== 2) {
+    return;
+  }
+  disconnectRoomEventStream();
+  const host = window.location.hostname;
+  const isLocalRelay = host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+  const sseBase = isLocalRelay ? '/api/events' : EDGE_EVENTS_API;
+  const peerName = getDeviceName();
+  const sseUrl = `${sseBase}?room=${encodeURIComponent(targetRoom)}&since=${encodeURIComponent(lastSeenRoomMsgTs)}&peerId=${encodeURIComponent(MY_CLIENT_ID)}&peerName=${encodeURIComponent(peerName)}&peerClient=companion`;
+  try {
+    const es = new EventSource(sseUrl);
+    roomEventSource = es;
+    roomEventSourceRoom = targetRoom;
+    es.addEventListener('sync', (ev) => {
+      if (normalizeRoomCode(elRoomCode?.value || 'FC-101') !== targetRoom) return;
+      sseLastEventAtMs = Date.now();
+      let data = null;
+      try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
+      if (!data || !data.success) return;
+      const wasBoot = roomBootstrapped;
+      const meta = data.meta || {};
+      const clearedAt = Number(meta.cleared_at_ms || 0);
+      if (clearedAt > lastClearedAtMs) {
+        lastClearedAtMs = clearedAt;
+        if (clearedAt > lastSeenRoomMsgTs) lastSeenRoomMsgTs = clearedAt;
+        for (const [k, v] of roomMsgMap.entries()) {
+          if (v.ts <= lastClearedAtMs) roomMsgMap.delete(k);
+        }
+        renderRoomChat();
+      }
+      if (Array.isArray(data.messages) && data.messages.length > 0) {
+        let anyHouse = false;
+        data.messages.forEach((m) => {
+          if (handleIncomingRoomMessage(m, { isBootstrap: !wasBoot, skipRender: true })) anyHouse = true;
+        });
+        renderRoomChat();
+        if (anyHouse && typeof renderMapHouses === 'function') renderMapHouses();
+      } else if (!wasBoot) {
+        renderRoomChat();
+      }
+      reconcileServerMetaVersions(meta, !wasBoot);
+      roomBootstrapped = true;
+      lastRoomMetaSig = `${targetRoom}|${String(meta.last_msg_id || '')}|${clearedAt}|${Number(meta.sync_seq || 0)}`;
+      if (Array.isArray(data.peers)) {
+        renderPeersStatus(data.peers, targetRoom);
+      }
+    });
+    es.onerror = () => {
+      // Allow browser auto-reconnect or re-establish cleanly if closed
+      if (es.readyState === 2 && roomEventSource === es) {
+        roomEventSource = null;
+        if (!document.hidden && navigator.onLine !== false) {
+          sseReconnectTimer = setTimeout(() => connectRoomEventStream(true), 2500);
+        }
+      }
+    };
+  } catch (_) {}
+}
+
 async function fetchCloudRoomMessages(forceFull = false) {
   if (document.hidden && !forceFull) return;
+  // Skip redundant background HTTP poll when SSE delivered a fresh sync event within the last 7s
+  if (!forceFull && roomBootstrapped && roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 7000) {
+    return;
+  }
   const targetRoom = normalizeRoomCode(elRoomCode.value);
   if (roomFetchInFlight && (!forceFull || roomFetchTarget === targetRoom)) return;
   roomFetchInFlight = true;
@@ -974,8 +1135,9 @@ async function fetchCloudRoomMessages(forceFull = false) {
             ej.messages.forEach((m) => {
               if (handleIncomingRoomMessage(m, { isBootstrap, skipRender: true })) anyHouse = true;
             });
+            reconcileServerMetaVersions(ej.meta || {}, isBootstrap);
             roomBootstrapped = true;
-            lastRoomMetaSig = `${targetRoom}|${mLast}|${mCleared}`;
+            lastRoomMetaSig = `${targetRoom}|${mLast}|${mCleared}|${Number(ej.meta?.sync_seq || 0)}`;
             renderRoomChat();
             if (anyHouse && typeof renderMapHouses === 'function') renderMapHouses();
             renderPeersStatus(ej.peers || [], targetRoom);
@@ -1063,6 +1225,11 @@ async function sendRoomMessage({ type = 'text', text = '', payload = null, silen
         const ej = await er.json().catch(() => ({}));
         if (ej && ej.success) {
           delivered = true;
+          if (ej.message?.ts && ej.message.ts > lastSeenRoomMsgTs) lastSeenRoomMsgTs = ej.message.ts;
+          if (ej.meta) {
+            reconcileServerMetaVersions(ej.meta, false);
+            lastRoomMetaSig = `${room}|${String(ej.meta.last_msg_id || msg.id)}|${Number(ej.meta.cleared_at_ms || lastClearedAtMs)}|${Number(ej.meta.sync_seq || 0)}`;
+          }
           if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, room);
         }
       }
@@ -1098,7 +1265,7 @@ function initSocket() {
       updateStatus(true, 'সার্ভার + ক্লাউড');
       const curRoom = normalizeRoomCode(elRoomCode.value);
       if (lastJoinedRoom && lastJoinedRoom === curRoom) {
-        socket.emit('join-room', { room: curRoom, clientName: getDeviceName(), clientType: 'companion' });
+        socket.emit('join-room', { room: curRoom, clientId: MY_CLIENT_ID, clientName: getDeviceName(), clientType: 'companion' });
         fetchCloudRoomMessages(false);
       } else {
         joinCurrentRoom();
@@ -1136,7 +1303,21 @@ function initSocket() {
     socket.on('applications-updated', (appObj) => {
       const curRoom = normalizeRoomCode(elRoomCode.value);
       if (appObj?.roomCode && normalizeRoomCode(appObj.roomCode) !== curRoom) return;
-      if (typeof fetchTeamObserverApplications === 'function') fetchTeamObserverApplications();
+      scheduleObserverRefresh(60);
+    });
+
+    socket.on('houses-updated', (houseObj) => {
+      if (!houseObj || !houseObj.docId) return;
+      if (typeof mergeHouseIntoMap === 'function') {
+        mergeHouseIntoMap(houseObj, { preferIncoming: true });
+        if (typeof renderMapHouses === 'function') renderMapHouses();
+      }
+    });
+
+    socket.on('room-presence', (info) => {
+      const curRoom = normalizeRoomCode(elRoomCode.value);
+      if (info?.room && normalizeRoomCode(info.room) !== curRoom) return;
+      if (Array.isArray(info?.peers)) renderPeersStatus(info.peers, curRoom);
     });
 
     socket.on('survey-timer-saved', (entry) => {
@@ -1194,6 +1375,10 @@ function joinCurrentRoom(showToast = false) {
   clearChatUnreadBadge();
   lastRoomMetaSig = '';
   lastClearedAtMs = 0;
+  lastSeenRoomMsgTs = 0;
+  lastSeenAppsVer = 0;
+  lastSeenHousesVer = 0;
+  lastSeenTimersVer = 0;
   roomBootstrapped = false;
   pendingReplyMsg = null;
   if (elChatReplyBar) elChatReplyBar.style.display = 'none';
@@ -1201,6 +1386,7 @@ function joinCurrentRoom(showToast = false) {
     lastExtractedNid = null;
     if (typeof observerAppsList !== 'undefined') observerAppsList = [];
     if (typeof observerQueueBadge !== 'undefined' && observerQueueBadge) observerQueueBadge.textContent = '০';
+    emitLocalBroadcast('room_changed', { room });
   }
   renderRoomChat();
   if (elRoomPeersStatus) {
@@ -1210,8 +1396,9 @@ function joinCurrentRoom(showToast = false) {
     elRoomPeersStatus.textContent = `⏳ রুম ${room}-এ যুক্ত হচ্ছে...`;
   }
   if (socket && socket.connected) {
-    socket.emit('join-room', { room, clientName: getDeviceName(), clientType: 'companion' });
+    socket.emit('join-room', { room, clientId: MY_CLIENT_ID, clientName: getDeviceName(), clientType: 'companion' });
   }
+  connectRoomEventStream(true);
   fetchCloudRoomMessages(true);
   if (typeof fetchTeamObserverApplications === 'function') {
     fetchTeamObserverApplications();
@@ -4195,6 +4382,16 @@ function mergeCloneApplicationsIntoMap(apps = []) {
     const status = a.queueStatus === 'submitted'
       ? 'COMPLETED'
       : (a.queueStatus === 'needs_fix' ? 'INCOMPLETE_ACTIONABLE' : 'IN_PROGRESS');
+    const existing = surveyHousesMap.get(docId)
+      || (a.canonicalDocNumber ? surveyHousesMap.get(`nid_${a.canonicalDocNumber}`) : null);
+    const existingMs = Date.parse(existing?.updated_at || '') || 0;
+    const incomingMs = Number(a.updatedAtMs || 0);
+    // Prefer incoming application state whenever it is newer, upgrades to COMPLETED, links govFamilyId, or updates an earlier clone_app entry
+    const shouldPreferIncoming = !existing
+      || existing.source === 'clone_app'
+      || (incomingMs > 0 && (!existingMs || incomingMs >= existingMs))
+      || (status === 'COMPLETED' && existing.survey_status !== 'COMPLETED')
+      || Boolean(a.govFamilyId && !existing.family_id);
     mergeHouseIntoMap({
       docId,
       family_id: a.govFamilyId || '',
@@ -4211,14 +4408,17 @@ function mergeCloneApplicationsIntoMap(apps = []) {
       notes: a.fixNote || (a.collectorName ? `ক্লোন আবেদন (${a.collectorName})` : ''),
       updated_at: a.updatedAtMs ? new Date(Number(a.updatedAtMs)).toISOString() : '',
       source: 'clone_app'
-    }, { preferIncoming: false });
+    }, { preferIncoming: shouldPreferIncoming });
     mergedAny = true;
   }
   return mergedAny;
 }
 
+let lastHousesServerSyncMs = 0;
+
 // Fetch all surveyed houses, family cards & Clone App GPS applications via authenticated /api/houses
-async function fetchAllSurveyHouses() {
+async function fetchAllSurveyHouses(opts = {}) {
+  const deltaOnly = Boolean(opts && opts.deltaOnly && lastHousesServerSyncMs > 0 && surveyHousesMap.size > 0);
   lastMapFetchAtMs = Date.now();
   try {
     const pendingOffline = loadPendingOfflineHouses();
@@ -4230,14 +4430,16 @@ async function fetchAllSurveyHouses() {
 
     let housesList = [];
     let cardsList = [];
+    const sinceQuery = deltaOnly ? `&since=${encodeURIComponent(Math.max(0, lastHousesServerSyncMs - 5000))}` : '';
     for (const ep of endpoints) {
       try {
-        const res = await fetch(`${ep}?t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+        const res = await fetch(`${ep}?t=${Date.now()}${sinceQuery}`, { cache: 'no-store' }).catch(() => null);
         if (!res || !res.ok) continue;
         const j = await res.json().catch(() => null);
         if (j && j.success && (Array.isArray(j.houses) || Array.isArray(j.cards))) {
           housesList = Array.isArray(j.houses) ? j.houses : [];
           cardsList = Array.isArray(j.cards) ? j.cards : [];
+          lastHousesServerSyncMs = Number(j.serverTime) || Date.now();
           break;
         }
       } catch (_) {}
@@ -4584,6 +4786,7 @@ async function saveHouseSurveyRecord(forceEligible = false) {
     }
 
     if (synced) {
+      emitLocalBroadcast('houses_changed', { docId });
       showMapToast(`✅ ${ladyName}-এর বাড়ি ম্যাপে সংরক্ষিত হয়েছে! (⏱️ ${timerDurationLabel})`);
     } else {
       showMapToast(`⚠️ অফলাইনে সংরক্ষিত (${ladyName}) — ইন্টারনেট এলেই অটো-সিঙ্ক হবে`);
@@ -5018,6 +5221,7 @@ function setupSurveyMapEventListeners() {
   window.addEventListener('online', () => {
     flushPendingSurveyHouses();
     flushPendingWebSurveyTimers();
+    connectRoomEventStream(true);
     fetchCloudRoomMessages(true);
     fetchTeamObserverApplications();
     fetchAllSurveyHouses();
@@ -5084,22 +5288,39 @@ setInterval(() => {
 }, 12000);
 setInterval(() => {
   if (!document.hidden && navigator.onLine !== false && viewMap && viewMap.style.display !== 'none') {
-    fetchAllSurveyHouses();
+    fetchAllSurveyHouses({ deltaOnly: true });
   }
-}, 30000);
+}, 25000);
+
+if (fcBroadcastChan) {
+  fcBroadcastChan.onmessage = (ev) => {
+    const msg = ev?.data;
+    if (!msg || msg.senderId === MY_CLIENT_ID) return;
+    const curRoom = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+    if (msg.room && normalizeRoomCode(msg.room) !== curRoom) return;
+    if (msg.type === 'apps_changed') {
+      scheduleObserverRefresh(40);
+    } else if (msg.type === 'houses_changed') {
+      scheduleHousesDeltaRefresh(60);
+    }
+  };
+}
 
 // Boot up
 initSocket();
+connectRoomEventStream(true);
 fetchCloudRoomMessages(true);
-roomPollTimer = setInterval(() => fetchCloudRoomMessages(false), 3000);
+roomPollTimer = setInterval(() => fetchCloudRoomMessages(false), 3500);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (isLiveGpsTracking && typeof stopLiveGpsTracking === 'function') stopLiveGpsTracking();
+    disconnectRoomEventStream();
   } else {
+    connectRoomEventStream(true);
     fetchCloudRoomMessages(false);
     fetchTeamObserverApplications();
     if (viewMap && viewMap.style.display !== 'none' && Date.now() - lastMapFetchAtMs > 10000) {
-      fetchAllSurveyHouses();
+      fetchAllSurveyHouses({ deltaOnly: true });
     }
     renderWebSurveyTimerUI();
   }

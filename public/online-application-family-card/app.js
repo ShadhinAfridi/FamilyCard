@@ -58,6 +58,54 @@
   let isFlushingOutbox = false;
   let isLoadingQueue = false;
   let queueLoadSeq = 0;
+
+  const CLONE_PEER_ID = (() => {
+    try {
+      let pid = localStorage.getItem('fc_oa_peer_id');
+      if (!pid || !/^oa_[A-Za-z0-9_]+$/.test(pid)) {
+        pid = `oa_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        localStorage.setItem('fc_oa_peer_id', pid);
+      }
+      return pid;
+    } catch (_) {
+      return `oa_${Math.random().toString(36).slice(2, 9)}`;
+    }
+  })();
+  const cloneBroadcastChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fc_realtime_sync_v1') : null;
+  let cloneEventSource = null;
+  let cloneEventSourceRoom = '';
+  let cloneSseUseEdgeFallback = false;
+  let cloneSseLastAtMs = 0;
+  let cloneSseReconnectTimer = null;
+  let cloneLastMsgTs = 0;
+  let cloneLastAppsVer = 0;
+  let cloneLastCollectorsVer = 0;
+  let cloneBlockedCollectors = [];
+  let cloneQueueRefreshDebounce = null;
+  let lastNotifiedFixSig = '';
+  let lastNotifiedSubmittedId = '';
+
+  function emitCloneBroadcast(type, extra = {}) {
+    try {
+      if (cloneBroadcastChan) {
+        cloneBroadcastChan.postMessage({
+          type,
+          room: normalizeRoomCode($('oaRoomCode')?.value || 'FC-101'),
+          senderId: CLONE_PEER_ID,
+          ts: Date.now(),
+          ...extra
+        });
+      }
+    } catch (_) {}
+  }
+
+  function scheduleCloneQueueRefresh(delayMs = 80) {
+    if (cloneQueueRefreshDebounce) return;
+    cloneQueueRefreshDebounce = setTimeout(() => {
+      cloneQueueRefreshDebounce = null;
+      loadQueueList(true).catch(() => {});
+    }, delayMs);
+  }
   let justSubmittedForm = false;
   let activeAppOriginalMeta = null;
 
@@ -3401,6 +3449,7 @@
         justSubmittedForm = targetStatus === 'queued';
         try { localStorage.removeItem(STORAGE_KEYS.draft); } catch (_) {}
         removeDraftIdb().catch(() => false);
+        emitCloneBroadcast('apps_changed', { appId: activeAppId, queueStatus: targetStatus });
         loadQueueList(true).catch((e) => console.warn('[CloneQueue] refresh error:', e?.message || e));
 
         const sentAnyMedia = Boolean(body.media && Object.values(body.media).some(Boolean));
@@ -3475,6 +3524,7 @@
         }
       }
       try { localStorage.setItem(STORAGE_KEYS.outbox, JSON.stringify(remainingLocal)); } catch (_) {}
+      emitCloneBroadcast('apps_changed', { source: 'outbox_flush' });
       await updateOutboxBadge();
       await loadQueueList(true);
     } finally {
@@ -3531,10 +3581,35 @@
       const activeCount = queueItemsCache.filter((a) => a.queueStatus === 'queued' || a.queueStatus === 'needs_fix' || a.queueStatus === 'in_progress').length;
       if ($('oaQueueCountBadge')) $('oaQueueCountBadge').textContent = toBnDigits(activeCount);
 
-      const myNameNorm = normalizeBn($('oaCollectorName').value || '');
+      const myColRaw = ($('oaCollectorName').value || '').trim();
+      const myNameNorm = normalizeBn(myColRaw);
+      const isMeBlocked = Boolean(myColRaw && cloneBlockedCollectors.some((b) => String(b || '').toLowerCase() === myColRaw.toLowerCase()));
       const currentOpenApp = activeAppId ? queueItemsCache.find((a) => a.appId === activeAppId) : null;
       const myFix = queueItemsCache.find((a) => a.queueStatus === 'needs_fix' && (!myNameNorm || normalizeBn(a.collectorName || '') === myNameNorm));
-      if (currentOpenApp && currentOpenApp.queueStatus === 'needs_fix') {
+      if (isMeBlocked) {
+        showBanner(
+          $('oaNeedsFixBanner'),
+          `🚫 এই রুমে <b>${escapeHtml(myColRaw)}</b>-এর এক্সেস কোঅর্ডিনেটর কর্তৃক সাময়িকভাবে স্থগিত করা হয়েছে।`,
+          'err'
+        );
+      } else if (currentOpenApp && currentOpenApp.queueStatus === 'submitted' && !justSubmittedForm) {
+        if (lastNotifiedSubmittedId !== currentOpenApp.appId) {
+          lastNotifiedSubmittedId = currentOpenApp.appId;
+          try { playCloneFeedbackTone('ok'); } catch (_) {}
+        }
+        showBanner(
+          $('oaNeedsFixBanner'),
+          `✅ আপনার খোলা ফর্মটি ইতিমধ্যেই সরকারি পোর্টালে সাবমিট সম্পন্ন হয়েছে${currentOpenApp.govFamilyId ? ` (Family ID: <b>${escapeHtml(currentOpenApp.govFamilyId)}</b>)` : ''}! ডুপ্লিকেট এড়াতে নতুন ফর্ম শুরু করুন। <button type="button" class="oa-btn oa-btn-primary oa-btn-sm" id="btnCloneResetAfterSubmit" style="margin-left:6px;">🆕 নতুন ফর্ম</button>`,
+          'ok'
+        );
+        const rBtn = $('btnCloneResetAfterSubmit');
+        if (rBtn) rBtn.onclick = () => resetBlankForm();
+      } else if (currentOpenApp && currentOpenApp.queueStatus === 'needs_fix') {
+        const fixSig = `${currentOpenApp.appId}|${currentOpenApp.fixNote || ''}|${currentOpenApp.updatedAtMs || 0}`;
+        if (lastNotifiedFixSig !== fixSig) {
+          lastNotifiedFixSig = fixSig;
+          try { playCloneFeedbackTone('dup'); } catch (_) {}
+        }
         showBanner(
           $('oaNeedsFixBanner'),
           `⚠️ আপনার খোলা ফর্মটি অপারেটর সংশোধনের জন্য ফেরত পাঠিয়েছেন: "${escapeHtml(currentOpenApp.fixNote || 'তথ্য যাচাই করুন')}"`,
@@ -3547,6 +3622,11 @@
           'ok'
         );
       } else if (myFix && myFix.appId !== activeAppId) {
+        const fixSig = `${myFix.appId}|${myFix.fixNote || ''}|${myFix.updatedAtMs || 0}`;
+        if (lastNotifiedFixSig !== fixSig) {
+          lastNotifiedFixSig = fixSig;
+          try { playCloneFeedbackTone('dup'); } catch (_) {}
+        }
         showBanner(
           $('oaNeedsFixBanner'),
           `⚠️ অপারেটর <b>${escapeHtml(myFix.applicantNameBn || myFix.canonicalDocNumber)}</b>-এর ফর্ম সংশোধনের জন্য ফেরত পাঠিয়েছেন: "${escapeHtml(myFix.fixNote || 'তথ্য যাচাই করুন')}" <button type="button" class="oa-btn oa-btn-warn oa-btn-sm" id="btnQuickLoadFix">✏️ এখনই ঠিক করুন</button>`,
@@ -3570,11 +3650,125 @@
     }
   }
 
+  async function refreshCloneBlockedCollectors() {
+    try {
+      const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+      const { ok, json } = await apiFetchJson(`/api/collectors?room=${encodeURIComponent(room)}`, { timeoutMs: 8000 });
+      if (ok && Array.isArray(json?.blocked)) {
+        cloneBlockedCollectors = json.blocked;
+      }
+    } catch (_) {}
+  }
+
+  function applyCloneMetaSync(meta = {}, msgs = []) {
+    const appsV = Number(meta.apps_ver || 0);
+    const colV = Number(meta.collectors_ver || 0);
+    let needQueue = false;
+    let needBlocked = false;
+    if (appsV > 0) {
+      if (cloneLastAppsVer > 0 && appsV > cloneLastAppsVer) needQueue = true;
+      if (appsV > cloneLastAppsVer) cloneLastAppsVer = appsV;
+    }
+    if (colV > 0) {
+      if (cloneLastCollectorsVer > 0 && colV > cloneLastCollectorsVer) needBlocked = true;
+      if (colV > cloneLastCollectorsVer) cloneLastCollectorsVer = colV;
+    }
+    if (Array.isArray(msgs)) {
+      for (const m of msgs) {
+        const mts = Number(m?.ts || 0);
+        if (mts > cloneLastMsgTs) cloneLastMsgTs = mts;
+        if (m?.type === 'application_status' || m?.type === 'application_queued') needQueue = true;
+        if (m?.type === 'collector_access') {
+          if (Array.isArray(m.payload?.blocked)) {
+            cloneBlockedCollectors = m.payload.blocked;
+            needQueue = true;
+          } else {
+            needBlocked = true;
+          }
+        }
+      }
+    }
+    if (needBlocked) {
+      refreshCloneBlockedCollectors().then(() => scheduleCloneQueueRefresh(40));
+    } else if (needQueue) {
+      scheduleCloneQueueRefresh(60);
+    }
+  }
+
+  function disconnectCloneEventStream() {
+    if (cloneSseReconnectTimer) {
+      clearTimeout(cloneSseReconnectTimer);
+      cloneSseReconnectTimer = null;
+    }
+    if (cloneEventSource) {
+      try { cloneEventSource.close(); } catch (_) {}
+      cloneEventSource = null;
+    }
+    cloneEventSourceRoom = '';
+  }
+
+  function connectCloneEventStream(forceReconnect = false) {
+    if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
+    const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+    if (!forceReconnect && cloneEventSource && cloneEventSourceRoom === room && cloneEventSource.readyState !== 2) {
+      return;
+    }
+    disconnectCloneEventStream();
+    const colName = ($('oaCollectorName')?.value || '').trim() || 'সহকারী';
+    const baseOrigin = (!IS_STATIC_HOST && !cloneSseUseEdgeFallback) ? API_ORIGIN : EDGE_API_FALLBACK;
+    const url = `${baseOrigin}/api/events?room=${encodeURIComponent(room)}&since=${encodeURIComponent(cloneLastMsgTs)}&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app`;
+    try {
+      const es = new EventSource(url);
+      cloneEventSource = es;
+      cloneEventSourceRoom = room;
+      es.addEventListener('sync', (ev) => {
+        if (normalizeRoomCode($('oaRoomCode')?.value || 'FC-101') !== room) return;
+        cloneSseLastAtMs = Date.now();
+        let data = null;
+        try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
+        if (!data || !data.success) return;
+        applyCloneMetaSync(data.meta || {}, data.messages || []);
+      });
+      es.onerror = () => {
+        if (es.readyState === 2 && cloneEventSource === es) {
+          cloneEventSource = null;
+          if (!IS_STATIC_HOST && !cloneSseUseEdgeFallback && API_ORIGIN !== EDGE_API_FALLBACK) {
+            cloneSseUseEdgeFallback = true;
+          }
+          if (!document.hidden && navigator.onLine !== false) {
+            cloneSseReconnectTimer = setTimeout(() => connectCloneEventStream(true), 2500);
+          }
+        }
+      };
+    } catch (_) {}
+  }
+
+  async function pollCloneRoomMetaFallback() {
+    if (document.hidden || navigator.onLine === false) return;
+    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 8000) return;
+    try {
+      const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+      const colName = ($('oaCollectorName')?.value || '').trim() || 'সহকারী';
+      const { ok, json } = await apiFetchJson(
+        `/api/room-messages?room=${encodeURIComponent(room)}&metaOnly=1&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app&t=${Date.now()}`,
+        { timeoutMs: 7000 }
+      );
+      if (ok && json?.success && json.meta) {
+        applyCloneMetaSync(json.meta, []);
+      }
+    } catch (_) {}
+  }
+
   // Event bindings
   function init() {
     hydrateDevicePairingFromUrl();
     updateNetPill();
-    window.addEventListener('online', () => { updateNetPill(); flushOfflineOutbox(); });
+    window.addEventListener('online', () => {
+      updateNetPill();
+      connectCloneEventStream(true);
+      flushOfflineOutbox();
+      loadQueueList(true);
+    });
     window.addEventListener('offline', updateNetPill);
 
     $('oaCollectorName').value = localStorage.getItem(STORAGE_KEYS.collector) || 'সজীব';
@@ -3588,12 +3782,21 @@
       }
     };
     $('oaCollectorName').addEventListener('input', syncCollectorToEntry);
-    $('oaCollectorName').addEventListener('change', syncCollectorToEntry);
+    $('oaCollectorName').addEventListener('change', () => {
+      syncCollectorToEntry();
+      connectCloneEventStream(true);
+      loadQueueList(true);
+    });
     $('oaRoomCode').addEventListener('change', () => {
       const cleanRoom = normalizeRoomCode($('oaRoomCode').value || 'FC-101');
       $('oaRoomCode').value = cleanRoom;
       localStorage.setItem(STORAGE_KEYS.room, cleanRoom);
-      loadQueueList(true);
+      cloneLastMsgTs = 0;
+      cloneLastAppsVer = 0;
+      cloneLastCollectorsVer = 0;
+      cloneBlockedCollectors = [];
+      refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+      connectCloneEventStream(true);
     });
 
     // Device pairing & AI config controls
@@ -4607,10 +4810,31 @@
     updateStep10Total();
     ensureMainApplicantAsMember1({ syncPrimary: true });
     renderMembers();
-    loadQueueList(true);
-    setInterval(() => loadQueueList(false), 12000);
+    if (cloneBroadcastChan) {
+      cloneBroadcastChan.onmessage = (ev) => {
+        const msg = ev?.data;
+        if (!msg || msg.senderId === CLONE_PEER_ID) return;
+        const curRoom = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+        if (msg.room && normalizeRoomCode(msg.room) !== curRoom) return;
+        if (msg.type === 'apps_changed') {
+          scheduleCloneQueueRefresh(50);
+        }
+      };
+    }
+    refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+    connectCloneEventStream(true);
+    setInterval(() => pollCloneRoomMetaFallback(), 6000);
+    setInterval(() => {
+      if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 12000) return;
+      loadQueueList(false);
+    }, 12000);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) loadQueueList(true);
+      if (document.hidden) {
+        disconnectCloneEventStream();
+      } else {
+        connectCloneEventStream(true);
+        refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+      }
     });
 
     const params = new URLSearchParams(window.location.search);

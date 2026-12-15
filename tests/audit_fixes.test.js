@@ -7871,3 +7871,128 @@ test('Step 3 & Camera Crop Parity: Clone App, Bookmarklet, and Web App enforce 1
   assert.match(webSrc, /function parseWebJpegExifOrientation\(arrayBuffer\)/);
   assert.match(webSrc, /const maxDim = frameMode === 'a4' \? 2200 : 1800;/);
 });
+
+test('Server Errors & Realtime Sync Upgrades: R2 index compaction, peer write decoupling, SSE /api/events, delta cursors & optimistic concurrency', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerRt = {');
+  const waitPromises = [];
+  const bloatedBase64 = 'data:image/jpeg;base64,' + 'A'.repeat(25000);
+  const mockR2 = createMockR2Bucket({
+    'indexes/houses_compact.json': {
+      houses: {
+        H1: { docId: 'H1', lady_name: 'রহিমা', lat: 23.75, lng: 89.43, survey_status: 'IN_PROGRESS', updated_at: '2026-12-14T10:00:00.000Z', house_photo_url: bloatedBase64 },
+        H2: { docId: 'H2', lady_name: 'করিমুন', lat: 23.76, lng: 89.44, survey_status: 'COMPLETED', updated_at: '2026-12-14T16:00:00.000Z' }
+      },
+      cards: {
+        C1: { docId: 'C1', name_bn: 'অঞ্জলী', room_code: 'FC-101', applicant_photo_url: bloatedBase64, signature_url: bloatedBase64, updated_at: '2026-12-14T15:00:00.000Z' }
+      }
+    }
+  });
+  const ctx = createSandbox({ Request, Response, Headers, ReadableStream, TextEncoder, TextDecoder, fetch: async () => new Response('{}', { status: 200 }) });
+  vm.runInContext(modBody, ctx, { filename: 'cloudflare/worker.js' });
+  const env = { FC_MEDIA: mockR2, ASSETS: { fetch: async () => new Response('ok') } };
+  const wCtx = { waitUntil: (p) => waitPromises.push(p) };
+
+  // 1. GET /api/houses strips base64 blobs, preserves has_photos, self-heals R2 index, and supports ?since= delta
+  const hRes = await ctx.__workerRt.fetch(new Request('https://familycard-10n.pages.dev/api/houses'), env, wCtx);
+  const hJson = await hRes.json();
+  assert.equal(hJson.success, true);
+  const h1 = hJson.houses.find((x) => x.docId === 'H1');
+  const c1 = hJson.cards.find((x) => x.docId === 'C1');
+  assert.equal(h1.house_photo_url, undefined, 'compactSummaryEntry must strip house_photo_url base64');
+  assert.equal(h1.has_photos, true, 'compactSummaryEntry must set has_photos: true when photo existed');
+  assert.equal(c1.applicant_photo_url, undefined, 'compactSummaryEntry must strip applicant_photo_url');
+  assert.equal(c1.signature_url, undefined, 'compactSummaryEntry must strip signature_url');
+  await Promise.all(waitPromises);
+  const healedRaw = JSON.stringify(mockR2._store.get('indexes/houses_compact.json'));
+  assert.ok(!healedRaw.includes('data:image/jpeg;base64,'), 'Self-heal must remove base64 blobs from R2 houses_compact.json');
+
+  const deltaRes = await ctx.__workerRt.fetch(new Request('https://familycard-10n.pages.dev/api/houses?since=2026-12-14T15:30:00.000Z'), env, wCtx);
+  const deltaJson = await deltaRes.json();
+  assert.equal(deltaJson.delta, true);
+  assert.equal(deltaJson.houses.length, 1);
+  assert.equal(deltaJson.houses[0].docId, 'H2');
+  assert.equal(deltaJson.cards.length, 0);
+
+  // 2. GET /api/cards?room=FC-101 returns 200 list while bare GET /api/cards returns 400
+  const cardsListRes = await ctx.__workerRt.fetch(new Request('https://familycard-10n.pages.dev/api/cards?room=FC-101'), env, wCtx);
+  assert.equal(cardsListRes.status, 200);
+  const cardsListJson = await cardsListRes.json();
+  assert.equal(cardsListJson.success, true);
+  assert.equal(cardsListJson.cards.length, 1);
+  const bareCardsRes = await ctx.__workerRt.fetch(new Request('https://familycard-10n.pages.dev/api/cards'), env, wCtx);
+  assert.equal(bareCardsRes.status, 400);
+
+  // 3. Peer presence decoupled into rooms/{room}/peers.json without mutating state.json; signal bursts never evict real chat
+  await ctx.__workerRt.fetch(new Request('https://familycard-10n.pages.dev/api/room-messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ room: 'FC-101', type: 'text', text: 'হ্যালো টিম', senderId: 'u1', senderName: 'সজীব' })
+  }), env, wCtx);
+  const stateBeforePoll = JSON.stringify(mockR2._store.get('rooms/FC-101/state.json'));
+
+  const pollRes = await ctx.__workerRt.fetch(
+    new Request('https://familycard-10n.pages.dev/api/room-messages?room=FC-101&metaOnly=1&peerId=bm_abc123&peerName=Op1&peerClient=bookmarklet'),
+    env,
+    wCtx
+  );
+  const pollJson = await pollRes.json();
+  assert.equal(pollJson.success, true);
+  assert.equal(pollJson.peers.length, 2, 'Both POST sender u1 and GET poller bm_abc123 must be active peers');
+  assert.equal(JSON.stringify(mockR2._store.get('rooms/FC-101/state.json')), stateBeforePoll, 'GET /api/room-messages must NOT mutate rooms/FC-101/state.json');
+  assert.ok(mockR2._store.has('rooms/FC-101/peers.json'), 'Peer presence must persist in separate peers.json');
+
+  // Verify compactWorkerRoomMessages keeps real chat messages even if 60 silent signals arrive
+  const mixedMsgs = [{ id: 'chat_1', ts: 1000, type: 'text', text: 'keep me' }];
+  for (let i = 0; i < 60; i++) {
+    mixedMsgs.push({ id: `sig_${i}`, ts: 2000 + i, type: 'survey_house_saved', text: 'sig' });
+  }
+  const compacted = ctx.compactWorkerRoomMessages(mixedMsgs, 140, 40);
+  assert.ok(compacted.some((m) => m.id === 'chat_1'), 'Real chat message must survive silent signal bursts');
+  assert.equal(compacted.filter((m) => m.type === 'survey_house_saved').length, 40, 'Silent signals must cap at 40');
+
+  // 4. POST /api/applications synchronously bumps apps_ver and GET /api/events?once=1 streams SSE sync frame
+  const appPostRes = await ctx.__workerRt.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      room_code: 'FC-101',
+      collector_name: 'সজীব',
+      queue_status: 'queued',
+      payload: {
+        step1: { docType: 'nid', docNumber: '5559876543', dob: '01/01/1990', gender: 'নারী' },
+        step2: { nameBn: 'মোছাঃ সালমা', nameEn: 'MST. SALMA', mobile: '01712345678' }
+      }
+    })
+  }), env, wCtx);
+  const appPostJson = await appPostRes.json();
+  assert.equal(appPostJson.success, true);
+
+  const sseRes = await ctx.__workerRt.fetch(
+    new Request('https://familycard-10n.pages.dev/api/events?room=FC-101&once=1&peerId=oa_test1&peerName=Sajib&peerClient=clone_app'),
+    env,
+    wCtx
+  );
+  assert.match(sseRes.headers.get('content-type') || '', /text\/event-stream/);
+  const sseText = await sseRes.text();
+  assert.match(sseText, /event: sync/);
+  const dataLine = sseText.split('\n').find((l) => l.startsWith('data: '));
+  assert.ok(dataLine, 'SSE stream must emit data line');
+  const ssePayload = JSON.parse(dataLine.slice(6));
+  assert.equal(ssePayload.success, true);
+  assert.ok(Number(ssePayload.meta.apps_ver) > 0, 'SSE meta.apps_ver must reflect queued application synchronously');
+  assert.ok(ssePayload.peers.some((p) => p.client === 'clone_app'), 'SSE connect must register clone_app peer presence');
+
+  // 5. Client realtime & concurrency wiring checks
+  const webJs = readRepoFile('app.js');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(webJs, /connectRoomEventStream/);
+  assert.match(webJs, /BroadcastChannel\('fc_realtime_sync_v1'\)/);
+  assert.match(webJs, /shouldPreferIncoming/);
+  assert.match(cloneJs, /connectCloneEventStream/);
+  assert.match(cloneJs, /currentOpenApp\.queueStatus === 'submitted'/);
+  assert.match(bmJs, /connectBmRoomEventStream/);
+  assert.match(bmJs, /expectedUpdatedAtMs/);
+  assert.match(bmJs, /callAppsApi\(`\?room=\$\{encodeURIComponent\(targetRoom\)\}&limit=100&lite=1`\)/);
+});

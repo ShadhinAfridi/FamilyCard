@@ -158,12 +158,34 @@ function clampUtf8String(str, maxBytes) {
   return s.slice(0, lo);
 }
 
+const WORKER_SILENT_SIGNAL_TYPES = new Set([
+  'survey_house_saved',
+  'survey_timer_ended',
+  'application_queued',
+  'application_status',
+  'collector_access'
+]);
+
+function compactWorkerRoomMessages(msgs = [], maxChat = 140, maxSignals = 40) {
+  const sorted = (Array.isArray(msgs) ? msgs : [])
+    .filter((m) => m && m.id)
+    .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+  const chatMsgs = [];
+  const sigMsgs = [];
+  for (const m of sorted) {
+    if (WORKER_SILENT_SIGNAL_TYPES.has(m.type)) sigMsgs.push(m);
+    else chatMsgs.push(m);
+  }
+  return [...chatMsgs.slice(-maxChat), ...sigMsgs.slice(-maxSignals)]
+    .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+}
+
 function normalizeWorkerRoomMsg(raw = {}, fallbackRoom = 'FC-101', opts = {}) {
   const nowMs = Number(opts.authoritativeTs) > 0 ? Number(opts.authoritativeTs) : Date.now();
   const rawTs = Number(raw.ts) > 0 ? Number(raw.ts) : nowMs;
   const ts = opts.useServerTs ? nowMs : rawTs;
   const room = normalizeWorkerRoomCode(raw.room || fallbackRoom);
-  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status'].includes(raw.type) ? raw.type : 'text';
+  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status', 'collector_access'].includes(raw.type) ? raw.type : 'text';
   const id = String(raw.id || makeWorkerRoomMsgId(ts)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || makeWorkerRoomMsgId(ts);
   let payload = raw.payload || null;
   if (!payload && raw.payloadJson && typeof raw.payloadJson === 'string') {
@@ -203,11 +225,51 @@ function roomStateKey(room) {
   return `rooms/${normalizeWorkerRoomCode(room)}/state.json`;
 }
 
+function roomPeersKey(room) {
+  return `rooms/${normalizeWorkerRoomCode(room)}/peers.json`;
+}
+
+function defaultRoomMeta(room) {
+  const cleanRoom = normalizeWorkerRoomCode(room);
+  return {
+    room: cleanRoom,
+    last_msg_id: '',
+    last_msg_ts: 0,
+    last_sender: '',
+    last_preview: '',
+    cleared_at_ms: 0,
+    sync_seq: 0,
+    chat_ver: 0,
+    apps_ver: 0,
+    houses_ver: 0,
+    timers_ver: 0,
+    collectors_ver: 0
+  };
+}
+
+function formatWorkerRoomMeta(room, mf = {}) {
+  const cleanRoom = normalizeWorkerRoomCode(room);
+  return {
+    room: cleanRoom,
+    last_msg_id: String(mf.last_msg_id || ''),
+    last_msg_ts: Number(mf.last_msg_ts || 0),
+    last_sender: String(mf.last_sender || ''),
+    last_preview: String(mf.last_preview || ''),
+    cleared_at_ms: Number(mf.cleared_at_ms || 0),
+    sync_seq: Number(mf.sync_seq || 0),
+    chat_ver: Number(mf.chat_ver || 0),
+    apps_ver: Number(mf.apps_ver || 0),
+    houses_ver: Number(mf.houses_ver || 0),
+    timers_ver: Number(mf.timers_ver || 0),
+    collectors_ver: Number(mf.collectors_ver || 0)
+  };
+}
+
 function defaultRoomState(room) {
   const cleanRoom = normalizeWorkerRoomCode(room);
   return {
     room: cleanRoom,
-    meta: { room: cleanRoom, last_msg_id: '', last_sender: '', last_preview: '', cleared_at_ms: 0 },
+    meta: defaultRoomMeta(cleanRoom),
     peers: {},
     messages: []
   };
@@ -234,32 +296,51 @@ function extractWorkerActivePeers(peersMap = {}, nowMs = Date.now()) {
 
 function prunePeersObj(peersObj = {}, nowMs = Date.now()) {
   const entries = Object.entries(peersObj || {})
-    .filter(([, v]) => v && typeof v === 'object')
+    .filter(([, v]) => v && typeof v === 'object' && (nowMs - Number(v.seenAt || 0)) <= 120000)
     .sort((a, b) => (Number(b[1].seenAt) || 0) - (Number(a[1].seenAt) || 0))
-    .slice(0, 20);
+    .slice(0, 24);
   const out = {};
   for (const [k, v] of entries) out[k] = v;
   return out;
 }
 
-async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = Date.now(), env = {}) {
+async function readWorkerRoomPeersList(room, nowMs = Date.now(), env = {}, legacyPeers = {}) {
+  const cleanRoom = normalizeWorkerRoomCode(room);
+  const peersDoc = await r2ReadJson(env, roomPeersKey(cleanRoom), () => ({ room: cleanRoom, peers: {} })).catch(() => ({ room: cleanRoom, peers: {} }));
+  const merged = { ...(legacyPeers || {}), ...(peersDoc?.peers || {}) };
+  return extractWorkerActivePeers(merged, nowMs);
+}
+
+async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = Date.now(), env = {}, legacyPeers = {}) {
   const cleanRoom = normalizeWorkerRoomCode(room);
   const cleanId = sanitizeWorkerPeerId(peerId);
-  if (!cleanId) return r2ReadJson(env, roomStateKey(cleanRoom), () => defaultRoomState(cleanRoom));
-  const res = await r2UpdateJsonWithCas(env, roomStateKey(cleanRoom), () => defaultRoomState(cleanRoom), (state) => {
-    const next = state && typeof state === 'object' ? { ...defaultRoomState(cleanRoom), ...state } : defaultRoomState(cleanRoom);
-    next.peers = {
-      ...(next.peers || {}),
-      [cleanId]: {
-        name: clampUtf8String(String(peerName || 'ডিভাইস').slice(0, 50), 140),
-        client: String(peerClient || 'web').slice(0, 24),
-        seenAt: nowMs
-      }
+  if (!cleanId) {
+    return readWorkerRoomPeersList(cleanRoom, nowMs, env, legacyPeers);
+  }
+  const safeName = clampUtf8String(String(peerName || 'ডিভাইস').slice(0, 50), 140);
+  const safeClient = String(peerClient || 'web').slice(0, 24);
+  const pKey = roomPeersKey(cleanRoom);
+  const cur = await r2ReadWithEtag(env, pKey, () => ({ room: cleanRoom, peers: {} })).catch(() => ({ exists: false, etag: '', data: { room: cleanRoom, peers: {} } }));
+  const curPeers = { ...(legacyPeers || {}), ...(cur.data?.peers || {}) };
+  const prev = curPeers[cleanId];
+  // Throttle R2 peer writes to once per 12s per peer unless name/client changed (eliminates read-poll write storms)
+  if (prev && prev.name === safeName && prev.client === safeClient && (nowMs - Number(prev.seenAt || 0)) < 12000) {
+    return extractWorkerActivePeers({ ...curPeers, [cleanId]: { ...prev, seenAt: nowMs } }, nowMs);
+  }
+  const updatedDoc = await r2UpdateJsonWithCas(env, pKey, () => ({ room: cleanRoom, peers: {} }), (doc) => {
+    const base = { ...(legacyPeers || {}), ...(doc?.peers || {}) };
+    base[cleanId] = { name: safeName, client: safeClient, seenAt: nowMs };
+    return {
+      data: { room: cleanRoom, peers: prunePeersObj(base, nowMs), updated_at_ms: nowMs },
+      result: base
     };
-    next.peers = prunePeersObj(next.peers, nowMs);
-    return { data: next, result: next };
-  }).catch(() => null);
-  return res || defaultRoomState(cleanRoom);
+  }, 4).catch(() => null);
+  if (updatedDoc && typeof updatedDoc === 'object') {
+    return extractWorkerActivePeers(updatedDoc, nowMs);
+  }
+  // On CAS contention, read latest peers without ever returning a blank room state
+  const latest = await r2ReadJson(env, pKey, () => ({ room: cleanRoom, peers: curPeers })).catch(() => ({ peers: curPeers }));
+  return extractWorkerActivePeers({ ...(latest?.peers || curPeers), [cleanId]: { name: safeName, client: safeClient, seenAt: nowMs } }, nowMs);
 }
 
 const BDT_PER_USD = 122;
@@ -1883,14 +1964,64 @@ function validateAndNormalizeOcrData(parsed, body = {}) {
   return parsed;
 }
 
+const COMPACT_SUMMARY_STRIP_KEYS = new Set([
+  'latest_backup_json', 'backup_json', 'payload_json', 'payload', 'media', 'latestBackup',
+  'applicant_photo_url', 'house_photo_url', 'signature_url',
+  'photo_data', 'house_data', 'signature_data', 'nid_front_data', 'nid_back_data',
+  'photoData', 'houseData', 'signatureData', 'nidFrontData', 'nidBackData',
+  'docPhotoData', 'imageBase64'
+]);
+
+function isRawEntryNeedingCompaction(obj = {}) {
+  if (!obj || typeof obj !== 'object') return false;
+  for (const [k, v] of Object.entries(obj)) {
+    if (COMPACT_SUMMARY_STRIP_KEYS.has(k)) return true;
+    if (typeof v === 'string' && (v.startsWith('data:') || v.length > 4096)) return true;
+  }
+  return false;
+}
+
 function compactSummaryEntry(docId, obj = {}) {
   const out = {};
+  let detectedPhoto = Boolean(obj && (obj.has_photos || obj.hasPhotos));
   for (const [k, v] of Object.entries(obj || {})) {
-    if (k === 'latest_backup_json' || k === 'backup_json' || k === 'payload_json' || v === undefined || v === null) continue;
+    if (v === undefined || v === null) continue;
+    if (k === 'applicant_photo_url' || k === 'house_photo_url' || k === 'signature_url' || k === 'photo_data' || k === 'photoData') {
+      if (typeof v === 'string' && v.trim().length > 10) detectedPhoto = true;
+      continue;
+    }
+    if (COMPACT_SUMMARY_STRIP_KEYS.has(k)) continue;
+    if (typeof v === 'string' && (v.startsWith('data:') || (v.length > 4096 && /^[A-Za-z0-9+/=\s]+$/.test(v.slice(0, 256))))) {
+      continue;
+    }
     out[k] = v;
   }
-  out.docId = String(obj.docId || docId || out.family_id || out.nid_number || '');
+  if (detectedPhoto && out.has_photos === undefined) out.has_photos = true;
+  out.docId = String(obj?.docId || docId || out.family_id || out.nid_number || '');
   return out;
+}
+
+async function bumpWorkerRoomVersion(env, roomCode, verPatch = {}) {
+  try {
+    if (!env || !env.FC_MEDIA) return;
+    const now = Date.now();
+    const room = normalizeWorkerRoomCode(roomCode || 'FC-101');
+    await r2UpdateJsonWithCas(env, roomStateKey(room), () => defaultRoomState(room), (state) => {
+      const next = state && typeof state === 'object' ? { ...defaultRoomState(room), ...state } : defaultRoomState(room);
+      const prevMeta = next.meta || {};
+      next.meta = {
+        ...defaultRoomMeta(room),
+        ...prevMeta,
+        room,
+        ...verPatch,
+        sync_seq: (Number(prevMeta.sync_seq) || 0) + 1,
+        updated_at: new Date(now).toISOString()
+      };
+      return { data: next, result: next.meta };
+    }, 8);
+  } catch (err) {
+    console.warn('[WorkerRoomVersion] warning:', err?.message || err);
+  }
 }
 
 async function emitWorkerRoomSyncSignal(env, roomCode, type, text, payloadObj = {}, senderOpts = {}) {
@@ -1899,11 +2030,12 @@ async function emitWorkerRoomSyncSignal(env, roomCode, type, text, payloadObj = 
     const now = Date.now();
     const room = normalizeWorkerRoomCode(roomCode || 'FC-101');
     const msgId = makeWorkerRoomMsgId(now);
-    const preview = clampUtf8String(String(text || type || 'sync').slice(0, 200), 200);
+    const sigType = type || 'application_status';
+    const preview = clampUtf8String(String(text || sigType || 'sync').slice(0, 200), 200);
     const msg = normalizeWorkerRoomMsg({
       id: msgId,
       room,
-      type: type || 'application_status',
+      type: sigType,
       text: clampUtf8String(String(text || '').slice(0, 1200), 1200),
       payload: payloadObj && typeof payloadObj === 'object' ? payloadObj : {},
       senderName: String(senderOpts.senderName || 'সিস্টেম সিঙ্ক').slice(0, 60),
@@ -1916,19 +2048,39 @@ async function emitWorkerRoomSyncSignal(env, roomCode, type, text, payloadObj = 
       const next = state && typeof state === 'object' ? { ...defaultRoomState(room), ...state } : defaultRoomState(room);
       const msgs = Array.isArray(next.messages) ? next.messages.filter((m) => m && m.id !== msg.id) : [];
       msgs.push(msg);
-      msgs.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
-      next.messages = msgs.slice(-180);
+      next.messages = compactWorkerRoomMessages(msgs);
+      const prevMeta = next.meta || {};
+      const verUpdates = {};
+      if (sigType === 'application_queued' || sigType === 'application_status' || sigType === 'collector_access') {
+        verUpdates.apps_ver = now;
+      }
+      if (sigType === 'survey_house_saved' || sigType === 'application_queued' || sigType === 'application_status') {
+        verUpdates.houses_ver = now;
+      }
+      if (sigType === 'survey_timer_ended') {
+        verUpdates.timers_ver = now;
+      }
+      if (sigType === 'collector_access') {
+        verUpdates.collectors_ver = now;
+      }
+      if (!WORKER_SILENT_SIGNAL_TYPES.has(sigType)) {
+        verUpdates.chat_ver = now;
+      }
       next.meta = {
-        ...(next.meta || {}),
+        ...defaultRoomMeta(room),
+        ...prevMeta,
+        ...verUpdates,
         room,
         last_msg_id: msg.id,
+        last_msg_ts: Math.max(now, Number(prevMeta.last_msg_ts || 0)),
         last_sender: msg.senderName || 'সিস্টেম সিঙ্ক',
         last_preview: preview,
-        cleared_at_ms: Number(next.meta?.cleared_at_ms || 0),
+        cleared_at_ms: Number(prevMeta.cleared_at_ms || 0),
+        sync_seq: (Number(prevMeta.sync_seq) || 0) + 1,
         updated_at: new Date(now).toISOString()
       };
       return { data: next, result: msg };
-    });
+    }, 8);
   } catch (err) {
     console.warn('[WorkerRoomSignal] error:', err?.message || err);
   }
@@ -3093,6 +3245,88 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    // Edge API: Real-Time Server-Sent Events Stream (/api/events -> SSE Delta Push)
+    if (path === '/api/events' && request.method === 'GET') {
+      const SSE_HEADERS = {
+        ...CORS_HEADERS,
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, no-transform, must-revalidate',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no'
+      };
+      const room = normalizeWorkerRoomCode(url.searchParams.get('room'));
+      const lastEventHdr = Number(request.headers.get('last-event-id') || 0);
+      const initialSince = Math.max(Number(url.searchParams.get('since') || 0), Number.isFinite(lastEventHdr) ? lastEventHdr : 0);
+      const peerId = sanitizeWorkerPeerId(url.searchParams.get('peerId') || '');
+      const peerName = String(url.searchParams.get('peerName') || 'ডিভাইস').slice(0, 50);
+      const peerClient = String(url.searchParams.get('peerClient') || 'web').slice(0, 24);
+      const onceOnly = url.searchParams.get('once') === '1';
+
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream({
+        async start(controller) {
+          const sendRaw = (txt) => {
+            try { controller.enqueue(encoder.encode(txt)); } catch (_) {}
+          };
+          try {
+            sendRaw('retry: 1500\n\n');
+            let cursorTs = initialSince;
+            let lastSentSig = '';
+            const maxTicks = onceOnly ? 1 : 13;
+
+            for (let tick = 0; tick < maxTicks; tick++) {
+              if (request.signal && request.signal.aborted) break;
+              const nowMs = Date.now();
+              const state = await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room)).catch(() => defaultRoomState(room));
+              const meta = formatWorkerRoomMeta(room, state?.meta || {});
+              const clearedAtMs = meta.cleared_at_ms;
+              if (clearedAtMs > cursorTs) cursorTs = clearedAtMs;
+
+              const sig = `${meta.sync_seq}|${meta.last_msg_id}|${meta.cleared_at_ms}|${meta.apps_ver}|${meta.houses_ver}|${meta.timers_ver}|${meta.collectors_ver}`;
+              if (tick === 0 || sig !== lastSentSig) {
+                const peers = (tick === 0 && peerId)
+                  ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {})
+                  : await readWorkerRoomPeersList(room, nowMs, env, state?.peers || {});
+                const rawMsgs = Array.isArray(state?.messages) ? state.messages : [];
+                const messages = rawMsgs
+                  .map((m) => normalizeWorkerRoomMsg(m, room))
+                  .filter((m) => m.ts > clearedAtMs && (cursorTs <= 0 || m.ts > cursorTs))
+                  .sort((a, b) => a.ts - b.ts);
+                if (messages.length > 0) {
+                  cursorTs = Math.max(cursorTs, messages[messages.length - 1].ts);
+                } else if (meta.last_msg_ts > cursorTs) {
+                  cursorTs = meta.last_msg_ts;
+                }
+                lastSentSig = sig;
+                const frameData = JSON.stringify({
+                  success: true,
+                  room,
+                  meta,
+                  peers,
+                  messages,
+                  serverTime: nowMs
+                });
+                sendRaw(`id: ${cursorTs || nowMs}\nevent: sync\ndata: ${frameData}\n\n`);
+              } else if (tick % 5 === 0) {
+                if (peerId) {
+                  await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {}).catch(() => null);
+                }
+                sendRaw(`: keepalive ${nowMs}\n\n`);
+              }
+
+              if (onceOnly || tick === maxTicks - 1) break;
+              await new Promise((r) => setTimeout(r, 1500));
+            }
+          } catch (err) {
+            sendRaw(`event: error\ndata: ${JSON.stringify({ error: err?.message || 'sse_error' })}\n\n`);
+          } finally {
+            try { controller.close(); } catch (_) {}
+          }
+        }
+      });
+      return new Response(stream, { headers: SSE_HEADERS });
+    }
+
     // Edge API: Cross-Device Room Messaging & Data Sharing (/api/room-messages -> Cloudflare R2 CAS)
     if (path === '/api/room-messages') {
       const ROOM_RESP_HEADERS = {
@@ -3110,19 +3344,12 @@ ${JSON.stringify(sourceOnly)}`;
           const peerClient = String(url.searchParams.get('peerClient') || 'web').slice(0, 24);
           const nowMs = Date.now();
 
-          const state = peerId
-            ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env)
-            : await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room));
-          const mf = state?.meta || {};
-          const clearedAtMs = Number(mf.cleared_at_ms || 0);
-          const meta = {
-            room,
-            last_msg_id: mf.last_msg_id || '',
-            last_sender: mf.last_sender || '',
-            last_preview: mf.last_preview || '',
-            cleared_at_ms: clearedAtMs
-          };
-          const peers = extractWorkerActivePeers(state?.peers || {}, nowMs);
+          const state = await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room));
+          const meta = formatWorkerRoomMeta(room, state?.meta || {});
+          const clearedAtMs = meta.cleared_at_ms;
+          const peers = peerId
+            ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {})
+            : await readWorkerRoomPeersList(room, nowMs, env, state?.peers || {});
           if (metaOnly) {
             return Response.json({ success: true, room, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
@@ -3143,18 +3370,11 @@ ${JSON.stringify(sourceOnly)}`;
           const peerClient = String(body.peerClient || body.senderClient || 'web').slice(0, 24);
 
           if (body.type === 'presence' || body.presenceOnly) {
-            const state = peerId
-              ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env)
-              : await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room));
-            const mf = state?.meta || {};
-            const meta = {
-              room,
-              last_msg_id: mf.last_msg_id || '',
-              last_sender: mf.last_sender || '',
-              last_preview: mf.last_preview || '',
-              cleared_at_ms: Number(mf.cleared_at_ms || 0)
-            };
-            const peers = extractWorkerActivePeers(state?.peers || {}, nowMs);
+            const state = await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room));
+            const meta = formatWorkerRoomMeta(room, state?.meta || {});
+            const peers = peerId
+              ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {})
+              : await readWorkerRoomPeersList(room, nowMs, env, state?.peers || {});
             return Response.json({ success: true, room, presence: true, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
 
@@ -3164,27 +3384,33 @@ ${JSON.stringify(sourceOnly)}`;
             const next = state && typeof state === 'object' ? { ...defaultRoomState(msg.room), ...state } : defaultRoomState(msg.room);
             const msgs = Array.isArray(next.messages) ? next.messages.filter((m) => m && m.id !== msg.id) : [];
             msgs.push(msg);
-            msgs.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
-            next.messages = msgs.slice(-180);
+            next.messages = compactWorkerRoomMessages(msgs);
+            const prevMeta = next.meta || {};
+            const verUpdates = {};
+            if (msg.type === 'application_queued' || msg.type === 'application_status' || msg.type === 'collector_access') verUpdates.apps_ver = nowMs;
+            if (msg.type === 'survey_house_saved') verUpdates.houses_ver = nowMs;
+            if (msg.type === 'survey_timer_ended') verUpdates.timers_ver = nowMs;
+            if (!WORKER_SILENT_SIGNAL_TYPES.has(msg.type)) verUpdates.chat_ver = nowMs;
             next.meta = {
-              ...(next.meta || {}),
+              ...defaultRoomMeta(msg.room),
+              ...prevMeta,
+              ...verUpdates,
               room: msg.room,
               last_msg_id: msg.id,
+              last_msg_ts: Math.max(nowMs, Number(prevMeta.last_msg_ts || 0)),
               last_sender: msg.senderName || '',
               last_preview: preview,
-              cleared_at_ms: Number(next.meta?.cleared_at_ms || 0),
+              cleared_at_ms: Number(prevMeta.cleared_at_ms || 0),
+              sync_seq: (Number(prevMeta.sync_seq) || 0) + 1,
               updated_at: new Date(nowMs).toISOString()
             };
-            if (peerId) {
-              next.peers = prunePeersObj({
-                ...(next.peers || {}),
-                [peerId]: { name: peerName, client: peerClient, seenAt: nowMs }
-              }, nowMs);
-            }
             return { data: next, result: next };
-          });
-          const peers = extractWorkerActivePeers(savedState?.peers || {}, nowMs);
-          return Response.json({ success: true, room: msg.room, message: msg, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
+          }, 8);
+          const peers = peerId
+            ? await touchWorkerRoomPeer(msg.room, peerId, peerName, peerClient, nowMs, env, savedState?.peers || {})
+            : await readWorkerRoomPeersList(msg.room, nowMs, env, savedState?.peers || {});
+          const meta = formatWorkerRoomMeta(msg.room, savedState?.meta || {});
+          return Response.json({ success: true, room: msg.room, message: msg, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
         }
 
         if (request.method === 'DELETE') {
@@ -3192,16 +3418,21 @@ ${JSON.stringify(sourceOnly)}`;
           const clearedAt = Date.now();
           await r2UpdateJsonWithCas(env, roomStateKey(room), () => defaultRoomState(room), (state) => {
             const next = state && typeof state === 'object' ? { ...defaultRoomState(room), ...state } : defaultRoomState(room);
+            const prevMeta = next.meta || {};
             next.messages = [];
             next.meta = {
-              ...(next.meta || {}),
+              ...defaultRoomMeta(room),
+              ...prevMeta,
               room,
               last_msg_id: '',
+              last_msg_ts: clearedAt,
+              chat_ver: clearedAt,
               cleared_at_ms: clearedAt,
+              sync_seq: (Number(prevMeta.sync_seq) || 0) + 1,
               updated_at: new Date(clearedAt).toISOString()
             };
             return { data: next, result: next };
-          });
+          }, 8);
           return Response.json({ success: true, room, cleared: true, clearedAt, serverTime: clearedAt }, { headers: ROOM_RESP_HEADERS });
         }
       } catch (err) {
@@ -3335,6 +3566,9 @@ ${JSON.stringify(sourceOnly)}`;
                 if (h) await r2PutJson(env, `houses/docs/${tid}.json`, { ...h, ...timerMeta }).catch(() => {});
               }
             }
+            if (entry.roomCode) {
+              await bumpWorkerRoomVersion(env, entry.roomCode, { timers_ver: now, ...(targetDocIds.length ? { houses_ver: now } : {}) });
+            }
           })();
           if (ctx && typeof ctx.waitUntil === 'function') {
             ctx.waitUntil(syncPromise);
@@ -3403,6 +3637,18 @@ ${JSON.stringify(sourceOnly)}`;
             }
           }
           if (!candIds.length) {
+            const listRoomRaw = url.searchParams.get('room');
+            const isListMode = Boolean(listRoomRaw) || url.searchParams.get('list') === '1';
+            if (isListMode) {
+              const roomFilter = listRoomRaw ? normalizeWorkerRoomCode(listRoomRaw) : '';
+              const limit = Math.min(300, Math.max(1, parseInt(url.searchParams.get('limit') || '150', 10) || 150));
+              const idx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
+              let cards = Object.entries(idx?.cards || {}).map(([id, c]) => compactSummaryEntry(id, c));
+              if (roomFilter) {
+                cards = cards.filter((c) => !c.room_code || normalizeWorkerRoomCode(c.room_code) === roomFilter);
+              }
+              return Response.json({ success: true, ...(roomFilter ? { room: roomFilter } : {}), cards: cards.slice(0, limit) }, { headers: CARD_HEADERS });
+            }
             return Response.json({ success: false, error: 'id, fid বা nid প্যারামিটার দিন।' }, { status: 400, headers: CARD_HEADERS });
           }
           for (const cand of candIds) {
@@ -3552,10 +3798,53 @@ ${JSON.stringify(sourceOnly)}`;
       };
       if (request.method === 'GET') {
         try {
+          const sinceRaw = url.searchParams.get('since') || '';
+          const sinceMs = /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : (Date.parse(sinceRaw) || 0);
+          const roomParam = url.searchParams.get('room');
+          const onlyRoom = url.searchParams.get('onlyRoom') === '1';
+          const roomFilter = (roomParam && onlyRoom) ? normalizeWorkerRoomCode(roomParam) : '';
           const idx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
-          const houses = Object.entries(idx?.houses || {}).map(([id, h]) => compactSummaryEntry(id, h));
-          const cards = Object.entries(idx?.cards || {}).map(([id, c]) => compactSummaryEntry(id, c));
-          return Response.json({ success: true, houses, cards }, { headers: HOUSE_HEADERS });
+          const rawHouses = idx?.houses || {};
+          const rawCards = idx?.cards || {};
+          let needsSelfHeal = false;
+          let houses = Object.entries(rawHouses).map(([id, h]) => {
+            if (!needsSelfHeal && isRawEntryNeedingCompaction(h)) needsSelfHeal = true;
+            return compactSummaryEntry(id, h);
+          });
+          let cards = Object.entries(rawCards).map(([id, c]) => {
+            if (!needsSelfHeal && isRawEntryNeedingCompaction(c)) needsSelfHeal = true;
+            return compactSummaryEntry(id, c);
+          });
+          if (needsSelfHeal) {
+            const healWork = r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (curIdx) => {
+              const nextH = {};
+              const nextC = {};
+              for (const [id, h] of Object.entries(curIdx?.houses || {})) nextH[id] = compactSummaryEntry(id, h);
+              for (const [id, c] of Object.entries(curIdx?.cards || {})) nextC[id] = compactSummaryEntry(id, c);
+              return { data: { houses: nextH, cards: nextC }, result: { ok: true } };
+            }, 4).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(healWork);
+          }
+          let housesVer = 0;
+          const getEntryMs = (item) => Date.parse(item?.updated_at || item?.backup_timestamp || item?.geo_recorded_at || '') || 0;
+          for (const h of houses) { const t = getEntryMs(h); if (t > housesVer) housesVer = t; }
+          for (const c of cards) { const t = getEntryMs(c); if (t > housesVer) housesVer = t; }
+          if (roomFilter) {
+            houses = houses.filter((h) => !h.room_code || normalizeWorkerRoomCode(h.room_code) === roomFilter);
+            cards = cards.filter((c) => !c.room_code || normalizeWorkerRoomCode(c.room_code) === roomFilter);
+          }
+          if (sinceMs > 0) {
+            houses = houses.filter((h) => getEntryMs(h) >= sinceMs);
+            cards = cards.filter((c) => getEntryMs(c) >= sinceMs);
+          }
+          return Response.json({
+            success: true,
+            delta: sinceMs > 0,
+            housesVer,
+            serverTime: Date.now(),
+            houses,
+            cards
+          }, { headers: HOUSE_HEADERS });
         } catch (err) {
           return Response.json({ success: false, error: err.message, houses: [], cards: [] }, { status: 500, headers: HOUSE_HEADERS });
         }
@@ -3628,24 +3917,28 @@ ${JSON.stringify(sourceOnly)}`;
                 await r2PutJson(env, `houses/docs/nid_${cleanNid}.json`, { ...nidHouse, family_id: cleanFid, updated_at: nowIso }).catch(() => {});
               }
             }
-            if (body.emitRoom !== false && (body.room || raw.room_code)) {
+            if (body.room || raw.room_code) {
               const rCode = normalizeWorkerRoomCode(body.room || raw.room_code);
-              await emitWorkerRoomSyncSignal(env, rCode, 'survey_house_saved', `📍 লোকেশন আপডেট: ${cleanName || docId}`, {
-                docId,
-                family_id: cleanFid,
-                nid_number: cleanNid,
-                ladyName: cleanName || docId,
-                primary_lady_name_bn: cleanName || docId,
-                contactPhone: raw.contactPhone || raw.contact_phone || raw.mobile_number || '',
-                village: raw.village || '',
-                ...(Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng, accuracy: Math.max(1, Math.round(Number(raw.accuracy) || 15)), plusCode: raw.plusCode || raw.plus_code || '' } : {}),
-                survey_status: patch.survey_status,
-                updated_at: nowIso
-              }, {
-                senderName: body.senderName || raw.collector_name || 'ফিল্ড ডিভাইস',
-                senderClient: body.senderClient || raw.source || 'bookmarklet',
-                senderId: body.senderId || 'house_sync'
-              });
+              if (body.emitRoom !== false) {
+                await emitWorkerRoomSyncSignal(env, rCode, 'survey_house_saved', `📍 লোকেশন আপডেট: ${cleanName || docId}`, {
+                  docId,
+                  family_id: cleanFid,
+                  nid_number: cleanNid,
+                  ladyName: cleanName || docId,
+                  primary_lady_name_bn: cleanName || docId,
+                  contactPhone: raw.contactPhone || raw.contact_phone || raw.mobile_number || '',
+                  village: raw.village || '',
+                  ...(Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng, accuracy: Math.max(1, Math.round(Number(raw.accuracy) || 15)), plusCode: raw.plusCode || raw.plus_code || '' } : {}),
+                  survey_status: patch.survey_status,
+                  updated_at: nowIso
+                }, {
+                  senderName: body.senderName || raw.collector_name || 'ফিল্ড ডিভাইস',
+                  senderClient: body.senderClient || raw.source || 'bookmarklet',
+                  senderId: body.senderId || 'house_sync'
+                });
+              } else {
+                await bumpWorkerRoomVersion(env, rCode, { houses_ver: Date.now() });
+              }
             }
           })();
           if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(postWork);
@@ -3986,10 +4279,10 @@ ${JSON.stringify(sourceOnly)}`;
 
             const updatedDoc = casOutcome.application;
             const actionRoom = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || updatedDoc.roomCode || 'FC-101');
-            const bgSync = (async () => {
-              await r2PutJson(env, `apps/docs/${targetId}.json`, updatedDoc).catch(() => {});
-              await mirrorApplicationStatusToHouseAndCard(env, updatedDoc, { fixNote: updatedDoc.fixNote });
-              await emitWorkerRoomSyncSignal(env, actionRoom, 'application_status', `🔄 কিউ আপডেট: ${updatedDoc.applicantNameBn || updatedDoc.canonicalDocNumber || updatedDoc.appId} (${updatedDoc.queueStatus})`, {
+            // Commit per-app doc + room realtime signal synchronously for read-after-write consistency
+            await Promise.all([
+              r2PutJson(env, `apps/docs/${targetId}.json`, updatedDoc).catch(() => {}),
+              emitWorkerRoomSyncSignal(env, actionRoom, 'application_status', `🔄 কিউ আপডেট: ${updatedDoc.applicantNameBn || updatedDoc.canonicalDocNumber || updatedDoc.appId} (${updatedDoc.queueStatus})`, {
                 appId: updatedDoc.appId,
                 canonicalDocNumber: updatedDoc.canonicalDocNumber,
                 govFamilyId: updatedDoc.govFamilyId,
@@ -4001,8 +4294,9 @@ ${JSON.stringify(sourceOnly)}`;
                 senderName: updatedDoc.claimedBy || updatedDoc.collectorName || 'পোর্টাল অপারেটর',
                 senderClient: 'bookmarklet',
                 senderId: updatedDoc.claimedBy || 'portal_sync'
-              });
-            })();
+              })
+            ]);
+            const bgSync = mirrorApplicationStatusToHouseAndCard(env, updatedDoc, { fixNote: updatedDoc.fixNote });
             if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(bgSync);
             else await bgSync;
             return Response.json({ success: true, application: updatedDoc }, { headers: APP_HEADERS });
@@ -4235,6 +4529,42 @@ ${JSON.stringify(sourceOnly)}`;
           const hasValidGps = validLat && validLng && !(Number(savedParsed.lat) === 0 && Number(savedParsed.lng) === 0) && Boolean(nameBn || nameEn);
           const houseStatus = queueStatus === 'submitted' ? 'COMPLETED' : (queueStatus === 'needs_fix' ? 'INCOMPLETE_ACTIONABLE' : 'IN_PROGRESS');
           const houseDocId = canonicalDoc ? `nid_${canonicalDoc}` : appId;
+          if (queueStatus === 'queued') {
+            await emitWorkerRoomSyncSignal(env, savedParsed.roomCode || 'FC-101', hasValidGps ? 'survey_house_saved' : 'application_queued', `📋 নতুন কিউ আবেদন: ${nameBn || nameEn || canonicalDoc}${village ? ` (${village})` : ''}`, {
+              docId: houseDocId,
+              appId: savedParsed.appId,
+              canonicalDocNumber: canonicalDoc,
+              ladyName: nameBn || nameEn,
+              nid: canonicalDoc,
+              contactPhone: mobileNumber,
+              village,
+              ...(hasValidGps ? { lat: Number(savedParsed.lat), lng: Number(savedParsed.lng), plusCode: savedParsed.plusCode || '' } : {}),
+              survey_status: houseStatus,
+              queueStatus: 'queued',
+              collectorName: savedParsed.collectorName || '',
+              updatedAtMs: now,
+              source: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app'
+            }, {
+              senderName: savedParsed.collectorName || 'ফিল্ড সহকারী',
+              senderClient: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app',
+              senderId: `clone_${savedParsed.collectorId || 'app'}`
+            });
+          } else if (queueStatus === 'submitted' || queueStatus === 'needs_fix') {
+            await emitWorkerRoomSyncSignal(env, savedParsed.roomCode || 'FC-101', 'application_status', `🔄 আবেদন আপডেট: ${nameBn || nameEn || canonicalDoc} (${queueStatus})`, {
+              appId: savedParsed.appId,
+              canonicalDocNumber: canonicalDoc,
+              govFamilyId: savedParsed.govFamilyId,
+              queueStatus,
+              updatedAtMs: now
+            }, {
+              senderName: savedParsed.collectorName || savedParsed.claimedBy || 'অপারেটর',
+              senderClient: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app',
+              senderId: raw.source === 'bookmarklet' ? 'bookmarklet_sync' : `clone_${savedParsed.collectorId || 'app'}`
+            });
+          } else {
+            await bumpWorkerRoomVersion(env, savedParsed.roomCode || 'FC-101', { apps_ver: now });
+          }
+
           const mirrorTask = (async () => {
             if (hasValidGps) {
               const housePatch = {
@@ -4266,38 +4596,6 @@ ${JSON.stringify(sourceOnly)}`;
               }).catch(() => {});
             } else {
               await mirrorApplicationStatusToHouseAndCard(env, savedParsed);
-            }
-            if (queueStatus === 'queued') {
-              await emitWorkerRoomSyncSignal(env, savedParsed.roomCode || 'FC-101', hasValidGps ? 'survey_house_saved' : 'application_queued', `📋 নতুন কিউ আবেদন: ${nameBn || nameEn || canonicalDoc}${village ? ` (${village})` : ''}`, {
-                docId: houseDocId,
-                appId: savedParsed.appId,
-                canonicalDocNumber: canonicalDoc,
-                ladyName: nameBn || nameEn,
-                nid: canonicalDoc,
-                contactPhone: mobileNumber,
-                village,
-                ...(hasValidGps ? { lat: Number(savedParsed.lat), lng: Number(savedParsed.lng), plusCode: savedParsed.plusCode || '' } : {}),
-                survey_status: houseStatus,
-                queueStatus: 'queued',
-                collectorName: savedParsed.collectorName || '',
-                source: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app'
-              }, {
-                senderName: savedParsed.collectorName || 'ফিল্ড সহকারী',
-                senderClient: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app',
-                senderId: `clone_${savedParsed.collectorId || 'app'}`
-              });
-            } else if (queueStatus === 'submitted' || queueStatus === 'needs_fix') {
-              await emitWorkerRoomSyncSignal(env, savedParsed.roomCode || 'FC-101', 'application_status', `🔄 আবেদন আপডেট: ${nameBn || nameEn || canonicalDoc} (${queueStatus})`, {
-                appId: savedParsed.appId,
-                canonicalDocNumber: canonicalDoc,
-                govFamilyId: savedParsed.govFamilyId,
-                queueStatus,
-                updatedAtMs: now
-              }, {
-                senderName: savedParsed.collectorName || savedParsed.claimedBy || 'অপারেটর',
-                senderClient: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app',
-                senderId: raw.source === 'bookmarklet' ? 'bookmarklet_sync' : `clone_${savedParsed.collectorId || 'app'}`
-              });
             }
           })();
           if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(mirrorTask);
@@ -4354,6 +4652,17 @@ ${JSON.stringify(sourceOnly)}`;
           ? [...cur.filter(x => x.toLowerCase() !== collector.toLowerCase()), collector]
           : cur.filter(x => x.toLowerCase() !== collector.toLowerCase());
         const saved = await saveRoomBlockedCollectors(room, next);
+        if (saved.ok) {
+          await emitWorkerRoomSyncSignal(env, room, 'collector_access', `🛡️ সহকারী এক্সেস আপডেট: ${collector} (${action})`, {
+            collector,
+            action,
+            blocked: saved.blocked
+          }, {
+            senderName: 'কোঅর্ডিনেটর',
+            senderClient: 'bookmarklet',
+            senderId: 'collector_admin'
+          });
+        }
         return Response.json({
           success: saved.ok,
           room,
@@ -4448,7 +4757,7 @@ ${JSON.stringify(sourceOnly)}`;
         bdtPerUsd: BDT_PER_USD,
         deepSeekPeakNow: isDeepSeekPeakUtc(),
         pricing: AI_MODEL_CATALOG,
-        features: ['room_messaging', 'cloud_room_sync', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control', 'cloudflare_r2_storage']
+        features: ['room_messaging', 'cloud_room_sync', 'realtime_sse', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control', 'cloudflare_r2_storage']
       }, { headers: CORS_HEADERS });
     }
 

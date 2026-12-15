@@ -2729,12 +2729,103 @@ function makeRoomMsgId(ts = Date.now()) {
   return `m_${String(ts).padStart(14, '0')}_${rand}`;
 }
 
+const SERVER_SILENT_SIGNAL_TYPES = new Set([
+  'survey_house_saved',
+  'survey_timer_ended',
+  'application_queued',
+  'application_status',
+  'collector_access'
+]);
+
+const roomMetaVersionStore = new Map();
+const sseClientsByRoom = new Map();
+
+function getOrCreateServerRoomMeta(room) {
+  const cleanRoom = normalizeRoomCode(room);
+  let rec = roomMetaVersionStore.get(cleanRoom);
+  if (!rec) {
+    const store = loadServerStore();
+    const sm = store.rooms?.[cleanRoom]?.meta || {};
+    rec = {
+      room: cleanRoom,
+      last_msg_id: String(sm.last_msg_id || ''),
+      last_msg_ts: Number(sm.last_msg_ts || 0),
+      last_sender: String(sm.last_sender || ''),
+      last_preview: String(sm.last_preview || ''),
+      cleared_at_ms: Number(roomClearedAtStore.get(cleanRoom) || sm.cleared_at_ms || 0),
+      sync_seq: Number(sm.sync_seq || 0),
+      chat_ver: Number(sm.chat_ver || 0),
+      apps_ver: Number(sm.apps_ver || 0),
+      houses_ver: Number(sm.houses_ver || 0),
+      timers_ver: Number(sm.timers_ver || 0),
+      collectors_ver: Number(sm.collectors_ver || 0)
+    };
+    roomMetaVersionStore.set(cleanRoom, rec);
+  }
+  return rec;
+}
+
+function bumpServerRoomVersion(roomCode, patch = {}, newMsg = null) {
+  const cleanRoom = normalizeRoomCode(roomCode || 'FC-101');
+  const now = Date.now();
+  const cur = getOrCreateServerRoomMeta(cleanRoom);
+  const next = {
+    ...cur,
+    ...patch,
+    room: cleanRoom,
+    cleared_at_ms: Number(patch.cleared_at_ms ?? roomClearedAtStore.get(cleanRoom) ?? cur.cleared_at_ms ?? 0),
+    sync_seq: (Number(cur.sync_seq) || 0) + 1
+  };
+  roomMetaVersionStore.set(cleanRoom, next);
+  notifyServerSseRoom(cleanRoom, newMsg ? [newMsg] : [], now);
+  return next;
+}
+
+function notifyServerSseRoom(roomCode, deltaMsgs = [], nowMs = Date.now()) {
+  const cleanRoom = normalizeRoomCode(roomCode || 'FC-101');
+  const clients = sseClientsByRoom.get(cleanRoom);
+  if (!clients || clients.size === 0) return;
+  const meta = getOrCreateServerRoomMeta(cleanRoom);
+  const peers = getActiveRoomPeers(cleanRoom, nowMs);
+  const cursorId = (deltaMsgs.length ? deltaMsgs[deltaMsgs.length - 1].ts : meta.last_msg_ts) || nowMs;
+  const payload = JSON.stringify({
+    success: true,
+    room: cleanRoom,
+    meta,
+    peers,
+    messages: deltaMsgs,
+    serverTime: nowMs
+  });
+  const frame = `id: ${cursorId}\nevent: sync\ndata: ${payload}\n\n`;
+  for (const clientRes of Array.from(clients)) {
+    try {
+      clientRes.write(frame);
+    } catch (_) {
+      clients.delete(clientRes);
+    }
+  }
+}
+
+function compactServerRoomMessages(list = [], maxChat = 100, maxSignals = 40) {
+  const sorted = (Array.isArray(list) ? list : [])
+    .filter((m) => m && m.id)
+    .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+  const chat = [];
+  const sigs = [];
+  for (const m of sorted) {
+    if (SERVER_SILENT_SIGNAL_TYPES.has(m.type)) sigs.push(m);
+    else chat.push(m);
+  }
+  return [...chat.slice(-maxChat), ...sigs.slice(-maxSignals)]
+    .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+}
+
 function normalizeRoomMessage(raw = {}, fallbackRoom = 'FC-101', opts = {}) {
   const nowMs = Number(opts.authoritativeTs) > 0 ? Number(opts.authoritativeTs) : Date.now();
   const rawTs = Number(raw.ts) > 0 ? Number(raw.ts) : nowMs;
   const ts = opts.useServerTs ? nowMs : rawTs;
   const room = normalizeRoomCode(raw.room || fallbackRoom);
-  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status'].includes(raw.type) ? raw.type : 'text';
+  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status', 'collector_access'].includes(raw.type) ? raw.type : 'text';
   const id = String(raw.id || makeRoomMsgId(ts)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || makeRoomMsgId(ts);
   let payload = raw.payload || null;
   if (!payload && raw.payloadJson && typeof raw.payloadJson === 'string') {
@@ -2774,9 +2865,8 @@ function appendRoomMessageInMemory(rawMsg, fallbackRoom = 'FC-101') {
   const list = roomMessagesStore.get(msg.room) || [];
   if (!list.some((m) => m.id === msg.id)) {
     list.push(msg);
-    list.sort((a, b) => a.ts - b.ts);
-    if (list.length > MAX_ROOM_MESSAGES) list.splice(0, list.length - MAX_ROOM_MESSAGES);
-    roomMessagesStore.set(msg.room, list);
+    const compacted = compactServerRoomMessages(list, MAX_ROOM_MESSAGES, 40);
+    roomMessagesStore.set(msg.room, compacted);
   }
   return msg;
 }
@@ -2790,18 +2880,24 @@ async function saveRoomMessageToStore(msg) {
     if (!Array.isArray(roomRec.messages)) roomRec.messages = [];
     if (!roomRec.messages.some((m) => m && m.id === msg.id)) {
       roomRec.messages.push(msg);
-      roomRec.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
-      if (roomRec.messages.length > MAX_ROOM_MESSAGES) {
-        roomRec.messages.splice(0, roomRec.messages.length - MAX_ROOM_MESSAGES);
-      }
+      roomRec.messages = compactServerRoomMessages(roomRec.messages, MAX_ROOM_MESSAGES, 40);
     }
     const preview = (msg.text || (msg.type === 'nid_data' ? (msg.payload?.name_bn || msg.payload?.doc_number || 'NID ডেটা') : 'বার্তা')).slice(0, 120);
+    const verPatch = {
+      last_msg_id: msg.id,
+      last_msg_ts: Math.max(Number(msg.ts) || Date.now(), Number(roomRec.meta?.last_msg_ts || 0)),
+      last_sender: msg.senderName || '',
+      last_preview: preview
+    };
+    if (msg.type === 'application_queued' || msg.type === 'application_status' || msg.type === 'collector_access') verPatch.apps_ver = msg.ts;
+    if (msg.type === 'survey_house_saved' || msg.type === 'application_queued' || msg.type === 'application_status') verPatch.houses_ver = msg.ts;
+    if (msg.type === 'survey_timer_ended') verPatch.timers_ver = msg.ts;
+    if (msg.type === 'collector_access') verPatch.collectors_ver = msg.ts;
+    if (!SERVER_SILENT_SIGNAL_TYPES.has(msg.type)) verPatch.chat_ver = msg.ts;
+    const liveMeta = bumpServerRoomVersion(msg.room, verPatch, msg);
     roomRec.meta = {
       ...(roomRec.meta || {}),
-      room: msg.room,
-      last_msg_id: msg.id,
-      last_sender: msg.senderName || '',
-      last_preview: preview,
+      ...liveMeta,
       updated_at: new Date().toISOString()
     };
     store.rooms[msg.room] = roomRec;
@@ -2875,6 +2971,70 @@ async function loadStoredRoomMessages(room) {
     .sort((a, b) => a.ts - b.ts);
 }
 
+app.get('/api/events', async (req, res) => {
+  const room = normalizeRoomCode(req.query.room);
+  const lastEventHdr = Number(req.headers['last-event-id'] || 0);
+  const since = Math.max(Number(req.query.since || 0), Number.isFinite(lastEventHdr) ? lastEventHdr : 0);
+  const onceOnly = req.query.once === '1';
+  const nowMs = Date.now();
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, no-transform, must-revalidate');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const peers = req.query.peerId
+    ? touchRoomPeer(room, req.query.peerId, req.query.peerName, req.query.peerClient)
+    : getActiveRoomPeers(room, nowMs);
+
+  let memList = roomMessagesStore.get(room) || [];
+  if (memList.length === 0) {
+    const storedList = await loadStoredRoomMessages(room).catch(() => []);
+    storedList.forEach((m) => appendRoomMessageInMemory(m, room));
+    memList = roomMessagesStore.get(room) || [];
+  }
+  const meta = getOrCreateServerRoomMeta(room);
+  const clearedAtMs = Math.max(roomClearedAtStore.get(room) || 0, Number(meta.cleared_at_ms || 0));
+  const lastMsg = memList.length ? memList[memList.length - 1] : null;
+  if (lastMsg && !meta.last_msg_id) {
+    meta.last_msg_id = lastMsg.id;
+    meta.last_msg_ts = lastMsg.ts;
+  }
+  const deltaMsgs = memList.filter((m) => m.ts > clearedAtMs && (since <= 0 || m.ts > since));
+  const cursorId = (deltaMsgs.length ? deltaMsgs[deltaMsgs.length - 1].ts : meta.last_msg_ts) || nowMs;
+
+  res.write('retry: 1500\n\n');
+  res.write(`id: ${cursorId}\nevent: sync\ndata: ${JSON.stringify({ success: true, room, meta, peers, messages: deltaMsgs, serverTime: nowMs })}\n\n`);
+
+  if (onceOnly) {
+    res.end();
+    return;
+  }
+
+  let roomSet = sseClientsByRoom.get(room);
+  if (!roomSet) {
+    roomSet = new Set();
+    sseClientsByRoom.set(room, roomSet);
+  }
+  roomSet.add(res);
+
+  const keepAliveTimer = setInterval(() => {
+    try {
+      if (req.query.peerId) touchRoomPeer(room, req.query.peerId, req.query.peerName, req.query.peerClient);
+      res.write(`: keepalive ${Date.now()}\n\n`);
+    } catch (_) {
+      clearInterval(keepAliveTimer);
+      roomSet.delete(res);
+    }
+  }, 12000);
+
+  req.on('close', () => {
+    clearInterval(keepAliveTimer);
+    roomSet.delete(res);
+  });
+});
+
 app.get(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res) => {
   try {
     const room = normalizeRoomCode(req.params.room || req.query.room);
@@ -2907,9 +3067,12 @@ app.get(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res) =>
     const clearedAtMs = roomClearedAtStore.get(room) || 0;
     memList = memList.filter((m) => m.ts > clearedAtMs);
     const lastMsg = memList.length ? memList[memList.length - 1] : null;
+    const verMeta = getOrCreateServerRoomMeta(room);
     const meta = {
+      ...verMeta,
       room,
-      last_msg_id: lastMsg ? lastMsg.id : '',
+      last_msg_id: lastMsg ? lastMsg.id : (verMeta.last_msg_id || ''),
+      last_msg_ts: lastMsg ? lastMsg.ts : Number(verMeta.last_msg_ts || 0),
       cleared_at_ms: clearedAtMs
     };
     if (metaOnly) {
@@ -2959,6 +3122,7 @@ app.delete(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res)
     roomCloudSyncedAtStore.set(room, clearedAt);
     io.to(room).emit('room-cleared', { room, ts: clearedAt });
     await saveRoomClearedAtToStore(room, clearedAt);
+    bumpServerRoomVersion(room, { last_msg_id: '', last_msg_ts: clearedAt, chat_ver: clearedAt, cleared_at_ms: clearedAt });
     res.json({ success: true, room, clearedAt, serverTime: clearedAt });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -3107,6 +3271,7 @@ app.post('/api/survey-timer', async (req, res) => {
     await syncSurveyTimerToStore(entry, { skipDocPatch: Boolean(req.body?.skipDocPatch || req.body?.skip_doc_patch) });
     if (entry.roomCode) {
       io.to(entry.roomCode).emit('survey-timer-saved', entry);
+      bumpServerRoomVersion(entry.roomCode, { timers_ver: Date.now() });
     }
     res.json({ success: true, entry });
   } catch (err) {
@@ -3168,6 +3333,34 @@ async function mirrorServerStatusToHouseAndCard(appRec = {}, extra = {}) {
   }
 }
 
+const SERVER_COMPACT_STRIP_KEYS = new Set([
+  'latest_backup_json', 'backup_json', 'payload_json', 'payload', 'media', 'latestBackup',
+  'applicant_photo_url', 'house_photo_url', 'signature_url',
+  'photo_data', 'house_data', 'signature_data', 'nid_front_data', 'nid_back_data',
+  'photoData', 'houseData', 'signatureData', 'nidFrontData', 'nidBackData',
+  'docPhotoData', 'imageBase64'
+]);
+
+function compactServerSummaryEntry(docId, obj = {}) {
+  const out = {};
+  let detectedPhoto = Boolean(obj && (obj.has_photos || obj.hasPhotos));
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v === undefined || v === null) continue;
+    if (k === 'applicant_photo_url' || k === 'house_photo_url' || k === 'signature_url' || k === 'photo_data' || k === 'photoData') {
+      if (typeof v === 'string' && v.trim().length > 10) detectedPhoto = true;
+      continue;
+    }
+    if (SERVER_COMPACT_STRIP_KEYS.has(k)) continue;
+    if (typeof v === 'string' && (v.startsWith('data:') || (v.length > 4096 && /^[A-Za-z0-9+/=\s]+$/.test(v.slice(0, 256))))) {
+      continue;
+    }
+    out[k] = v;
+  }
+  if (detectedPhoto && out.has_photos === undefined) out.has_photos = true;
+  out.docId = String(obj?.docId || docId || out.family_id || out.nid_number || '');
+  return out;
+}
+
 app.get(['/api/cards', '/api/sync-card'], async (req, res) => {
   try {
     const rawId = normalizeDigits(req.query.id || req.query.fid || '').replace(/[^0-9A-Za-z_-]/g, '');
@@ -3189,7 +3382,19 @@ app.get(['/api/cards', '/api/sync-card'], async (req, res) => {
         pushCand(rawNid.slice(4));
       }
     }
-    if (!candIds.length) return res.status(400).json({ success: false, error: 'id, fid বা nid প্যারামিটার দিন।' });
+    if (!candIds.length) {
+      const listRoomRaw = req.query.room;
+      const isListMode = Boolean(listRoomRaw) || req.query.list === '1';
+      if (isListMode) {
+        const roomFilter = listRoomRaw ? normalizeRoomCode(listRoomRaw) : '';
+        const limit = Math.min(300, Math.max(1, parseInt(req.query.limit, 10) || 150));
+        const store = loadServerStore();
+        let cards = Object.entries(store.cards || {}).map(([id, c]) => compactServerSummaryEntry(id, c));
+        if (roomFilter) cards = cards.filter((c) => !c.room_code || normalizeRoomCode(c.room_code) === roomFilter);
+        return res.json({ success: true, ...(roomFilter ? { room: roomFilter } : {}), cards: cards.slice(0, limit) });
+      }
+      return res.status(400).json({ success: false, error: 'id, fid বা nid প্যারামিটার দিন।' });
+    }
     const store = loadServerStore();
     for (const cand of candIds) {
       const rec = store.cards[cand];
@@ -3308,16 +3513,29 @@ async function handleCardsWriteRoute(req, res) {
 app.post(['/api/cards', '/api/sync-card'], handleCardsWriteRoute);
 app.patch(['/api/cards', '/api/sync-card'], handleCardsWriteRoute);
 
-app.get('/api/houses', async (_req, res) => {
+app.get('/api/houses', async (req, res) => {
   try {
+    const sinceRaw = String(req.query?.since || '');
+    const sinceMs = /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : (Date.parse(sinceRaw) || 0);
+    const roomParam = req.query?.room;
+    const onlyRoom = req.query?.onlyRoom === '1';
+    const roomFilter = (roomParam && onlyRoom) ? normalizeRoomCode(roomParam) : '';
     const store = loadServerStore();
-    const compact = (map) => Object.entries(map || {}).map(([k, v]) => {
-      const copy = { ...(v || {}), docId: (v && v.docId) || k };
-      delete copy.latest_backup_json;
-      delete copy.backup_json;
-      return copy;
-    });
-    res.json({ success: true, houses: compact(store.houses), cards: compact(store.cards) });
+    let houses = Object.entries(store.houses || {}).map(([k, v]) => compactServerSummaryEntry(k, v));
+    let cards = Object.entries(store.cards || {}).map(([k, v]) => compactServerSummaryEntry(k, v));
+    let housesVer = 0;
+    const getEntryMs = (item) => Date.parse(item?.updated_at || item?.backup_timestamp || item?.geo_recorded_at || '') || 0;
+    for (const h of houses) { const t = getEntryMs(h); if (t > housesVer) housesVer = t; }
+    for (const c of cards) { const t = getEntryMs(c); if (t > housesVer) housesVer = t; }
+    if (roomFilter) {
+      houses = houses.filter((h) => !h.room_code || normalizeRoomCode(h.room_code) === roomFilter);
+      cards = cards.filter((c) => !c.room_code || normalizeRoomCode(c.room_code) === roomFilter);
+    }
+    if (sinceMs > 0) {
+      houses = houses.filter((h) => getEntryMs(h) >= sinceMs);
+      cards = cards.filter((c) => getEntryMs(c) >= sinceMs);
+    }
+    res.json({ success: true, delta: sinceMs > 0, housesVer, serverTime: Date.now(), houses, cards });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message, houses: [], cards: [] });
   }
@@ -3373,20 +3591,25 @@ async function handleHousesWriteRoute(req, res) {
     if (!saveServerStore()) {
       return res.status(502).json({ success: false, error: 'লোকার স্টোরে বাড়ি সেভ ব্যর্থ।' });
     }
-    if (body.emitRoom !== false && (body.room || raw.room_code)) {
+    if (body.room || raw.room_code) {
       const rCode = normalizeRoomCode(body.room || raw.room_code);
-      emitServerRoomSyncSignal(rCode, 'survey_house_saved', `📍 লোকেশন আপডেট: ${cleanName || docId}`, {
-        docId,
-        family_id: cleanFid,
-        nid_number: cleanNid,
-        ladyName: cleanName || docId,
-        primary_lady_name_bn: cleanName || docId,
-        contactPhone: raw.contactPhone || raw.contact_phone || raw.mobile_number || '',
-        village: raw.village || '',
-        ...(Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng, accuracy: Math.max(1, Math.round(Number(raw.accuracy) || 15)), plusCode: raw.plusCode || raw.plus_code || '' } : {}),
-        survey_status: fields.survey_status.stringValue,
-        updated_at: nowIso
-      }, { senderName: body.senderName || raw.collector_name || 'ফিল্ড ডিভাইস', senderClient: body.senderClient || raw.source || 'bookmarklet', senderId: body.senderId || 'house_sync' }).catch(() => {});
+      io.to(rCode).emit('houses-updated', { ...raw, ...plainHouse, docId, updated_at: nowIso });
+      if (body.emitRoom !== false) {
+        emitServerRoomSyncSignal(rCode, 'survey_house_saved', `📍 লোকেশন আপডেট: ${cleanName || docId}`, {
+          docId,
+          family_id: cleanFid,
+          nid_number: cleanNid,
+          ladyName: cleanName || docId,
+          primary_lady_name_bn: cleanName || docId,
+          contactPhone: raw.contactPhone || raw.contact_phone || raw.mobile_number || '',
+          village: raw.village || '',
+          ...(Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng, accuracy: Math.max(1, Math.round(Number(raw.accuracy) || 15)), plusCode: raw.plusCode || raw.plus_code || '' } : {}),
+          survey_status: fields.survey_status.stringValue,
+          updated_at: nowIso
+        }, { senderName: body.senderName || raw.collector_name || 'ফিল্ড ডিভাইস', senderClient: body.senderClient || raw.source || 'bookmarklet', senderId: body.senderId || 'house_sync' }).catch(() => {});
+      } else {
+        bumpServerRoomVersion(rCode, { houses_ver: Date.now() });
+      }
     }
     res.json({ success: true, docId, house: { ...raw, docId, updated_at: nowIso } });
   } catch (err) {
@@ -4120,13 +4343,15 @@ async function handleApplicationsWriteRoute(req, res) {
         source: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app'
       }, { senderName: savedParsed.collectorName || 'ফিল্ড সহকারী', senderClient: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app', senderId: `clone_${savedParsed.collectorId || 'app'}` }).catch(() => {});
     } else if (queueStatus === 'submitted' || queueStatus === 'needs_fix') {
-      emitServerRoomSyncSignal(savedParsed.roomCode || 'FC-101', 'application_status', `🔄 আবেদন আপডেট: ${nameBn || nameEn || canonicalDoc} (${queueStatus})`, {
+      await emitServerRoomSyncSignal(savedParsed.roomCode || 'FC-101', 'application_status', `🔄 আবেদন আপডেট: ${nameBn || nameEn || canonicalDoc} (${queueStatus})`, {
         appId: savedParsed.appId,
         canonicalDocNumber: canonicalDoc,
         govFamilyId: savedParsed.govFamilyId,
         queueStatus,
         updatedAtMs: now
-      }, { senderName: savedParsed.collectorName || savedParsed.claimedBy || 'অপারেটর', senderClient: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app', senderId: 'server_sync' }).catch(() => {});
+      }, { senderName: savedParsed.collectorName || savedParsed.claimedBy || 'অপারেটর', senderClient: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app', senderId: 'server_sync' });
+    } else {
+      bumpServerRoomVersion(savedParsed.roomCode || 'FC-101', { apps_ver: now });
     }
     if (savedParsed.roomCode) io.to(savedParsed.roomCode).emit('applications-updated', savedParsed);
     res.json({
@@ -4187,6 +4412,14 @@ app.post('/api/collectors', async (req, res) => {
       ? [...cur.filter(x => x.toLowerCase() !== collector.toLowerCase()), collector]
       : cur.filter(x => x.toLowerCase() !== collector.toLowerCase());
     const saved = await saveRoomBlockedCollectors(room, next);
+    if (saved.ok) {
+      io.to(room).emit('collectors-updated', { room, blocked: saved.blocked });
+      await emitServerRoomSyncSignal(room, 'collector_access', `🛡️ সহকারী এক্সেস আপডেট: ${collector} (${action})`, {
+        collector,
+        action,
+        blocked: saved.blocked
+      }, { senderName: 'কোঅর্ডিনেটর', senderClient: 'bookmarklet', senderId: 'collector_admin' });
+    }
     res.status(saved.ok ? 200 : 502).json({
       success: saved.ok,
       room,
@@ -4266,7 +4499,7 @@ app.get('/api/info', (req, res) => {
     bdtPerUsd: BDT_PER_USD,
     deepSeekPeakNow: isDeepSeekPeakUtc(),
     pricing: AI_MODEL_CATALOG,
-    features: ['room_messaging', 'cloud_room_sync', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control']
+    features: ['room_messaging', 'cloud_room_sync', 'realtime_sse', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control']
   });
 });
 
@@ -4282,26 +4515,33 @@ io.on('connection', (socket) => {
   socket.on('join-room', async (roomOrInfo) => {
     const rawRoom = typeof roomOrInfo === 'object' && roomOrInfo ? roomOrInfo.room : roomOrInfo;
     const cleanRoom = normalizeRoomCode(rawRoom);
+    const sockPeerId = String((typeof roomOrInfo === 'object' && roomOrInfo?.clientId) || `sock_${socket.id}`).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+    const sockPeerName = String((typeof roomOrInfo === 'object' && roomOrInfo?.clientName) || 'ডিভাইস').slice(0, 50);
+    const sockPeerType = String((typeof roomOrInfo === 'object' && roomOrInfo?.clientType) || 'companion').slice(0, 24);
+    socket.data.peerId = sockPeerId;
     // Leave any previously joined rooms so switching rooms never causes cross-room bleed
     for (const prevRoom of socket.rooms) {
       if (prevRoom !== socket.id && prevRoom !== cleanRoom) {
         socket.leave(prevRoom);
-        const rem = io.sockets.adapter.rooms.get(prevRoom)?.size || 0;
-        io.to(prevRoom).emit('room-presence', { room: prevRoom, peerCount: rem });
+        roomPeersStore.get(prevRoom)?.delete(sockPeerId);
+        const remPeers = getActiveRoomPeers(prevRoom);
+        const rem = Math.max(io.sockets.adapter.rooms.get(prevRoom)?.size || 0, remPeers.length);
+        io.to(prevRoom).emit('room-presence', { room: prevRoom, peerCount: rem, peers: remPeers });
       }
     }
     socket.join(cleanRoom);
     console.log(`[Socket ${socket.id}] joined room: ${cleanRoom}`);
-    const peerCount = io.sockets.adapter.rooms.get(cleanRoom)?.size || 1;
+    const mergedPeers = touchRoomPeer(cleanRoom, sockPeerId, sockPeerName, sockPeerType);
+    const peerCount = Math.max(io.sockets.adapter.rooms.get(cleanRoom)?.size || 1, mergedPeers.length);
     let history = roomMessagesStore.get(cleanRoom) || [];
     if (history.length === 0) {
-      const cloudList = await loadCloudRoomMessages(cleanRoom).catch(() => []);
-      cloudList.forEach((m) => appendRoomMessageInMemory(m, cleanRoom));
+      const storedList = await loadStoredRoomMessages(cleanRoom).catch(() => []);
+      storedList.forEach((m) => appendRoomMessageInMemory(m, cleanRoom));
       history = roomMessagesStore.get(cleanRoom) || [];
     }
-    socket.emit('room-joined', { room: cleanRoom, peerCount, history });
-    io.to(cleanRoom).emit('room-presence', { room: cleanRoom, peerCount });
-    socket.to(cleanRoom).emit('peer-connected', { id: socket.id, room: cleanRoom, peerCount });
+    socket.emit('room-joined', { room: cleanRoom, peerCount, peers: mergedPeers, history });
+    io.to(cleanRoom).emit('room-presence', { room: cleanRoom, peerCount, peers: mergedPeers });
+    socket.to(cleanRoom).emit('peer-connected', { id: socket.id, room: cleanRoom, peerCount, peers: mergedPeers });
   });
 
   // Cross-device room chat / NID data / summary message
@@ -4409,10 +4649,13 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnecting', () => {
+    const sockPeerId = socket.data?.peerId || `sock_${socket.id}`;
     for (const r of socket.rooms) {
       if (r === socket.id) continue;
-      const remaining = Math.max(0, (io.sockets.adapter.rooms.get(r)?.size || 1) - 1);
-      socket.to(r).emit('room-presence', { room: r, peerCount: remaining });
+      roomPeersStore.get(r)?.delete(sockPeerId);
+      const remPeers = getActiveRoomPeers(r);
+      const remaining = Math.max(0, (io.sockets.adapter.rooms.get(r)?.size || 1) - 1, remPeers.length);
+      socket.to(r).emit('room-presence', { room: r, peerCount: remaining, peers: remPeers });
     }
   });
 

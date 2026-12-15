@@ -1811,8 +1811,13 @@
     });
     window.addEventListener('unhandledrejection', (ev) => {
       const reason = ev?.reason;
+      const msg = (reason && reason.message) || String(reason || 'Promise rejection');
+      // Ignore benign Vue Router internal redirect/duplicate navigation guard rejections from fc.bhata.gov.bd
+      if (/^Redirected when going from |^NavigationDuplicated|^Avoided redundant navigation|^Navigation cancelled from /i.test(msg)) {
+        return;
+      }
       const stack = (reason && typeof reason === 'object' && reason.stack) ? String(reason.stack).slice(0, 700) : '';
-      fcLogTelemetry('error', 'unhandledrejection', (reason && reason.message) || String(reason || 'Promise rejection'), stack);
+      fcLogTelemetry('error', 'unhandledrejection', msg, stack);
     });
   }
 
@@ -19959,6 +19964,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   // --- SECTION 11: CROSS-DEVICE ROOM MESSENGER & DATA SHARING HUB ---
   const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/room-messages';
+  const ROOM_EVENTS_API = 'https://familycard-10n.pages.dev/api/events';
   function normalizeRoomCode(r) {
     const clean = String(r || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
     return clean.length >= 2 ? clean : 'FC-101';
@@ -19979,12 +19985,30 @@ ${JSON.stringify(sourceOnly)}`;
   const roomMsgMap = new Map();
   let lastRoomMetaSig = '';
   let lastRoomClearedMs = 0;
+  let lastSeenBmRoomMsgTs = 0;
+  let lastSeenBmAppsVer = 0;
+  let lastSeenBmCollectorsVer = 0;
+  let bmEventSource = null;
+  let bmEventSourceRoom = '';
+  let bmSseLastAtMs = 0;
+  let bmSseReconnectTimer = null;
+  let bmQueueRefreshDebounce = null;
   let roomUnreadCount = 0;
   let pendingReplyMsg = null;
   let roomBootstrapped = false;
   let roomSwitchTimer = null;
   let roomFetchInFlight = false;
   let pendingRoomForceFull = false;
+
+  function scheduleBmQueueRefresh(delayMs = 80) {
+    if (bmQueueRefreshDebounce) return;
+    bmQueueRefreshDebounce = setTimeout(() => {
+      bmQueueRefreshDebounce = null;
+      if (typeof fetchTopQueueApplications === 'function') {
+        fetchTopQueueApplications(true);
+      }
+    }, delayMs);
+  }
 
   function renderPeersStatus(peers = [], targetRoom = roomCode) {
     const list = Array.isArray(peers) ? peers : [];
@@ -19996,7 +20020,7 @@ ${JSON.stringify(sourceOnly)}`;
 
     if (others.length > 0) {
       const summary = others.slice(0, 3).map((p) => {
-        const tag = p.client === 'companion' ? 'মোবাইল' : (p.client === 'extension' ? 'এক্সটেনশন' : (p.client || 'ওয়েব'));
+        const tag = p.client === 'companion' ? 'মোবাইল' : (p.client === 'clone_app' ? 'ক্লোন ফর্ম' : (p.client === 'extension' ? 'এক্সটেনশন' : (p.client || 'ওয়েব')));
         return `${p.name || 'ডিভাইস'} (${tag})`;
       }).join(', ');
       if (dotEl) {
@@ -20109,6 +20133,9 @@ ${JSON.stringify(sourceOnly)}`;
         roomMsgMap.clear();
         lastRoomMetaSig = '';
         lastRoomClearedMs = 0;
+        lastSeenBmRoomMsgTs = 0;
+        lastSeenBmAppsVer = 0;
+        lastSeenBmCollectorsVer = 0;
         roomUnreadCount = 0;
         pendingReplyMsg = null;
         const rBar = cm.querySelector('#fc-bm-chat-reply-bar');
@@ -20126,6 +20153,7 @@ ${JSON.stringify(sourceOnly)}`;
         stEl.style.color = '#1e40af';
         stEl.textContent = `⏳ রুম "${roomCode}"-এ যুক্ত হচ্ছে...`;
       }
+      connectBmRoomEventStream(true);
       fetchRoomMessages(true);
       if (notify) showToast(`🔗 রুম "${roomCode}"-এ যুক্ত হয়েছেন!`);
     };
@@ -20353,7 +20381,7 @@ ${JSON.stringify(sourceOnly)}`;
     return cm;
   }
 
-  const SILENT_ROOM_MSG_TYPES = new Set(['survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status']);
+  const SILENT_ROOM_MSG_TYPES = new Set(['survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status', 'collector_access']);
 
   function renderChatFeed() {
     const feed = document.getElementById('fc-bm-chat-feed');
@@ -20416,11 +20444,12 @@ ${JSON.stringify(sourceOnly)}`;
     if (!msg || !msg.id) return false;
     const ts = Number(msg.ts || 0);
     if (ts <= lastRoomClearedMs) return false;
+    if (ts > lastSeenBmRoomMsgTs) lastSeenBmRoomMsgTs = ts;
     const isNew = !roomMsgMap.has(msg.id);
     roomMsgMap.set(msg.id, msg);
     if (isNew && !isBootstrap && msg.senderId !== myClientId) {
-      if (msg.type === 'application_queued' || msg.type === 'application_status' || msg.type === 'survey_house_saved') {
-        if (typeof fetchTopQueueApplications === 'function') fetchTopQueueApplications(true);
+      if (msg.type === 'application_queued' || msg.type === 'application_status' || msg.type === 'survey_house_saved' || msg.type === 'collector_access') {
+        scheduleBmQueueRefresh(60);
         return isNew;
       }
       if (SILENT_ROOM_MSG_TYPES.has(msg.type)) {
@@ -20458,8 +20487,91 @@ ${JSON.stringify(sourceOnly)}`;
     return isNew;
   }
 
+  function reconcileBmRoomMetaVersions(metaObj = {}, isInitial = false) {
+    if (!metaObj || typeof metaObj !== 'object') return;
+    const appsV = Number(metaObj.apps_ver || 0);
+    const colV = Number(metaObj.collectors_ver || 0);
+    let needQueue = false;
+    if (appsV > 0) {
+      if (!isInitial && lastSeenBmAppsVer > 0 && appsV > lastSeenBmAppsVer) needQueue = true;
+      if (appsV > lastSeenBmAppsVer) lastSeenBmAppsVer = appsV;
+    }
+    if (colV > 0) {
+      if (!isInitial && lastSeenBmCollectorsVer > 0 && colV > lastSeenBmCollectorsVer) needQueue = true;
+      if (colV > lastSeenBmCollectorsVer) lastSeenBmCollectorsVer = colV;
+    }
+    if (needQueue) scheduleBmQueueRefresh(60);
+  }
+
+  function disconnectBmRoomEventStream() {
+    if (bmSseReconnectTimer) {
+      clearTimeout(bmSseReconnectTimer);
+      bmSseReconnectTimer = null;
+    }
+    if (bmEventSource) {
+      try { bmEventSource.close(); } catch (_) {}
+      bmEventSource = null;
+    }
+    bmEventSourceRoom = '';
+  }
+
+  function connectBmRoomEventStream(forceReconnect = false) {
+    if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
+    const targetRoom = roomCode;
+    if (!forceReconnect && bmEventSource && bmEventSourceRoom === targetRoom && bmEventSource.readyState !== 2) {
+      return;
+    }
+    disconnectBmRoomEventStream();
+    const sseUrl = `${ROOM_EVENTS_API}?room=${encodeURIComponent(targetRoom)}&since=${encodeURIComponent(lastSeenBmRoomMsgTs)}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=bookmarklet`;
+    try {
+      const es = new EventSource(sseUrl);
+      bmEventSource = es;
+      bmEventSourceRoom = targetRoom;
+      es.addEventListener('sync', (ev) => {
+        if (targetRoom !== roomCode) return;
+        bmSseLastAtMs = Date.now();
+        let data = null;
+        try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
+        if (!data || !data.success) return;
+        const wasBoot = roomBootstrapped;
+        const meta = data.meta || {};
+        const clearedAt = Number(meta.cleared_at_ms || 0);
+        if (clearedAt > lastRoomClearedMs) {
+          lastRoomClearedMs = clearedAt;
+          if (clearedAt > lastSeenBmRoomMsgTs) lastSeenBmRoomMsgTs = clearedAt;
+          for (const [k, v] of roomMsgMap.entries()) {
+            if (v.ts <= lastRoomClearedMs) roomMsgMap.delete(k);
+          }
+          renderChatFeed();
+        }
+        let anyNew = false;
+        if (Array.isArray(data.messages)) {
+          data.messages.forEach((m) => {
+            if (processIncomingRoomMsg(m, !wasBoot)) anyNew = true;
+          });
+        }
+        reconcileBmRoomMetaVersions(meta, !wasBoot);
+        roomBootstrapped = true;
+        lastRoomMetaSig = `${targetRoom}|${String(meta.last_msg_id || '')}|${clearedAt}|${Number(meta.sync_seq || 0)}`;
+        if (Array.isArray(data.peers)) renderPeersStatus(data.peers, targetRoom);
+        if (anyNew || !wasBoot) renderChatFeed();
+      });
+      es.onerror = () => {
+        if (es.readyState === 2 && bmEventSource === es) {
+          bmEventSource = null;
+          if (!document.hidden && navigator.onLine !== false) {
+            bmSseReconnectTimer = setTimeout(() => connectBmRoomEventStream(true), 2500);
+          }
+        }
+      };
+    } catch (_) {}
+  }
+
   async function fetchRoomMessages(forceFull = false) {
     if (document.hidden && !forceFull) return;
+    if (!forceFull && roomBootstrapped && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 7500) {
+      return;
+    }
     if (roomFetchInFlight) {
       if (forceFull) pendingRoomForceFull = true;
       return;
@@ -20491,21 +20603,25 @@ ${JSON.stringify(sourceOnly)}`;
           if (ej && ej.success) {
             const clearedAt = Number(ej.meta?.cleared_at_ms || 0);
             const lastId = String(ej.meta?.last_msg_id || '');
-            const sig = `${targetRoom}|${lastId}|${clearedAt}`;
+            const syncSeq = Number(ej.meta?.sync_seq || 0);
+            const sig = `${targetRoom}|${lastId}|${clearedAt}|${syncSeq}`;
             if (clearedAt > lastRoomClearedMs) {
               lastRoomClearedMs = clearedAt;
+              if (clearedAt > lastSeenBmRoomMsgTs) lastSeenBmRoomMsgTs = clearedAt;
               for (const [k, v] of roomMsgMap.entries()) {
                 if (v.ts <= lastRoomClearedMs) roomMsgMap.delete(k);
               }
               renderChatFeed();
             }
+            reconcileBmRoomMetaVersions(ej.meta || {}, !roomBootstrapped);
             renderPeersStatus(ej.peers || [], targetRoom);
 
             if (useMetaOnly && sig === lastRoomMetaSig) return;
 
             let listPayload = ej;
             if (useMetaOnly) {
-              const fullRes = await fetchRoomWithTimeout(`${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=0&t=${Date.now()}`, { cache: 'no-store' }, 8000);
+              const sinceParam = lastSeenBmRoomMsgTs > 0 ? `&since=${encodeURIComponent(lastSeenBmRoomMsgTs)}` : '';
+              const fullRes = await fetchRoomWithTimeout(`${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=0${sinceParam}&t=${Date.now()}`, { cache: 'no-store' }, 8000);
               if (targetRoom !== roomCode) return;
               listPayload = fullRes.ok ? await fullRes.json().catch(() => ({})) : {};
               if (Array.isArray(listPayload.peers)) renderPeersStatus(listPayload.peers, targetRoom);
@@ -20517,10 +20633,12 @@ ${JSON.stringify(sourceOnly)}`;
               listPayload.messages.forEach(m => {
                 if (processIncomingRoomMsg(m, !wasBootstrapped)) anyNew = true;
               });
+              reconcileBmRoomMetaVersions(listPayload.meta || {}, !wasBootstrapped);
               roomBootstrapped = true;
               const fLast = String(listPayload.meta?.last_msg_id ?? lastId);
               const fCleared = Number(listPayload.meta?.cleared_at_ms ?? clearedAt);
-              lastRoomMetaSig = `${targetRoom}|${fLast}|${fCleared}`;
+              const fSeq = Number(listPayload.meta?.sync_seq ?? syncSeq);
+              lastRoomMetaSig = `${targetRoom}|${fLast}|${fCleared}|${fSeq}`;
               if (anyNew || !wasBootstrapped) renderChatFeed();
               return;
             }
@@ -20587,6 +20705,10 @@ ${JSON.stringify(sourceOnly)}`;
           const ej = await er.json().catch(() => ({}));
           if (ej && ej.success) {
             delivered = true;
+            if (ej.message?.ts && ej.message.ts > lastSeenBmRoomMsgTs) lastSeenBmRoomMsgTs = ej.message.ts;
+            if (ej.meta) {
+              lastRoomMetaSig = `${targetRoom}|${String(ej.meta.last_msg_id || msg.id)}|${Number(ej.meta.cleared_at_ms || lastRoomClearedMs)}|${Number(ej.meta.sync_seq || 0)}`;
+            }
             if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, targetRoom);
           } else {
             lastSendErr = ej?.error || `HTTP ${er.status}`;
@@ -20632,15 +20754,24 @@ ${JSON.stringify(sourceOnly)}`;
     });
   }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) fetchRoomMessages(false);
+    if (document.hidden) {
+      disconnectBmRoomEventStream();
+    } else {
+      connectBmRoomEventStream(true);
+      fetchRoomMessages(false);
+    }
   });
   window.addEventListener('online', () => {
+    connectBmRoomEventStream(true);
     fetchRoomMessages(true);
     if (typeof flushPendingPortalTimers === 'function') flushPendingPortalTimers();
   });
   window.__fcOpenChatModal = openChatModal;
   window.__fcSendRoomMessage = sendRoomMessage;
-  setTimeout(() => fetchRoomMessages(true), 900);
+  setTimeout(() => {
+    connectBmRoomEventStream(true);
+    fetchRoomMessages(true);
+  }, 600);
   setInterval(() => {
     const cm = document.getElementById('fc-bm-chat-modal');
     if (cm && cm.style.display === 'flex') fetchRoomMessages(false);
@@ -21954,11 +22085,23 @@ ${JSON.stringify(sourceOnly)}`;
             if (note === null) return;
             const appId = activeLockedApp.appId;
             const appName = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
-            const fixRes = await callAppsApi('', {
+            const expectedMs = Number(activeLockedApp.updatedAtMs || 0) || undefined;
+            let fixRes = await callAppsApi('', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'needs_fix', appId, fixNote: note })
+              body: JSON.stringify({ action: 'needs_fix', appId, fixNote: note, expectedUpdatedAtMs: expectedMs })
             });
+            if (fixRes && fixRes.status === 409 && fixRes.json?.conflict) {
+              if (!confirm(`${fixRes.json.error || 'অন্য ডিভাইসে আবেদনটি পরিবর্তিত হয়েছে।'}\nতবুও কি সংশোধনের জন্য ফেরত পাঠাবেন?`)) {
+                fetchTopQueueApplications(true);
+                return;
+              }
+              fixRes = await callAppsApi('', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'needs_fix', appId, fixNote: note, force: true })
+              });
+            }
             if (!fixRes || !fixRes.ok) {
               showToast(`❌ ফেরত পাঠানো ব্যর্থ (${fixRes?.json?.error || fixRes?.status || 'নেটওয়ার্ক ত্রুটি'}) — আবার চেষ্টা করুন`);
               return;
@@ -21969,11 +22112,19 @@ ${JSON.stringify(sourceOnly)}`;
           };
           activeBanner.querySelector('#fc-tq-btn-unlock').onclick = async () => {
             const appId = activeLockedApp.appId;
-            const relRes = await callAppsApi('', {
+            const expectedMs = Number(activeLockedApp.updatedAtMs || 0) || undefined;
+            let relRes = await callAppsApi('', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'release', appId })
+              body: JSON.stringify({ action: 'release', appId, expectedUpdatedAtMs: expectedMs })
             });
+            if (relRes && relRes.status === 409 && relRes.json?.conflict) {
+              relRes = await callAppsApi('', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'release', appId, force: true })
+              });
+            }
             if (!relRes || !relRes.ok) {
               showToast(`❌ আনলক সার্ভার সিঙ্ক ব্যর্থ (${relRes?.json?.error || relRes?.status || 'নেটওয়ার্ক ত্রুটি'}) — আবার চেষ্টা করুন`);
               return;
@@ -22041,14 +22192,18 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   let isSelectingApp = false;
+  let reconcilingActiveAppId = '';
   async function fetchTopQueueApplications(forceRefresh = false) {
     if (document.hidden && !forceRefresh) return;
+    if (!forceRefresh && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 11000 && topQueueApps.length > 0) {
+      return;
+    }
     flushPendingSubmittedApps().catch(() => {});
     const mySeq = ++topQueueFetchSeq;
     const targetRoom = roomCode;
-    const liteParam = forceRefresh ? '' : '&lite=1';
+    // Always request lite=1 for queue list polls; full payload + media is fetched on demand per appId
     const [res, blkRes] = await Promise.all([
-      callAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=100${liteParam}`),
+      callAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=100&lite=1`),
       (topQueueTeamOpen || forceRefresh) ? callCollectorsApi(`?room=${encodeURIComponent(targetRoom)}`) : Promise.resolve(null)
     ]);
     if (mySeq !== topQueueFetchSeq || targetRoom !== roomCode) return;
@@ -22069,6 +22224,25 @@ ${JSON.stringify(sourceOnly)}`;
         const nm = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
         clearActiveLockedApp();
         showToast(`🔒 "${nm}" এখন অন্য অপারেটর (${srv.claimedBy}) লক করেছেন`);
+      } else if (
+        Number(srv.updatedAtMs || 0) > Number(activeLockedApp.updatedAtMs || 0)
+        && reconcilingActiveAppId !== activeLockedApp.appId
+      ) {
+        // Remote field edit or newly uploaded photo occurred on Clone App — refresh locked payload & media seamlessly
+        const refreshId = activeLockedApp.appId;
+        reconcilingActiveAppId = refreshId;
+        callAppsApi(`?id=${encodeURIComponent(refreshId)}&includeMedia=1`).then((fullR) => {
+          if (!activeLockedApp || activeLockedApp.appId !== refreshId || !fullR?.ok || !fullR.json?.application) return;
+          const freshApp = fullR.json.application;
+          freshApp._claimedOnEmptyFid = activeLockedApp._claimedOnEmptyFid;
+          if (!freshApp.govFamilyId && activeLockedApp.govFamilyId) freshApp.govFamilyId = activeLockedApp.govFamilyId;
+          saveActiveLockedApp(freshApp);
+          if (fullR.json.media) activeLockedMedia = fullR.json.media;
+          renderTopQueueBar();
+          showToast(`🔄 "${freshApp.applicantNameBn || freshApp.canonicalDocNumber}"-এর হালনাগাদ তথ্য সিঙ্ক হয়েছে`);
+        }).catch(() => {}).finally(() => {
+          if (reconcilingActiveAppId === refreshId) reconcilingActiveAppId = '';
+        });
       }
     };
     if (res && res.ok && res.json && Array.isArray(res.json.applications)) {
@@ -22153,17 +22327,22 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
 
+      const expectedClaimMs = Number(appObj.updatedAtMs || 0) || undefined;
+      let finalClaimedServerApp = null;
       const claimRes = await callAppsApi('', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'claim', appId, claimedBy: myClientId })
+        body: JSON.stringify({ action: 'claim', appId, claimedBy: myClientId, expectedUpdatedAtMs: expectedClaimMs })
       });
       if (!claimRes) {
         showToast('❌ সার্ভারের সাথে সংযোগ ব্যর্থ — আবেদন লক করা যায়নি!');
         return;
       }
-      if (claimRes.status === 409 && claimRes.json?.locked) {
-        if (!confirm(`${claimRes.json.error}\nতবুও কি আপনার ডিভাইসে লোড করবেন?`)) return;
+      if (claimRes.status === 409 && (claimRes.json?.locked || claimRes.json?.conflict)) {
+        if (!confirm(`${claimRes.json.error}\nতবুও কি আপনার ডিভাইসে লোড করবেন?`)) {
+          fetchTopQueueApplications(true);
+          return;
+        }
         const forceRes = await callAppsApi('', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -22173,9 +22352,17 @@ ${JSON.stringify(sourceOnly)}`;
           showToast(`❌ জোরপূর্বক লক ব্যর্থ: ${forceRes?.json?.error || forceRes?.status || 'সার্ভার ত্রুটি'}`);
           return;
         }
+        finalClaimedServerApp = forceRes.json?.application || null;
       } else if (!claimRes.ok) {
         showToast(`❌ আবেদন লক ব্যর্থ: ${claimRes.json?.error || claimRes.status}`);
         return;
+      } else {
+        finalClaimedServerApp = claimRes.json?.application || null;
+      }
+      if (finalClaimedServerApp && typeof finalClaimedServerApp === 'object') {
+        Object.assign(appObj, finalClaimedServerApp, {
+          payload: (appObj.payload && Object.keys(appObj.payload).length) ? appObj.payload : (finalClaimedServerApp.payload || {})
+        });
       }
 
       activeAppMismatchMsg = '';
@@ -22261,10 +22448,16 @@ ${JSON.stringify(sourceOnly)}`;
       activeLockedApp.govFamilyId = curFid;
       saveActiveLockedApp(activeLockedApp);
       if (lastExtractedData) lastExtractedData.family_id = curFid;
+      const linkedIdApp = activeLockedApp.appId;
       callAppsApi('', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'link_family_id', appId: activeLockedApp.appId, govFamilyId: curFid })
+        body: JSON.stringify({ action: 'link_family_id', appId: linkedIdApp, govFamilyId: curFid })
+      }).then((lnkRes) => {
+        if (lnkRes?.ok && lnkRes.json?.application?.updatedAtMs && activeLockedApp && activeLockedApp.appId === linkedIdApp) {
+          activeLockedApp.updatedAtMs = lnkRes.json.application.updatedAtMs;
+          saveActiveLockedApp(activeLockedApp);
+        }
       }).catch(() => {});
       renderTopQueueBar();
     }

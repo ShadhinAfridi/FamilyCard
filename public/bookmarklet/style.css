@@ -12,8 +12,6 @@
 
 * { box-sizing: border-box; }
 
-html { overflow-x: clip; }
-
 body {
   margin: 0;
   padding: 16px 14px calc(48px + env(safe-area-inset-bottom));
@@ -21,7 +19,6 @@ body {
   color: var(--text);
   font-family: "Hind Siliguri", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
   line-height: 1.55;
-  overflow-x: clip;
 }
 
 :is(button, a, summary, textarea, [tabindex]):focus-visible {
@@ -30,7 +27,7 @@ body {
   box-shadow: 0 0 0 4px rgba(3, 105, 161, 0.22);
 }
 
-.container { max-width: 680px; min-width: 0; margin: 0 auto; }
+.container { max-width: 680px; margin: 0 auto; }
 
 /* Hero */
 .hero {
@@ -379,14 +376,11 @@ code {
 }
 
 @media (max-width: 520px) {
-  body { padding: 10px 10px calc(44px + env(safe-area-inset-bottom)); }
+  body { padding: 12px 10px calc(44px + env(safe-area-inset-bottom)); }
   .hero { padding: 16px 14px; border-radius: 15px; }
   .hero h1 { font-size: 19px; }
-  .ver-pill { font-size: 11px; }
   .card { padding: 14px; }
-  .mode-tab { font-size: 11.5px; padding: 7px 4px; white-space: normal; line-height: 1.25; }
-  .btn-row .btn { min-width: min(160px, 100%); }
-  .portal-btn { width: 100%; }
+  .mode-tab { font-size: 11.5px; padding: 8px 4px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

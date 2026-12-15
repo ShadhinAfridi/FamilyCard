@@ -4788,7 +4788,10 @@ test('Cross-Step Similar & Dependent Field Synchronization across Bookmarklet, E
   // Member dependencies: isStudent, occupation, safetyNet
   const stuMem = { relation: 'পুত্র', isStudent: 'হ্যাঁ', occupation: '', education: 'অক্ষরজ্ঞানহীন', literacy: '', govCardType: '' };
   oaDepSandbox.smartSyncMemberEntry(stuMem, 'isStudent');
-  assert.equal(stuMem.occupation, 'ছাত্র');
+  assert.equal(stuMem.occupation, 'ছাত্র/ছাত্রী');
+  assert.equal(stuMem.healthStatus, 'কর্মক্ষম');
+  assert.equal(stuMem.annualIncome, '0');
+  assert.equal(stuMem.govtJob, 'না');
   assert.equal(stuMem.govCardType, 'উপবৃত্তি কার্ড (শিক্ষা)');
   assert.equal(stuMem.literacy, 'পড়তে ও লিখতে পারেন');
 
@@ -7995,4 +7998,138 @@ test('Server Errors & Realtime Sync Upgrades: R2 index compaction, peer write de
   assert.match(bmJs, /connectBmRoomEventStream/);
   assert.match(bmJs, /expectedUpdatedAtMs/);
   assert.match(bmJs, /callAppsApi\(`\?room=\$\{encodeURIComponent\(targetRoom\)\}&limit=100&lite=1`\)/);
+});
+
+test('Reactive Member & Education Domain Rules (Head/Husband Edu+Literacy Sync, Husband Married Lock, BRC 17-Digit+Year Match, Age 0-4 Infant & Current Student Rules)', () => {
+  const dagSb = createSandbox();
+  vm.runInContext(readRepoFile('shared/household_dag.js'), dagSb);
+  const dag = dagSb.FC_HOUSEHOLD_DAG;
+  const oaApp = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Shared DAG: Education <-> Step 8 buckets & Literacy
+  assert.equal(dag.mapMemberEduToStep8Bucket('নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', false), 'নিরক্ষর');
+  assert.equal(dag.mapMemberEduToStep8Bucket('৫ম/পিইসি/ইবতেদায়ী', true), 'ক্লাস ১-৫ এর মধ্যে');
+  assert.equal(dag.mapMemberEduToStep8Bucket('এইচএসসি / আলিম / এ-লেভেল', false), 'ক্লাস ৬-১২ এর মধ্যে');
+  assert.equal(dag.mapMemberEduToStep8Bucket('স্নাতক (সম্মান)', false), 'ক্লাস ১৩ এর উপরে');
+  assert.equal(dag.deriveLiteracyFromEducation('নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি'), 'কোনোটিই পারেন না');
+  assert.equal(dag.deriveLiteracyFromEducation('৫ম/পিইসি/ইবতেদায়ী'), 'পড়তে ও লিখতে পারেন');
+
+  // 2. Shared DAG: BRC 17-digit count + first 4 digits birth-year match
+  const brcShortMismatch = dag.validateBdrisAgainstDob('2015123456', '2018-04-10');
+  assert.equal(brcShortMismatch.valid, false);
+  assert.equal(brcShortMismatch.digitCount, 10);
+  assert.equal(brcShortMismatch.yearMatchesDob, false);
+  assert.match(brcShortMismatch.reason, /১৭ ডিজিট/);
+  assert.match(brcShortMismatch.reason, /মিলছে না/);
+
+  const brcYearMismatch = dag.validateBdrisAgainstDob('20190512123456789', '2017-05-12');
+  assert.equal(brcYearMismatch.valid, false);
+  assert.equal(brcYearMismatch.yearMatchesDob, false);
+  assert.match(brcYearMismatch.reason, /মিলছে না/);
+
+  const brcValid = dag.validateBdrisAgainstDob('20170512123456789', '2017-05-12');
+  assert.equal(brcValid.valid, true);
+  assert.equal(brcValid.is17, true);
+  assert.equal(brcValid.yearMatchesDob, true);
+
+  // 3. Shared DAG: Age 0-2 vs 3-4 infant rules, Husband marital lock, and Current Student rules
+  const infant2 = dag.applyMemberDomainRules({ relation: 'পুত্র', age: 2 });
+  assert.equal(infant2.literacy, 'কোনোটিই পারেন না');
+  assert.equal(infant2.education, 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
+  assert.equal(infant2.isStudent, 'হ্যাঁ');
+  assert.equal(infant2.occupation, 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)');
+  assert.equal(infant2.healthStatus, 'সম্পূর্ণ অক্ষম');
+
+  const infant4 = dag.applyMemberDomainRules({ relation: 'কন্যা', age: 4 });
+  assert.equal(infant4.literacy, 'কোনোটিই পারেন না');
+  assert.equal(infant4.education, 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
+  assert.equal(infant4.isStudent, 'হ্যাঁ');
+  assert.equal(infant4.occupation, 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)');
+  assert.equal(infant4.healthStatus, 'আংশিক কর্মক্ষম');
+
+  const husbandCard = dag.applyMemberDomainRules({ relation: 'স্বামী', maritalStatus: 'অবিবাহিত', education: '৫ম/পিইসি/ইবতেদায়ী', age: 17 });
+  assert.equal(husbandCard.maritalStatus, 'বিবাহিত');
+  assert.equal(husbandCard.gender, 'পুরুষ');
+  assert.equal(husbandCard.literacy, 'পড়তে ও লিখতে পারেন');
+
+  const activeStu = dag.applyMemberDomainRules({ relation: 'পুত্র', age: 19, isStudent: 'হ্যা', education: 'এইচএসসি / আলিম / এ-লেভেল', occupation: 'কৃষি', annualIncome: '50000', govtJob: 'হ্যা' });
+  assert.equal(activeStu.occupation, 'ছাত্র/ছাত্রী');
+  assert.equal(activeStu.healthStatus, 'কর্মক্ষম');
+  assert.equal(activeStu.annualIncome, '0');
+  assert.equal(activeStu.govtJob, 'না');
+
+  // 4. Clone App VM verification for all 6 rules
+  const oaCode = extractDeclCode(oaApp, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'isValidCalendarDate',
+    'standardizeDate',
+    'getCloneBrcWarningText',
+    'smartSyncMemberEntry',
+  ]);
+  const oaSb = createSandbox({ FC_HOUSEHOLD_DAG: dag, $: () => null, updateS2ScannedSummary: () => {} });
+  vm.runInContext(oaCode, oaSb);
+
+  const cloneHusband = { relation: 'স্বামী', maritalStatus: 'অবিবাহিত', gender: 'নারী', age: '17' };
+  oaSb.smartSyncMemberEntry(cloneHusband, 'maritalStatus');
+  assert.equal(cloneHusband.maritalStatus, 'বিবাহিত');
+  assert.equal(cloneHusband.gender, 'পুরুষ');
+
+  const cloneAge1 = { relation: 'পুত্র', age: '1', literacy: '', education: '', isStudent: 'না', occupation: '' };
+  oaSb.smartSyncMemberEntry(cloneAge1, 'age');
+  assert.equal(cloneAge1.literacy, 'কোনোটিই পারেন না');
+  assert.equal(cloneAge1.education, 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
+  assert.equal(cloneAge1.isStudent, 'হ্যাঁ');
+  assert.equal(cloneAge1.occupation, 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)');
+  assert.equal(cloneAge1.healthStatus, 'সম্পূর্ণ অক্ষম');
+
+  const cloneAge3 = { relation: 'কন্যা', age: '3', literacy: '', education: '', isStudent: 'না', occupation: '' };
+  oaSb.smartSyncMemberEntry(cloneAge3, 'age');
+  assert.equal(cloneAge3.healthStatus, 'আংশিক কর্মক্ষম');
+  assert.equal(cloneAge3.isStudent, 'হ্যাঁ');
+  assert.equal(cloneAge3.occupation, 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)');
+
+  const cloneEduLit = { relation: 'স্ত্রী', age: '28', education: 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', literacy: '' };
+  oaSb.smartSyncMemberEntry(cloneEduLit, 'education');
+  assert.equal(cloneEduLit.literacy, 'কোনোটিই পারেন না');
+  cloneEduLit.education = '৫ম/পিইসি/ইবতেদায়ী';
+  oaSb.smartSyncMemberEntry(cloneEduLit, 'education');
+  assert.equal(cloneEduLit.literacy, 'পড়তে ও লিখতে পারেন');
+
+  assert.match(oaSb.getCloneBrcWarningText('birth_certificate', '201812345', '2018-01-01'), /১৭ ডিজিট/);
+  assert.match(oaSb.getCloneBrcWarningText('birth_certificate', '20190101123456789', '2018-01-01'), /মিলছে না/);
+  assert.equal(oaSb.getCloneBrcWarningText('birth_certificate', '20180101123456789', '2018-01-01'), '');
+
+  // 5. Bookmarklet VM & structural verification
+  const bmCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'isValidCalendarDate',
+    'standardizeDate',
+    'computeExactAgeFromDob',
+    'mapHeadEduToMemberEdu',
+    'buildMemberEduCandidatesFromStep7',
+    'isBmIlliterateEdu',
+    'validatePortalBrcValue',
+    'normalizePreloadedMemberRecord',
+  ]);
+  const bmSb = createSandbox({ window: { FC_HOUSEHOLD_DAG: dag } });
+  vm.runInContext(bmCode, bmSb);
+
+  assert.equal(bmSb.buildMemberEduCandidatesFromStep7('ক্লাস ১-৫ এর মধ্যে')[0], '৫ম/পিইসি/ইবতেদায়ী');
+  assert.equal(bmSb.buildMemberEduCandidatesFromStep7('নিরক্ষর')[0], 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
+  assert.equal(bmSb.validatePortalBrcValue('201601011234567', '2016-01-01').ok, false);
+  assert.equal(bmSb.validatePortalBrcValue('20150101123456789', '2016-01-01').ok, false);
+  assert.equal(bmSb.validatePortalBrcValue('20160101123456789', '2016-01-01').ok, true);
+
+  const preHus = bmSb.normalizePreloadedMemberRecord({ relation: 'স্বামী', maritalStatus: 'অবিবাহিত', age: 17 });
+  assert.equal(preHus.maritalStatus, 'বিবাহিত');
+  assert.equal(preHus.gender, 'পুরুষ');
+
+  assert.match(bmSrc, /function syncTab5EduFromMemberCard\(/);
+  assert.match(bmSrc, /function validateAndRenderBrcWarningInScope\(/);
+  assert.match(bmSrc, /জন্মনিবন্ধন নম্বর/);
 });

@@ -112,23 +112,49 @@
 
   function validateBdrisAgainstDob(rawDoc, dobStr = '') {
     const digits = _dagNormalizeDigits(String(rawDoc || '')).replace(/[^0-9]/g, '');
+    const dob = _dagParseDobParts(dobStr);
     if (digits.length !== 17) {
-      return { valid: false, is17: false, reason: digits.length ? `১৭ ডিজিট প্রয়োজন (পাওয়া গেছে ${_dagToBnDigits(digits.length)} ডিজিট)` : 'নম্বর খালি' };
+      const partialFirst4 = digits.length >= 4 ? Number(digits.slice(0, 4)) : null;
+      const partialYearMismatch = Boolean(dob && partialFirst4 !== null && partialFirst4 !== dob.year);
+      const countMsg = digits.length
+        ? `জন্মনিবন্ধন নম্বর অবশ্যই ১৭ ডিজিট হতে হবে (পাওয়া গেছে ${_dagToBnDigits(digits.length)} ডিজিট)`
+        : 'জন্মনিবন্ধন নম্বর খালি (১৭ ডিজিট প্রয়োজন)';
+      const yearMsg = partialYearMismatch
+        ? ` এবং প্রথম ৪ ডিজিট (${_dagToBnDigits(digits.slice(0, 4))}) জন্ম তারিখের সালের (${_dagToBnDigits(dob.year)}) সাথে মিলছে না`
+        : '';
+      return {
+        valid: false,
+        is17: false,
+        digitCount: digits.length,
+        brcYear: partialFirst4,
+        dobYear: dob ? dob.year : null,
+        yearMatchesDob: dob && partialFirst4 !== null ? !partialYearMismatch : true,
+        reason: `${countMsg}${yearMsg}`
+      };
     }
     const brcYear = Number(digits.slice(0, 4));
     const curYear = new Date().getFullYear();
     if (brcYear < 1900 || brcYear > curYear) {
-      return { valid: false, is17: true, reason: `জন্ম নিবন্ধনের প্রথম ৪ ডিজিট (${digits.slice(0, 4)}) সঠিক জন্মসাল নয়` };
+      return {
+        valid: false,
+        is17: true,
+        digitCount: 17,
+        brcYear,
+        dobYear: dob ? dob.year : null,
+        yearMatchesDob: false,
+        reason: `জন্ম নিবন্ধনের প্রথম ৪ ডিজিট (${digits.slice(0, 4)}) সঠিক জন্মসাল নয়`
+      };
     }
-    const dob = _dagParseDobParts(dobStr);
     const yearMatchesDob = dob ? (brcYear === dob.year) : true;
     const isLegacyRegYearPrefix = Boolean(dob && brcYear > dob.year && (dob.year < 2012 || brcYear <= 2012));
     if (dob && !yearMatchesDob && !isLegacyRegYearPrefix) {
       return {
         valid: false,
         is17: true,
+        digitCount: 17,
         brcYear,
         dobYear: dob.year,
+        yearMatchesDob: false,
         reason: `জন্ম নিবন্ধনের সাল (${_dagToBnDigits(brcYear)}) ও জন্ম তারিখের সাল (${_dagToBnDigits(dob.year)}) মিলছে না`
       };
     }
@@ -138,6 +164,7 @@
         warning: true,
         legacyRegYear: true,
         is17: true,
+        digitCount: 17,
         brcYear,
         dobYear: dob.year,
         yearMatchesDob: false,
@@ -146,7 +173,7 @@
         rmoCode: '',
         rmoLabel: '',
         inferredResidenceLocation: '',
-        reason: `পুরনো/ম্যানুয়াল BRC-র প্রথম ৪ অঙ্ক (${_dagToBnDigits(brcYear)}) নিবন্ধনের সাল হতে পারে (জন্মসাল ${_dagToBnDigits(dob.year)}) — সনদ যাচাই করুন`
+        reason: `জন্ম নিবন্ধনের প্রথম ৪ অঙ্ক (${_dagToBnDigits(brcYear)}) ও জন্মসাল (${_dagToBnDigits(dob.year)}) মিলছে না (পুরনো নিবন্ধন সাল হতে পারে — যাচাই করুন)`
       };
     }
 
@@ -166,7 +193,9 @@
     return {
       valid: true,
       is17: true,
+      digitCount: 17,
       brcYear,
+      dobYear: dob ? dob.year : null,
       yearMatchesDob,
       isModernDateEncoded,
       mmddMismatch,
@@ -505,15 +534,93 @@
     return dist;
   }
 
-  // --- 6. Education Bucket & Age-Band Helpers ---
+  // --- 6. Education Bucket, Literacy, Husband Marital & Age/Student Domain Helpers ---
+  function isIlliterateEducation(rawEdu = '') {
+    const n = _dagNormalizeBn(rawEdu || '');
+    if (!n) return false;
+    return n.includes('নিরক্ষর') || n.includes('অক্ষরজ্ঞানহীন') || n.includes('কোনো শিক্ষা') || n.includes('কোনো প্রাতিষ্ঠানিক') || n.includes('যায়নি') || n.includes('যায়নি');
+  }
+
+  function deriveLiteracyFromEducation(rawEdu = '') {
+    const n = _dagNormalizeBn(rawEdu || '');
+    if (!n) return '';
+    return isIlliterateEducation(n) ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন';
+  }
+
   function mapMemberEduToStep8Bucket(rawEdu = '') {
     const n = _dagNormalizeBn(rawEdu || '');
     if (!n) return '';
-    if (n.includes('নিরক্ষর') || n.includes('অক্ষরজ্ঞানহীন') || n.includes('কোনো শিক্ষা') || n.includes('যায়নি')) return 'নিরক্ষর';
-    if (n.includes('১-৫') || n.includes('প্রাথমিক') || /প্রথম|দ্বিতীয়|দ্বিতীয়|তৃতীয়|তৃতীয়|চতুর্থ|পঞ্চম/.test(n)) return 'ক্লাস ১-৫ এর মধ্যে';
-    if (n.includes('১৩') || n.includes('স্নাতক') || n.includes('স্নাতকোত্তর') || n.includes('ডিগ্রি') || n.includes('মাস্টার্স') || n.includes('অনার্স')) return 'ক্লাস ১৩ এর উপরে';
-    if (n.includes('৬-১২') || n.includes('মাধ্যমিক') || n.includes('উচ্চ মাধ্যমিক') || n.includes('ছাত্র') || /ষষ্ঠ|সপ্তম|অষ্টম|নবম|দশম|একাদশ|দ্বাদশ|এসএসসি|এইচএসসি/.test(n)) return 'ক্লাস ৬-১২ এর মধ্যে';
+    if (isIlliterateEducation(n)) return 'নিরক্ষর';
+    if (n.includes('১-৫') || n.includes('1-5') || n.includes('প্রাথমিক') || /প্রাক-প্রাথমিক|প্লে|নার্সারি|কেজি|১ম|২য়|২য়|৩য়|৩য়|৪র্থ|৫ম|পিইসি|ইবতেদা|প্রথম|দ্বিতীয়|দ্বিতীয়|তৃতীয়|তৃতীয়|চতুর্থ|পঞ্চম/.test(n)) {
+      return 'ক্লাস ১-৫ এর মধ্যে';
+    }
+    if (n.includes('১৩') || n.includes('13') || /স্নাতক|স্নাতকোত্তর|ডিগ্রি|ডিগ্রী|মাস্টার্স|অনার্স|সম্মান|ফাজিল|কামিল|পিএইচডি|এমফিল|ইঞ্জিনি|এমবিবিএস/.test(n)) {
+      return 'ক্লাস ১৩ এর উপরে';
+    }
+    if (n.includes('৬-১২') || n.includes('6-12') || n.includes('মাধ্যমিক') || n.includes('উচ্চ মাধ্যমিক') || n.includes('ছাত্র') || n.includes('শিক্ষার্থী') || /৬ষ্ঠ|৭ম|৮ম|৯ম|১০ম|১১শ|১২শ|ষষ্ঠ|সপ্তম|অষ্টম|নবম|দশম|একাদশ|দ্বাদশ|জেএসসি|জেডিসি|এসএসসি|দাখিল|ও-লেভেল|এইচএসসি|আলিম|এ-লেভেল|ডিপ্লোমা|ভোকেশনাল/.test(n)) {
+      return 'ক্লাস ৬-১২ এর মধ্যে';
+    }
     return '';
+  }
+
+  function mapStep8BucketToMemberEdu(bucket = '') {
+    const n = _dagNormalizeBn(bucket || '');
+    if (!n || n.includes('স্বামী নেই') || n.includes('প্রযোজ্য নয়') || n.includes('প্রযোজ্য নয়')) return '';
+    if (isIlliterateEducation(n)) return 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+    if (n.includes('১-৫') || n.includes('1-5') || n.includes('প্রাথমিক')) return '৫ম/পিইসি/ইবতেদায়ী';
+    if (n.includes('১৩') || n.includes('13') || n.includes('স্নাতক') || n.includes('উপরে') || n.includes('বেশি')) return 'স্নাতক (সম্মান)';
+    if (n.includes('৬-১২') || n.includes('6-12') || n.includes('মাধ্যমিক')) return 'এসএসসি / দাখিল / ও-লেভেল';
+    return '';
+  }
+
+  function applyMemberDomainRules(rawMember = {}, opts = {}) {
+    const m = { ...rawMember };
+    const isSelf = Boolean(opts && opts.isSelf);
+    const relNorm = _dagNormalizeBn(m.relation || m.relationship || '');
+    const age = computeAgeYears(m.dob || '', m.age ?? '');
+    const isDisabled = m.disability === 'হ্যাঁ' || m.disability === 'হ্যা';
+
+    // Rule: খানাপ্রধানের সাথে সম্পর্ক == স্বামী -> বৈবাহিক অবস্থা ALWAYS বিবাহিত (and লিঙ্গ = পুরুষ)
+    if (!isSelf && relNorm === 'স্বামী') {
+      m.gender = 'পুরুষ';
+      m.maritalStatus = 'বিবাহিত';
+    }
+
+    // Rule: Age 0 to 4 years
+    if (age !== null && age >= 0 && age <= 4) {
+      m.literacy = 'কোনোটিই পারেন না';
+      m.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+      m.isStudent = 'হ্যাঁ';
+      m.occupation = 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)';
+      m.healthStatus = isDisabled ? 'প্রতিবন্ধী' : (age <= 2 ? 'সম্পূর্ণ অক্ষম' : 'আংশিক কর্মক্ষম');
+      m.annualIncome = '0';
+      m.govtJob = 'না';
+      if (!isSelf && relNorm !== 'স্বামী') {
+        m.maritalStatus = 'অবিবাহিত';
+      }
+      return m;
+    }
+
+    // Rule: বর্তমানে শিক্ষার্থী? (৩–৩৪ বছর) == হ্যাঁ/হ্যা (for age >= 5 or unknown age)
+    const isStuYes = m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা';
+    if (isStuYes) {
+      m.occupation = 'ছাত্র/ছাত্রী';
+      m.healthStatus = isDisabled ? 'প্রতিবন্ধী' : 'কর্মক্ষম';
+      m.annualIncome = '0';
+      m.govtJob = 'না';
+      if (m.education && !isIlliterateEducation(m.education)) {
+        m.literacy = 'পড়তে ও লিখতে পারেন';
+      } else {
+        m.literacy = 'পড়তে ও লিখতে পারেন';
+      }
+      return m;
+    }
+
+    // Rule: শিক্ষাগত যোগ্যতা -> পড়তে লিখতে পারেন sync
+    if (m.education) {
+      m.literacy = deriveLiteracyFromEducation(m.education);
+    }
+    return m;
   }
 
   function deriveResidenceLocation(step4 = {}, bdrisHint = '') {
@@ -553,6 +660,7 @@
     const bdrisCheck = s1.docType === 'birth_certificate' ? validateBdrisAgainstDob(appDoc, s1.dob || '') : null;
 
     // Layer 1: Canonical full member array [Member 1 (Self), ...Dependents 2..N]
+    const selfInitEdu = selfOverrides.education || mapStep8BucketToMemberEdu(s8In.head_education || '');
     const selfMember = {
       relation: 'নিজে',
       nameBn: s2.nameBn || '',
@@ -565,7 +673,10 @@
       maritalStatus: s2.maritalStatus || 'বিবাহিত',
       religion: s2.religion || inferReligionFromNames({ ...s2, ...s1 }).religion,
       occupation: selfOverrides.occupation || (_dagNormalizeBn(s1.gender || '') === 'পুরুষ' ? 'কৃষি' : 'গৃহিণী'),
-      education: selfOverrides.education || '',
+      education: selfInitEdu,
+      literacy: selfInitEdu ? deriveLiteracyFromEducation(selfInitEdu) : (selfOverrides.literacy || ''),
+      healthStatus: selfOverrides.healthStatus || 'কর্মক্ষম',
+      isStudent: selfOverrides.isStudent || 'না',
       disability: selfOverrides.disability || 'না',
       govtJob: selfOverrides.govtJob || 'না',
       safetyNet: selfOverrides.safetyNet || 'না',
@@ -579,6 +690,12 @@
       const rel = _dagNormalizeBn(m.relation || m.relationship || '');
       const mDoc = _dagNormalizeDigits(m.docNum || m.doc_number || '').replace(/[^0-9]/g, '');
       return rel !== 'নিজে' && rel !== 'নিজ' && (!appDoc || !mDoc || mDoc !== appDoc);
+    }).map((m) => {
+      const relNorm = _dagNormalizeBn(m.relation || m.relationship || '');
+      if (relNorm === 'স্বামী') {
+        return { ...m, gender: 'পুরুষ', maritalStatus: 'বিবাহিত' };
+      }
+      return m;
     });
     const allMembers = [selfMember, ...filteredDeps];
 
@@ -599,7 +716,8 @@
       const age = computeAgeYears(m.dob || '', m.age ?? '');
       if (age !== null && age < 18) minorCount++;
       if (age !== null && age < 5) infantCount++;
-      if (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা' || /ছাত্র|শিক্ষার্থী/.test(_dagNormalizeBn(`${m.education || ''} ${m.occupation || ''}`))) {
+      const isInfant0To4 = age !== null && age >= 0 && age <= 4;
+      if (!isInfant0To4 && (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা' || /ছাত্র|শিক্ষার্থী/.test(_dagNormalizeBn(`${m.education || ''} ${m.occupation || ''}`)))) {
         studentCount++;
       }
       if (m.disability === 'হ্যাঁ' || m.disability === 'হ্যা' || (age !== null && age >= 60)) {
@@ -772,11 +890,21 @@
       } else if (!isYes && hasCard) {
         pmtWarnings.push({ id: 'BLK-6W', step: 9, text: `সদস্য "${m.nameBn || (i + 1)}"-এর সরকারি কার্ড ("${m.govCardType}") আছে কিন্তু নিরাপত্তা কর্মসূচি "না" দেওয়া!` });
       }
-      if (m.docType === 'birth_certificate' && m.docNum && m.dob) {
-        const chk = validateBdrisAgainstDob(m.docNum, m.dob);
+      if (m.docType === 'birth_certificate' && m.docNum) {
+        const chk = validateBdrisAgainstDob(m.docNum, m.dob || '');
         if (!chk.valid) {
           blockers.push({ id: 'BLK-7', step: i === 0 ? 1 : 9, text: `সদস্য "${m.nameBn || (i + 1)}": ${chk.reason}` });
+        } else if (chk.warning || chk.yearMatchesDob === false || chk.mmddMismatch) {
+          pmtWarnings.push({ id: 'BLK-7W', step: i === 0 ? 1 : 9, text: `সদস্য "${m.nameBn || (i + 1)}": ${chk.reason}` });
         }
+      }
+    }
+    if (s7.docType === 'birth_certificate' && nomDoc) {
+      const nomChk = validateBdrisAgainstDob(nomDoc, s7.dob || '');
+      if (!nomChk.valid) {
+        blockers.push({ id: 'BLK-7N', step: 7, text: `নমিনী "${s7.nameBn || ''}": ${nomChk.reason}`.trim() });
+      } else if (nomChk.warning || nomChk.yearMatchesDob === false) {
+        pmtWarnings.push({ id: 'BLK-7NW', step: 7, text: `নমিনী "${s7.nameBn || ''}": ${nomChk.reason}`.trim() });
       }
     }
 
@@ -862,7 +990,11 @@
     inferKinshipRelationGraph,
     selectBestNominee,
     computeWeighted2500Plan,
+    isIlliterateEducation,
+    deriveLiteracyFromEducation,
     mapMemberEduToStep8Bucket,
+    mapStep8BucketToMemberEdu,
+    applyMemberDomainRules,
     deriveResidenceLocation,
     deriveLaborSectorFromMembers,
     deriveHouseholdProjections,

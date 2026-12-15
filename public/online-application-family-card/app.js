@@ -41,10 +41,26 @@
   let membersList = [];
   let selfMemberOverrides = {};
   const PORTAL_OCCUPATION_OPTIONS = [
-    'গৃহিণী', 'কৃষি', 'দিনমজুর', 'ছাত্র/ছাত্রী', 'ব্যবসা',
+    'গৃহিণী', 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)', 'কৃষি', 'দিনমজুর', 'ছাত্র/ছাত্রী', 'ব্যবসা',
     'বেসরকারি চাকরি', 'সরকারি চাকরি', 'প্রবাসী',
     'বয়স্ক/অক্ষম/অসুস্থ', 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)', 'অন্যান্য'
   ];
+  const PORTAL_EDUCATION_OPTIONS = [
+    'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি',
+    'প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক',
+    '১ম শ্রেণির শিক্ষার্থী',
+    '১ম–৪র্থ শ্রেণি পাশ',
+    '৫ম/পিইসি/ইবতেদায়ী',
+    '৬ষ্ঠ–৭ম',
+    'অষ্টম শ্রেণি / জেএসসি / জেডিসি',
+    '৯ম',
+    'এসএসসি / দাখিল / ও-লেভেল',
+    'এইচএসসি / আলিম / এ-লেভেল',
+    'স্নাতক (সম্মান)',
+    'স্নাতকোত্তর / কামিল',
+    'ছাত্র/ছাত্রী'
+  ];
+  const PORTAL_HEALTH_OPTIONS = ['কর্মক্ষম', 'আংশিক কর্মক্ষম', 'সম্পূর্ণ অক্ষম', 'প্রতিবন্ধী'];
   let activeGps = null;
   let camStream = null;
   let camTarget = 'applicant';
@@ -782,6 +798,43 @@
     }
   }
 
+  function getCloneBrcWarningText(docType, rawDocNum, dobStr) {
+    if (docType !== 'birth_certificate') return '';
+    const digits = normalizeDigits(String(rawDocNum || '')).replace(/[^0-9]/g, '');
+    const stdDob = standardizeDate(dobStr || '') || String(dobStr || '').trim();
+    if (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.validateBdrisAgainstDob === 'function') {
+      const chk = FC_HOUSEHOLD_DAG.validateBdrisAgainstDob(digits, stdDob);
+      if (!chk.valid || chk.warning || chk.yearMatchesDob === false || chk.mmddMismatch) {
+        return `⚠️ ${chk.reason}`;
+      }
+      return '';
+    }
+    if (digits.length !== 17) {
+      return digits.length
+        ? `⚠️ জন্মনিবন্ধন নম্বর অবশ্যই ১৭ ডিজিট হতে হবে (পাওয়া গেছে ${toBnDigits(digits.length)} ডিজিট)`
+        : '⚠️ জন্মনিবন্ধন নম্বর খালি (১৭ ডিজিট প্রয়োজন)';
+    }
+    const ym = stdDob.match(/^(\d{4})-/);
+    if (ym && digits.slice(0, 4) !== ym[1]) {
+      return `⚠️ জন্ম নিবন্ধনের সাল (${toBnDigits(digits.slice(0, 4))}) ও জন্ম তারিখের সাল (${toBnDigits(ym[1])}) মিলছে না`;
+    }
+    return '';
+  }
+
+  function updateNomineeBrcPreview() {
+    const warnEl = $('s7NomBrcWarn');
+    if (!warnEl) return;
+    const docType = $('s7NomDocType')?.value || 'nid';
+    const rawNum = $('s7NomDoc')?.value || '';
+    const dob = $('s7NomDob')?.value || '';
+    const hasNomInput = Boolean(rawNum.trim() || $('s7NomNameBn')?.value.trim() || docType === 'birth_certificate');
+    const warn = (docType === 'birth_certificate' && hasNomInput)
+      ? getCloneBrcWarningText(docType, rawNum, dob)
+      : '';
+    warnEl.textContent = warn;
+    warnEl.style.display = warn ? 'block' : 'none';
+  }
+
   function updateCanonicalDocPreview() {
     const docType = $('s1DocType').value;
     const rawNum = $('s1DocNumber').value;
@@ -790,23 +843,28 @@
     const prev = $('s1CanonicalPreview');
     if (!prev) return;
     if (!canon) {
-      prev.textContent = '';
+      prev.textContent = docType === 'birth_certificate'
+        ? '⚠️ জন্মনিবন্ধন নম্বর অবশ্যই ১৭ ডিজিট হতে হবে এবং প্রথম ৪ ডিজিট জন্মসালের সাথে মিলতে হবে'
+        : '';
+      prev.style.color = docType === 'birth_certificate' ? '#b45309' : '';
     } else if (docType === 'birth_certificate' && typeof FC_HOUSEHOLD_DAG !== 'undefined') {
       const bdris = FC_HOUSEHOLD_DAG.validateBdrisAgainstDob(canon, dob);
-      if (!bdris.valid) {
+      if (!bdris.valid || bdris.warning || bdris.yearMatchesDob === false || bdris.mmddMismatch) {
         prev.textContent = `⚠️ ${bdris.reason}`;
-      } else if (bdris.mmddMismatch) {
-        prev.textContent = `⚠️ ${bdris.reason}`;
+        prev.style.color = '#b91c1c';
       } else {
         prev.textContent = `✅ ১৭-ডিজিট BDRIS সঠিক${bdris.rmoLabel ? ` (${bdris.rmoLabel})` : ''}: ${canon}`;
+        prev.style.color = '#15803d';
         if (bdris.inferredResidenceLocation && $('s8Location') && $('s8Location').dataset?.userEdited !== 'true' && !isHydratingForm) {
           setSelectValueNormalized($('s8Location'), bdris.inferredResidenceLocation);
         }
       }
     } else if (normalizeDigits(rawNum).replace(/[^0-9]/g, '').length === 13 && canon.length === 17) {
       prev.textContent = `✅ ১৭-ডিজিট কনভার্টেড: ${canon}`;
+      prev.style.color = '#15803d';
     } else {
       prev.textContent = `নম্বর (${canon.length} সংখ্যা): ${canon}`;
+      prev.style.color = '';
     }
   }
 
@@ -1223,13 +1281,17 @@
   }
 
   function normalizeStep8Education(raw, isSpouse = false) {
+    if (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.mapMemberEduToStep8Bucket === 'function') {
+      const mapped = FC_HOUSEHOLD_DAG.mapMemberEduToStep8Bucket(raw, isSpouse);
+      if (mapped) return mapped;
+    }
     const v = normalizeBn(String(raw || ''));
     if (!v) return '';
     if (isSpouse && (v === 'প্রযোজ্য নয়' || v.includes('স্বামী নেই'))) return 'স্বামী নেই/ প্রযোজ্য নয়';
-    if (v === 'নিরক্ষর' || v === 'অক্ষরজ্ঞানহীন' || v.includes('কোনো প্রাতিষ্ঠানিক শিক্ষা নেই')) return 'নিরক্ষর';
-    if (v === 'ক্লাস ১-৫ এর মধ্যে' || v === 'প্রাথমিক') return 'ক্লাস ১-৫ এর মধ্যে';
-    if (v === 'ক্লাস ৬-১২ এর মধ্যে' || v === 'মাধ্যমিক' || v === 'উচ্চ মাধ্যমিক' || v.includes('এসএসসি') || v.includes('এইচএসসি')) return 'ক্লাস ৬-১২ এর মধ্যে';
-    if (v === 'ক্লাস ১৩ এর উপরে' || v.includes('স্নাতক')) return 'ক্লাস ১৩ এর উপরে';
+    if (v === 'নিরক্ষর' || v === 'অক্ষরজ্ঞানহীন' || v.includes('নিরক্ষর/') || v.includes('কোনো শিক্ষা প্রতিষ্ঠানে যায়নি') || v.includes('কোনো প্রাতিষ্ঠানিক শিক্ষা নেই')) return 'নিরক্ষর';
+    if (v === 'ক্লাস ১-৫ এর মধ্যে' || v === 'প্রাথমিক' || v.includes('৫ম') || v.includes('পিইসি') || v.includes('ইবতেদ') || v.includes('১ম') || v.includes('৪র্থ') || v.includes('নার্সারি') || v.includes('প্রাক-প্রাথমিক')) return 'ক্লাস ১-৫ এর মধ্যে';
+    if (v === 'ক্লাস ৬-১২ এর মধ্যে' || v === 'মাধ্যমিক' || v === 'উচ্চ মাধ্যমিক' || v.includes('৬ষ্ঠ') || v.includes('৭ম') || v.includes('অষ্টম') || v.includes('জেএসসি') || v.includes('৯ম') || v.includes('এসএসসি') || v.includes('দাখিল') || v.includes('এইচএসসি') || v.includes('আলিম')) return 'ক্লাস ৬-১২ এর মধ্যে';
+    if (v === 'ক্লাস ১৩ এর উপরে' || v.includes('স্নাতক') || v.includes('স্নাতকোত্তর') || v.includes('কামিল') || v.includes('ফাজিল') || v.includes('মাস্টার্স')) return 'ক্লাস ১৩ এর উপরে';
     return v;
   }
 
@@ -1241,6 +1303,84 @@
     if (v === 'এইচএসসি / সমমান') return 'উচ্চ মাধ্যমিক';
     if (v === 'ক্লাস ১৩ এর উপরে' || v === 'স্নাতক / তদূর্ধ্ব') return 'স্নাতক';
     return v;
+  }
+
+  function isCloneIlliterateEdu(eduRaw) {
+    if (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.isIlliterateEducation === 'function') {
+      return FC_HOUSEHOLD_DAG.isIlliterateEducation(eduRaw);
+    }
+    const e = normalizeBn(String(eduRaw || ''));
+    return !e || e === 'নিরক্ষর' || e === 'অক্ষরজ্ঞানহীন' || e.includes('নিরক্ষর/') || e.includes('কোনো শিক্ষা প্রতিষ্ঠানে যায়নি') || e.includes('কোনো প্রাতিষ্ঠানিক শিক্ষা নেই');
+  }
+
+  function deriveCloneLiteracyFromEdu(eduRaw) {
+    return isCloneIlliterateEdu(eduRaw) ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন';
+  }
+
+  function mapStep8EduToPortalMemberEdu(step8Edu) {
+    if (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.mapStep8BucketToMemberEdu === 'function') {
+      const mapped = FC_HOUSEHOLD_DAG.mapStep8BucketToMemberEdu(step8Edu);
+      if (mapped !== undefined) return mapped;
+    }
+    const v = normalizeBn(String(step8Edu || ''));
+    if (!v || v.includes('স্বামী নেই') || v === 'প্রযোজ্য নয়') return '';
+    if (isCloneIlliterateEdu(v)) return 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+    if (v === 'ক্লাস ১-৫ এর মধ্যে' || v === 'প্রাথমিক') return '৫ম/পিইসি/ইবতেদায়ী';
+    if (v === 'ক্লাস ৬-১২ এর মধ্যে' || v === 'মাধ্যমিক' || v === 'উচ্চ মাধ্যমিক') return 'এসএসসি / দাখিল / ও-লেভেল';
+    if (v === 'ক্লাস ১৩ এর উপরে' || v === 'স্নাতক') return 'স্নাতক (সম্মান)';
+    return v;
+  }
+
+  function syncSelfMemberFromStep8HeadEdu() {
+    const headBucket = normalizeStep8Education($('s8HeadEdu')?.value || 'নিরক্ষর', false) || 'নিরক্ষর';
+    const curSelfEdu = selfMemberOverrides.education || '';
+    const curSelfBucket = curSelfEdu ? normalizeStep8Education(curSelfEdu, false) : '';
+    if (!curSelfEdu || curSelfBucket !== headBucket) {
+      selfMemberOverrides.education = mapStep8EduToPortalMemberEdu(headBucket) || 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+    }
+    selfMemberOverrides.literacy = deriveCloneLiteracyFromEdu(selfMemberOverrides.education);
+  }
+
+  function syncStep8HeadEduFromSelfMember(eduVal) {
+    const bucket = normalizeStep8Education(eduVal, false);
+    if (bucket && $('s8HeadEdu')) {
+      setSelectValueNormalized($('s8HeadEdu'), bucket);
+      updateStep8Badge();
+    }
+  }
+
+  function syncHusbandMembersFromStep8SpouseEdu() {
+    const spBucket = normalizeStep8Education($('s8SpouseEdu')?.value || '', true);
+    if (!spBucket || spBucket === 'স্বামী নেই/ প্রযোজ্য নয়') return false;
+    let touched = false;
+    membersList.forEach((m) => {
+      if (!m || normalizeBn(m.relation) !== 'স্বামী') return;
+      if (m.maritalStatus !== 'বিবাহিত') { m.maritalStatus = 'বিবাহিত'; touched = true; }
+      if (m.gender !== 'পুরুষ') { m.gender = 'পুরুষ'; touched = true; }
+      const curBucket = m.education ? normalizeStep8Education(m.education, true) : '';
+      if (!m.education || curBucket !== spBucket) {
+        m.education = mapStep8EduToPortalMemberEdu(spBucket) || 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+        touched = true;
+      }
+      const nextLit = deriveCloneLiteracyFromEdu(m.education);
+      if (m.literacy !== nextLit) {
+        m.literacy = nextLit;
+        touched = true;
+      }
+    });
+    return touched;
+  }
+
+  function syncStep8SpouseEduFromHusbandMember(m, forceOverrideUserEdited = false) {
+    if (!m || normalizeBn(m.relation) !== 'স্বামী' || !$('s8SpouseEdu')) return false;
+    if (!forceOverrideUserEdited && $('s8SpouseEdu').dataset?.userEdited === 'true') return false;
+    const bucket = normalizeStep8Education(m.education || 'নিরক্ষর', true);
+    if (bucket && bucket !== 'স্বামী নেই/ প্রযোজ্য নয়') {
+      const ok = setSelectValueNormalized($('s8SpouseEdu'), bucket);
+      if (ok) updateStep8Badge();
+      return ok;
+    }
+    return false;
   }
 
   function updateS2ScannedSummary() {
@@ -1286,8 +1426,13 @@
     const gender = $('s1Gender')?.value || existing.gender || 'নারী';
     const nameBn = $('s2NameBn')?.value.trim() || existing.nameBn || '';
     const nameEn = ($('s2NameEn')?.value.trim() || simpleBnToEnUpper(nameBn) || existing.nameEn || '').toUpperCase();
-    const selfHeadEdu = mapHeadEduToMemberEdu($('s8HeadEdu')?.value);
-    const defaultEdu = selfHeadEdu || existing.education || 'অক্ষরজ্ঞানহীন';
+    const headBucket = normalizeStep8Education($('s8HeadEdu')?.value || '', false);
+    const mappedPortalHeadEdu = mapStep8EduToPortalMemberEdu(headBucket) || mapHeadEduToMemberEdu($('s8HeadEdu')?.value);
+    const overrideEdu = selfMemberOverrides.education || existing.education || '';
+    const overrideMatchesHead = overrideEdu && headBucket && normalizeStep8Education(overrideEdu, false) === headBucket;
+    const defaultEdu = (overrideMatchesHead ? overrideEdu : (mappedPortalHeadEdu || overrideEdu)) || 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+    const derivedLit = deriveCloneLiteracyFromEdu(defaultEdu);
+    const isSelfStu = (selfMemberOverrides.isStudent || existing.isStudent || (defaultEdu === 'ছাত্র/ছাত্রী' ? 'হ্যাঁ' : 'না'));
     return {
       ...existing,
       relation: 'নিজে',
@@ -1302,12 +1447,15 @@
       gender,
       maritalStatus: $('s2Marital')?.value || existing.maritalStatus || 'বিবাহিত',
       religion: $('s2Religion')?.value || existing.religion || 'ইসলাম',
-      literacy: existing.literacy || (defaultEdu === 'অক্ষরজ্ঞানহীন' ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন'),
+      literacy: derivedLit,
       education: defaultEdu,
-      isStudent: existing.isStudent || (defaultEdu === 'ছাত্র/ছাত্রী' ? 'হ্যাঁ' : 'না'),
-      occupation: selfMemberOverrides.occupation || existing.occupation || (gender === 'পুরুষ' ? 'কৃষি' : 'গৃহিণী'),
-      annualIncome: selfMemberOverrides.annualIncome ?? existing.annualIncome ?? '0',
-      govtJob: selfMemberOverrides.govtJob || existing.govtJob || 'না',
+      isStudent: isSelfStu,
+      healthStatus: selfMemberOverrides.healthStatus || existing.healthStatus || (selfMemberOverrides.disability === 'হ্যাঁ' ? 'প্রতিবন্ধী' : 'কর্মক্ষম'),
+      occupation: isSelfStu === 'হ্যাঁ'
+        ? 'ছাত্র/ছাত্রী'
+        : (selfMemberOverrides.occupation || existing.occupation || (gender === 'পুরুষ' ? 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)' : 'গৃহিণী')),
+      annualIncome: isSelfStu === 'হ্যাঁ' ? '0' : (selfMemberOverrides.annualIncome ?? existing.annualIncome ?? '0'),
+      govtJob: isSelfStu === 'হ্যাঁ' ? 'না' : (selfMemberOverrides.govtJob || existing.govtJob || 'না'),
       disability: selfMemberOverrides.disability || existing.disability || 'না',
       safetyNet: selfMemberOverrides.safetyNet || existing.safetyNet || 'না',
       govCardType: selfMemberOverrides.govCardType ?? existing.govCardType ?? '',
@@ -1377,6 +1525,10 @@
       if (!isNaN(mAgeNum) && mAgeNum < 14 && m.maritalStatus === 'বিবাহিত') {
         logicWarns.push(`সদস্য ${toBnDigits(i + 2)}: বয়স ${toBnDigits(mAgeNum)} অথচ বিবাহিত`);
       }
+      if (m.docType === 'birth_certificate') {
+        const bw = getCloneBrcWarningText('birth_certificate', m.docNum, m.dob);
+        if (bw) logicWarns.push(`সদস্য ${toBnDigits(i + 2)}: ${bw.replace(/^⚠️\s*/, '')}`);
+      }
     });
 
     if (summaryEl) {
@@ -1398,6 +1550,9 @@
       const selfOccOpts = PORTAL_OCCUPATION_OPTIONS.includes(selfMem.occupation)
         ? PORTAL_OCCUPATION_OPTIONS
         : [selfMem.occupation, ...PORTAL_OCCUPATION_OPTIONS].filter(Boolean);
+      const selfEduOpts = PORTAL_EDUCATION_OPTIONS.includes(selfMem.education)
+        ? PORTAL_EDUCATION_OPTIONS
+        : [selfMem.education, ...PORTAL_EDUCATION_OPTIONS].filter(Boolean);
       const selfCardOpts = ['', 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)', 'টিসিবি কার্ড', 'উপবৃত্তি কার্ড (শিক্ষা)', 'বয়স্ক ভাতা', 'বিধবা ভাতা', 'প্রতিবন্ধী ভাতা', 'ভিজিএফ / খাদ্য সহায়তা'];
       selfBoxEl.innerHTML = `
         <div class="oa-self-auto-hdr">
@@ -1418,11 +1573,25 @@
         </div>
         <div class="oa-row-3" style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1;">
           <div class="oa-field">
+            <label>শিক্ষাগত যোগ্যতা* (খানা প্রধান সিঙ্ক)</label>
+            <select data-self-field="education">
+              ${selfEduOpts.map((ed) => `<option value="${escapeHtml(ed)}" ${selfMem.education === ed ? 'selected' : ''}>${escapeHtml(ed)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="oa-field">
+            <label>পড়তে লিখতে পারেন*</label>
+            <select data-self-field="literacy">
+              ${['পড়তে ও লিখতে পারেন', 'কোনোটিই পারেন না'].map((lit) => `<option value="${lit}" ${selfMem.literacy === lit ? 'selected' : ''}>${lit}</option>`).join('')}
+            </select>
+          </div>
+          <div class="oa-field">
             <label>নিজের পেশা</label>
             <select data-self-field="occupation">
               ${selfOccOpts.map((o) => `<option value="${escapeHtml(o)}" ${selfMem.occupation === o ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}
             </select>
           </div>
+        </div>
+        <div class="oa-row-3" style="margin-top:6px;">
           <div class="oa-field">
             <label>নিজে প্রতিবন্ধী / ভাতা?</label>
             <select data-self-field="safetyNet">
@@ -1455,7 +1624,20 @@
     const depRelOptions = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
     listEl.innerHTML = membersList.map((m, idx) => {
       const memNum = idx + 2;
+      const isHusbandRel = normalizeBn(m.relation || '') === 'স্বামী';
+      if (isHusbandRel) {
+        m.maritalStatus = 'বিবাহিত';
+        m.gender = 'পুরুষ';
+      }
       const isSafetyYes = m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা';
+      const brcWarn = getCloneBrcWarningText(m.docType, m.docNum, m.dob);
+      const eduOptions = PORTAL_EDUCATION_OPTIONS.includes(m.education) || !m.education
+        ? PORTAL_EDUCATION_OPTIONS
+        : [m.education, ...PORTAL_EDUCATION_OPTIONS];
+      const curHealth = m.healthStatus || (m.disability === 'হ্যাঁ' ? 'প্রতিবন্ধী' : 'কর্মক্ষম');
+      const healthOptions = PORTAL_HEALTH_OPTIONS.includes(curHealth)
+        ? PORTAL_HEALTH_OPTIONS
+        : [curHealth, ...PORTAL_HEALTH_OPTIONS];
       const relOptionsHtml = depRelOptions
         .concat(m.relation && m.relation !== 'নিজে' && m.relation !== 'নিজ' && !depRelOptions.includes(m.relation) ? [m.relation] : [])
         .map((rel) => `<option value="${escapeHtml(rel)}" ${m.relation === rel ? 'selected' : ''}>${escapeHtml(rel)}</option>`).join('');
@@ -1486,12 +1668,13 @@
             <label>সনদের ধরন</label>
             <select data-m-field="docType" data-midx="${idx}">
               <option value="nid" ${m.docType !== 'birth_certificate' ? 'selected' : ''}>NID</option>
-              <option value="birth_certificate" ${m.docType === 'birth_certificate' ? 'selected' : ''}>জন্ম নিবন্ধন</option>
+              <option value="birth_certificate" ${m.docType === 'birth_certificate' ? 'selected' : ''}>জন্মনিবন্ধন নম্বর</option>
             </select>
           </div>
           <div class="oa-field">
             <label>NID / BRC নম্বর</label>
             <input type="text" data-m-field="docNum" data-midx="${idx}" value="${escapeHtml(m.docNum)}" inputmode="numeric">
+            <small class="oa-brc-warn" data-brc-warn="${idx}" style="color:#b91c1c; font-weight:700; font-size:0.73rem; display:${brcWarn ? 'block' : 'none'}; margin-top:3px;">${escapeHtml(brcWarn)}</small>
           </div>
           <div class="oa-field">
             <label>জন্ম তারিখ</label>
@@ -1519,8 +1702,8 @@
             <input type="number" data-m-field="age" data-midx="${idx}" value="${escapeHtml(m.age)}" min="0" max="125">
           </div>
         </div>
-        <details class="oa-member-extra-details" ${isSafetyYes ? 'open' : ''}>
-          <summary>⚙️ অতিরিক্ত তথ্য (লিঙ্গ, বৈবাহিক, শিক্ষা, পেশা, পিতা-মাতা ও আয়)</summary>
+        <details class="oa-member-extra-details" ${isSafetyYes || isHusbandRel ? 'open' : ''}>
+          <summary>⚙️ অতিরিক্ত তথ্য (লিঙ্গ, বৈবাহিক, শিক্ষা, স্বাস্থ্য, পেশা, পিতা-মাতা ও আয়)</summary>
           <div class="oa-member-extra-body">
             <div class="oa-row-3">
               <div class="oa-field">
@@ -1532,23 +1715,23 @@
                 </select>
               </div>
               <div class="oa-field">
-                <label>বৈবাহিক অবস্থা</label>
-                <select data-m-field="maritalStatus" data-midx="${idx}">
+                <label>বৈবাহিক অবস্থা${isHusbandRel ? ' (স্বামী লকড)' : ''}</label>
+                <select data-m-field="maritalStatus" data-midx="${idx}" ${isHusbandRel ? 'disabled title="খানাপ্রধানের সাথে সম্পর্ক স্বামী হলে বৈবাহিক অবস্থা সর্বদা বিবাহিত"' : ''}>
                   ${['বিবাহিত', 'অবিবাহিত', 'বিধবা', 'বিপত্নীক', 'তালাকপ্রাপ্ত']
-                    .map((ms) => `<option value="${ms}" ${m.maritalStatus === ms ? 'selected' : ''}>${ms}</option>`).join('')}
+                    .map((ms) => `<option value="${ms}" ${(isHusbandRel ? 'বিবাহিত' : m.maritalStatus) === ms ? 'selected' : ''}>${ms}</option>`).join('')}
                 </select>
               </div>
               <div class="oa-field">
-                <label>শিক্ষা / ছাত্র অবস্থা</label>
+                <label>শিক্ষাগত যোগ্যতা*${isHusbandRel ? ' (স্বামীর শিক্ষা সিঙ্ক)' : ''}</label>
                 <select data-m-field="education" data-midx="${idx}">
-                  ${['অক্ষরজ্ঞানহীন', 'প্রাথমিক', 'মাধ্যমিক', 'উচ্চ মাধ্যমিক', 'স্নাতক', 'ছাত্র/ছাত্রী']
-                    .map((ed) => `<option value="${ed}" ${m.education === ed ? 'selected' : ''}>${ed}</option>`).join('')}
+                  ${eduOptions
+                    .map((ed) => `<option value="${escapeHtml(ed)}" ${m.education === ed ? 'selected' : ''}>${escapeHtml(ed)}</option>`).join('')}
                 </select>
               </div>
             </div>
             <div class="oa-row-3">
               <div class="oa-field">
-                <label>পেশা</label>
+                <label>জীবিকা / পেশা*</label>
                 <select data-m-field="occupation" data-midx="${idx}">
                   ${(() => {
                     const occVal = m.occupation === 'ছাত্র' ? 'ছাত্র/ছাত্রী' : (m.occupation === 'শিশু' ? 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)' : (m.occupation || ''));
@@ -1569,24 +1752,24 @@
             </div>
             <div class="oa-row-3">
               <div class="oa-field">
-                <label>পড়তে লিখতে পারেন?</label>
+                <label>পড়তে লিখতে পারেন*</label>
                 <select data-m-field="literacy" data-midx="${idx}">
                   ${['', 'পড়তে ও লিখতে পারেন', 'কোনোটিই পারেন না']
                     .map((l) => `<option value="${l}" ${(m.literacy || '') === l ? 'selected' : ''}>${l || 'স্বয়ংক্রিয়'}</option>`).join('')}
                 </select>
               </div>
               <div class="oa-field">
-                <label>বর্তমানে শিক্ষার্থী? (৩–৩৪ বছর)</label>
+                <label>বর্তমানে শিক্ষার্থী? (৩–৩৪ বছর)*</label>
                 <select data-m-field="isStudent" data-midx="${idx}">
-                  <option value="না" ${m.isStudent !== 'হ্যাঁ' ? 'selected' : ''}>না</option>
-                  <option value="হ্যাঁ" ${m.isStudent === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option>
+                  <option value="না" ${(m.isStudent !== 'হ্যাঁ' && m.isStudent !== 'হ্যা') ? 'selected' : ''}>না</option>
+                  <option value="হ্যাঁ" ${(m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা') ? 'selected' : ''}>হ্যাঁ</option>
                 </select>
               </div>
               <div class="oa-field">
-                <label>প্রতিবন্ধী / রোগী?</label>
-                <select data-m-field="disability" data-midx="${idx}">
-                  <option value="না" ${m.disability !== 'হ্যাঁ' ? 'selected' : ''}>না</option>
-                  <option value="হ্যাঁ" ${m.disability === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option>
+                <label>স্বাস্থ্য অবস্থা/কর্মক্ষমতা*</label>
+                <select data-m-field="healthStatus" data-midx="${idx}">
+                  ${healthOptions
+                    .map((hs) => `<option value="${escapeHtml(hs)}" ${curHealth === hs ? 'selected' : ''}>${escapeHtml(hs)}</option>`).join('')}
                 </select>
               </div>
             </div>
@@ -1603,14 +1786,21 @@
                 </select>
               </div>
               <div class="oa-field">
+                <label>প্রতিবন্ধী / রোগী?</label>
+                <select data-m-field="disability" data-midx="${idx}">
+                  <option value="না" ${m.disability !== 'হ্যাঁ' ? 'selected' : ''}>না</option>
+                  <option value="হ্যাঁ" ${m.disability === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option>
+                </select>
+              </div>
+            </div>
+            <div class="oa-row-3">
+              <div class="oa-field">
                 <label>সমাজসেবা প্রশিক্ষণ/সুবিধা?</label>
                 <select data-m-field="socialTraining" data-midx="${idx}">
                   <option value="না" ${m.socialTraining !== 'হ্যাঁ' ? 'selected' : ''}>না</option>
                   <option value="হ্যাঁ" ${m.socialTraining === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option>
                 </select>
               </div>
-            </div>
-            <div class="oa-row-3">
               <div class="oa-field">
                 <label>বিদেশে বসবাসরত?</label>
                 <select data-m-field="livingAbroad" data-midx="${idx}">
@@ -1629,21 +1819,35 @@
   function smartSyncMemberEntry(m, changedField) {
     if (!m) return false;
     let reRender = false;
+    const isIllitEdu = (rawEd) => {
+      const e = normalizeBn(String(rawEd || ''));
+      return !e || e === 'নিরক্ষর' || e === 'অক্ষরজ্ঞানহীন' || e.includes('নিরক্ষর/') || e.includes('কোনো শিক্ষা প্রতিষ্ঠানে যায়নি') || e.includes('কোনো প্রাতিষ্ঠানিক শিক্ষা নেই');
+    };
+    const r = normalizeBn(m.relation || '');
+    // Rule 3: খানাপ্রধানের সাথে সম্পর্ক == স্বামী -> বৈবাহিক অবস্থা সর্বদা বিবাহিত
+    if (r === 'স্বামী') {
+      if (m.gender !== 'পুরুষ') { m.gender = 'পুরুষ'; reRender = true; }
+      if (m.maritalStatus !== 'বিবাহিত') { m.maritalStatus = 'বিবাহিত'; reRender = true; }
+    }
     if (changedField === 'relation') {
-      const r = normalizeBn(m.relation || '');
       if (['স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাসুর', 'জামাই', 'জামাতা'].includes(r) && m.gender !== 'পুরুষ') { m.gender = 'পুরুষ'; reRender = true; }
       else if (['স্ত্রী', 'কন্যা', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'শ্বাশুড়ি', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ননদ', 'জা'].includes(r) && m.gender !== 'নারী') { m.gender = 'নারী'; reRender = true; }
-      if (['স্বামী', 'স্ত্রী', 'পিতা', 'মাতা', 'শ্বশুর', 'শ্বাশুড়ি', 'শাশুড়ি', 'ছেলের বউ'].includes(r) && (!m.maritalStatus || m.maritalStatus === 'অবিবাহিত')) {
+      if (r === 'স্বামী') {
+        m.maritalStatus = 'বিবাহিত';
+        reRender = true;
+      } else if (['স্ত্রী', 'পিতা', 'মাতা', 'শ্বশুর', 'শ্বাশুড়ি', 'শাশুড়ি', 'ছেলের বউ'].includes(r) && (!m.maritalStatus || m.maritalStatus === 'অবিবাহিত')) {
         m.maritalStatus = 'বিবাহিত';
         reRender = true;
       }
-      if (['স্ত্রী', 'মাতা', 'ছেলের বউ'].includes(r) && (!m.occupation || m.occupation === 'ছাত্র')) {
+      if (['স্ত্রী', 'মাতা', 'ছেলের বউ'].includes(r) && (!m.occupation || m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী')) {
         m.occupation = 'গৃহিণী';
-        if (m.education === 'ছাত্র/ছাত্রী') m.education = 'অক্ষরজ্ঞানহীন';
+        if (m.education === 'ছাত্র/ছাত্রী') m.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+        if (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা') m.isStudent = 'না';
         reRender = true;
-      } else if (['স্বামী', 'পিতা'].includes(r) && m.occupation === 'ছাত্র') {
-        m.occupation = 'কৃষি';
-        if (m.education === 'ছাত্র/ছাত্রী') m.education = 'অক্ষরজ্ঞানহীন';
+      } else if (['স্বামী', 'পিতা'].includes(r) && (m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী')) {
+        m.occupation = 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)';
+        if (m.education === 'ছাত্র/ছাত্রী') m.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+        if (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা') m.isStudent = 'না';
         reRender = true;
       }
       if ((r === 'পুত্র' || r === 'কন্যা')) {
@@ -1664,23 +1868,51 @@
         updateS2ScannedSummary();
       }
     }
+
+    const rawAgeStr = normalizeDigits(String(m.age ?? '')).replace(/[^0-9]/g, '');
+    const ageNum = rawAgeStr !== '' ? parseInt(rawAgeStr, 10) : NaN;
+    const isAge0To4 = !Number.isNaN(ageNum) && ageNum >= 0 && ageNum <= 4;
+
+    // Rule 5: Age 0 to 4 year rules (takes precedence over student occupation/health rule)
+    if (isAge0To4 && (changedField === 'dob' || changedField === 'age' || !changedField || changedField === 'isStudent' || changedField === 'education')) {
+      if (r !== 'স্বামী' && m.maritalStatus !== 'অবিবাহিত') m.maritalStatus = 'অবিবাহিত';
+      m.literacy = 'কোনোটিই পারেন না';
+      m.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+      m.isStudent = 'হ্যাঁ';
+      m.occupation = 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)';
+      m.healthStatus = (m.disability === 'হ্যাঁ' || normalizeBn(m.healthStatus || '') === 'প্রতিবন্ধী')
+        ? 'প্রতিবন্ধী'
+        : (ageNum <= 2 ? 'সম্পূর্ণ অক্ষম' : 'আংশিক কর্মক্ষম');
+      m.annualIncome = '0';
+      m.govtJob = 'না';
+      reRender = true;
+      return reRender;
+    }
+
     if (changedField === 'education') {
-      if (m.education === 'অক্ষরজ্ঞানহীন') m.literacy = 'কোনোটিই পারেন না';
-      else if (m.education) m.literacy = 'পড়তে ও লিখতে পারেন';
+      m.literacy = isIllitEdu(m.education) ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন';
       if (m.education === 'ছাত্র/ছাত্রী') {
         m.isStudent = 'হ্যাঁ';
+        m.occupation = 'ছাত্র/ছাত্রী';
+        m.healthStatus = (m.disability === 'হ্যাঁ' || normalizeBn(m.healthStatus || '') === 'প্রতিবন্ধী') ? 'প্রতিবন্ধী' : 'কর্মক্ষম';
+        m.annualIncome = '0';
+        m.govtJob = 'না';
         if (m.safetyNet === 'হ্যাঁ' && !m.govCardType) m.govCardType = 'উপবৃত্তি কার্ড (শিক্ষা)';
       }
       reRender = true;
     }
-    if (changedField === 'isStudent') {
-      if (m.isStudent === 'হ্যাঁ') {
+    if (changedField === 'isStudent' || (!changedField && (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা'))) {
+      if (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা') {
+        // Rule 6: বর্তমানে শিক্ষার্থী? (৩–৩৪ বছর)* == হ্যা -> জীবিকা=ছাত্র/ছাত্রী, স্বাস্থ্য=কর্মক্ষম, আয়=0, সরকারি চাকরি=না
         m.literacy = 'পড়তে ও লিখতে পারেন';
-        if (!m.occupation || m.occupation === 'শিশু' || m.occupation === 'কর্মহীন') m.occupation = 'ছাত্র';
-        if (!m.education || m.education === 'অক্ষরজ্ঞানহীন') m.education = 'ছাত্র/ছাত্রী';
-        if (m.safetyNet !== 'না' && !m.govCardType) m.govCardType = 'উপবৃত্তি কার্ড (শিক্ষা)';
+        m.occupation = 'ছাত্র/ছাত্রী';
+        m.healthStatus = (m.disability === 'হ্যাঁ' || normalizeBn(m.healthStatus || '') === 'প্রতিবন্ধী') ? 'প্রতিবন্ধী' : 'কর্মক্ষম';
+        m.annualIncome = '0';
+        m.govtJob = 'না';
+        if (isIllitEdu(m.education)) m.education = 'ছাত্র/ছাত্রী';
+        if (changedField === 'isStudent' && m.safetyNet !== 'না' && !m.govCardType) m.govCardType = 'উপবৃত্তি কার্ড (শিক্ষা)';
         reRender = true;
-      } else if (m.isStudent === 'না') {
+      } else if (changedField === 'isStudent' && m.isStudent === 'না') {
         if (m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী') m.occupation = '';
         reRender = true;
       }
@@ -1688,11 +1920,23 @@
     if (changedField === 'occupation') {
       if (m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী') {
         m.isStudent = 'হ্যাঁ';
+        m.occupation = 'ছাত্র/ছাত্রী';
+        m.healthStatus = (m.disability === 'হ্যাঁ' || normalizeBn(m.healthStatus || '') === 'প্রতিবন্ধী') ? 'প্রতিবন্ধী' : 'কর্মক্ষম';
         m.annualIncome = '0';
+        m.govtJob = 'না';
         m.literacy = 'পড়তে ও লিখতে পারেন';
         reRender = true;
-      } else if (['গৃহিণী', 'শিশু', 'কর্মহীন'].includes(m.occupation) && !m.annualIncome) {
+      } else if (['গৃহিণী', 'শিশু', 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)', 'কর্মহীন'].includes(m.occupation) && !m.annualIncome) {
         m.annualIncome = '0';
+        reRender = true;
+      }
+    }
+    if (changedField === 'disability') {
+      if (m.disability === 'হ্যাঁ') {
+        m.healthStatus = 'প্রতিবন্ধী';
+        reRender = true;
+      } else if (normalizeBn(m.healthStatus || '') === 'প্রতিবন্ধী') {
+        m.healthStatus = 'কর্মক্ষম';
         reRender = true;
       }
     }
@@ -1701,7 +1945,7 @@
         m.govCardType = '';
         reRender = true;
       } else if ((m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা') && !m.govCardType) {
-        m.govCardType = m.isStudent === 'হ্যাঁ'
+        m.govCardType = (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা')
           ? 'উপবৃত্তি কার্ড (শিক্ষা)'
           : 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)';
         reRender = true;
@@ -1712,20 +1956,16 @@
       reRender = true;
     }
     if (changedField === 'dob' || changedField === 'age') {
-      const ageNum = parseInt(normalizeDigits(String(m.age ?? '')).replace(/[^0-9]/g, ''), 10);
-      if (!isNaN(ageNum)) {
-        if (ageNum < 18 && m.maritalStatus !== 'অবিবাহিত') { m.maritalStatus = 'অবিবাহিত'; reRender = true; }
-        if (ageNum >= 5 && ageNum <= 18 && (!m.occupation || m.occupation === 'শিশু')) {
+      if (!Number.isNaN(ageNum)) {
+        if (r !== 'স্বামী' && ageNum < 18 && m.maritalStatus !== 'অবিবাহিত') { m.maritalStatus = 'অবিবাহিত'; reRender = true; }
+        if (ageNum >= 5 && ageNum <= 18 && (!m.occupation || m.occupation === 'শিশু' || m.occupation === 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)')) {
           m.education = 'ছাত্র/ছাত্রী';
-          m.occupation = 'ছাত্র';
+          m.occupation = 'ছাত্র/ছাত্রী';
+          m.healthStatus = (m.disability === 'হ্যাঁ') ? 'প্রতিবন্ধী' : 'কর্মক্ষম';
+          m.annualIncome = '0';
+          m.govtJob = 'না';
           m.literacy = 'পড়তে ও লিখতে পারেন';
           m.isStudent = 'হ্যাঁ';
-          reRender = true;
-        } else if (ageNum < 5 && (m.education === 'ছাত্র/ছাত্রী' || m.occupation === 'ছাত্র')) {
-          m.education = 'অক্ষরজ্ঞানহীন';
-          m.occupation = 'শিশু';
-          m.literacy = 'কোনোটিই পারেন না';
-          m.isStudent = 'না';
           reRender = true;
         }
       }
@@ -1764,13 +2004,10 @@
       if (derivedLabor) setSelectValueNormalized($('s8Labor'), derivedLabor);
     }
 
-    const spouseMem = membersList.find((m) => m.relation === 'স্বামী' || m.relation === 'স্ত্রী');
+    const spouseMem = membersList.find((m) => normalizeBn(m.relation) === 'স্বামী' || normalizeBn(m.relation) === 'স্ত্রী');
     if (spouseMem?.education && $('s8SpouseEdu') && $('s8SpouseEdu').dataset?.userEdited !== 'true') {
-      const ed = spouseMem.education;
-      if (ed === 'অক্ষরজ্ঞানহীন') setSelectValueNormalized($('s8SpouseEdu'), 'নিরক্ষর');
-      else if (ed === 'প্রাথমিক') setSelectValueNormalized($('s8SpouseEdu'), 'ক্লাস ১-৫ এর মধ্যে');
-      else if (ed === 'মাধ্যমিক' || ed === 'উচ্চ মাধ্যমিক') setSelectValueNormalized($('s8SpouseEdu'), 'ক্লাস ৬-১২ এর মধ্যে');
-      else if (ed === 'স্নাতক') setSelectValueNormalized($('s8SpouseEdu'), 'ক্লাস ১৩ এর উপরে');
+      const spBucket = normalizeStep8Education(spouseMem.education, true);
+      if (spBucket) setSelectValueNormalized($('s8SpouseEdu'), spBucket);
     }
     syncSmartStep8Children();
     updateSection5Totals();
@@ -1891,7 +2128,19 @@
       payload: {
         _manualOnlyMode: true,
         _customizedSteps: Array.from(customizedStepsSet),
-        selfMember: { ...selfMemberOverrides },
+        selfMember: (() => {
+          const sm = buildSelfMemberEntry({});
+          return {
+            ...selfMemberOverrides,
+            education: sm.education,
+            literacy: sm.literacy,
+            occupation: sm.occupation,
+            healthStatus: sm.healthStatus,
+            isStudent: sm.isStudent,
+            annualIncome: sm.annualIncome,
+            govtJob: sm.govtJob
+          };
+        })(),
         step1: { docType, docNumber: canonDoc, dob, gender: $('s1Gender').value },
         step2: {
           nameBn,
@@ -1985,13 +2234,15 @@
           const mDob = standardizeDate(m?.dob || '');
           const mDocType = m?.docType === 'birth_certificate' ? 'birth_certificate' : 'nid';
           const mDocNum = canonicalizeDocNumber(m?.docNum || '', mDob, mDocType);
+          const isHus = normalizeBn(m?.relation || '') === 'স্বামী';
           return {
             ...m,
             docType: mDocType,
             docNum: mDocNum,
             dob: mDob,
             age: m?.age || computeAgeFromDob(mDob) || '',
-            gender: normalizeBn(m?.gender || 'নারী')
+            gender: isHus ? 'পুরুষ' : normalizeBn(m?.gender || 'নারী'),
+            maritalStatus: isHus ? 'বিবাহিত' : (m?.maritalStatus || 'অবিবাহিত')
           };
         }),
         step10_money: money,
@@ -2196,6 +2447,7 @@
       };
       updatePhotoPreviews();
       updateCanonicalDocPreview();
+      updateNomineeBrcPreview();
       updateSpouseVisibility();
       updatePermAddressVisibility();
       updateSection5Totals();
@@ -2302,6 +2554,7 @@
     if ($('s2AutoIdentityWrap')) $('s2AutoIdentityWrap').classList.add('oa-hidden-auto');
     updatePhotoPreviews();
     updateCanonicalDocPreview();
+    updateNomineeBrcPreview();
     updateSpouseVisibility();
     updateSection5Totals();
     updateStep6Badge();
@@ -2645,27 +2898,43 @@
     }
 
     let maritalStatus = 'অবিবাহিত';
-    if (ageNum !== null && ageNum < 18) maritalStatus = 'অবিবাহিত';
+    if (normalizeBn(relation) === 'স্বামী') maritalStatus = 'বিবাহিত';
+    else if (ageNum !== null && ageNum < 18) maritalStatus = 'অবিবাহিত';
     else if (['স্বামী', 'স্ত্রী', 'পিতা', 'মাতা'].includes(relation)) maritalStatus = 'বিবাহিত';
     else if (ageNum !== null && ageNum >= 26 && relation === 'পুত্র') maritalStatus = 'বিবাহিত';
 
-    let education = 'প্রাথমিক';
-    let occupation = gender === 'নারী' ? 'গৃহিণী' : 'কৃষি';
+    let education = '৫ম/পিইসি/ইবতেদায়ী';
+    let occupation = gender === 'নারী' ? 'গৃহিণী' : 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)';
     let isStudent = 'না';
     let literacy = 'পড়তে ও লিখতে পারেন';
+    let healthStatus = 'কর্মক্ষম';
+    let annualIncome = occupation === 'গৃহিণী' ? '0' : '';
+    let govtJob = 'না';
     let govCardType = '';
 
-    if (ageNum !== null && ageNum < 5) {
-      education = 'অক্ষরজ্ঞানহীন';
-      occupation = 'শিশু';
+    if (normalizeBn(relation) === 'স্বামী') {
+      const spEduVal = typeof $ === 'function' ? $('s8SpouseEdu')?.value : '';
+      const mappedSpEdu = spEduVal ? mapStep8EduToPortalMemberEdu(spEduVal) : '';
+      education = mappedSpEdu || 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+      literacy = deriveCloneLiteracyFromEdu(education);
+    } else if (ageNum !== null && ageNum < 5) {
+      education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+      occupation = 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)';
       literacy = 'কোনোটিই পারেন না';
+      isStudent = 'হ্যাঁ';
+      healthStatus = ageNum <= 2 ? 'সম্পূর্ণ অক্ষম' : 'আংশিক কর্মক্ষম';
+      annualIncome = '0';
+      govtJob = 'না';
     } else if (ageNum !== null && ageNum >= 5 && ageNum <= 18) {
       education = 'ছাত্র/ছাত্রী';
-      occupation = 'ছাত্র';
+      occupation = 'ছাত্র/ছাত্রী';
       isStudent = 'হ্যাঁ';
+      healthStatus = 'কর্মক্ষম';
+      annualIncome = '0';
+      govtJob = 'না';
       govCardType = 'উপবৃত্তি কার্ড (শিক্ষা)';
     } else if (ageNum !== null && ageNum >= 60) {
-      education = 'অক্ষরজ্ঞানহীন';
+      education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
       literacy = 'কোনোটিই পারেন না';
     }
 
@@ -2680,13 +2949,15 @@
       docNum: canonicalizeDocNumber(d.doc_number || d.nid_number || d.birth_reg_no || '', dob, d.doc_type || 'nid'),
       dob,
       age: ageStr,
-      gender: normalizeBn(gender),
+      gender: normalizeBn(relation) === 'স্বামী' ? 'পুরুষ' : normalizeBn(gender),
       maritalStatus,
       literacy,
       education,
       isStudent,
+      healthStatus,
       occupation,
-      annualIncome: ['শিশু', 'ছাত্র', 'গৃহিণী'].includes(occupation) ? '0' : '',
+      annualIncome,
+      govtJob,
       disability: 'না',
       safetyNet: govCardType ? 'হ্যাঁ' : 'না',
       govCardType
@@ -2756,6 +3027,7 @@
       }
       const step7Card = document.querySelector('.oa-step-card[data-step="7"]');
       if (step7Card) step7Card.classList.remove('collapsed');
+      updateNomineeBrcPreview();
       updateReadinessAndCollect();
       if (picked?.warnings?.length) {
         showBanner($('oaSaveStatusBanner'), `⚠️ ${picked.warnings[0]}`, 'warn');
@@ -3926,6 +4198,9 @@
     ['s1DocType', 's1DocNumber', 's1Dob', 's1Gender', 's2NameBn', 's2NameEn', 's2FatherBn', 's2MotherBn', 's2Marital', 's2Religion', 's2SpouseBn', 's8HeadEdu'].forEach((id) => {
       if (!$(id)) return;
       const onPrimarySync = () => {
+        if (id === 's8HeadEdu') {
+          syncSelfMemberFromStep8HeadEdu();
+        }
         syncSelfMemberFromPrimary();
         const appGender = $('s1Gender')?.value || 'নারী';
         const appName = $('s2NameBn')?.value.trim() || '';
@@ -3976,6 +4251,11 @@
       $('s2Mobile').addEventListener('input', syncS2MobileDependents);
       $('s2Mobile').addEventListener('change', syncS2MobileDependents);
     }
+    ['s7NomDocType', 's7NomDoc', 's7NomDob'].forEach((id) => {
+      if (!$(id)) return;
+      $(id).addEventListener('input', () => { updateNomineeBrcPreview(); renderClonePmtGate(); });
+      $(id).addEventListener('change', () => { updateNomineeBrcPreview(); renderClonePmtGate(); });
+    });
     if ($('s7NomMobile')) {
       $('s7NomMobile').addEventListener('input', (e) => {
         if (e.isTrusted) {
@@ -4074,7 +4354,16 @@
       $('s8Rooms').addEventListener('input', (e) => { if (e.isTrusted) $('s8Rooms').dataset.userEdited = 'true'; updateStep8Badge(); });
       $('s8Rooms').addEventListener('change', (e) => { if (e.isTrusted) $('s8Rooms').dataset.userEdited = 'true'; updateStep8Badge(); });
     }
-    if ($('s8SpouseEdu')) $('s8SpouseEdu').addEventListener('change', () => { $('s8SpouseEdu').dataset.userEdited = 'true'; updateStep8Badge(); });
+    if ($('s8SpouseEdu')) {
+      $('s8SpouseEdu').addEventListener('change', () => {
+        $('s8SpouseEdu').dataset.userEdited = 'true';
+        if (syncHusbandMembersFromStep8SpouseEdu()) {
+          renderMembers();
+        }
+        updateStep8Badge();
+        updateReadinessAndCollect();
+      });
+    }
     if ($('s8Children')) $('s8Children').addEventListener('change', () => { $('s8Children').dataset.userEdited = 'true'; updateStep8Badge(); syncStep10IfAuto(); });
     if ($('s8Labor')) $('s8Labor').addEventListener('change', () => {
       const lv = $('s8Labor').value;
@@ -4100,6 +4389,18 @@
         const f = e.target?.getAttribute?.('data-self-field');
         if (!f) return;
         selfMemberOverrides[f] = e.target.value;
+        if (f === 'education') {
+          selfMemberOverrides.literacy = deriveCloneLiteracyFromEdu(e.target.value);
+          syncStep8HeadEduFromSelfMember(e.target.value);
+        } else if (f === 'literacy') {
+          if (e.target.value === 'কোনোটিই পারেন না') {
+            selfMemberOverrides.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
+            syncStep8HeadEduFromSelfMember(selfMemberOverrides.education);
+          } else if (isCloneIlliterateEdu(selfMemberOverrides.education || buildSelfMemberEntry({}).education)) {
+            selfMemberOverrides.education = '৫ম/পিইসি/ইবতেদায়ী';
+            syncStep8HeadEduFromSelfMember(selfMemberOverrides.education);
+          }
+        }
         if (f === 'safetyNet') {
           if (e.target.value === 'না') selfMemberOverrides.govCardType = '';
           else if (!selfMemberOverrides.govCardType) selfMemberOverrides.govCardType = 'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)';
@@ -4177,17 +4478,21 @@
       const preferSpouse = !hasSpouseAlready && appMarital === 'বিবাহিত' && membersList.length === 0;
       const nextRel = preferSpouse ? (appGender === 'পুরুষ' ? 'স্ত্রী' : 'স্বামী') : 'পুত্র';
       const nextGender = nextRel === 'স্বামী' || nextRel === 'পুত্র' ? 'পুরুষ' : 'নারী';
+      const initSpouseEdu = nextRel === 'স্বামী'
+        ? (mapStep8EduToPortalMemberEdu($('s8SpouseEdu')?.value || 'নিরক্ষর') || 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি')
+        : 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
       membersList.push({
         nameBn: '', nameEn: '',
         fatherBn: nextRel === 'পুত্র' ? (appGender === 'পুরুষ' ? appName : spouseName) : '',
         motherBn: nextRel === 'পুত্র' ? (appGender === 'নারী' ? appName : spouseName) : '',
         relation: nextRel, docType: preferSpouse ? 'nid' : 'birth_certificate',
         docNum: '', dob: '', age: '', gender: nextGender, maritalStatus: preferSpouse ? 'বিবাহিত' : 'অবিবাহিত',
-        literacy: preferSpouse ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন',
-        education: preferSpouse ? 'অক্ষরজ্ঞানহীন' : 'ছাত্র/ছাত্রী',
+        literacy: preferSpouse ? deriveCloneLiteracyFromEdu(initSpouseEdu) : 'পড়তে ও লিখতে পারেন',
+        education: preferSpouse ? initSpouseEdu : 'ছাত্র/ছাত্রী',
         isStudent: preferSpouse ? 'না' : 'হ্যাঁ',
-        occupation: preferSpouse ? (nextGender === 'নারী' ? 'গৃহিণী' : 'কৃষি') : 'ছাত্র',
-        annualIncome: '0', disability: 'না', govCardType: preferSpouse ? '' : 'উপবৃত্তি কার্ড (শিক্ষা)'
+        healthStatus: 'কর্মক্ষম',
+        occupation: preferSpouse ? (nextGender === 'নারী' ? 'গৃহিণী' : 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)') : 'ছাত্র/ছাত্রী',
+        annualIncome: '0', govtJob: 'না', disability: 'না', govCardType: preferSpouse ? '' : 'উপবৃত্তি কার্ড (শিক্ষা)'
       });
       renderMembers();
       syncMemberCountsToStep5();
@@ -4217,7 +4522,16 @@
         }
         if (field === 'dob') {
           const age = computeAgeFromDob(e.target.value);
-          if (age) membersList[idx].age = age;
+          if (age !== '') membersList[idx].age = age;
+        }
+        if (field === 'docNum' || field === 'dob' || field === 'docType') {
+          const card = e.target.closest('.oa-member-card');
+          const warnEl = card?.querySelector(`[data-brc-warn="${idx}"]`);
+          if (warnEl) {
+            const bw = getCloneBrcWarningText(membersList[idx].docType, membersList[idx].docNum, membersList[idx].dob);
+            warnEl.textContent = bw;
+            warnEl.style.display = bw ? 'block' : 'none';
+          }
         }
       }
     });
@@ -4229,7 +4543,24 @@
           e.target.value = 'অন্যান্য';
         }
         membersList[idx][field] = e.target.value;
+        if (field === 'dob') {
+          const age = computeAgeFromDob(e.target.value);
+          if (age !== '') membersList[idx].age = age;
+        }
         let needRender = smartSyncMemberEntry(membersList[idx], field);
+        if (field === 'docType') needRender = true;
+        if (normalizeBn(membersList[idx].relation) === 'স্বামী') {
+          if (field === 'education') {
+            syncStep8SpouseEduFromHusbandMember(membersList[idx], true);
+          } else if (field === 'relation') {
+            if ($('s8SpouseEdu')?.dataset?.userEdited === 'true') {
+              syncHusbandMembersFromStep8SpouseEdu();
+            } else {
+              syncStep8SpouseEduFromHusbandMember(membersList[idx], true);
+            }
+            needRender = true;
+          }
+        }
         if ((field === 'motherBn' || field === 'fatherBn' || field === 'gender') && typeof isSamePersonName === 'function') {
           const appNameBn = $('s2NameBn')?.value.trim() || '';
           const appNameEn = $('s2NameEn')?.value.trim() || '';

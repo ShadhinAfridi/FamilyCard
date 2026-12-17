@@ -9152,6 +9152,20 @@ ${JSON.stringify(sourceOnly)}`;
         const saved = typeof savePreloadedFamilyMembers === 'function' ? savePreloadedFamilyMembers(draftList) : draftList;
         mModal.style.display = 'none';
         syncBmModalBodyLock();
+        const extraCards = depCards.filter((dc) => !usedCards.has(dc));
+        let extraWarnEl = tab6.querySelector('#fc-s6-extra-cards-warn');
+        if (extraCards.length > 0) {
+          if (!extraWarnEl) {
+            extraWarnEl = document.createElement('div');
+            extraWarnEl.id = 'fc-s6-extra-cards-warn';
+            extraWarnEl.style.cssText = 'background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;border-radius:10px;padding:9px 12px;margin:8px 0;font-weight:800;font-size:12.5px;';
+            const wrap6 = tab6.querySelector('.v-expansion-panel-content__wrap') || tab6;
+            wrap6.insertBefore(extraWarnEl, wrap6.firstChild);
+          }
+          extraWarnEl.textContent = `⚠️ সতর্কতা: পোর্টালে অতিরিক্ত ${toBnDigits(extraCards.length)}টি সদস্য কার্ড আছে যা এই আবেদনের তালিকায় নেই — অপ্রয়োজনীয় কার্ড মুছে ফেলুন!`;
+        } else if (extraWarnEl) {
+          extraWarnEl.remove();
+        }
         if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
         showToast(`✅ ${toBnDigits(saved.length)} জন সদস্য (২+) সংরক্ষিত ও ধাপ ২/৫/৭/৮-এ সিঙ্ক হয়েছে!`);
       };
@@ -11940,6 +11954,20 @@ ${JSON.stringify(sourceOnly)}`;
       }
       const updated = trackSection8Data();
       if (filled > 0) {
+        const extraCards = depCards.filter((dc) => !usedCards.has(dc));
+        let extraWarnEl = tab6.querySelector('#fc-s6-extra-cards-warn');
+        if (extraCards.length > 0) {
+          if (!extraWarnEl) {
+            extraWarnEl = document.createElement('div');
+            extraWarnEl.id = 'fc-s6-extra-cards-warn';
+            extraWarnEl.style.cssText = 'background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;border-radius:10px;padding:9px 12px;margin:8px 0;font-weight:800;font-size:12.5px;';
+            const wrap6 = tab6.querySelector('.v-expansion-panel-content__wrap') || tab6;
+            wrap6.insertBefore(extraWarnEl, wrap6.firstChild);
+          }
+          extraWarnEl.textContent = `⚠️ সতর্কতা: পোর্টালে অতিরিক্ত ${toBnDigits(extraCards.length)}টি সদস্য কার্ড আছে যা এই আবেদনের তালিকায় নেই — অপ্রয়োজনীয় কার্ড মুছে ফেলুন!`;
+        } else if (extraWarnEl) {
+          extraWarnEl.remove();
+        }
         if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
         if (typeof handleSection9MoneyUsage === 'function') handleSection9MoneyUsage(false);
         updateSummaryBadge(true);
@@ -21014,21 +21042,28 @@ ${JSON.stringify(sourceOnly)}`;
         if (typeof activeLockedApp !== 'undefined' && activeLockedApp && activeLockedApp.appId) {
           showToast(`🔒 রুম স্ক্যান এসেছে (${msg.payload?.name_bn || ''}) — বর্তমান লকড আবেদন সুরক্ষিত আছে`);
         } else {
-          const curFid = scrapeFamilyId() || '';
-          const norm = normalizeApplicantPayload({
-            ...msg.payload,
-            family_id: msg.payload.family_id || curFid
-          });
-          lastExtractedData = norm;
-          cacheFamilyScan(norm);
-          adoptOrStartPortalTimerForScan(norm, {
-            startReason: 'bm_room_fill_applicant',
-            remoteStartedAtMs: Number(msg.payload?.survey_started_at_ms || 0),
-            remoteSessionId: String(msg.payload?.survey_session_id || '')
-          });
-          renderLastScanPreview(norm);
-          window.__fcStep1FilledKey = '';
-          fillPortalFields(norm, { overwriteExisting: false });
+          const portalCheck = typeof doesPortalDocMatchCandidate === 'function'
+            ? doesPortalDocMatchCandidate(msg.payload)
+            : { ok: true };
+          if (!portalCheck.ok) {
+            showToast(`⚠️ রুম স্ক্যান (${msg.payload?.name_bn || ''}) বর্তমান পোর্টালের NID/Family ID-র সাথে মিলছে না — অটো-ফিল বন্ধ আছে`);
+          } else {
+            const curFid = scrapeFamilyId() || '';
+            const norm = normalizeApplicantPayload({
+              ...msg.payload,
+              family_id: msg.payload.family_id || curFid
+            });
+            lastExtractedData = norm;
+            cacheFamilyScan(norm);
+            adoptOrStartPortalTimerForScan(norm, {
+              startReason: 'bm_room_fill_applicant',
+              remoteStartedAtMs: Number(msg.payload?.survey_started_at_ms || 0),
+              remoteSessionId: String(msg.payload?.survey_session_id || '')
+            });
+            renderLastScanPreview(norm);
+            window.__fcStep1FilledKey = '';
+            fillPortalFields(norm, { overwriteExisting: false });
+          }
         }
       }
     }
@@ -22609,7 +22644,7 @@ ${JSON.stringify(sourceOnly)}`;
             <button type="button" id="fc-tq-btn-refill" class="fc-tq-btn primary">⚡ বর্তমান ধাপ ফিল</button>
             <button type="button" id="fc-tq-btn-done" class="fc-tq-btn primary">✅ সাবমিট সম্পন্ন</button>
             <button type="button" id="fc-tq-btn-fix" class="fc-tq-btn warn">⚠️ ${colLabel}-কে ফেরত</button>
-            <button type="button" id="fc-tq-btn-unlock" class="fc-tq-btn danger">✕ আনলক</button>
+            <button type="button" id="fc-tq-btn-unlock" class="fc-tq-btn" style="background:#b45309; border-color:#fcd34d;" title="বর্তমান আবেদনটি আনলক করে পরে করার জন্য কিউতে ফিরিয়ে নিন">⏸️ পরে করবো</button>
           </div>
         `;
           const nidRefBtn = activeBanner.querySelector('#fc-tq-btn-nidref');
@@ -22658,29 +22693,7 @@ ${JSON.stringify(sourceOnly)}`;
             fetchTopQueueApplications(true);
             showToast(`⚠️ "${appName}" সংশোধনের জন্য ${rawCol}-এর কাছে ফেরত পাঠানো হয়েছে!`);
           };
-          activeBanner.querySelector('#fc-tq-btn-unlock').onclick = async () => {
-            const appId = activeLockedApp.appId;
-            const expectedMs = Number(activeLockedApp.updatedAtMs || 0) || undefined;
-            let relRes = await callAppsApi('', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'release', appId, expectedUpdatedAtMs: expectedMs })
-            });
-            if (relRes && relRes.status === 409 && relRes.json?.conflict) {
-              relRes = await callAppsApi('', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'release', appId, force: true })
-              });
-            }
-            if (!relRes || !relRes.ok) {
-              showToast(`❌ আনলক সার্ভার সিঙ্ক ব্যর্থ (${relRes?.json?.error || relRes?.status || 'নেটওয়ার্ক ত্রুটি'}) — আবার চেষ্টা করুন`);
-              return;
-            }
-            clearActiveLockedApp();
-            fetchTopQueueApplications(true);
-            showToast('🔓 আবেদন আনলক করা হয়েছে');
-          };
+          activeBanner.querySelector('#fc-tq-btn-unlock').onclick = () => releaseActiveAppForLater();
         }
       }
     } else {
@@ -22726,6 +22739,90 @@ ${JSON.stringify(sourceOnly)}`;
       chipsWrap.dataset.lastRenderHtml = chipsHtml;
       chipsWrap.innerHTML = chipsHtml;
     }
+  }
+
+  let deferredLaterAppIds = new Set(safeJsonParse(sessionStorage.getItem('fc_bm_deferred_apps_v1'), []));
+  function markAppDeferredForLater(appId) {
+    if (!appId) return;
+    deferredLaterAppIds.add(appId);
+    try { sessionStorage.setItem('fc_bm_deferred_apps_v1', JSON.stringify(Array.from(deferredLaterAppIds).slice(-50))); } catch (_) {}
+  }
+
+  async function releaseActiveAppForLater(opts = {}) {
+    if (!activeLockedApp) return true;
+    const appId = activeLockedApp.appId;
+    const appName = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber || 'আবেদন';
+    const expectedMs = Number(activeLockedApp.updatedAtMs || 0) || undefined;
+    let relRes = await callAppsApi('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'release', appId, expectedUpdatedAtMs: expectedMs })
+    });
+    if (relRes && relRes.status === 409 && relRes.json?.conflict) {
+      relRes = await callAppsApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'release', appId, force: true })
+      });
+    }
+    if (!relRes || !relRes.ok) {
+      showToast(`❌ "পরে করবো" সিঙ্ক ব্যর্থ (${relRes?.json?.error || relRes?.status || 'নেটওয়ার্ক ত্রুটি'}) — আবার চেষ্টা করুন`);
+      return false;
+    }
+    markAppDeferredForLater(appId);
+    clearActiveLockedApp();
+    if (!opts.skipRefresh) fetchTopQueueApplications(true);
+    showToast(`⏸️ "${appName}" পরে করার জন্য কিউতে রাখা হয়েছে`);
+    return true;
+  }
+
+  function showSwitchActiveAppGuardModal({ currentApp, targetApp, hasDirtyPortalState }) {
+    return new Promise((resolve) => {
+      const old = document.getElementById('fc-bm-switch-guard-modal');
+      if (old) old.remove();
+      const modal = document.createElement('div');
+      modal.id = 'fc-bm-switch-guard-modal';
+      modal.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,0.72);display:flex;align-items:center;justify-content:center;padding:14px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;';
+      const curLabel = escapeHtml(`${currentApp.applicantNameBn || 'আবেদনকারী'} (${currentApp.canonicalDocNumber || '-'})`);
+      const targetLabel = escapeHtml(`${targetApp?.applicantNameBn || 'নতুন আবেদন'} (${targetApp?.canonicalDocNumber || '-'})`);
+      const fidNote = currentApp.govFamilyId ? ` • Family ID: <b>${escapeHtml(currentApp.govFamilyId)}</b>` : '';
+      modal.innerHTML = `
+        <div style="background:#fff;max-width:460px;width:100%;border-radius:14px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,0.35);border:2px solid ${hasDirtyPortalState ? '#dc2626' : '#f59e0b'};color:#0f172a;">
+          <div style="font-size:15px;font-weight:800;color:${hasDirtyPortalState ? '#b91c1c' : '#b45309'};margin-bottom:8px;">
+            ${hasDirtyPortalState ? '🚫 সাবধান! ফর্মে আগের আবেদনকারীর তথ্য খোলা আছে!' : '⚠️ আপনি ভুল করে অন্য আবেদনকারী সিলেক্ট করেছেন?'}
+          </div>
+          <div style="font-size:13px;line-height:1.55;color:#334155;margin-bottom:14px;">
+            বর্তমানে <b>${curLabel}</b>${fidNote} লক করা আছে।<br>
+            ${hasDirtyPortalState
+              ? `এই একই ট্যাবে <b>${targetLabel}</b> লোড করলে আগের ছবি, স্বাক্ষর ও পরিবারের সদস্য মিশে যাওয়ার ঝুঁকি আছে!`
+              : `আপনি কি <b>${curLabel}</b>-কে "পরে করবো"-তে রেখে <b>${targetLabel}</b> লোড করতে চান?`}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <button type="button" data-guard-act="stay" style="padding:10px 12px;border-radius:9px;border:none;background:#0f766e;color:#fff;font-weight:800;font-size:13px;cursor:pointer;">
+              🔒 বর্তমান আবেদনে থাকুন (বাতিল)
+            </button>
+            <button type="button" data-guard-act="later_only" style="padding:10px 12px;border-radius:9px;border:1.5px solid #f59e0b;background:#fffbeb;color:#92400e;font-weight:800;font-size:12.5px;cursor:pointer;">
+              ⏸️ "${escapeHtml(currentApp.applicantNameBn || 'বর্তমানটি')}" পরে করবো-তে রেখে শুধু আনলক করুন
+            </button>
+            ${hasDirtyPortalState ? '' : `
+              <button type="button" data-guard-act="later_and_switch" style="padding:10px 12px;border-radius:9px;border:1.5px solid #0284c7;background:#eff6ff;color:#0369a1;font-weight:800;font-size:12.5px;cursor:pointer;">
+                🔄 বর্তমানটি "পরে করবো"-তে রেখে নতুন আবেদনটি খুলুন
+              </button>
+            `}
+          </div>
+        </div>
+      `;
+      const finish = (choice) => {
+        modal.remove();
+        resolve(choice);
+      };
+      modal.addEventListener('click', (ev) => {
+        if (ev.target === modal) return finish('stay');
+        const btn = ev.target.closest('[data-guard-act]');
+        if (btn) finish(btn.getAttribute('data-guard-act'));
+      });
+      document.body.appendChild(modal);
+    });
   }
 
   function clearActiveLockedApp() {
@@ -22778,6 +22875,7 @@ ${JSON.stringify(sourceOnly)}`;
       ) {
         // Remote field edit or newly uploaded photo occurred on Clone App — refresh locked payload & media seamlessly
         const refreshId = activeLockedApp.appId;
+        const prevUpdatedAtMs = Number(activeLockedApp.updatedAtMs || 0);
         reconcilingActiveAppId = refreshId;
         callAppsApi(`?id=${encodeURIComponent(refreshId)}&includeMedia=1`).then((fullR) => {
           if (!activeLockedApp || activeLockedApp.appId !== refreshId || !fullR?.ok || !fullR.json?.application) return;
@@ -22786,6 +22884,15 @@ ${JSON.stringify(sourceOnly)}`;
           if (!freshApp.govFamilyId && activeLockedApp.govFamilyId) freshApp.govFamilyId = activeLockedApp.govFamilyId;
           saveActiveLockedApp(freshApp);
           if (fullR.json.media) activeLockedMedia = fullR.json.media;
+          if (Number(freshApp.updatedAtMs || 0) > prevUpdatedAtMs) {
+            for (const k of Object.keys(activeStepDoneFlags)) {
+              if (k.startsWith(`${refreshId}_`)) delete activeStepDoneFlags[k];
+            }
+            document.querySelectorAll('.fm-member-card[data-fc-member-app-id]').forEach((cardEl) => {
+              if (cardEl.dataset.fcMemberAppId === refreshId) delete cardEl.dataset.fcMemberAppId;
+            });
+          }
+          verifyPortalMatchesActiveApp();
           renderTopQueueBar();
           showToast(`🔄 "${freshApp.applicantNameBn || freshApp.canonicalDocNumber}"-এর হালনাগাদ তথ্য সিঙ্ক হয়েছে`);
         }).catch(() => {}).finally(() => {
@@ -22824,13 +22931,61 @@ ${JSON.stringify(sourceOnly)}`;
     return '';
   }
 
+  function doesPortalDocMatchCandidate(candidateData) {
+    if (!candidateData || typeof candidateData !== 'object') return { ok: true };
+    const curFid = typeof scrapeFamilyId === 'function' ? (scrapeFamilyId() || '') : '';
+    const candFid = String(candidateData.family_id || candidateData.govFamilyId || '').trim();
+    if (candFid && curFid && candFid !== curFid) {
+      return { ok: false, reason: 'family_id_mismatch', curFid, candFid };
+    }
+    const tab0 = document.querySelector('[data-family-card-tab="0"]');
+    const tab1 = document.querySelector('[data-family-card-tab="1"]');
+    const visibleDoc = getVisiblePortalDocDigits(tab0, tab1);
+    const candDoc = normalizeDigits(
+      candidateData.nid_number || candidateData.birth_reg_no || candidateData.doc_number || candidateData.canonicalDocNumber || ''
+    ).replace(/[^0-9]/g, '');
+    if (visibleDoc.length >= 10 && candDoc.length >= 10 && !docVariantsOverlap(visibleDoc, '', candDoc, candidateData.dob || '')) {
+      return { ok: false, reason: 'doc_mismatch', visibleDoc, candDoc };
+    }
+    return { ok: true };
+  }
+
   async function selectAndClaimApplication(appId) {
     if (!appId || isSelectingApp) return;
+    const previewApp = topQueueApps.find((x) => x.appId === appId) || null;
+    if (activeLockedApp && activeLockedApp.appId && activeLockedApp.appId !== appId) {
+      const fidNow = scrapeFamilyId() || '';
+      const tab0CheckNow = document.querySelector('[data-family-card-tab="0"]');
+      const tab1CheckNow = document.querySelector('[data-family-card-tab="1"]');
+      const visDocNow = getVisiblePortalDocDigits(tab0CheckNow, tab1CheckNow);
+      const activeDocNow = normalizeDigits(activeLockedApp.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+      const hasDirtyPortalState = Boolean(
+        fidNow
+        || activeLockedApp.govFamilyId
+        || (visDocNow && activeDocNow && docVariantsOverlap(visDocNow, '', activeDocNow, activeLockedApp.dob || ''))
+      );
+      const choice = await showSwitchActiveAppGuardModal({
+        currentApp: activeLockedApp,
+        targetApp: previewApp || { appId },
+        hasDirtyPortalState
+      });
+      if (choice === 'stay') return;
+      if (choice === 'later_only') {
+        await releaseActiveAppForLater();
+        if (hasDirtyPortalState) {
+          showToast('ℹ️ নতুন আবেদন লোড করতে পোর্টালে একটি নতুন/খালি ফর্ম খুলুন।');
+        }
+        return;
+      }
+      if (choice === 'later_and_switch') {
+        const released = await releaseActiveAppForLater({ skipRefresh: true });
+        if (!released) return;
+      }
+    }
     isSelectingApp = true;
     showToast('⏳ আবেদন লোড ও লক করা হচ্ছে...');
     try {
       // Pre-validate portal mismatch BEFORE locking/claiming on server
-      const previewApp = topQueueApps.find((x) => x.appId === appId) || null;
       const preClaimFid = scrapeFamilyId() || '';
       const tab0Check = document.querySelector('[data-family-card-tab="0"]');
       const tab1Check = document.querySelector('[data-family-card-tab="1"]');
@@ -22913,6 +23068,7 @@ ${JSON.stringify(sourceOnly)}`;
         });
       }
 
+      resetPortalSessionCaches({ clearGps: false });
       activeAppMismatchMsg = '';
       activeStepDoneFlags = {};
       window.__fcStep0FilledKey = '';
@@ -22920,6 +23076,8 @@ ${JSON.stringify(sourceOnly)}`;
       activeLockedMedia = fullRes?.json?.media || null;
       appObj._claimedOnEmptyFid = !preClaimFid;
       saveActiveLockedApp(appObj);
+      lastClaimHeartbeatAppId = appObj.appId;
+      lastClaimHeartbeatMs = Date.now();
 
       const norm = buildNormalizedStepDataFromApp(appObj);
       lastExtractedData = norm;
@@ -23355,6 +23513,7 @@ ${JSON.stringify(sourceOnly)}`;
         injectActiveAppMediaHelper(tab9);
         if (activeLockedMedia && (forceRefill || !activeStepDoneFlags[`${appId}_tab9`])) {
           const attached = await attachActiveAppMediaToTab9(tab9, { force: forceRefill });
+          if (attached > 0) tab9.dataset.fcUploadedForAppId = appId;
           const postS3 = typeof inspectSection3Media === 'function' ? inspectSection3Media(tab9) : null;
           const missingPhoto = Boolean(activeLockedMedia.photoData && !postS3?.photo?.ok && postS3?.photo?.status !== 'uploading');
           const missingSig = Boolean(activeLockedMedia.signatureData && !postS3?.signature?.ok && postS3?.signature?.status !== 'uploading');
@@ -23362,6 +23521,22 @@ ${JSON.stringify(sourceOnly)}`;
           if (attached > 0 || (!missingPhoto && !missingSig && !missingHouse)) {
             activeStepDoneFlags[`${appId}_tab9`] = true;
           }
+        }
+        const staleMediaAppId = tab9.dataset.fcUploadedForAppId || '';
+        const postMediaCheck = typeof inspectSection3Media === 'function' ? inspectSection3Media(tab9) : null;
+        let staleMediaWarn = tab9.querySelector('#fc-s3-stale-media-warn');
+        const hasUploadedAny = Boolean(postMediaCheck?.photo?.ok || postMediaCheck?.signature?.ok || postMediaCheck?.house?.ok);
+        if (staleMediaAppId && staleMediaAppId !== appId && hasUploadedAny) {
+          if (!staleMediaWarn) {
+            staleMediaWarn = document.createElement('div');
+            staleMediaWarn.id = 'fc-s3-stale-media-warn';
+            staleMediaWarn.style.cssText = 'background:#fef2f2;border:1.5px solid #dc2626;color:#991b1b;border-radius:10px;padding:9px 12px;margin:8px 0;font-weight:800;font-size:12.5px;';
+            const wrap9 = tab9.querySelector('.v-expansion-panel-content__wrap') || tab9;
+            wrap9.insertBefore(staleMediaWarn, wrap9.firstChild);
+          }
+          staleMediaWarn.textContent = '⚠️ সতর্কতা: এই ধাপে আগের অন্য আবেদনকারীর ছবি বা স্বাক্ষর থাকতে পারে — অনুগ্রহ করে বর্তমান আবেদনকারীর ছবি ও স্বাক্ষর যাচাই/পরিবর্তন করুন!';
+        } else if (staleMediaWarn) {
+          staleMediaWarn.remove();
         }
       }
 
@@ -23731,6 +23906,20 @@ ${JSON.stringify(sourceOnly)}`;
             await fillMemberCard(card, memberCardData);
             card.dataset.fcMemberAppId = appId;
           }
+        }
+        const extraCards = depCards.filter((dc) => !usedCards.has(dc));
+        let extraWarnEl = tab6.querySelector('#fc-s6-extra-cards-warn');
+        if (extraCards.length > 0) {
+          if (!extraWarnEl) {
+            extraWarnEl = document.createElement('div');
+            extraWarnEl.id = 'fc-s6-extra-cards-warn';
+            extraWarnEl.style.cssText = 'background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;border-radius:10px;padding:9px 12px;margin:8px 0;font-weight:800;font-size:12.5px;';
+            const wrap6 = tab6.querySelector('.v-expansion-panel-content__wrap') || tab6;
+            wrap6.insertBefore(extraWarnEl, wrap6.firstChild);
+          }
+          extraWarnEl.textContent = `⚠️ সতর্কতা: পোর্টালে অতিরিক্ত ${toBnDigits(extraCards.length)}টি সদস্য কার্ড আছে যা এই আবেদনের তালিকায় নেই — অপ্রয়োজনীয় কার্ড মুছে ফেলুন!`;
+        } else if (extraWarnEl) {
+          extraWarnEl.remove();
         }
         if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
         if (typeof handleSection7Eligibility === 'function') await handleSection7Eligibility(false);
@@ -24108,6 +24297,10 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
   });
+  let lastClaimHeartbeatMs = 0;
+  let lastClaimHeartbeatAppId = '';
+  let isSendingClaimHeartbeat = false;
+
   async function runPortalAutomations() {
     if (document.hidden || activeMediaStream || isRunningPortalAutomations || isBmUiModalVisible()) return;
     if (isUserActivelyInteracting()) {
@@ -24124,6 +24317,29 @@ ${JSON.stringify(sourceOnly)}`;
         updateSummaryBadge(false);
         return;
       }
+      if (
+        !isSendingClaimHeartbeat
+        && activeLockedApp.appId
+        && (lastClaimHeartbeatAppId !== activeLockedApp.appId || (Date.now() - lastClaimHeartbeatMs) > 5 * 60 * 1000)
+      ) {
+        const hbAppId = activeLockedApp.appId;
+        isSendingClaimHeartbeat = true;
+        lastClaimHeartbeatAppId = hbAppId;
+        lastClaimHeartbeatMs = Date.now();
+        callAppsApi('', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'claim', appId: hbAppId, claimedBy: myClientId })
+        }).then((hbRes) => {
+          if (hbRes?.ok && hbRes.json?.application && activeLockedApp && activeLockedApp.appId === hbAppId) {
+            if (hbRes.json.application.updatedAtMs) activeLockedApp.updatedAtMs = hbRes.json.application.updatedAtMs;
+            if (hbRes.json.application.claimedAtMs) activeLockedApp.claimedAtMs = hbRes.json.application.claimedAtMs;
+            saveActiveLockedApp(activeLockedApp);
+          }
+        }).catch(() => {}).finally(() => {
+          isSendingClaimHeartbeat = false;
+        });
+      }
       await applyActiveAppForVisibleTabs(false);
       if (autoPilotActive && !isRunningAutoPilot && scrapeFamilyId()) {
         runGuidedAutoPilot();
@@ -24131,13 +24347,16 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     const curFid = scrapeFamilyId() || '';
+    const unclaimedPortalMatch = (!activeLockedApp && lastExtractedData)
+      ? doesPortalDocMatchCandidate(lastExtractedData)
+      : { ok: true };
     if (curFid && !activeLockedApp) {
-      if (lastExtractedData && !lastExtractedData.family_id) {
+      if (lastExtractedData && !lastExtractedData.family_id && unclaimedPortalMatch.ok) {
         lastExtractedData.family_id = curFid;
         cacheFamilyScan(lastExtractedData);
-      } else if (!lastExtractedData || (lastExtractedData.family_id && lastExtractedData.family_id !== curFid)) {
+      } else if (!lastExtractedData || (lastExtractedData.family_id && lastExtractedData.family_id !== curFid) || !unclaimedPortalMatch.ok) {
         const cachedForFamily = getCachedFamilyScan(curFid, false);
-        if (cachedForFamily) lastExtractedData = cachedForFamily;
+        if (cachedForFamily && doesPortalDocMatchCandidate(cachedForFamily).ok) lastExtractedData = cachedForFamily;
       }
       if (window.__fcLastObservedFid !== curFid) {
         window.__fcLastObservedFid = curFid;
@@ -24158,7 +24377,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (isTab0Visible) {
       attachLiveBrcObserver(tab0);
       validateAndRenderBrcWarningInScope(tab0);
-      if (!activeLockedApp && lastExtractedData && !isFillingPortalFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
+      if (!activeLockedApp && lastExtractedData && unclaimedPortalMatch.ok && !isFillingPortalFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
         const { docNumber } = resolveDocNumberAndType(lastExtractedData);
         const step0Sig = `${curFid}_${docNumber || ''}`;
         if (window.__fcStep0FilledKey !== step0Sig) {
@@ -24172,7 +24391,7 @@ ${JSON.stringify(sourceOnly)}`;
     const isTab1Visible = Boolean(tab1 && isPanelActiveVisible(tab1));
     if (isTab1Visible) {
       injectSection2Toolbar(tab1);
-      if (!activeLockedApp && lastExtractedData && !isFillingPortalFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
+      if (!activeLockedApp && lastExtractedData && unclaimedPortalMatch.ok && !isFillingPortalFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
         const { docNumber } = resolveDocNumberAndType(lastExtractedData);
         const stepSig = `${curFid}_${docNumber || ''}`;
         if (window.__fcStep1FilledKey !== stepSig) {

@@ -3357,7 +3357,14 @@
       if (target === 'applicant') {
         const incomingDocNum = canonicalizeDocNumber(d.doc_number || d.nid_number || d.birth_reg_no || '', d.dob || '', d.doc_type || 'nid');
         const currentDocNum = canonicalizeDocNumber($('s1DocNumber')?.value || '', $('s1Dob')?.value || '', $('s1DocType')?.value || 'nid');
-        if (justSubmittedForm || (currentDocNum.length >= 10 && incomingDocNum.length >= 10 && incomingDocNum !== currentDocNum)) {
+        const hasPreviousAppState = Boolean(
+          activeAppId
+          || activeMedia.photoData
+          || activeMedia.signatureData
+          || activeMedia.houseData
+          || membersList.length > 0
+        );
+        if (justSubmittedForm || (incomingDocNum.length >= 10 && incomingDocNum !== currentDocNum && (currentDocNum.length >= 10 || hasPreviousAppState))) {
           resetBlankForm();
         }
         const compactNidRef = await makeCompactNidRef(dataUrl);
@@ -4236,12 +4243,49 @@
       });
     }
 
-    $('s1DocNumber').addEventListener('input', () => {
+    const handleManualPrimaryDocChange = () => {
+      const typedCanon = canonicalizeDocNumber($('s1DocNumber').value, $('s1Dob').value, $('s1DocType').value);
+      if (typedCanon.length >= 10) {
+        const expectedAppId = `APP_${typedCanon}`;
+        const hasOtherAppId = Boolean(activeAppId && activeAppId.startsWith('APP_') && activeAppId !== expectedAppId);
+        const hasOtherMembers = Boolean(membersList.length > 0 && hasOtherAppId);
+        if (justSubmittedForm) {
+          const keepNum = $('s1DocNumber').value;
+          const keepType = $('s1DocType').value;
+          const keepDob = $('s1Dob').value;
+          resetBlankForm();
+          $('s1DocNumber').value = keepNum;
+          $('s1DocType').value = keepType;
+          $('s1Dob').value = keepDob;
+        } else if (hasOtherAppId || hasOtherMembers) {
+          showBanner(
+            $('oaDupWarning'),
+            `⚠️ <b>নতুন NID (${escapeHtml(typedCanon)}) টাইপ করা হয়েছে</b> কিন্তু ফর্মে আগের আবেদনের তথ্য/সদস্য রয়ে গেছে! <button type="button" id="btnResetForNewTypedNid" class="oa-btn oa-btn-warn oa-btn-sm" style="margin-left:6px;">🆕 আগের তথ্য মুছে নতুন ফর্ম করুন</button>`,
+            'warn'
+          );
+          const rstBtn = $('btnResetForNewTypedNid');
+          if (rstBtn) {
+            rstBtn.onclick = () => {
+              const keepNum = $('s1DocNumber').value;
+              const keepType = $('s1DocType').value;
+              const keepDob = $('s1Dob').value;
+              resetBlankForm();
+              $('s1DocNumber').value = keepNum;
+              $('s1DocType').value = keepType;
+              $('s1Dob').value = keepDob;
+              updateCanonicalDocPreview();
+              collectFormPayload();
+            };
+          }
+        }
+      }
       updateCanonicalDocPreview();
       clearTimeout(dupCheckTimer);
       dupCheckTimer = setTimeout(() => checkDuplicateNid(true), 500);
       collectFormPayload();
-    });
+    };
+
+    $('s1DocNumber').addEventListener('input', handleManualPrimaryDocChange);
     $('s1Dob').addEventListener('input', () => { updateCanonicalDocPreview(); collectFormPayload(); });
     $('s1DocType').addEventListener('change', () => { updateCanonicalDocPreview(); collectFormPayload(); });
     $('btnCheckDupNid').addEventListener('click', () => checkDuplicateNid(false));

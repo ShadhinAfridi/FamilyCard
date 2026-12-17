@@ -8133,3 +8133,63 @@ test('Reactive Member & Education Domain Rules (Head/Husband Edu+Literacy Sync, 
   assert.match(bmSrc, /function validateAndRenderBrcWarningInScope\(/);
   assert.match(bmSrc, /জন্মনিবন্ধন নম্বর/);
 });
+
+test('Cross-applicant data isolation: unclaimed room/portal doc mismatch guard, session cache reset on claim, remote refresh refill, extra-card warning, heartbeat & Clone App manual NID guard', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const oaApp = readRepoFile('public/online-application-family-card/app.js');
+
+  const bmCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'isValidCalendarDate',
+    'standardizeDate',
+    'getCanonicalDocVariants',
+    'docVariantsOverlap',
+    'getVisiblePortalDocDigits',
+    'doesPortalDocMatchCandidate',
+  ]);
+  let mockFid = '';
+  let mockVisibleDoc = '';
+  const bmSb = createSandbox({
+    FC_FIELD_SPECS: { docNid: ['nid'], docBrc: ['brc'] },
+    scrapeFamilyId: () => mockFid,
+    collectTabFieldEntries: () => [{ id: 'doc', value: mockVisibleDoc }],
+    findEntryByKeywords: (entries) => (entries[0]?.value ? { value: entries[0].value } : null),
+    document: { querySelector: (sel) => (sel === '[data-family-card-tab="0"]' ? {} : null) },
+  });
+  vm.runInContext(bmCode, bmSb);
+
+  // Empty portal allows candidate
+  assert.equal(bmSb.doesPortalDocMatchCandidate({ nid_number: '1234567890' }).ok, true);
+
+  // Different Family ID is blocked
+  mockFid = '9981005178';
+  assert.deepEqual(
+    bmSb.doesPortalDocMatchCandidate({ family_id: '1112223334', nid_number: '1234567890' }).reason,
+    'family_id_mismatch'
+  );
+
+  // Different visible NID on portal is blocked
+  mockFid = '';
+  mockVisibleDoc = '9876543210';
+  const docMismatch = bmSb.doesPortalDocMatchCandidate({ nid_number: '1234567890' });
+  assert.equal(docMismatch.ok, false);
+  assert.equal(docMismatch.reason, 'doc_mismatch');
+
+  // Matching 13-digit vs 17-digit (with birth year) is allowed
+  mockVisibleDoc = '19901234567890123';
+  assert.equal(bmSb.doesPortalDocMatchCandidate({ nid_number: '1234567890123', dob: '1990-05-12' }).ok, true);
+
+  // Structural verification of all 6 isolation guards
+  assert.match(bmSrc, /if \(roomAutoFillEnabled && msg\.type === 'nid_data' && msg\.payload\)[\s\S]{0,600}doesPortalDocMatchCandidate\(msg\.payload\)/);
+  assert.match(bmSrc, /resetPortalSessionCaches\(\{ clearGps: false \}\);[\s\S]{0,300}saveActiveLockedApp\(appObj\);/);
+  assert.match(bmSrc, /if \(Number\(freshApp\.updatedAtMs \|\| 0\) > prevUpdatedAtMs\)[\s\S]{0,300}activeStepDoneFlags/);
+  assert.match(bmSrc, /id\s*=\s*'fc-s6-extra-cards-warn'/);
+  assert.match(bmSrc, /lastClaimHeartbeatAppId\s*!==\s*activeLockedApp\.appId/);
+  assert.match(bmSrc, /unclaimedPortalMatch\.ok/);
+  assert.match(bmSrc, /function showSwitchActiveAppGuardModal\(/);
+  assert.match(bmSrc, /async function releaseActiveAppForLater\(/);
+  assert.match(bmSrc, /id\s*=\s*'fc-s3-stale-media-warn'/);
+  assert.match(oaApp, /const handleManualPrimaryDocChange\s*=\s*\(\)\s*=>/);
+  assert.match(oaApp, /btnResetForNewTypedNid/);
+  assert.match(oaApp, /const hasPreviousAppState = Boolean\(/);
+});

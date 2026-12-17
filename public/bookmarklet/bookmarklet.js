@@ -2248,17 +2248,41 @@
       return _cachedFidVal;
     }
     const scope = document.querySelector('.family-card-form-card, .family-card-page-root, form');
-    if (!scope || scope.closest('[id^="fc-"]')) {
-      _cachedFidVal = null;
-      _cachedFidTs = now;
-      return null;
+    if (scope && !scope.closest('[id^="fc-"]')) {
+      const text = scope.textContent || '';
+      const match = text.match(/পরিবার\s*আইডি\s*[:ঃ\-–]?\s*([০-৯0-9]+)/);
+      if (match) {
+        _cachedFidVal = normalizeDigits(match[1]);
+        if (_cachedFidVal) lastKnownPortalFamilyId = _cachedFidVal;
+        _cachedFidTs = now;
+        return _cachedFidVal;
+      }
     }
-    const text = scope.textContent || '';
-    const match = text.match(/পরিবার\s*আইডি\s*[:ঃ\-–]?\s*([০-৯0-9]+)/);
-    _cachedFidVal = match ? normalizeDigits(match[1]) : null;
-    if (_cachedFidVal) lastKnownPortalFamilyId = _cachedFidVal;
+    // Migrated Application (পরিবার কার্ড তথ্য হালনাগাদ) may carry the record/family ID in URL path or query
+    try {
+      const loc = typeof window !== 'undefined' ? window.location : null;
+      if (loc) {
+        const sp = new URLSearchParams(loc.search || '');
+        const qId = sp.get('family_id') || sp.get('application_id') || sp.get('id') || '';
+        const qDigits = normalizeDigits(qId).replace(/[^0-9]/g, '');
+        if (qDigits.length >= 4) {
+          _cachedFidVal = qDigits;
+          lastKnownPortalFamilyId = _cachedFidVal;
+          _cachedFidTs = now;
+          return _cachedFidVal;
+        }
+        const pathMatch = String(loc.pathname || '').match(/(?:halnagad|update|edit|application|family-card)[^/]*\/([০-৯0-9]{4,})/i);
+        if (pathMatch) {
+          _cachedFidVal = normalizeDigits(pathMatch[1]);
+          lastKnownPortalFamilyId = _cachedFidVal;
+          _cachedFidTs = now;
+          return _cachedFidVal;
+        }
+      }
+    } catch (_) {}
+    _cachedFidVal = null;
     _cachedFidTs = now;
-    return _cachedFidVal;
+    return null;
   }
 
   function getSafeFamilyDocId(data) {
@@ -5465,7 +5489,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
           }
         }
       }
-      const curFid = scrapeFamilyId() || '';
+      if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    const curFid = scrapeFamilyId() || '';
       const cached = (lastExtractedData && (curFid ? (!lastExtractedData.family_id || lastExtractedData.family_id === curFid) : !lastExtractedData.family_id))
         ? lastExtractedData
         : getCachedFamilyScan(curFid, false);
@@ -7839,9 +7864,41 @@ ${JSON.stringify(sourceOnly)}`;
     return Promise.resolve(false);
   }
 
+  function scrapeHalnagadIdentityBlock() {
+    if (typeof document === 'undefined') return null;
+    const block = document.querySelector('.halnagad-identity-block');
+    if (!block) return null;
+    const out = { nameBn: '', nameEn: '', docNumber: '', dob: '', gender: '', docType: 'nid' };
+    const items = Array.from(block.querySelectorAll('.halnagad-identity-item'));
+    items.forEach((item) => {
+      const labelEl = item.querySelector('.halnagad-identity-label, strong, label, span:first-child');
+      const valEl = item.querySelector('.halnagad-identity-value, span:last-child, div:last-child');
+      const rawTxt = String(item.textContent || '').replace(/\s+/g, ' ').trim();
+      const lbl = normalizeBn(labelEl ? labelEl.textContent : rawTxt);
+      let val = valEl && valEl !== labelEl ? String(valEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+      if (!val && labelEl) {
+        val = rawTxt.replace(String(labelEl.textContent || '').trim(), '').trim();
+      }
+      if (!val) return;
+      if (lbl.includes('নাম (বাংলা)') || (lbl.includes('নাম') && lbl.includes('বাংলা'))) out.nameBn = val;
+      else if (lbl.includes('নাম (ইংরেজি)') || (lbl.includes('নাম') && lbl.includes('ইংরেজি'))) out.nameEn = val;
+      else if (lbl.includes('লিঙ্গ')) out.gender = val;
+      else if (lbl.includes('জন্ম তারিখ')) out.dob = val;
+      else if (lbl.includes('জন্মনিবন্ধন') || lbl.includes('জন্ম নিবন্ধন')) {
+        const d = normalizeDigits(val).replace(/[^0-9]/g, '');
+        if (d.length >= 10) { out.docNumber = d; out.docType = 'birth_certificate'; }
+      } else if (lbl.includes('এনআইডি') || lbl.includes('পরিচিতি')) {
+        const d = normalizeDigits(val).replace(/[^0-9]/g, '');
+        if (d.length >= 10) { out.docNumber = d; out.docType = 'nid'; }
+      }
+    });
+    return (out.docNumber || out.nameBn || out.nameEn) ? out : null;
+  }
+
   function scrapeStep1Identity(tab0El = null) {
-    const scope0 = tab0El || document.querySelector('[data-family-card-tab="0"]');
-    if (!scope0) return {};
+    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    const scope0 = tab0El || (typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]'));
+    if (!scope0) return scrapeHalnagadIdentityBlock() || {};
     const entries0 = collectTabFieldEntries(scope0);
     const nameBn = findEntryByKeywords(entries0, FC_FIELD_SPECS.nameBn)?.value || '';
     const nameEn = findEntryByKeywords(entries0, FC_FIELD_SPECS.nameEn)?.value || '';
@@ -7865,7 +7922,7 @@ ${JSON.stringify(sourceOnly)}`;
       ? document.querySelector('[data-family-card-tab="0"]')
       : null;
     const s1Dom = typeof scrapeStep1Identity === 'function' ? scrapeStep1Identity(tab0) : {};
-    const tab1 = document.querySelector('[data-family-card-tab="1"]');
+    const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
     const tab2 = document.querySelector('[data-family-card-tab="2"]');
     const tab3 = document.querySelector('[data-family-card-tab="3"]');
     const tab4 = document.querySelector('[data-family-card-tab="4"]');
@@ -10425,7 +10482,7 @@ ${JSON.stringify(sourceOnly)}`;
       pendingCrossStepSources.clear();
       const hasSrc = (s) => sources.has('all') || sources.has(s);
       try {
-        const tab1 = document.querySelector('[data-family-card-tab="1"]');
+        const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
         const s2 = tab1 ? readStep2FieldState(tab1) : null;
         const appMobile = normalizeMobileNumber(s2?.mobile || lastExtractedData?.mobile_number || activeLockedApp?.payload?.step2?.mobile || '');
 
@@ -10556,8 +10613,8 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function getApplicantProfileSignals() {
-    const tab0 = document.querySelector('[data-family-card-tab="0"]');
-    const tab1 = document.querySelector('[data-family-card-tab="1"]');
+    const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
+    const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
     const s2Live = (tab1 && typeof readStep2FieldState === 'function') ? readStep2FieldState(tab1) : {};
     const appLockedS1 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step1) ? activeLockedApp.payload.step1 : {};
     const appLockedS2 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step2) ? activeLockedApp.payload.step2 : {};
@@ -12654,8 +12711,8 @@ ${JSON.stringify(sourceOnly)}`;
     let filledCount = 0;
     const runFill = (async () => {
     try {
-      const tab0 = document.querySelector('[data-family-card-tab="0"]');
-      const tab1 = document.querySelector('[data-family-card-tab="1"]');
+      const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
+      const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
       const hasPortalTabs = Boolean(document.querySelector('[data-family-card-tab], #tab0, #tab1, #tab6, #tab8'));
       const { docType, docNumber } = resolveDocNumberAndType(data);
       const isBirthReg = docType === 'birth_certificate';
@@ -13414,7 +13471,8 @@ ${JSON.stringify(sourceOnly)}`;
         clearTimeout(step2SyncTimer);
         step2SyncTimer = setTimeout(() => {
           const s2 = readStep2FieldState(tab1);
-          const curFid = scrapeFamilyId() || '';
+          if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    const curFid = scrapeFamilyId() || '';
           if (lastExtractedData && (!curFid || !lastExtractedData.family_id || lastExtractedData.family_id === curFid)) {
             if (s2.fatherBn) lastExtractedData.father_name_bn = s2.fatherBn;
             if (s2.fatherEn) lastExtractedData.father_name_en = s2.fatherEn.toUpperCase();
@@ -14022,9 +14080,16 @@ ${JSON.stringify(sourceOnly)}`;
   let lastHudMediaHash = '';
 
   function inspectMediaSlot(tab9Root, slotKey, inputId, previewSelector, labelBn) {
-    const inputEl = document.getElementById(inputId);
-    const previewEl = (tab9Root && tab9Root.querySelector(previewSelector)) || document.querySelector(previewSelector);
-    const col = inputEl?.closest('.fc-media-col, .col, [class*="col-"]') || previewEl?.closest('.fc-media-col, .col, [class*="col-"]') || null;
+    const slotIdx = slotKey === 'signature' ? 1 : (slotKey === 'house' ? 2 : 0);
+    const scopeFileInputs = (tab9Root && typeof tab9Root.querySelectorAll === 'function')
+      ? Array.from(tab9Root.querySelectorAll('input[type="file"]'))
+      : [];
+    const inputEl = document.getElementById(inputId) || scopeFileInputs[slotIdx] || null;
+    const previewEl = (tab9Root && tab9Root.querySelector(previewSelector))
+      || document.querySelector(previewSelector)
+      || inputEl?.closest('.v-card, .fc-media-col, .col, [class*="col-"]')?.querySelector('.v-image')
+      || null;
+    const col = inputEl?.closest('.fc-media-col, .v-card, .col, [class*="col-"]') || previewEl?.closest('.fc-media-col, .v-card, .col, [class*="col-"]') || null;
     const imgDiv = previewEl?.querySelector('.v-image__image') || col?.querySelector('.v-image__image') || previewEl;
     const bg = imgDiv?.style?.backgroundImage || '';
     const urlMatch = bg.match(/url\(["']?([^"')]+)["']?\)/);
@@ -14395,15 +14460,17 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function traceSection3Media() {
-    const imgInput = document.getElementById('image');
-    const sigInput = document.getElementById('signature');
-    const houseInput = document.getElementById('house_image');
+    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    const tab9 = (typeof getPortalTabPanel === 'function' ? getPortalTabPanel('9') : null) || document.querySelector('[data-family-card-tab="9"]');
+    const tab9Files = tab9 ? Array.from(tab9.querySelectorAll('input[type="file"]')) : [];
+    const imgInput = document.getElementById('image') || tab9Files[0] || null;
+    const sigInput = document.getElementById('signature') || tab9Files[1] || null;
+    const houseInput = document.getElementById('house_image') || tab9Files[2] || null;
 
     if (imgInput) attachMediaGuardian(imgInput, 'photo');
     if (sigInput) attachMediaGuardian(sigInput, 'signature');
     if (houseInput) attachMediaGuardian(houseInput, 'house');
 
-    const tab9 = document.querySelector('[data-family-card-tab="9"]');
     const s3Panel = tab9 ||
                     document.querySelector('.fc-media-row') ||
                     document.querySelector('.fc-photo-preview') ||
@@ -19052,18 +19119,77 @@ ${JSON.stringify(sourceOnly)}`;
   const TAB_STEP_TITLE_MAP = {
     '0': ['যাচাইকরণ'],
     '1': ['ব্যক্তিগত তথ্য'],
-    '9': ['ছবি ও সনাক্তকরণ', 'ছবি ও ডকুমেন্ট', 'ছবি'],
-    '2': ['যোগাযোগের তথ্য', 'যোগাযোগ'],
-    '3': ['প্রোগ্রাম অনুযায়ী তথ্য', 'প্রোগ্রাম অনুযায়ী তথ্য', 'ফ্যামিলি কার্ড অনুযায়ী', 'প্রোগ্রাম'],
-    '4': ['ব্যাংক/এমএফএস', 'ব্যাংক'],
-    '8': ['নমিনী তথ্য', 'নমিনী'],
+    '9': ['ছবি ও সনাক্তকরণ', 'ছবি ও ডকুমেন্ট', 'ছবি ও স্বাক্ষর', 'ছবি'],
+    '2': ['যোগাযোগের তথ্য', 'যোগাযোগ/ঠিকানা', 'যোগাযোগ'],
+    '3': ['ফ্যামিলি কার্ড তথ্য', 'প্রোগ্রাম অনুযায়ী তথ্য', 'প্রোগ্রাম অনুযায়ী তথ্য', 'ফ্যামিলি কার্ড অনুযায়ী', 'প্রোগ্রাম'],
+    '4': ['ব্যাংক তথ্য', 'ব্যাংক/এমএফএস', 'ব্যাংক'],
+    '8': ['নমিনীর তথ্য', 'নমিনী তথ্য', 'নমিনী'],
     '5': ['যোগ্যতার অন্যান্য তথ্য', 'যোগ্যতা'],
-    '6': ['পারিবারিক তথ্য', 'ফ্যামিলি সদস্য', 'পরিবার'],
+    '6': ['ফ্যামিলি সদস্য', 'পারিবারিক তথ্য', 'পরিবার'],
     '10': ['অর্থ ব্যবহার', 'ভাতা'],
     '7': ['অতিরিক্ত তথ্য', 'এন্ট্রি ব্যবহারকারীর তথ্য', 'ব্যবহারকারী'],
     '11': ['সম্মতি ও ঘোষণা', 'ঘোষণা', 'সম্মতি']
   };
   const TAB_STEP_FALLBACK_IDX = { '0': 0, '1': 1, '9': 2, '2': 3, '3': 4, '4': 5, '8': 6, '5': 7, '6': 8, '10': 9, '7': 10, '11': 11 };
+
+  const HALNAGAD_HEADING_TO_TAB = [
+    { tab: '1', patterns: ['ব্যক্তিগত তথ্য'] },
+    { tab: '2', patterns: ['যোগাযোগের তথ্য', 'যোগাযোগ/ঠিকানা'] },
+    { tab: '3', patterns: ['ফ্যামিলি কার্ড তথ্য', 'প্রোগ্রাম অনুযায়ী তথ্য'] },
+    { tab: '4', patterns: ['ব্যাংক তথ্য', 'ব্যাংক/এমএফএস'] },
+    { tab: '8', patterns: ['নমিনীর তথ্য', 'নমিনী তথ্য'] },
+    { tab: '5', patterns: ['যোগ্যতার অন্যান্য তথ্য'] },
+    { tab: '6', patterns: ['ফ্যামিলি সদস্য', 'পারিবারিক তথ্য'] },
+    { tab: '10', patterns: ['অর্থ ব্যবহার'] },
+    { tab: '7', patterns: ['অতিরিক্ত তথ্য', 'এন্ট্রি ব্যবহারকারীর তথ্য'] },
+    { tab: '11', patterns: ['সম্মতি ও ঘোষণা'] },
+    { tab: '9', patterns: ['ছবি ও সনাক্তকরণ', 'ছবি ও স্বাক্ষর', 'ছবি *', 'ছবি'] }
+  ];
+
+  // Maps Migrated Application (.halnagad-tab-pane) panes to canonical data-family-card-tab values
+  // so all step detectors, auto-fillers, toolbars, and validators work identically on both forms.
+  function syncHalnagadTabAttributes() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0;
+    const panes = Array.from(document.querySelectorAll('.halnagad-tab-pane'));
+    if (!panes.length) return 0;
+    let mapped = 0;
+    panes.forEach((pane) => {
+      if (pane.hasAttribute('data-family-card-tab')) return;
+      const headingEl = pane.querySelector('h3.halnagad-step-heading, .halnagad-step-panel > h3, h3');
+      const headingTxt = normalizeBn(headingEl ? headingEl.textContent : '');
+      let matchedTab = '';
+      if (headingTxt) {
+        for (const entry of HALNAGAD_HEADING_TO_TAB) {
+          if (entry.patterns.some(p => headingTxt.includes(normalizeBn(p)))) {
+            matchedTab = entry.tab;
+            break;
+          }
+        }
+      }
+      if (!matchedTab) {
+        const fileCount = pane.querySelectorAll('input[type="file"]').length;
+        const paneTxt = normalizeBn(pane.textContent || '');
+        if (fileCount >= 2 || (paneTxt.includes('স্বাক্ষর') && paneTxt.includes('বাড়ির ছবি'))) {
+          matchedTab = '9';
+        }
+      }
+      if (matchedTab) {
+        pane.setAttribute('data-family-card-tab', matchedTab);
+        mapped += 1;
+      }
+    });
+    return mapped;
+  }
+
+  function getPortalTabPanel(tabAttr) {
+    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    const key = String(tabAttr);
+    const matches = Array.from(document.querySelectorAll(`[data-family-card-tab="${key}"]`));
+    if (!matches.length) return null;
+    if (matches.length === 1) return matches[0];
+    return matches.find(el => isPanelActiveVisible(el)) || matches[0];
+  }
 
   const PORTAL_STEP_META = [
     { tabAttr: '0', shortNum: '১', shortTitle: 'যাচাইকরণ', title: '১. যাচাইকরণ (NID / BRC ও জন্ম তারিখ)' },
@@ -19084,7 +19210,7 @@ ${JSON.stringify(sourceOnly)}`;
     const sModal = document.getElementById('fc-bm-summary-modal');
     if (sModal) { sModal.style.display = 'none'; if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock(); }
     const tabKey = String(tabAttr);
-    const target = document.querySelector(`[data-family-card-tab="${tabKey}"]`);
+    const target = getPortalTabPanel(tabKey);
     if (!target) {
       if (!opts.silent) showToast(`⚠️ সেকশন (ট্যাব ${tabKey}) বর্তমান পেজে খুঁজে পাওয়া যায়নি।`);
       return false;
@@ -20012,8 +20138,8 @@ ${JSON.stringify(sourceOnly)}`;
 
   function collectFullFamilyCardSummary() {
     const familyId = scrapeFamilyId() || lastExtractedData?.family_id || '';
-    const tab0 = document.querySelector('[data-family-card-tab="0"]');
-    const tab1 = document.querySelector('[data-family-card-tab="1"]');
+    const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
+    const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
     const tab2 = document.querySelector('[data-family-card-tab="2"]');
     const tab9 = document.querySelector('[data-family-card-tab="9"]');
 
@@ -20851,7 +20977,8 @@ ${JSON.stringify(sourceOnly)}`;
       if (!msg) return;
 
       if (act === 'fill-applicant' && msg.payload) {
-        const curFid = scrapeFamilyId() || '';
+        if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    const curFid = scrapeFamilyId() || '';
         const norm = normalizeApplicantPayload({
           ...msg.payload,
           family_id: msg.payload.family_id || curFid
@@ -20927,7 +21054,7 @@ ${JSON.stringify(sourceOnly)}`;
         const mob = btn.getAttribute('data-val') || '';
         const bmMob = document.getElementById('fc-bm-mobile');
         if (bmMob) bmMob.value = mob;
-        const tab1 = document.querySelector('[data-family-card-tab="1"]');
+        const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
         const mobScope = tab1 || (!document.querySelector('[data-family-card-tab]') ? document : null);
         const mobInp = mobScope ? findInputByLabel(FC_FIELD_SPECS.mobile, mobScope) : null;
         if (mobInp) setReactiveValue(mobInp, mob);
@@ -21048,7 +21175,8 @@ ${JSON.stringify(sourceOnly)}`;
           if (!portalCheck.ok) {
             showToast(`⚠️ রুম স্ক্যান (${msg.payload?.name_bn || ''}) বর্তমান পোর্টালের NID/Family ID-র সাথে মিলছে না — অটো-ফিল বন্ধ আছে`);
           } else {
-            const curFid = scrapeFamilyId() || '';
+            if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    const curFid = scrapeFamilyId() || '';
             const norm = normalizeApplicantPayload({
               ...msg.payload,
               family_id: msg.payload.family_id || curFid
@@ -21841,11 +21969,12 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function isPortalSurveyFormVisible() {
-    return Boolean(document.querySelector('[data-family-card-tab], .family-card-form-step, .family-card-form-footer__btn--submit, #tab0, #tab1'));
+    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    return Boolean(document.querySelector('[data-family-card-tab], .halnagad-tab-pane, .halnagad-step-panel, .halnagad-identity-block, .family-card-form-step, .family-card-form-footer__btn--submit, #tab0, #tab1'));
   }
 
   function isStep0BlankForNewSurvey() {
-    const tab0 = document.querySelector('[data-family-card-tab="0"]');
+    const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
     if (!tab0 || !isPanelActiveVisible(tab0)) return false;
     if (typeof getVisiblePortalDocDigits === 'function' && getVisiblePortalDocDigits(tab0, null)) {
       return false;
@@ -21923,6 +22052,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   function syncPortalSurveyLifecycle() {
     const formOpen = isPortalSurveyFormVisible();
+    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
     const curFid = scrapeFamilyId() || '';
     const curUrlKey = (window.location?.pathname || '') + (window.location?.search || '');
     const st = getPortalSurveyTimerState();
@@ -22928,6 +23058,10 @@ ${JSON.stringify(sourceOnly)}`;
       const digits = normalizeDigits(idEntry?.value || '').replace(/[^0-9]/g, '');
       if (digits.length >= 10) return digits;
     }
+    const halnagadId = typeof scrapeHalnagadIdentityBlock === 'function' ? scrapeHalnagadIdentityBlock() : null;
+    if (halnagadId && halnagadId.docNumber && halnagadId.docNumber.length >= 10) {
+      return halnagadId.docNumber;
+    }
     return '';
   }
 
@@ -22938,8 +23072,8 @@ ${JSON.stringify(sourceOnly)}`;
     if (candFid && curFid && candFid !== curFid) {
       return { ok: false, reason: 'family_id_mismatch', curFid, candFid };
     }
-    const tab0 = document.querySelector('[data-family-card-tab="0"]');
-    const tab1 = document.querySelector('[data-family-card-tab="1"]');
+    const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
+    const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
     const visibleDoc = getVisiblePortalDocDigits(tab0, tab1);
     const candDoc = normalizeDigits(
       candidateData.nid_number || candidateData.birth_reg_no || candidateData.doc_number || candidateData.canonicalDocNumber || ''
@@ -23086,7 +23220,7 @@ ${JSON.stringify(sourceOnly)}`;
       renderTopQueueBar();
 
       // Fill Step 0 if open; if already verified (preClaimFid or no captcha), also fill visible post-verification tabs right away
-      const tab0 = document.querySelector('[data-family-card-tab="0"]');
+      const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
       if (tab0 && isPanelActiveVisible(tab0)) {
         await fillPortalFields(norm, { overwriteExisting: true });
         const hasCaptcha = Boolean(tab0.querySelector('.captcha-component, input[placeholder*="ক্যাপচা"], input[name*="captcha"], input[id*="captcha"]'));
@@ -23116,6 +23250,7 @@ ${JSON.stringify(sourceOnly)}`;
   function verifyPortalMatchesActiveApp() {
     if (!activeLockedApp) return true;
     const expectedDoc = normalizeDigits(activeLockedApp.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
     const curFid = scrapeFamilyId() || '';
 
     // 1. Check gov_family_id mismatch if already bound
@@ -23483,7 +23618,7 @@ ${JSON.stringify(sourceOnly)}`;
     isApplyingActiveStep = true;
     try {
       // Tab 0 (Step 1: Verification)
-      const tab0 = document.querySelector('[data-family-card-tab="0"]');
+      const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
       if (tab0 && isPanelActiveVisible(tab0) && (forceRefill || !activeStepDoneFlags[`${appId}_tab0`])) {
         const norm0 = buildNormalizedStepDataFromApp(activeLockedApp);
         lastExtractedData = norm0;
@@ -23492,7 +23627,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 1 (Step 2: Personal)
-      const tab1 = document.querySelector('[data-family-card-tab="1"]');
+      const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
       if (tab1 && isPanelActiveVisible(tab1) && (forceRefill || !activeStepDoneFlags[`${appId}_tab1`])) {
         const norm = buildNormalizedStepDataFromApp(activeLockedApp);
         lastExtractedData = norm;
@@ -23987,7 +24122,7 @@ ${JSON.stringify(sourceOnly)}`;
       renderTopQueueBar();
       return;
     }
-    const tab0 = document.querySelector('[data-family-card-tab="0"]');
+    const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
     if (tab0 && isPanelActiveVisible(tab0)) {
       await applyActiveAppForVisibleTabs(false);
       const hasCaptcha = Boolean(tab0.querySelector('.captcha-component, input[placeholder*="ক্যাপচা"], input[name*="captcha"], input[id*="captcha"]'));
@@ -24346,6 +24481,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
     const curFid = scrapeFamilyId() || '';
     const unclaimedPortalMatch = (!activeLockedApp && lastExtractedData)
       ? doesPortalDocMatchCandidate(lastExtractedData)
@@ -24372,7 +24508,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    const tab0 = document.querySelector('[data-family-card-tab="0"]');
+    const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
     const isTab0Visible = Boolean(tab0 && isPanelActiveVisible(tab0));
     if (isTab0Visible) {
       attachLiveBrcObserver(tab0);
@@ -24387,7 +24523,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    const tab1 = document.querySelector('[data-family-card-tab="1"]');
+    const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
     const isTab1Visible = Boolean(tab1 && isPanelActiveVisible(tab1));
     if (isTab1Visible) {
       injectSection2Toolbar(tab1);
@@ -24405,7 +24541,7 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     const isPanelVis = (tabAttr) => {
-      const p = document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
+      const p = getPortalTabPanel(tabAttr);
       return Boolean(p && isPanelActiveVisible(p));
     };
     traceSection3Media();
@@ -24460,6 +24596,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (m.type === 'attributes') {
         return Boolean(
           t.hasAttribute('data-family-card-tab') ||
+          t.classList?.contains('halnagad-tab-pane') ||
           t.classList?.contains('v-expansion-panel') ||
           t.classList?.contains('v-snack') ||
           t.classList?.contains('swal2-popup')
@@ -24507,7 +24644,8 @@ ${JSON.stringify(sourceOnly)}`;
         const t1 = vis('1');
         if (t1) {
           const s2 = readStep2FieldState(t1);
-          const curFid = scrapeFamilyId() || '';
+          if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
+    const curFid = scrapeFamilyId() || '';
           if (lastExtractedData && (!curFid || !lastExtractedData.family_id || lastExtractedData.family_id === curFid)) {
             if (s2.marital) lastExtractedData.marital_status = s2.marital;
             if (s2.religion) lastExtractedData.religion = s2.religion;

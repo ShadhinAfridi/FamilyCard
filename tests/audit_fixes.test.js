@@ -8193,3 +8193,130 @@ test('Cross-applicant data isolation: unclaimed room/portal doc mismatch guard, 
   assert.match(oaApp, /btnResetForNewTypedNid/);
   assert.match(oaApp, /const hasPreviousAppState = Boolean\(/);
 });
+
+test('bookmarklet supports Migrated Application (halnagad-tab-pane & identity block) DOM parity', () => {
+  const bmSrc = fs.readFileSync(path.join(ROOT, 'bookmarklet', 'bookmarklet.js'), 'utf8');
+
+  const extractFn = (name) => {
+    const start = bmSrc.indexOf(`function ${name}(`);
+    assert.notEqual(start, -1, `Expected function ${name} in bookmarklet.js`);
+    let depth = 0;
+    let inBrace = false;
+    for (let i = start; i < bmSrc.length; i++) {
+      const ch = bmSrc[i];
+      if (ch === '{') { depth++; inBrace = true; }
+      else if (ch === '}') { depth--; if (inBrace && depth === 0) return bmSrc.slice(start, i + 1); }
+    }
+    throw new Error(`Unclosed function ${name}`);
+  };
+
+  const halnagadConstMatch = bmSrc.match(/const HALNAGAD_HEADING_TO_TAB\s*=\s*\[[\s\S]*?\];/);
+  assert.ok(halnagadConstMatch, 'HALNAGAD_HEADING_TO_TAB constant must exist');
+
+  const makePane = (headingText, visible = false, fileCount = 0) => {
+    const attrs = {};
+    return {
+      style: { display: visible ? '' : 'none', visibility: '' },
+      hidden: false,
+      isConnected: true,
+      textContent: headingText || (fileCount ? 'ছবি স্বাক্ষর বাড়ির ছবি' : ''),
+      hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] || null,
+      querySelector: (sel) => (sel.includes('h3') && headingText ? { textContent: headingText } : null),
+      querySelectorAll: (sel) => (sel === 'input[type="file"]' ? new Array(fileCount).fill({}) : [])
+    };
+  };
+
+  const panes = [
+    makePane('ছবি *', false, 3),
+    makePane('ব্যক্তিগত তথ্য', false, 0),
+    makePane('যোগাযোগের তথ্য', false, 0),
+    makePane('ফ্যামিলি কার্ড তথ্য', false, 0),
+    makePane('ব্যাংক তথ্য', false, 0),
+    makePane('নমিনীর তথ্য', false, 0),
+    makePane('যোগ্যতার অন্যান্য তথ্য', true, 0),
+    makePane('ফ্যামিলি সদস্য', false, 0),
+    makePane('অর্থ ব্যবহার', false, 0),
+    makePane('সম্মতি ও ঘোষণা', false, 0)
+  ];
+
+  const identityBlock = {
+    querySelectorAll: (sel) => {
+      if (sel !== '.halnagad-identity-item') return [];
+      const mkItem = (lbl, val) => ({
+        textContent: `${lbl} ${val}`,
+        querySelector: (q) => (q.includes('first-child') ? { textContent: lbl } : { textContent: val })
+      });
+      return [
+        mkItem('নাম (বাংলা)', 'মোছাঃ ছাকিরন নেছা'),
+        mkItem('নাম (ইংরেজি)', 'MST. SAKIRON NESA'),
+        mkItem('লিঙ্গ', 'নারী'),
+        mkItem('এনআইডি নম্বর', '৫৫১২৯১২২৮৭'),
+        mkItem('জন্ম তারিখ', '০২ জানু ১৯৩৭')
+      ];
+    }
+  };
+
+  const mockDoc = {
+    querySelector: (sel) => {
+      if (sel === '.halnagad-identity-block') return identityBlock;
+      if (sel.includes('.halnagad-tab-pane')) return panes[0];
+      const m = sel.match(/^\[data-family-card-tab="([^"]+)"\]$/);
+      if (m) return panes.find(p => p.getAttribute('data-family-card-tab') === m[1]) || null;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === '.halnagad-tab-pane') return panes;
+      const m = sel.match(/^\[data-family-card-tab="([^"]+)"\]$/);
+      if (m) return panes.filter(p => p.getAttribute('data-family-card-tab') === m[1]);
+      return [];
+    }
+  };
+
+  const sandbox = vm.createContext({
+    document: mockDoc,
+    normalizeBn: (s) => String(s || '').replace(/\s+/g, ' ').trim(),
+    normalizeDigits: (s) => String(s || '').replace(/[০-৯]/g, d => '0123456789'['০১২৩৪৫৬৭৮৯'.indexOf(d)]),
+    collectTabFieldEntries: () => [],
+    findEntryByKeywords: () => null,
+    FC_FIELD_SPECS: { docNid: [], docBrc: [] }
+  });
+
+  const script = [
+    halnagadConstMatch[0],
+    extractFn('isPanelActiveVisible'),
+    extractFn('syncHalnagadTabAttributes'),
+    extractFn('getPortalTabPanel'),
+    extractFn('isPortalSurveyFormVisible'),
+    extractFn('scrapeHalnagadIdentityBlock'),
+    extractFn('getVisiblePortalDocDigits')
+  ].join('\n');
+  vm.runInContext(script, sandbox);
+
+  assert.equal(sandbox.isPortalSurveyFormVisible(), true);
+  assert.equal(panes[0].getAttribute('data-family-card-tab'), '9');
+  assert.equal(panes[1].getAttribute('data-family-card-tab'), '1');
+  assert.equal(panes[2].getAttribute('data-family-card-tab'), '2');
+  assert.equal(panes[3].getAttribute('data-family-card-tab'), '3');
+  assert.equal(panes[4].getAttribute('data-family-card-tab'), '4');
+  assert.equal(panes[5].getAttribute('data-family-card-tab'), '8');
+  assert.equal(panes[6].getAttribute('data-family-card-tab'), '5');
+  assert.equal(panes[7].getAttribute('data-family-card-tab'), '6');
+  assert.equal(panes[8].getAttribute('data-family-card-tab'), '10');
+  assert.equal(panes[9].getAttribute('data-family-card-tab'), '11');
+
+  const activeTab5 = sandbox.getPortalTabPanel('5');
+  assert.equal(activeTab5, panes[6]);
+  assert.equal(sandbox.isPanelActiveVisible(activeTab5), true);
+
+  const idInfo = sandbox.scrapeHalnagadIdentityBlock();
+  assert.equal(idInfo.nameBn, 'মোছাঃ ছাকিরন নেছা');
+  assert.equal(idInfo.nameEn, 'MST. SAKIRON NESA');
+  assert.equal(idInfo.docNumber, '5512912287');
+  assert.equal(sandbox.getVisiblePortalDocDigits(null, panes[1]), '5512912287');
+
+  assert.match(bmSrc, /'3':\s*\[[^\]]*'ফ্যামিলি কার্ড তথ্য'/);
+  assert.match(bmSrc, /'9':\s*\[[^\]]*'ছবি ও স্বাক্ষর'/);
+  assert.match(bmSrc, /scopeFileInputs\[slotIdx\]/);
+});

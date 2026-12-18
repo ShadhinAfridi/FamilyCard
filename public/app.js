@@ -653,8 +653,6 @@ function saveAiPreferences(showNotice = false) {
     if (elDefaultKeySlot) localStorage.setItem('fc_default_key_slot', elDefaultKeySlot.value);
     if (elGeminiModel) localStorage.setItem('fc_gemini_model', elGeminiModel.value);
     if (elDeepSeekModel) localStorage.setItem('fc_deepseek_model', elDeepSeekModel.value);
-    localStorage.setItem('fc_gemini_api_key', elApiKey.value.trim());
-    if (elDeepSeekKey) localStorage.setItem('fc_deepseek_api_key', elDeepSeekKey.value.trim());
   } catch (_) {}
   renderCostPreview();
   if (showNotice && elSaveDefaultsMsg) {
@@ -734,12 +732,6 @@ try {
   }
   if (localStorage.getItem('fc_deepseek_model') && elDeepSeekModel) {
     elDeepSeekModel.value = localStorage.getItem('fc_deepseek_model');
-  }
-  if (localStorage.getItem('fc_gemini_api_key')) {
-    elApiKey.value = localStorage.getItem('fc_gemini_api_key');
-  }
-  if (localStorage.getItem('fc_deepseek_api_key') && elDeepSeekKey) {
-    elDeepSeekKey.value = localStorage.getItem('fc_deepseek_api_key');
   }
 } catch (_) {
   if (elDefaultKeySlot) elDefaultKeySlot.value = 'deepseek';
@@ -1560,14 +1552,6 @@ if (elRoomChatFeed) {
   });
 }
 
-elApiKey.addEventListener('change', () => {
-  try { localStorage.setItem('fc_gemini_api_key', elApiKey.value.trim()); } catch (_) {}
-});
-if (elDeepSeekKey) {
-  elDeepSeekKey.addEventListener('change', () => {
-    try { localStorage.setItem('fc_deepseek_api_key', elDeepSeekKey.value.trim()); } catch (_) {}
-  });
-}
 if (elProvider) {
   elProvider.addEventListener('change', () => {
     try { localStorage.setItem('fc_ai_provider', elProvider.value); } catch (_) {}

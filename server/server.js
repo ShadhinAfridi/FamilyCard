@@ -8,9 +8,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import os from 'os';
 import crypto from 'crypto';
+import { Readable } from 'stream';
 
 dotenv.config();
 
+const productionMode = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -22,6 +24,10 @@ const io = new Server(server, {
     methods: ['GET', 'POST']
   },
   maxHttpBufferSize: 25 * 1024 * 1024 // 25 MB for high-res images
+});
+io.use((socket, next) => {
+  if (productionMode) return next(new Error('Production realtime connections use the authenticated Cloudflare event stream.'));
+  return next();
 });
 
 const PORT = process.env.PORT || 3000;
@@ -214,6 +220,135 @@ function computeScanUsageAndCost(modelId, rawApiRes = {}, nowMs = Date.now()) {
 app.use(cors());
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+const PROTECTED_API_PREFIXES = [
+  '/api/cards', '/api/sync-card', '/api/houses', '/api/applications',
+  '/api/room-messages', '/api/rooms', '/api/survey-timer', '/api/error-logs',
+  '/api/events', '/api/events-ticket', '/api/pairing-code', '/api/collectors', '/api/ocr-nid', '/api/extract-nid'
+];
+const localDeviceSessions = new Map();
+const localEventTickets = new Map();
+
+app.use('/api', async (req, res, next) => {
+  const requestPath = String(req.originalUrl || req.url || '').split('?')[0];
+  if (!PROTECTED_API_PREFIXES.some((prefix) => requestPath === prefix || requestPath.startsWith(`${prefix}/`))) {
+    return next();
+  }
+
+  if (productionMode) {
+    const edgeOrigin = String(process.env.FC_EDGE_API_ORIGIN || '').trim().replace(/\/+$/, '');
+    if (!edgeOrigin) {
+      return res.status(503).json({ success: false, error: 'Production data APIs require FC_EDGE_API_ORIGIN.' });
+    }
+    try {
+      const target = new URL(req.originalUrl || req.url, `${edgeOrigin}/`);
+      const headers = {};
+      for (const name of ['content-type', 'authorization', 'x-admin-token', 'x-collector-token', 'x-device-session', 'x-fc-room']) {
+        const value = req.headers[name];
+        if (value) headers[name] = value;
+      }
+      const method = String(req.method || 'GET').toUpperCase();
+      const body = ['GET', 'HEAD'].includes(method) ? undefined : JSON.stringify(req.body || {});
+      const edgeResponse = await fetch(target, {
+        method,
+        headers,
+        body,
+        signal: AbortSignal.timeout(30000)
+      });
+      res.status(edgeResponse.status);
+      for (const name of ['content-type', 'cache-control', 'retry-after']) {
+        const value = edgeResponse.headers.get(name);
+        if (value) res.setHeader(name, value);
+      }
+      if (String(edgeResponse.headers.get('content-type') || '').includes('text/event-stream') && edgeResponse.body) {
+        Readable.fromWeb(edgeResponse.body).pipe(res);
+        return;
+      }
+      return res.send(await edgeResponse.text());
+    } catch (err) {
+      console.error('[Edge API proxy] Request failed:', err?.message || err);
+      return res.status(502).json({ success: false, error: 'Shared edge data service is unavailable.' });
+    }
+  }
+
+  const isPairingExchange = requestPath === '/api/pairing-code' && String(req.method).toUpperCase() === 'GET';
+  if (isPairingExchange) return next();
+
+  const roomRaw = String(
+    req.headers['x-fc-room'] ||
+    req.query?.room ||
+    req.body?.room ||
+    req.body?.roomCode ||
+    req.body?.room_code ||
+    ''
+  ).trim();
+  const room = roomRaw ? normalizeRoomCode(roomRaw) : '';
+  const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
+  const suppliedAdmin = String(req.headers['x-admin-token'] || '').trim();
+  const isAdmin = Boolean(adminToken && suppliedAdmin && suppliedAdmin === adminToken);
+  const requestedRoomRaw = String(
+    req.query?.room ||
+    req.body?.room ||
+    req.body?.roomCode ||
+    req.body?.room_code ||
+    ''
+  ).trim();
+  if (!isAdmin && room && requestedRoomRaw && normalizeRoomCode(requestedRoomRaw) !== room) {
+    return res.status(403).json({ success: false, error: 'Requested room does not match the authorized room.' });
+  }
+  const requiredScope = requestPath.startsWith('/api/applications')
+    ? 'applications'
+    : (requestPath.startsWith('/api/cards') || requestPath.startsWith('/api/sync-card'))
+      ? 'cards'
+      : requestPath.startsWith('/api/houses')
+        ? 'houses'
+        : (requestPath.startsWith('/api/ocr-nid') || requestPath.startsWith('/api/extract-nid'))
+          ? 'ocr'
+          : 'room';
+  const localDevelopmentAllowed = !productionMode
+    && String(process.env.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV || '').toLowerCase() === 'true';
+  let authorized = isAdmin || localDevelopmentAllowed;
+  const suppliedSession = String(req.headers['x-device-session'] || '').trim();
+  if (!authorized && suppliedSession && room) {
+    const tokenHash = crypto.createHash('sha256').update(suppliedSession).digest('hex');
+    const session = localDeviceSessions.get(tokenHash);
+    authorized = Boolean(
+      session
+      && session.room === room
+      && session.expiresAtMs > Date.now()
+      && Array.isArray(session.scopes)
+      && session.scopes.includes(requiredScope)
+    );
+  }
+  if (!authorized && requestPath === '/api/events' && String(req.method).toUpperCase() === 'GET' && req.query?.ticket && room) {
+    const ticketHash = crypto.createHash('sha256').update(String(req.query.ticket)).digest('hex');
+    const ticket = localEventTickets.get(ticketHash);
+    if (ticket && ticket.room === room && ticket.expiresAtMs > Date.now()) {
+      localEventTickets.delete(ticketHash);
+      authorized = true;
+    }
+  }
+  const tokenMapRaw = String(process.env.FC_COLLECTOR_ROOM_TOKENS || '{}');
+  let tokenMap = {};
+  try {
+    const parsed = JSON.parse(tokenMapRaw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) tokenMap = parsed;
+  } catch (_) {}
+  const roomTokens = room
+    ? Object.entries(tokenMap).find(([roomKey]) => normalizeRoomCode(roomKey) === room)?.[1]
+    : null;
+  const allowed = (Array.isArray(roomTokens) ? roomTokens : [roomTokens])
+    .map((token) => String(token || '').trim())
+    .filter(Boolean);
+  const suppliedCollector = String(req.headers['x-collector-token'] || '').trim();
+  if (!authorized && room && suppliedCollector && allowed.includes(suppliedCollector)) authorized = true;
+  if (!authorized) {
+    return res.status(403).json({ success: false, error: 'Protected API access requires a valid room-scoped device session or collector token.' });
+  }
+  if (requestPath === '/api/error-logs' && !isAdmin) {
+    return res.status(403).json({ success: false, error: 'Admin access is required.' });
+  }
+  return next();
+});
 app.use((req, res, next) => {
   if (/^\/_worker\.js(?:$|\?)/i.test(req.path || '')) {
     return res.status(404).send('Not Found');
@@ -2590,25 +2725,12 @@ async function saveRoomBlockedCollectors(roomCode, list) {
   }
 }
 
-function verifyCollectorTokenIfConfigured(body = {}, usingServerKey = false) {
-  const allowedRaw = String(process.env.FC_COLLECTOR_TOKENS || '').trim();
-  if (!allowedRaw || !usingServerKey) return true;
-  const allowed = allowedRaw.split(',').map(s => s.trim()).filter(Boolean);
-  if (!allowed.length) return true;
-  const supplied = String(body.collectorToken || body.collector_token || '').trim();
-  return Boolean(supplied && allowed.includes(supplied));
-}
-
 async function handleExtractNidRoute(req, res) {
   try {
     const image = req.body.image || req.body.imageBase64;
     const { apiKey, deepseekApiKey, aiProvider, defaultKeySlot, geminiModel, deepseekModel, room, mimeType, docType } = req.body;
     if (!image) {
       return res.status(400).json({ success: false, error: 'No image provided.' });
-    }
-    const usingServerKey = !String(apiKey || '').trim() && !String(deepseekApiKey || '').trim();
-    if (!verifyCollectorTokenIfConfigured(req.body, usingServerKey)) {
-      return res.status(403).json({ success: false, error: 'অ্যাসিস্ট্যান্ট টোকেন সঠিক নয় বা বাতিল করা হয়েছে।' });
     }
     const colName = String(req.body.collectorName || req.body.collector_name || '').trim();
     if (colName && room) {
@@ -4373,7 +4495,11 @@ app.patch('/api/applications', handleApplicationsWriteRoute);
 
 app.get('/api/collectors', async (req, res) => {
   try {
-    const room = normalizeRoomCode(req.query.room || 'FC-101');
+    const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
+    const isAdmin = Boolean(adminToken && String(req.headers['x-admin-token'] || '').trim() === adminToken);
+    const room = isAdmin
+      ? normalizeRoomCode(req.query.room || 'FC-101')
+      : normalizeRoomCode(req.headers['x-fc-room'] || req.query.room || 'FC-101');
     const blocked = await getRoomBlockedCollectors(room);
     res.json({ success: true, room, blocked });
   } catch (err) {
@@ -4385,21 +4511,10 @@ app.post('/api/collectors', async (req, res) => {
   try {
     const body = req.body || {};
     const expectedAdminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
-    const suppliedAdminToken = String(req.headers['x-admin-token'] || body.adminToken || body.admin_token || '').trim();
-    let isAuthorizedAdmin = false;
-    if (expectedAdminToken) {
-      if (!suppliedAdminToken || suppliedAdminToken !== expectedAdminToken) {
-        return res.status(403).json({ success: false, error: 'কোঅর্ডিনেটর অ্যাডমিন টোকেন সঠিক নয়।' });
-      }
-      isAuthorizedAdmin = true;
-    }
-    const allowedColTokensRaw = String(process.env.FC_COLLECTOR_TOKENS || '').trim();
-    if (!isAuthorizedAdmin && allowedColTokensRaw) {
-      const allowed = allowedColTokensRaw.split(',').map(s => s.trim()).filter(Boolean);
-      const suppliedCol = String(req.headers['x-collector-token'] || body.collectorToken || body.collector_token || '').trim();
-      if (allowed.length && (!suppliedCol || !allowed.includes(suppliedCol))) {
-        return res.status(403).json({ success: false, error: 'অ্যাসিস্ট্যান্ট/কোঅর্ডিনেটর টোকেন সঠিক নয়।' });
-      }
+    const suppliedAdminToken = String(req.headers['x-admin-token'] || '').trim();
+    const isAuthorizedAdmin = Boolean(expectedAdminToken && suppliedAdminToken && expectedAdminToken === suppliedAdminToken);
+    if (!isAuthorizedAdmin) {
+      return res.status(403).json({ success: false, error: 'কোঅর্ডিনেটর অ্যাডমিন টোকেন সঠিক নয়।' });
     }
     const room = normalizeRoomCode(body.room || body.roomCode || 'FC-101');
     const action = String(body.action || '').trim().toLowerCase();
@@ -4431,45 +4546,80 @@ app.post('/api/collectors', async (req, res) => {
   }
 });
 
+app.post('/api/events-ticket', (req, res) => {
+  const body = req.body || {};
+  const room = normalizeRoomCode(body.room || body.roomCode || req.headers['x-fc-room'] || 'FC-101');
+  const headerRoom = String(req.headers['x-fc-room'] || '').trim();
+  if (headerRoom && normalizeRoomCode(headerRoom) !== room) {
+    return res.status(403).json({ success: false, error: 'এই রুমের ইভেন্ট স্ট্রিম অনুমোদিত নয়।' });
+  }
+  const ticket = crypto.randomBytes(32).toString('hex');
+  const ticketHash = crypto.createHash('sha256').update(ticket).digest('hex');
+  const expiresAtMs = Date.now() + 60 * 1000;
+  localEventTickets.set(ticketHash, { room, expiresAtMs });
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ success: true, ticket, room, expiresAtMs });
+});
+
 const serverPairingCodeStore = new Map();
+const pairingRateLimitStore = new Map();
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+const LOCAL_DEVICE_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 
 function generateServerPairingCode(len = 8) {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < len; i++) {
-    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  const bytes = crypto.randomBytes(len);
+  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('');
+}
+
+function allowPairingAttempt(req) {
+  const key = String(req.ip || req.socket?.remoteAddress || 'unknown');
+  const now = Date.now();
+  const current = pairingRateLimitStore.get(key);
+  if (!current || now - current.windowStartMs >= 5 * 60 * 1000) {
+    pairingRateLimitStore.set(key, { windowStartMs: now, count: 1 });
+    return true;
   }
-  return out;
+  if (current.count >= 12) return false;
+  current.count += 1;
+  return true;
 }
 
 app.post('/api/pairing-code', (req, res) => {
+  if (!allowPairingAttempt(req)) {
+    res.setHeader('Retry-After', '300');
+    return res.status(429).json({ success: false, error: 'অনেকবার পেয়ারিং চেষ্টা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।' });
+  }
   const now = Date.now();
   for (const [k, v] of serverPairingCodeStore.entries()) {
     if (!v || now > Number(v.expiresAtMs || 0)) serverPairingCodeStore.delete(k);
   }
   const body = req.body || {};
-  const pairing = {
-    room: normalizeRoomCode(body.room || 'FC-101'),
-    collectorName: String(body.collectorName || '').trim().slice(0, 64),
-    gkey: String(body.gkey || '').trim().slice(0, 256),
-    dkey: String(body.dkey || '').trim().slice(0, 256),
-    provider: String(body.provider || '').trim().slice(0, 40),
-    gmodel: String(body.gmodel || '').trim().slice(0, 64),
-    token: String(body.token || '').trim().slice(0, 128),
-    createdAtMs: now,
-    expiresAtMs: now + PAIRING_CODE_TTL_MS
-  };
-  if (!pairing.gkey && !pairing.dkey && !pairing.token && !pairing.collectorName) {
-    return res.status(400).json({ success: false, error: 'পেয়ারিং তথ্য খালি।' });
+  const room = normalizeRoomCode(body.room || body.roomCode || req.headers['x-fc-room'] || 'FC-101');
+  if (String(req.headers['x-admin-token'] || '').trim() !== String(process.env.FC_ADMIN_TOKEN || '').trim()) {
+    const headerRoom = String(req.headers['x-fc-room'] || '').trim();
+    if (headerRoom && normalizeRoomCode(headerRoom) !== room) {
+      return res.status(403).json({ success: false, error: 'এই রুমের পেয়ারিং অনুমোদিত নয়।' });
+    }
   }
-  const code = generateServerPairingCode(8);
+  const pairing = {
+    room,
+    collectorName: String(body.collectorName || '').trim().slice(0, 64),
+    createdAtMs: now,
+    expiresAtMs: now + PAIRING_CODE_TTL_MS,
+    used: false
+  };
+  const code = generateServerPairingCode(12);
   serverPairingCodeStore.set(code, pairing);
   res.setHeader('Cache-Control', 'no-store');
   return res.json({ success: true, code, expiresAtMs: pairing.expiresAtMs, ttlSeconds: Math.round(PAIRING_CODE_TTL_MS / 1000) });
 });
 
 app.get('/api/pairing-code', (req, res) => {
+  if (!allowPairingAttempt(req)) {
+    res.setHeader('Retry-After', '300');
+    return res.status(429).json({ success: false, error: 'অনেকবার পেয়ারিং চেষ্টা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।' });
+  }
   res.setHeader('Cache-Control', 'no-store');
   const code = String(req.query.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!code || code.length < 4 || code.length > 16) {
@@ -4483,7 +4633,21 @@ app.get('/api/pairing-code', (req, res) => {
   if (Date.now() > Number(rec.expiresAtMs || 0)) {
     return res.status(410).json({ success: false, error: 'পেয়ারিং কোডের মেয়াদ (৫ মিনিট) শেষ হয়েছে।' });
   }
-  return res.json({ success: true, pairing: rec });
+  const sessionToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
+  const expiresAtMs = Date.now() + LOCAL_DEVICE_SESSION_TTL_MS;
+  localDeviceSessions.set(tokenHash, {
+    room: normalizeRoomCode(rec.room),
+    scopes: ['applications', 'cards', 'houses', 'room', 'ocr'],
+    expiresAtMs
+  });
+  return res.json({
+    success: true,
+    sessionToken,
+    expiresAtMs,
+    room: normalizeRoomCode(rec.room),
+    collectorName: String(rec.collectorName || '').slice(0, 64)
+  });
 });
 
 // Get local server status and network info

@@ -44,10 +44,16 @@ cp server/.env.example server/.env
 Edit `server/.env`:
 ```ini
 PORT=3000
+NODE_ENV=development
+FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV=false
 GEMINI_API_KEY=AIzaSyYourGeminiApiKeyHere
 DEEPSEEK_API_KEY=sk-YourDeepSeekApiKeyHere
-NODE_ENV=production
+FC_EDGE_API_ORIGIN=https://familycard-10n.pages.dev
+FC_COLLECTOR_ROOM_TOKENS={"FC-101":["replace_with_a_long_random_token"]}
+FC_ADMIN_TOKEN=replace_with_a_separate_random_admin_token
 ```
+
+Configure `FC_COLLECTOR_ROOM_TOKENS` and `FC_ADMIN_TOKEN` as Cloudflare Worker secrets too. Production Node deployments proxy protected data APIs to the Worker/R2 store; they require `FC_EDGE_API_ORIGIN` and fail closed if it is missing. For local development, set `FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV=true` only when intentionally running an isolated development server.
 
 ### Step 4: Run the Application
 To start the Node.js server:
@@ -106,7 +112,10 @@ The production edge API and CDN are hosted on Cloudflare:
    ```bash
    wrangler secret put GEMINI_API_KEY
    wrangler secret put DEEPSEEK_API_KEY
+   wrangler secret put FC_COLLECTOR_ROOM_TOKENS
+   wrangler secret put FC_ADMIN_TOKEN
    ```
+   Set `FC_COLLECTOR_ROOM_TOKENS` to a JSON object keyed by room, for example `{"FC-101":["<long-random-token>"]}`. Keep the admin token separate from all collector tokens.
 3. Deploy Worker:
    ```bash
    wrangler deploy cloudflare/worker.js --name familycard-edge-api
@@ -114,13 +123,12 @@ The production edge API and CDN are hosted on Cloudflare:
 
 ---
 
-### 4.2. Firebase Hosting & Firestore Rules Deployment
-The project uses Firebase Hosting for low-latency global edge delivery of static assets and Google Cloud Firestore for data persistence.
+### 4.2. Firebase Hosting (Static Asset Mirror)
+Firebase Hosting can still serve static assets. Production application, card, house, and room data is stored in Cloudflare R2 through the Worker API; do not rely on Firestore as the production source of truth.
 
 #### Configuration Files:
-- `.firebaserc`: Targets projects `rajbari-city-app-16601` and `questionbank-diu`.
-- `firebase.json`: Defines CORS headers (`Access-Control-Allow-Origin: *`) and caching strategies (`no-cache, must-revalidate` for live bundles).
-- `firestore.rules`: Secures database paths while permitting enumerator app access.
+- `firebase.json`: Defines hosting headers and caching strategies (`no-cache, must-revalidate` for live bundles).
+- Legacy Firestore files may remain for compatibility, but new production sync writes use the Worker/R2 APIs.
 
 #### Deploy Commands:
 ```bash
@@ -155,8 +163,9 @@ services:
 #### Steps to Deploy on Render:
 1. Connect your GitHub repository on [Render.com](https://render.com).
 2. Choose **New > Blueprint** and select `render.yaml`.
-3. In the Render Dashboard under **Environment**, enter your `GEMINI_API_KEY`.
-4. Deploy the service. Render provides an instant HTTPS URL (e.g. `https://familycard-nid-bridge.onrender.com`).
+3. Configure `FC_EDGE_API_ORIGIN` to the Cloudflare Worker origin. Add AI keys only if the Node service itself needs them; production data APIs use Cloudflare R2.
+4. Configure `FC_COLLECTOR_ROOM_TOKENS` and `FC_ADMIN_TOKEN` as Worker secrets. Never use a single global collector token.
+5. Deploy the service. Render provides an HTTPS URL (e.g. `https://familycard-nid-bridge.onrender.com`).
 
 ---
 

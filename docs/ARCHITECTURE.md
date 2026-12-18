@@ -103,37 +103,36 @@ The architecture implements a triple-redundant backend to ensure zero downtime i
 
 2. **Cloudflare Serverless Edge Worker (`/cloudflare/worker.js`)**:
    - Deployed on Cloudflare Pages / Workers (`https://familycard.afridi.app` and `https://familycard-10n.pages.dev`).
-   - Globally distributed, sub-50ms cold starts, eliminates server provisioning overhead.
-   - Proxies Google Firestore REST requests, bypassing Firestore CORS restrictions in browser sandboxes.
+   - Hosts the production APIs and shared Cloudflare R2 persistence for applications, cards, houses, rooms, pairing sessions, and OCR limits.
 
-3. **Google Cloud Firestore REST Tier**:
-   - Database projects: `rajbari-city-app-16601` (primary) and `questionbank-diu` (backup).
-   - Direct HTTP REST API fallback (`/databases/(default)/documents/room_channels/{roomCode}`) enabling client-to-client communication even if both Node.js and Cloudflare edge endpoints are temporarily unreachable.
+3. **Production Node.js API Proxy**:
+   - When `NODE_ENV=production`, protected Node API requests require `FC_EDGE_API_ORIGIN` and are forwarded to the Worker; the Node process does not use a local JSON store as the production source of truth.
+   - Cloudflare Worker secrets configure per-room collector tokens (`FC_COLLECTOR_ROOM_TOKENS`) and the separate admin token (`FC_ADMIN_TOKEN`).
 
 ---
 
 ## 3. Communication & Synchronization Protocols
 
 ### 3.1. Room-Based Pairing Protocol
-Data entry operators pair a scanner smartphone with a target tablet using an alphanumeric Room Code (default: `FC-101`):
+Operators pair a clone app or bookmarklet to an authorized room with a one-use code (5-minute expiry). The exchange issues an eight-hour, room-scoped device session; collector tokens and AI keys are not embedded in pairing links. The default room remains `FC-101`.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Scanner as Phone Scanner (Companion)
-    participant Edge as Cloudflare Edge / Socket.IO
-    participant DB as Firestore (room_channels)
-    actor Tablet as Tablet (Bookmarklet / Extension)
+    actor Clone as Clone App
+    actor Tablet as Bookmarklet on Portal
+    participant Edge as Cloudflare Worker
+    participant R2 as Cloudflare R2
 
-    Scanner->>Edge: Join Room "FC-101" (Client ID: web_a89x)
-    Tablet->>Edge: Join Room "FC-101" (Client ID: bkm_31z)
-    Edge->>DB: Update Peer Heartbeat & Active Clients
-    Scanner->>Edge: Capture NID -> Request OCR Analysis
-    Edge->>Edge: AI Multi-Model Vision Analysis & Normalization
-    Edge->>Scanner: Return Structured Applicant JSON
-    Scanner->>Edge: Broadcast "nid_data" payload to Room "FC-101"
-    Edge->>DB: Persist Message to /room_channels/FC-101/messages
-    Edge->>Tablet: Deliver WebSocket / Polled Message Event
+    Clone->>Edge: Create one-use room pairing code (authorized session)
+    Edge->>R2: Store room + expiry (no raw keys)
+    Tablet->>Edge: Redeem pairing code
+    Edge->>R2: Consume code; persist only session-token hash
+    Edge->>Tablet: Return short-lived room-scoped session
+    Clone->>Edge: Submit application with room/session headers
+    Edge->>R2: Persist shared application queue
+    Tablet->>Edge: Claim queue item in same room
+    Edge->>R2: Update queue state with CAS
     Tablet->>Tablet: Detect Portal Tab & Trigger Reactive Auto-Fill
     Tablet->>Edge: Acknowledge "Auto-Fill Completed"
 ```
@@ -160,9 +159,10 @@ sequenceDiagram
 
 ## 5. Security & Isolation Architecture
 
-1. **Zero Secret Leakage on Client**:
-   - Production deployments route AI vision requests through Cloudflare Edge Secrets (`GEMINI_API_KEY`, `DEEPSEEK_API_KEY`) so field operators do not need private keys stored in their browsers.
-   - User-supplied API keys (if configured) are saved strictly to the browser's origin-isolated `localStorage`.
+1. **Scoped API Authorization**:
+   - Protected APIs fail closed unless the request has an admin token, a matching per-room collector token, or an unexpired device session scoped to the requested room.
+   - Pairing codes are one-use and short-lived; only hashed session tokens are persisted. Device sessions are kept in tab session storage and expire after eight hours.
+   - OCR requests have a 5 MB body limit and a per-IP, per-room hourly rate limit.
 
 2. **Cross-Origin Resource Sharing (CORS)**:
    - Configured via `firebase.json` and Cloudflare Worker headers (`Access-Control-Allow-Origin: *`) to allow safe injection inside `fc.bhata.gov.bd` frames without cross-origin script blocking.

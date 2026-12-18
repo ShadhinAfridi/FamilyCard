@@ -1846,7 +1846,31 @@
   const CARDS_API_BASE = 'https://familycard-10n.pages.dev/api/cards';
   const HOUSES_API_BASE = 'https://familycard-10n.pages.dev/api/houses';
   const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
+  const PAIRING_API_BASE = 'https://familycard-10n.pages.dev/api/pairing-code';
+  const BM_DEVICE_SESSION_KEY = 'fc_bm_device_session_v1';
   const __fcRecentLogDedup = new Map();
+
+  function getBookmarkletApiHeaders(room = '') {
+    const targetRoom = normalizeRoomCode(room || localStorage.getItem('fc_room_code') || 'FC-101');
+    const headers = { 'x-fc-room': targetRoom };
+    try {
+      const session = JSON.parse(sessionStorage.getItem(BM_DEVICE_SESSION_KEY) || 'null');
+      if (
+        session
+        && session.token
+        && Number(session.expiresAtMs || 0) > Date.now()
+        && normalizeRoomCode(session.room) === targetRoom
+      ) {
+        headers['x-device-session'] = session.token;
+      }
+    } catch (_) {}
+    return headers;
+  }
+
+  function fetchBookmarkletApi(url, options = {}, room = '') {
+    const headers = { ...(options.headers || {}), ...getBookmarkletApiHeaders(room) };
+    return fetch(url, { ...options, headers });
+  }
 
   function getLocalErrorLogs() {
     const list = safeJsonParse(localStorage.getItem(FC_ERROR_LOGS_KEY), []);
@@ -1965,8 +1989,8 @@
   }
 
   let lastExtractedData = null;
-  let savedApiKey = localStorage.getItem('fc_gemini_api_key') || '';
-  let savedDeepSeekKey = localStorage.getItem('fc_deepseek_api_key') || '';
+  let savedApiKey = '';
+  let savedDeepSeekKey = '';
   let savedAiProvider = localStorage.getItem('fc_ai_provider') || 'economy';
   let savedDefaultKeySlot = localStorage.getItem('fc_default_key_slot') || 'deepseek';
   let savedGeminiModel = localStorage.getItem('fc_gemini_model') || DEFAULT_GEMINI_MODEL;
@@ -5582,8 +5606,6 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     savedDefaultKeySlot = (selectDefaultKey && selectDefaultKey.value) || savedDefaultKeySlot || 'auto';
     savedGeminiModel = (selectGeminiModel && selectGeminiModel.value) || savedGeminiModel || DEFAULT_GEMINI_MODEL;
     savedDeepSeekModel = (selectDeepSeekModel && selectDeepSeekModel.value) || savedDeepSeekModel || 'deepseek-flash';
-    localStorage.setItem('fc_gemini_api_key', savedApiKey);
-    localStorage.setItem('fc_deepseek_api_key', savedDeepSeekKey);
     localStorage.setItem('fc_ai_provider', savedAiProvider);
     localStorage.setItem('fc_default_key_slot', savedDefaultKeySlot);
     localStorage.setItem('fc_gemini_model', savedGeminiModel);
@@ -7806,7 +7828,7 @@ ${JSON.stringify(sourceOnly)}`;
             locationSource: 'application_start'
           }
         : {};
-      const syncRes = await fetch(CARDS_API_BASE, {
+      const syncRes = await fetchBookmarkletApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -8392,7 +8414,7 @@ ${JSON.stringify(sourceOnly)}`;
       const ac = new AbortController();
       const tm = setTimeout(() => ac.abort(), 8500);
 
-      const resp = await fetch(CARDS_API_BASE, {
+      const resp = await fetchBookmarkletApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -9279,7 +9301,7 @@ ${JSON.stringify(sourceOnly)}`;
         const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
         try {
           const pNid = normalizeDigits(item.fields?.nid_number?.stringValue || '').replace(/[^0-9]/g, '');
-          const r = await fetch(CARDS_API_BASE, {
+          const r = await fetchBookmarkletApi(CARDS_API_BASE, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -12066,7 +12088,7 @@ ${JSON.stringify(sourceOnly)}`;
         synced_at: new Date().toISOString()
       };
       const serializedMember = JSON.stringify(memberPayload);
-      const resp = await fetch(CARDS_API_BASE, {
+      const resp = await fetchBookmarkletApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -13099,7 +13121,7 @@ ${JSON.stringify(sourceOnly)}`;
     };
 
     try {
-      const hRes = await fetch(HOUSES_API_BASE, {
+      const hRes = await fetchBookmarkletApi(HOUSES_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ docId, house: housePayload, emitRoom: false })
@@ -13159,7 +13181,7 @@ ${JSON.stringify(sourceOnly)}`;
         const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
         const safeAcc = Math.max(1, Math.round(Number(loc.accuracy) || 10));
         const safePlus = loc.plusCode || encodePlusCode(loc.lat, loc.lng);
-        const r1 = await fetch(HOUSES_API_BASE, {
+        const r1 = await fetchBookmarkletApi(HOUSES_API_BASE, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -13402,7 +13424,7 @@ ${JSON.stringify(sourceOnly)}`;
 
       let syncedCloud = false;
       try {
-        const hRes = await fetch(HOUSES_API_BASE, {
+        const hRes = await fetchBookmarkletApi(HOUSES_API_BASE, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -14558,7 +14580,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (sigHttp) fields.signature_url = sigHttp;
       if (houseHttp) fields.house_photo_url = houseHttp;
 
-      const res = await fetch(CARDS_API_BASE, {
+      const res = await fetchBookmarkletApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ familyId: cleanId, fields })
@@ -16374,7 +16396,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (sec5Data && sec5Data.abroadFemale !== undefined) fields.section5_abroad_female = Number(sec5Data.abroadFemale || 0);
       if (sec5Data && sec5Data.abroadTrans !== undefined) fields.section5_abroad_trans = Number(sec5Data.abroadTrans || 0);
 
-      const res = await fetch(CARDS_API_BASE, {
+      const res = await fetchBookmarkletApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ familyId: cleanId, fields })
@@ -18853,7 +18875,7 @@ ${JSON.stringify(sourceOnly)}`;
       const hash = `${cleanId}|${JSON.stringify(dist)}`;
       if (hash === lastMoneySyncHash) return;
 
-      const resp = await fetch(CARDS_API_BASE, {
+      const resp = await fetchBookmarkletApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ familyId: cleanId, fields })
@@ -20585,7 +20607,7 @@ ${JSON.stringify(sourceOnly)}`;
         fields.plus_code = { stringValue: lastCapturedHouseGps.plusCode || '' };
       }
       try {
-        const resp = await fetch(CARDS_API_BASE, {
+        const resp = await fetchBookmarkletApi(CARDS_API_BASE, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fid: docId, fields, snapshot: false })
@@ -20667,6 +20689,7 @@ ${JSON.stringify(sourceOnly)}`;
   // --- SECTION 11: CROSS-DEVICE ROOM MESSENGER & DATA SHARING HUB ---
   const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/room-messages';
   const ROOM_EVENTS_API = 'https://familycard-10n.pages.dev/api/events';
+  const ROOM_TICKET_API = 'https://familycard-10n.pages.dev/api/events-ticket';
   function normalizeRoomCode(r) {
     const clean = String(r || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
     return clean.length >= 2 ? clean : 'FC-101';
@@ -20766,7 +20789,10 @@ ${JSON.stringify(sourceOnly)}`;
       <div class="fc-bm-card" style="max-width: 500px;">
         <div class="fc-bm-hdr" style="background: linear-gradient(135deg, #4f46e5, #3730a3);">
           <h3>💬 রুম মেসেঞ্জার ও ডাটা শেয়ার</h3>
-          <button type="button" id="fc-bm-chat-close" class="fc-bm-close-btn" aria-label="বন্ধ করুন">&times;</button>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button type="button" id="fc-bm-chat-pair" class="fc-chat-chip" title="একবার ব্যবহারযোগ্য কোড দিয়ে এই বুকমার্কলেট যুক্ত করুন">🔐 পেয়ার</button>
+            <button type="button" id="fc-bm-chat-close" class="fc-bm-close-btn" aria-label="বন্ধ করুন">&times;</button>
+          </div>
         </div>
         <div class="fc-bm-body" style="gap: 8px;">
           <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:8px; display:flex; flex-direction:column; gap:6px;">
@@ -20818,6 +20844,32 @@ ${JSON.stringify(sourceOnly)}`;
     document.body.appendChild(cm);
 
     cm.querySelector('#fc-bm-chat-close').onclick = () => { cm.style.display = 'none'; syncBmModalBodyLock(); };
+    cm.querySelector('#fc-bm-chat-pair').onclick = async () => {
+      const code = String(window.prompt('ক্লোন অ্যাপের পেয়ারিং বার্তায় দেখানো ১২ অক্ষরের কোড লিখুন:') || '')
+        .trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!code) return;
+      try {
+        const response = await fetch(`${PAIRING_API_BASE}?code=${encodeURIComponent(code)}`, { cache: 'no-store' });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.success || !result.sessionToken) {
+          throw new Error(result?.error || 'পেয়ারিং কোড অবৈধ বা মেয়াদ শেষ।');
+        }
+        const pairedRoom = normalizeRoomCode(result.room || 'FC-101');
+        sessionStorage.setItem(BM_DEVICE_SESSION_KEY, JSON.stringify({
+          token: result.sessionToken,
+          room: pairedRoom,
+          expiresAtMs: Number(result.expiresAtMs || 0)
+        }));
+        roomCode = pairedRoom;
+        localStorage.setItem('fc_room_code', pairedRoom);
+        if (typeof showToast === 'function') showToast(`✅ ${pairedRoom} রুমে এই ট্যাব ৮ ঘণ্টার জন্য যুক্ত হয়েছে`);
+        connectBmRoomEventStream(true);
+        fetchRoomMessages(true);
+        fetchTopQueueApplications(true);
+      } catch (error) {
+        if (typeof showToast === 'function') showToast(error?.message || 'পেয়ারিং ব্যর্থ হয়েছে');
+      }
+    };
     cm.onclick = (e) => { if (e.target === cm) { cm.style.display = 'none'; syncBmModalBodyLock(); } };
 
     const inpRoom = cm.querySelector('#fc-bm-room-input');
@@ -20906,7 +20958,7 @@ ${JSON.stringify(sourceOnly)}`;
       lastRoomClearedMs = clearedAt;
       roomMsgMap.clear();
       renderChatFeed();
-      await fetch(`${ROOM_EDGE_API}?room=${encodeURIComponent(roomCode)}`, { method: 'DELETE', cache: 'no-store' }).catch(() => null);
+      await fetchBookmarkletApi(`${ROOM_EDGE_API}?room=${encodeURIComponent(roomCode)}`, { method: 'DELETE', cache: 'no-store' }, roomCode).catch(() => null);
       lastRoomMetaSig = `${roomCode}||${clearedAt}`;
       showToast(`🗑️ রুম "${roomCode}" চ্যাট ক্লিয়ার হয়েছে`);
     };
@@ -21226,14 +21278,28 @@ ${JSON.stringify(sourceOnly)}`;
     bmEventSourceRoom = '';
   }
 
-  function connectBmRoomEventStream(forceReconnect = false) {
+  async function connectBmRoomEventStream(forceReconnect = false) {
     if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
     const targetRoom = roomCode;
     if (!forceReconnect && bmEventSource && bmEventSourceRoom === targetRoom && bmEventSource.readyState !== 2) {
       return;
     }
     disconnectBmRoomEventStream();
-    const sseUrl = `${ROOM_EVENTS_API}?room=${encodeURIComponent(targetRoom)}&since=${encodeURIComponent(lastSeenBmRoomMsgTs)}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=bookmarklet`;
+    let ticket = '';
+    try {
+      const ticketResponse = await fetchBookmarkletApi(ROOM_TICKET_API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room: targetRoom })
+      }, targetRoom);
+      const ticketResult = await ticketResponse.json().catch(() => null);
+      if (!ticketResponse.ok || !ticketResult?.success || !ticketResult.ticket) return;
+      ticket = ticketResult.ticket;
+    } catch (_) {
+      return;
+    }
+    if (targetRoom !== roomCode) return;
+    const sseUrl = `${ROOM_EVENTS_API}?room=${encodeURIComponent(targetRoom)}&ticket=${encodeURIComponent(ticket)}&since=${encodeURIComponent(lastSeenBmRoomMsgTs)}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=bookmarklet`;
     try {
       const es = new EventSource(sseUrl);
       bmEventSource = es;
@@ -21295,7 +21361,7 @@ ${JSON.stringify(sourceOnly)}`;
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
       try {
-        return await fetch(u, { ...init, ...(ctrl ? { signal: ctrl.signal } : {}) });
+        return await fetchBookmarkletApi(u, { ...init, ...(ctrl ? { signal: ctrl.signal } : {}) }, targetRoom);
       } finally {
         if (tm) clearTimeout(tm);
       }
@@ -21405,13 +21471,13 @@ ${JSON.stringify(sourceOnly)}`;
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
       try {
-        const er = await fetch(ROOM_EDGE_API, {
+        const er = await fetchBookmarkletApi(ROOM_EDGE_API, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(msg),
           cache: 'no-store',
           ...(ctrl ? { signal: ctrl.signal } : {})
-        });
+        }, targetRoom);
         if (er.ok) {
           const ej = await er.json().catch(() => ({}));
           if (ej && ej.success) {
@@ -21843,13 +21909,13 @@ ${JSON.stringify(sourceOnly)}`;
       try {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
-        const edgeRes = await fetch(apiUrl, {
+        const edgeRes = await fetchBookmarkletApi(apiUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
           keepalive: true,
           ...(ctrl ? { signal: ctrl.signal } : {})
-        }).catch(() => null);
+        }, payload.roomCode).catch(() => null);
         if (tm) clearTimeout(tm);
         if (edgeRes && edgeRes.ok) {
           synced = true;
@@ -21867,15 +21933,18 @@ ${JSON.stringify(sourceOnly)}`;
     return synced;
   }
 
-  function beaconPendingPortalTimers() {
+  async function beaconPendingPortalTimers() {
     try {
-      if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return;
       const q = JSON.parse(localStorage.getItem(PORTAL_TIMER_PENDING_KEY) || '[]');
       if (!Array.isArray(q) || q.length === 0) return;
       for (const item of q.slice(0, 5)) {
         if (!item || !item.sessionId) continue;
-        const blob = new Blob([JSON.stringify({ ...item, skipDocPatch: true })], { type: 'application/json' });
-        navigator.sendBeacon(EDGE_SURVEY_TIMER_API, blob);
+        await fetchBookmarkletApi(EDGE_SURVEY_TIMER_API, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...item, skipDocPatch: true }),
+          keepalive: true
+        }, item.roomCode).catch(() => null);
       }
     } catch (_) {}
   }
@@ -22319,7 +22388,7 @@ ${JSON.stringify(sourceOnly)}`;
     } catch (_) {}
     let remoteArr = [];
     try {
-      const edgeResp = await fetch(`${EDGE_SURVEY_TIMER_API}?limit=100&t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+      const edgeResp = await fetchBookmarkletApi(`${EDGE_SURVEY_TIMER_API}?limit=100&t=${Date.now()}`, { cache: 'no-store' }, roomCode).catch(() => null);
       if (edgeResp && edgeResp.ok) {
         const edgeJson = await edgeResp.json().catch(() => ({}));
         if (Array.isArray(edgeJson?.timers)) {
@@ -22413,7 +22482,8 @@ ${JSON.stringify(sourceOnly)}`;
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
       try {
-        const res = await fetch(`${base}${querySuffix}`, { cache: 'no-store', ...fetchOpts, ...(ctrl ? { signal: ctrl.signal } : {}) });
+        const headers = { ...(fetchOpts.headers || {}), ...getBookmarkletApiHeaders(roomCode) };
+        const res = await fetch(`${base}${querySuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (tm) clearTimeout(tm);
         if (res.status === 404 || res.status >= 500) {
           const j5 = await res.json().catch(() => null);
@@ -22455,7 +22525,8 @@ ${JSON.stringify(sourceOnly)}`;
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
       try {
-        const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, ...(ctrl ? { signal: ctrl.signal } : {}) });
+        const headers = { ...(fetchOpts.headers || {}), ...getBookmarkletApiHeaders(roomCode) };
+        const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (tm) clearTimeout(tm);
         if (res.status === 404 || res.status >= 500) {
           const j5 = await res.json().catch(() => null);
@@ -23925,7 +23996,9 @@ ${JSON.stringify(sourceOnly)}`;
 
       // Tab 6 (Step 8/9: Family Members — ignore Member 1 preloaded entry; portal auto-loads Card 1 from Main Applicant)
       const tab6 = document.querySelector('[data-family-card-tab="6"]');
-      if (tab6 && isPanelActiveVisible(tab6) && Array.isArray(p.step9_members) && p.step9_members.length > 0 && (forceRefill || !activeStepDoneFlags[`${appId}_tab6`])) {
+      const appMembers = Array.isArray(p.step9_members) ? p.step9_members : [];
+      const hasSelfMemberPayload = p.selfMember && typeof p.selfMember === 'object' && Object.keys(p.selfMember).length > 0;
+      if (tab6 && isPanelActiveVisible(tab6) && (appMembers.length > 0 || hasSelfMemberPayload) && (forceRefill || !activeStepDoneFlags[`${appId}_tab6`])) {
         const isSelfPortalCard = (c, idx = -1) => Boolean(
           c && (idx === 0 || c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ')))
         );
@@ -23934,7 +24007,7 @@ ${JSON.stringify(sourceOnly)}`;
           return m.relation === 'নিজে' || m.relation === 'নিজ' || (mDoc && mDoc === activeLockedApp.canonicalDocNumber);
         };
         // Ignore Member 1 preloaded/queue data: Main Applicant Card 1 is auto-populated by portal
-        const targetMembers = p.step9_members.filter((m) => !isSelfMemberEntry(m));
+        const targetMembers = appMembers.filter((m) => !isSelfMemberEntry(m));
         let allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
         const selfCard = allCards.find(isSelfPortalCard) || null;
         if (selfCard && (forceRefill || selfCard.dataset.fcMemberAppId !== appId)) {
@@ -23952,6 +24025,7 @@ ${JSON.stringify(sourceOnly)}`;
           const selfFillPayload = {
             literacy: sm.literacy || (derivedSelfEdu ? (isBmIlliterateEdu(derivedSelfEdu) ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন') : ''),
             education: derivedSelfEdu,
+            religion: sm.religion || p.step2?.religion || '',
             is_student: sm.isStudent || '',
             occupation: sm.occupation || '',
             health_status: sm.healthStatus || '',

@@ -12,3 +12,7 @@ services:
         sync: false
       - key: DEEPSEEK_BASE_URL
         value: https://api.deepseek.com
+      - key: FC_EDGE_API_ORIGIN
+        value: https://familycard-10n.pages.dev
+      - key: NODE_ENV
+        value: production

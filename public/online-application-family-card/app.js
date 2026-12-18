@@ -32,8 +32,20 @@
     aiProvider: 'fc_ai_provider',
     geminiModel: 'fc_gemini_model',
     collectorToken: 'fc_collector_token',
+    deviceSession: 'fc_oa_device_session_v1',
     customDefaults: 'fc_oa_custom_defaults_v1'
   };
+
+  function getDeviceSession(room) {
+    try {
+      const session = JSON.parse(sessionStorage.getItem(STORAGE_KEYS.deviceSession) || 'null');
+      if (!session || !session.token || Number(session.expiresAtMs || 0) <= Date.now()) return null;
+      if (normalizeRoomCode(session.room) !== normalizeRoomCode(room)) return null;
+      return session;
+    } catch (_) {
+      return null;
+    }
+  }
 
   let activeAppId = '';
   let activeMedia = { photoData: '', signatureData: '', houseData: '', nidFrontData: '' };
@@ -420,9 +432,18 @@
     if (!urls.includes(`${EDGE_API_FALLBACK}${pathAndQuery}`)) urls.push(`${EDGE_API_FALLBACK}${pathAndQuery}`);
     const isOcrCall = /\/api\/(?:ocr|extract)-nid/i.test(String(pathAndQuery));
     const timeoutMs = Number(options.timeoutMs || (isOcrCall ? 45000 : 18000));
-    const colToken = (localStorage.getItem(STORAGE_KEYS.collectorToken) || '').trim();
     const mergedHeaders = { ...(options.headers || {}) };
-    if (colToken && !mergedHeaders['x-collector-token']) mergedHeaders['x-collector-token'] = colToken;
+    const requestRoom = normalizeRoomCode(
+      mergedHeaders['x-fc-room']
+      || $('oaRoomCode')?.value
+      || localStorage.getItem(STORAGE_KEYS.room)
+      || 'FC-101'
+    );
+    mergedHeaders['x-fc-room'] = requestRoom;
+    const deviceSession = getDeviceSession(requestRoom);
+    if (deviceSession && !mergedHeaders['x-device-session']) {
+      mergedHeaders['x-device-session'] = deviceSession.token;
+    }
     let lastErr = null;
     for (let i = 0; i < urls.length; i++) {
       const u = urls[i];
@@ -463,27 +484,18 @@
       if (qCollector) localStorage.setItem(STORAGE_KEYS.collector, qCollector.trim());
       if (qEntryUser) localStorage.setItem('fc_oa_entry_user', qEntryUser.trim());
       if (qToken) {
-        localStorage.setItem(STORAGE_KEYS.collectorToken, qToken.trim());
         params.delete('token');
         urlDirty = true;
       }
+      try { localStorage.removeItem(STORAGE_KEYS.collectorToken); } catch (_) {}
 
       let pairCode = '';
       const rawHash = String(window.location.hash || '').replace(/^#/, '');
       if (rawHash) {
         const hParams = new URLSearchParams(rawHash);
-        const gkey = hParams.get('gkey');
-        const dkey = hParams.get('dkey');
-        const prov = hParams.get('provider');
-        const gmodel = hParams.get('gmodel');
-        const htoken = hParams.get('token');
         const pcode = hParams.get('pair');
-        if (gkey) { localStorage.setItem(STORAGE_KEYS.geminiKey, gkey.trim()); urlDirty = true; }
-        if (dkey) { localStorage.setItem(STORAGE_KEYS.deepseekKey, dkey.trim()); urlDirty = true; }
-        if (prov) { localStorage.setItem(STORAGE_KEYS.aiProvider, prov.trim()); urlDirty = true; }
-        if (gmodel) { localStorage.setItem(STORAGE_KEYS.geminiModel, gmodel.trim()); urlDirty = true; }
-        if (htoken) { localStorage.setItem(STORAGE_KEYS.collectorToken, htoken.trim()); urlDirty = true; }
         if (pcode) { pairCode = pcode.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); urlDirty = true; }
+        urlDirty = true;
       }
       if (urlDirty && window.history?.replaceState) {
         const cleanSearch = params.toString();
@@ -491,39 +503,24 @@
       }
       if (pairCode) {
         apiFetchJson(`/api/pairing-code?code=${encodeURIComponent(pairCode)}`).then(({ ok, json }) => {
-          const p = ok && json?.success ? json.pairing : null;
-          if (!p) {
+          if (!ok || !json?.success || !json.sessionToken) {
             if (typeof showOaToast === 'function') showOaToast(json?.error || 'পেয়ারিং কোড অবৈধ বা মেয়াদ শেষ।', 'warn');
             return;
           }
-          if (p.room) {
-            const r = normalizeRoomCode(p.room);
-            localStorage.setItem(STORAGE_KEYS.room, r);
-            if ($('oaRoomCode')) $('oaRoomCode').value = r;
+          const pairedRoom = normalizeRoomCode(json.room || 'FC-101');
+          sessionStorage.setItem(STORAGE_KEYS.deviceSession, JSON.stringify({
+            token: json.sessionToken,
+            room: pairedRoom,
+            expiresAtMs: Number(json.expiresAtMs || 0)
+          }));
+          localStorage.setItem(STORAGE_KEYS.room, pairedRoom);
+          if ($('oaRoomCode')) $('oaRoomCode').value = pairedRoom;
+          if (json.collectorName) {
+            localStorage.setItem(STORAGE_KEYS.collector, json.collectorName.trim());
+            if ($('oaCollectorName')) $('oaCollectorName').value = json.collectorName.trim();
           }
-          if (p.collectorName) {
-            localStorage.setItem(STORAGE_KEYS.collector, p.collectorName.trim());
-            if ($('oaCollectorName')) $('oaCollectorName').value = p.collectorName.trim();
-          }
-          if (p.gkey) {
-            localStorage.setItem(STORAGE_KEYS.geminiKey, p.gkey.trim());
-            if ($('oaGeminiKey')) $('oaGeminiKey').value = p.gkey.trim();
-          }
-          if (p.dkey) {
-            localStorage.setItem(STORAGE_KEYS.deepseekKey, p.dkey.trim());
-            if ($('oaDeepseekKey')) $('oaDeepseekKey').value = p.dkey.trim();
-          }
-          if (p.provider) {
-            localStorage.setItem(STORAGE_KEYS.aiProvider, p.provider.trim());
-            if ($('oaAiProvider')) $('oaAiProvider').value = p.provider.trim();
-          }
-          if (p.gmodel) localStorage.setItem(STORAGE_KEYS.geminiModel, p.gmodel.trim());
-          if (p.token) {
-            localStorage.setItem(STORAGE_KEYS.collectorToken, p.token.trim());
-            if ($('oaCollectorToken')) $('oaCollectorToken').value = p.token.trim();
-          }
-          if (typeof showOaToast === 'function') showOaToast('✅ শর্ট-লিভড পেয়ারিং কোড সফলভাবে যুক্ত হয়েছে!', 'ok');
-          if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ পেয়ারিং কোড থেকে রুম ও AI কনফিগারেশন সংরক্ষিত হয়েছে।';
+          if (typeof showOaToast === 'function') showOaToast('✅ সীমিত-মেয়াদের ডিভাইস সেশন যুক্ত হয়েছে!', 'ok');
+          if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ট্যাবে নির্দিষ্ট রুমের সেশন সংরক্ষিত হয়েছে।';
         }).catch(() => {});
       }
     } catch (_) {}
@@ -537,24 +534,9 @@
     const q = new URLSearchParams();
     const room = normalizeRoomCode(opts.room || $('oaRoomCode')?.value || 'FC-101');
     const collector = (opts.collectorName !== undefined ? opts.collectorName : ($('oaAssistantInviteName')?.value || $('oaCollectorName')?.value || '')).trim();
-    const token = (opts.token !== undefined ? opts.token : ($('oaCollectorToken')?.value || localStorage.getItem(STORAGE_KEYS.collectorToken) || '')).trim();
-    const shareKeys = opts.shareKeys !== undefined
-      ? Boolean(opts.shareKeys)
-      : ($('oaShareApiKeysInLink') ? Boolean($('oaShareApiKeysInLink').checked) : true);
     if (room) q.set('room', room);
     if (collector) q.set('collector', collector);
-    const h = new URLSearchParams();
-    if (token) h.set('token', token);
-    if (shareKeys) {
-      const gKey = localStorage.getItem(STORAGE_KEYS.geminiKey) || '';
-      const dKey = localStorage.getItem(STORAGE_KEYS.deepseekKey) || '';
-      const prov = localStorage.getItem(STORAGE_KEYS.aiProvider) || '';
-      if (gKey) h.set('gkey', gKey);
-      if (dKey) h.set('dkey', dKey);
-      if (prov) h.set('provider', prov);
-    }
-    const hashStr = h.toString();
-    return `${base}?${q.toString()}${hashStr ? `#${hashStr}` : ''}`;
+    return `${base}?${q.toString()}`;
   }
 
   async function createShortLivedPairingUrl(opts = {}) {
@@ -565,28 +547,23 @@
     const room = normalizeRoomCode(opts.room || $('oaRoomCode')?.value || 'FC-101');
     const collectorName = (opts.collectorName !== undefined ? opts.collectorName : ($('oaAssistantInviteName')?.value || $('oaCollectorName')?.value || '')).trim();
     const token = (opts.token !== undefined ? opts.token : ($('oaCollectorToken')?.value || localStorage.getItem(STORAGE_KEYS.collectorToken) || '')).trim();
-    const shareKeys = opts.shareKeys !== undefined
-      ? Boolean(opts.shareKeys)
-      : ($('oaShareApiKeysInLink') ? Boolean($('oaShareApiKeysInLink').checked) : true);
-    const gkey = shareKeys ? (localStorage.getItem(STORAGE_KEYS.geminiKey) || '') : '';
-    const dkey = shareKeys ? (localStorage.getItem(STORAGE_KEYS.deepseekKey) || '') : '';
-    const provider = shareKeys ? (localStorage.getItem(STORAGE_KEYS.aiProvider) || '') : '';
-    const gmodel = shareKeys ? (localStorage.getItem(STORAGE_KEYS.geminiModel) || '') : '';
 
     const q = new URLSearchParams();
     if (room) q.set('room', room);
     if (collectorName) q.set('collector', collectorName);
     const safeUrl = `${base}?${q.toString()}`;
 
-    const hasSensitiveCreds = Boolean(token || gkey || dkey);
-    if (!hasSensitiveCreds) {
+    const hasPairingAuthorization = Boolean(token || getDeviceSession(room));
+    if (!hasPairingAuthorization) {
       return { url: safeUrl, isShortLived: false, expiresAtMs: 0, warning: '' };
     }
     try {
+      const headers = { 'Content-Type': 'application/json', 'x-fc-room': room };
+      if (token) headers['x-collector-token'] = token;
       const { ok, json } = await apiFetchJson('/api/pairing-code', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ room, collectorName, token, gkey, dkey, provider, gmodel })
+        headers,
+        body: JSON.stringify({ room, collectorName })
       });
       if (ok && json?.success && json.code) {
         return {
@@ -949,7 +926,7 @@
       const dst = $(dstId);
       if (!dst) continue;
       if (same && src) dst.value = src.value;
-      dst.readOnly = same;
+      dst.readOnly = true;
       dst.style.background = same ? '#f1f5f9' : '#fff';
       dst.style.color = same ? '#475569' : '#0f172a';
     }
@@ -1563,7 +1540,7 @@
               <small>${escapeHtml(selfMem.nameEn || 'AUTO-SYNCED FROM STEP 1 & 2')}</small>
             </div>
           </div>
-          <span class="oa-step-badge ok">🔒 অটো লোড (নিজ)</span>
+          <span class="oa-step-badge ok">✏️ মূল আবেদনকারী সম্পাদনাযোগ্য</span>
         </div>
         <div class="oa-self-auto-pills">
           <span>🪪 ID: <b>${escapeHtml(selfMem.docNum || 'বাকি')}</b></span>
@@ -1588,6 +1565,37 @@
             <label>নিজের পেশা</label>
             <select data-self-field="occupation">
               ${selfOccOpts.map((o) => `<option value="${escapeHtml(o)}" ${selfMem.occupation === o ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="oa-field">
+            <label>নিজে বর্তমানে শিক্ষার্থী?</label>
+            <select data-self-field="isStudent">
+              <option value="না" ${selfMem.isStudent !== 'হ্যাঁ' ? 'selected' : ''}>না</option>
+              <option value="হ্যাঁ" ${selfMem.isStudent === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label>নিজের বাৎসরিক আয় (৳)</label>
+            <input type="number" min="0" step="100" inputmode="numeric" data-self-field="annualIncome" value="${escapeHtml(normalizeDigits(String(selfMem.annualIncome ?? '0')))}" ${selfMem.isStudent === 'হ্যাঁ' ? 'disabled' : ''}>
+          </div>
+          <div class="oa-field">
+            <label>নিজের স্বাস্থ্য অবস্থা</label>
+            <select data-self-field="healthStatus">
+              ${PORTAL_HEALTH_OPTIONS.map((status) => `<option value="${escapeHtml(status)}" ${selfMem.healthStatus === status ? 'selected' : ''}>${escapeHtml(status)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="oa-field">
+            <label>সরকারি চাকরি / এমপিও?</label>
+            <select data-self-field="govtJob">
+              <option value="না" ${selfMem.govtJob !== 'হ্যাঁ' ? 'selected' : ''}>না</option>
+              <option value="হ্যাঁ" ${selfMem.govtJob === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option>
+            </select>
+          </div>
+          <div class="oa-field">
+            <label>প্রতিবন্ধী?</label>
+            <select data-self-field="disability">
+              <option value="না" ${selfMem.disability !== 'হ্যাঁ' ? 'selected' : ''}>না</option>
+              <option value="হ্যাঁ" ${selfMem.disability === 'হ্যাঁ' ? 'selected' : ''}>হ্যাঁ</option>
             </select>
           </div>
         </div>
@@ -2551,7 +2559,6 @@
     if ($('s12Consent')) $('s12Consent').checked = true;
     autoDistribute2500();
     applyDefaultSajibAddressToForm(true);
-    if ($('s2AutoIdentityWrap')) $('s2AutoIdentityWrap').classList.add('oa-hidden-auto');
     updatePhotoPreviews();
     updateCanonicalDocPreview();
     updateNomineeBrcPreview();
@@ -3294,7 +3301,6 @@
           apiKey: localStorage.getItem(STORAGE_KEYS.geminiKey) || '',
           deepseekApiKey: localStorage.getItem(STORAGE_KEYS.deepseekKey) || '',
           collectorName: ($('oaCollectorName')?.value || '').trim(),
-          collectorToken: localStorage.getItem(STORAGE_KEYS.collectorToken) || '',
           docType: target === 'applicant' ? $('s1DocType').value : 'auto',
           maritalStatus: $('s2Marital').value,
           religion: $('s2Religion').value,
@@ -3330,7 +3336,6 @@
               apiKey: localStorage.getItem(STORAGE_KEYS.geminiKey) || '',
               deepseekApiKey: localStorage.getItem(STORAGE_KEYS.deepseekKey) || '',
               collectorName: ($('oaCollectorName')?.value || '').trim(),
-              collectorToken: localStorage.getItem(STORAGE_KEYS.collectorToken) || '',
               docType: target === 'applicant' ? $('s1DocType').value : 'auto',
               maritalStatus: $('s2Marital').value,
               religion: $('s2Religion').value,
@@ -3986,7 +3991,7 @@
     cloneEventSourceRoom = '';
   }
 
-  function connectCloneEventStream(forceReconnect = false) {
+  async function connectCloneEventStream(forceReconnect = false) {
     if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
     const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
     if (!forceReconnect && cloneEventSource && cloneEventSourceRoom === room && cloneEventSource.readyState !== 2) {
@@ -3995,7 +4000,20 @@
     disconnectCloneEventStream();
     const colName = ($('oaCollectorName')?.value || '').trim() || 'সহকারী';
     const baseOrigin = (!IS_STATIC_HOST && !cloneSseUseEdgeFallback) ? API_ORIGIN : EDGE_API_FALLBACK;
-    const url = `${baseOrigin}/api/events?room=${encodeURIComponent(room)}&since=${encodeURIComponent(cloneLastMsgTs)}&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app`;
+    let ticket = '';
+    try {
+      const { ok, json } = await apiFetchJson('/api/events-ticket', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-fc-room': room },
+        body: JSON.stringify({ room })
+      });
+      if (!ok || !json?.success || !json.ticket) throw new Error(json?.error || 'ইভেন্ট টিকিট পাওয়া যায়নি।');
+      ticket = json.ticket;
+    } catch (_) {
+      return;
+    }
+    if (room !== normalizeRoomCode($('oaRoomCode')?.value || 'FC-101')) return;
+    const url = `${baseOrigin}/api/events?room=${encodeURIComponent(room)}&ticket=${encodeURIComponent(ticket)}&since=${encodeURIComponent(cloneLastMsgTs)}&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app`;
     try {
       const es = new EventSource(url);
       cloneEventSource = es;
@@ -4052,7 +4070,8 @@
 
     $('oaCollectorName').value = localStorage.getItem(STORAGE_KEYS.collector) || 'সজীব';
     $('oaRoomCode').value = localStorage.getItem(STORAGE_KEYS.room) || 'FC-101';
-    if ($('oaCollectorToken')) $('oaCollectorToken').value = localStorage.getItem(STORAGE_KEYS.collectorToken) || '';
+    try { localStorage.removeItem(STORAGE_KEYS.collectorToken); } catch (_) {}
+    if ($('oaCollectorToken')) $('oaCollectorToken').value = '';
     const syncCollectorToEntry = () => {
       const colName = $('oaCollectorName').value.trim() || 'সজীব';
       localStorage.setItem(STORAGE_KEYS.collector, colName);
@@ -4096,8 +4115,7 @@
         localStorage.setItem(STORAGE_KEYS.geminiKey, ($('oaGeminiKey')?.value || '').trim());
         localStorage.setItem(STORAGE_KEYS.deepseekKey, ($('oaDeepseekKey')?.value || '').trim());
         localStorage.setItem(STORAGE_KEYS.aiProvider, $('oaAiProvider')?.value || 'economy');
-        if ($('oaCollectorToken')) localStorage.setItem(STORAGE_KEYS.collectorToken, ($('oaCollectorToken').value || '').trim());
-        if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ডিভাইসের AI সেটিংস ও টোকেন সংরক্ষিত হয়েছে!';
+        if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ডিভাইসের AI সেটিংস সংরক্ষিত হয়েছে।';
       });
     }
     if ($('btnCopyPairingLink')) {
@@ -4105,7 +4123,6 @@
         localStorage.setItem(STORAGE_KEYS.geminiKey, ($('oaGeminiKey')?.value || '').trim());
         localStorage.setItem(STORAGE_KEYS.deepseekKey, ($('oaDeepseekKey')?.value || '').trim());
         localStorage.setItem(STORAGE_KEYS.aiProvider, $('oaAiProvider')?.value || 'economy');
-        if ($('oaCollectorToken')) localStorage.setItem(STORAGE_KEYS.collectorToken, ($('oaCollectorToken').value || '').trim());
         const targetCol = ($('oaAssistantInviteName')?.value || '').trim() || $('oaCollectorName').value.trim();
         const pairingRes = await createShortLivedPairingUrl({
           collectorName: targetCol,
@@ -4135,7 +4152,7 @@
           if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(link);
           if ($('oaPairingHint')) {
             $('oaPairingHint').textContent = pairingRes.isShortLived
-              ? `✅ "${targetCol || 'সহকারী'}"-এর জন্য ১-বার ব্যবহারযোগ্য (৫ মিনিট মেয়াদী) নিরাপদ পেয়ারিং লিংক তৈরি হয়েছে!`
+              ? `✅ "${targetCol || 'সহকারী'}"-এর জন্য নিরাপদ পেয়ারিং লিংক তৈরি হয়েছে। বুকমার্কলেটে যুক্ত করতে কোড: ${pairingRes.code}`
               : (pairingRes.warning || `✅ "${targetCol || 'সহকারী'}"-এর জন্য পেয়ারিং লিংক ও QR তৈরি হয়েছে!`);
           }
         } catch (_) {
@@ -4312,28 +4329,12 @@
       updatePermAddressVisibility();
       collectFormPayload();
     });
-    if ($('btnResetS4Sajib')) {
-      $('btnResetS4Sajib').addEventListener('click', () => {
-        applyDefaultSajibAddressToForm(true);
+    if ($('s4Village')) {
+      $('s4Village').addEventListener('input', () => {
+        updatePermAddressVisibility();
         collectFormPayload();
-        showBanner($('oaSaveStatusBanner'), '✅ সজীব-পক্ষের ঠিকানা (পাংশা → কলিমহর → ওয়ার্ড নং ০৭, বসাকুষ্টিয়া, ৭৭২১) রিসেট হয়েছে।', 'ok');
       });
     }
-    ['s4Division', 's4District', 's4AreaType', 's4Upazila', 's4SubLocation', 's4Union', 's4Ward', 's4Postcode', 's4Village'].forEach((id) => {
-      if ($(id)) {
-        $(id).addEventListener('input', () => {
-          updatePermAddressVisibility();
-          collectFormPayload();
-        });
-      }
-    });
-    document.querySelectorAll('[data-village-pick]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        $('s4Village').value = btn.getAttribute('data-village-pick');
-        if ($('s4PermSame').checked) updatePermAddressVisibility();
-        collectFormPayload();
-      });
-    });
 
     ['s5Male', 's5Female', 's5Trans', 's5AbroadMale', 's5AbroadFemale', 's5AbroadTrans', 's5Mfs'].forEach((id) => {
       if (!$(id)) return;
@@ -4432,7 +4433,12 @@
       $('oaSelfMemberAutoCard').addEventListener('change', (e) => {
         const f = e.target?.getAttribute?.('data-self-field');
         if (!f) return;
-        selfMemberOverrides[f] = e.target.value;
+        selfMemberOverrides[f] = f === 'annualIncome'
+          ? (normalizeDigits(e.target.value).replace(/[^0-9]/g, '') || '0')
+          : e.target.value;
+        if (f === 'isStudent' && e.target.value === 'হ্যাঁ') {
+          selfMemberOverrides.annualIncome = '0';
+        }
         if (f === 'education') {
           selfMemberOverrides.literacy = deriveCloneLiteracyFromEdu(e.target.value);
           syncStep8HeadEduFromSelfMember(e.target.value);

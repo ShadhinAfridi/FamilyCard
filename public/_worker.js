@@ -6,7 +6,7 @@ const PRIMARY_ORIGIN = 'https://familycard-10n.pages.dev';
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-admin-token, x-migrate-secret'
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-device-session, x-fc-room, x-admin-token, x-migrate-secret'
 };
 
 const R2_HOUSES_INDEX_KEY = 'indexes/houses_compact.json';
@@ -14,8 +14,33 @@ const R2_APPS_INDEX_KEY = 'indexes/apps_summary.json';
 const R2_TIMERS_RECENT_KEY = 'indexes/timers_recent.json';
 const R2_LOGS_RECENT_KEY = 'indexes/logs_recent.json';
 
-const WORKER_PAIRING_CACHE = new Map();
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+const DEVICE_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const EVENT_TICKET_TTL_MS = 60 * 1000;
+
+function parseWorkerRoomTokenMap(raw = '') {
+  let parsed;
+  try { parsed = JSON.parse(String(raw || '{}')); } catch (_) { return new Map(); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map();
+  const result = new Map();
+  for (const [room, values] of Object.entries(parsed)) {
+    const tokens = Array.isArray(values) ? values : [values];
+    const clean = tokens.map((v) => String(v || '').trim()).filter(Boolean);
+    if (clean.length) result.set(normalizeWorkerRoomCode(room), new Set(clean));
+  }
+  return result;
+}
+
+function generateWorkerDeviceSessionToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hashWorkerDeviceSessionToken(token) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(token || '')));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function getMediaBucket(env = {}) {
   const bucket = env && env.FC_MEDIA;
@@ -2098,6 +2123,7 @@ async function mirrorApplicationStatusToHouseAndCard(env, app = {}, extra = {}) 
     };
     const houseStatus = statusMap[String(app.queueStatus || '')] || 'IN_PROGRESS';
     const nowIso = new Date().toISOString();
+    const appRoom = normalizeWorkerRoomCode(app.roomCode || app.room_code || 'FC-101');
     const candHouseIds = [];
     if (app.canonicalDocNumber) candHouseIds.push(`nid_${app.canonicalDocNumber}`, app.canonicalDocNumber);
     if (app.govFamilyId) candHouseIds.push(app.govFamilyId);
@@ -2109,7 +2135,7 @@ async function mirrorApplicationStatusToHouseAndCard(env, app = {}, extra = {}) 
       const cards = { ...(idx?.cards || {}) };
       let changed = false;
       for (const hId of uniqIds) {
-        if (houses[hId]) {
+        if (houses[hId] && normalizeWorkerRoomCode(houses[hId].room_code || '') === appRoom) {
           houses[hId] = {
             ...houses[hId],
             survey_status: houseStatus,
@@ -2119,7 +2145,7 @@ async function mirrorApplicationStatusToHouseAndCard(env, app = {}, extra = {}) 
           };
           changed = true;
         }
-        if (cards[hId]) {
+        if (cards[hId] && normalizeWorkerRoomCode(cards[hId].room_code || '') === appRoom) {
           cards[hId] = {
             ...cards[hId],
             survey_status: houseStatus,
@@ -2136,7 +2162,7 @@ async function mirrorApplicationStatusToHouseAndCard(env, app = {}, extra = {}) 
 
     for (const hId of uniqIds) {
       const card = await r2ReadJson(env, `cards/docs/${hId}.json`, null).catch(() => null);
-      if (card) {
+      if (card && normalizeWorkerRoomCode(card.room_code || '') === appRoom) {
         await r2PutJson(env, `cards/docs/${hId}.json`, {
           ...card,
           survey_status: houseStatus,
@@ -2146,7 +2172,7 @@ async function mirrorApplicationStatusToHouseAndCard(env, app = {}, extra = {}) 
         }).catch(() => {});
       }
       const house = await r2ReadJson(env, `houses/docs/${hId}.json`, null).catch(() => null);
-      if (house) {
+      if (house && normalizeWorkerRoomCode(house.room_code || '') === appRoom) {
         await r2PutJson(env, `houses/docs/${hId}.json`, {
           ...house,
           survey_status: houseStatus,
@@ -2168,12 +2194,15 @@ async function syncWorkerToR2(data = {}, body = {}, env = {}) {
     if (!rawId || (!data.name_bn && !data.name_en)) return false;
     const nowIso = new Date().toISOString();
     const existing = await r2ReadJson(env, `cards/docs/${rawId}.json`, null).catch(() => null);
+    const roomCode = body.roomCode || body.room_code ? normalizeWorkerRoomCode(body.roomCode || body.room_code) : '';
+    if (roomCode && existing && normalizeWorkerRoomCode(existing.room_code || '') !== roomCode) return false;
     const patch = {
       ...(existing && typeof existing === 'object' ? existing : {}),
       docId: rawId,
       doc_type: data.doc_type || 'nid',
       updated_at: nowIso
     };
+    if (roomCode) patch.room_code = roomCode;
     const optionalKeys = [
       'name_bn', 'name_en', 'dob', 'gender', 'nid_number', 'birth_reg_no',
       'father_nid', 'mother_nid', 'father_name_bn', 'father_name_en',
@@ -2412,6 +2441,106 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
+    const protectedPaths = new Set([
+      '/api/cards', '/api/sync-card', '/api/houses', '/api/applications',
+      '/api/room-messages', '/api/rooms', '/api/survey-timer', '/api/error-logs',
+      '/api/events', '/api/events-ticket', '/api/pairing-code', '/api/collectors', '/api/ocr-nid', '/api/extract-nid'
+    ]);
+    let authRoom = '';
+    let authIsAdmin = false;
+    if ([...protectedPaths].some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) {
+      const isPairingExchange = path === '/api/pairing-code' && request.method === 'GET';
+      const adminToken = String(env.FC_ADMIN_TOKEN || '').trim();
+      const suppliedAdmin = String(request.headers.get('x-admin-token') || '').trim();
+      let supplied = String(request.headers.get('x-device-session') || request.headers.get('x-collector-token') || '').trim();
+      let authBody = {};
+      if (!supplied && ['POST', 'PATCH'].includes(request.method)) {
+        try {
+          authBody = await request.clone().json();
+        } catch (_) {}
+      }
+      if (!supplied) {
+        supplied = String(authBody.collectorToken || authBody.collector_token || '').trim();
+      }
+      const authRoomRaw = String(
+        request.headers.get('x-fc-room')
+        || url.searchParams.get('room')
+        || authBody.room
+        || authBody.roomCode
+        || authBody.room_code
+        || ''
+      ).trim();
+      authRoom = authRoomRaw ? normalizeWorkerRoomCode(authRoomRaw) : '';
+      const requiredScope = path.startsWith('/api/applications')
+        ? 'applications'
+        : (path.startsWith('/api/cards') || path.startsWith('/api/sync-card'))
+          ? 'cards'
+          : path.startsWith('/api/houses')
+            ? 'houses'
+            : (path.startsWith('/api/ocr-nid') || path.startsWith('/api/extract-nid'))
+              ? 'ocr'
+              : 'room';
+      authIsAdmin = Boolean(adminToken && suppliedAdmin && suppliedAdmin === adminToken);
+      const localDevelopmentAllowed = String(env.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV || '').toLowerCase() === 'true'
+        && String(env.FC_ENVIRONMENT || '').toLowerCase() === 'development';
+      let authorized = isPairingExchange || authIsAdmin || localDevelopmentAllowed;
+      if (!authorized && supplied && authRoom) {
+        if (request.headers.get('x-device-session')) {
+          try {
+            const tokenHash = await hashWorkerDeviceSessionToken(supplied);
+            const session = await r2ReadJson(env, `auth/sessions/${tokenHash}.json`, null);
+            authorized = Boolean(
+              session
+              && normalizeWorkerRoomCode(session.room) === authRoom
+              && Number(session.expiresAtMs || 0) > Date.now()
+              && Array.isArray(session.scopes)
+              && session.scopes.includes(requiredScope)
+            );
+          } catch (_) {
+            authorized = false;
+          }
+        } else {
+          const roomTokens = parseWorkerRoomTokenMap(env.FC_COLLECTOR_ROOM_TOKENS).get(authRoom);
+          authorized = Boolean(roomTokens && roomTokens.has(supplied));
+        }
+      }
+      if (!authorized && path === '/api/events' && request.method === 'GET' && url.searchParams.get('ticket') && authRoom) {
+        try {
+          const ticketHash = await hashWorkerDeviceSessionToken(url.searchParams.get('ticket'));
+          const ticketKey = `auth/event-tickets/${ticketHash}.json`;
+          const ticket = await r2ReadWithEtag(env, ticketKey, null);
+          if (
+            ticket.exists
+            && ticket.data
+            && !ticket.data.used
+            && normalizeWorkerRoomCode(ticket.data.room) === authRoom
+            && Number(ticket.data.expiresAtMs || 0) > Date.now()
+          ) {
+            const consumed = await r2PutJson(env, ticketKey, { ...ticket.data, used: true }, {
+              onlyIf: ticket.etag ? { etagMatches: ticket.etag } : undefined
+            }).catch(() => null);
+            authorized = Boolean(consumed);
+            if (consumed) {
+              const removeTicket = getMediaBucket(env).delete(ticketKey).catch(() => {});
+              if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(removeTicket);
+              else await removeTicket;
+            }
+          }
+        } catch (_) {
+          authorized = false;
+        }
+      }
+      if (!authorized) {
+        return Response.json(
+          { success: false, error: 'Protected API access requires a valid room-scoped device session or collector token.' },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
+      if (path === '/api/error-logs' && !authIsAdmin) {
+        return Response.json({ success: false, error: 'Admin access is required.' }, { status: 403, headers: CORS_HEADERS });
+      }
+    }
+
     // Collector access control helpers (stored in Cloudflare R2 collector_access/{room}.json)
     async function getRoomBlockedCollectors(roomCode) {
       const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
@@ -2442,10 +2571,65 @@ export default {
       }
     }
 
+    if (path === '/api/events-ticket' && request.method === 'POST') {
+      try {
+        const body = await request.json();
+        const requestedRoom = normalizeWorkerRoomCode(body.room || body.roomCode || authRoom);
+        if (!authIsAdmin && requestedRoom !== authRoom) {
+          return Response.json({ success: false, error: 'এই রুমের ইভেন্ট স্ট্রিম অনুমোদিত নয়।' }, { status: 403, headers: CORS_HEADERS });
+        }
+        const ticket = generateWorkerDeviceSessionToken();
+        const ticketHash = await hashWorkerDeviceSessionToken(ticket);
+        const expiresAtMs = Date.now() + EVENT_TICKET_TTL_MS;
+        await r2PutJson(env, `auth/event-tickets/${ticketHash}.json`, {
+          room: requestedRoom,
+          expiresAtMs,
+          used: false
+        });
+        return Response.json({ success: true, ticket, room: requestedRoom, expiresAtMs }, {
+          headers: { ...CORS_HEADERS, 'Cache-Control': 'no-store, no-cache, must-revalidate' }
+        });
+      } catch (err) {
+        console.error('[WorkerEvents] Could not issue event ticket:', err?.message || err);
+        return Response.json({ success: false, error: 'ইভেন্ট সংযোগ টিকিট তৈরি করা যায়নি।' }, { status: 503, headers: CORS_HEADERS });
+      }
+    }
+
     // API: OCR Endpoint (supports both /api/extract-nid and /api/ocr-nid; Gemini + DeepSeek)
     if ((path === '/api/extract-nid' || path === '/api/ocr-nid') && request.method === 'POST') {
       try {
-        const body = await request.json();
+        let body;
+        try {
+          const contentLength = Number(request.headers.get('content-length') || 0);
+          if (contentLength > 5 * 1024 * 1024) {
+            return Response.json({ success: false, error: 'Request body exceeds the 5 MB limit.' }, { status: 413, headers: CORS_HEADERS });
+          }
+          const rawBody = await request.text();
+          if (utf8ByteLength(rawBody) > 5 * 1024 * 1024) {
+            return Response.json({ success: false, error: 'Request body exceeds the 5 MB limit.' }, { status: 413, headers: CORS_HEADERS });
+          }
+          body = JSON.parse(rawBody);
+        } catch (_) {
+          return Response.json(
+            { success: false, error: 'invalid_json', detail: 'Request body must contain valid JSON.' },
+            { status: 400, headers: CORS_HEADERS }
+          );
+        }
+        const ocrIpHash = await hashWorkerDeviceSessionToken(String(request.headers.get('CF-Connecting-IP') || 'unknown'));
+        const ocrRateKey = `security/rate/ocr/${authRoom}/${ocrIpHash}.json`;
+        const ocrNow = Date.now();
+        const ocrRate = await r2UpdateJsonWithCas(env, ocrRateKey, () => ({ windowStartMs: ocrNow, count: 0 }), (current) => {
+          const windowStartMs = Number(current?.windowStartMs || 0);
+          const count = ocrNow - windowStartMs >= 60 * 60 * 1000 ? 0 : Number(current?.count || 0);
+          if (count >= 60) return { abort: true, result: { limited: true } };
+          return { data: { windowStartMs: count ? windowStartMs : ocrNow, count: count + 1 }, result: { limited: false } };
+        });
+        if (ocrRate?.limited) {
+          return Response.json({ success: false, error: 'OCR request limit reached. Try again later.' }, {
+            status: 429,
+            headers: { ...CORS_HEADERS, 'Retry-After': '3600' }
+          });
+        }
         const aiProvider = ['economy', 'gemini', 'gemini_lite', 'deepseek', 'auto'].includes(body.aiProvider) ? body.aiProvider : 'economy';
         const keySlot = ['auto', 'gemini', 'deepseek'].includes(body.defaultKeySlot) ? body.defaultKeySlot : 'deepseek';
         const rawUserApiKey = String(body.apiKey || '').trim();
@@ -2454,29 +2638,22 @@ export default {
         const userDKey = rawUserDsKey || (/^sk-/i.test(rawUserApiKey) ? rawUserApiKey : '');
         const envGKey = String(env.GEMINI_API_KEY || '').trim();
         const envDKey = String(env.DEEPSEEK_API_KEY || '').trim();
-
-        const allowedTokensRaw = String(env.FC_COLLECTOR_TOKENS || '').trim();
-        const allowedTokens = allowedTokensRaw ? allowedTokensRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
-        const suppliedToken = String(body.collectorToken || body.collector_token || request.headers.get('x-collector-token') || '').trim();
-        const hasValidCollectorToken = !allowedTokens.length || Boolean(suppliedToken && allowedTokens.includes(suppliedToken));
-        const usingEnvGemini = !userGKey && Boolean(envGKey);
-        const usingEnvDeepSeek = !userDKey && Boolean(envDKey);
-        const needsServerKey =
-          (aiProvider === 'deepseek' && usingEnvDeepSeek) ||
-          ((aiProvider === 'gemini' || aiProvider === 'gemini_lite') && usingEnvGemini) ||
-          (!['deepseek', 'gemini', 'gemini_lite'].includes(aiProvider) && (usingEnvGemini || usingEnvDeepSeek));
-        if (needsServerKey && !hasValidCollectorToken) {
-          return Response.json({ success: false, error: 'অ্যাসিস্ট্যান্ট টোকেন সঠিক নয় বা বাতিল করা হয়েছে।' }, { status: 403, headers: CORS_HEADERS });
+        const ocrRoom = authIsAdmin
+          ? normalizeWorkerRoomCode(body.room || body.roomCode || authRoom)
+          : authRoom;
+        if (!authIsAdmin && body.room && normalizeWorkerRoomCode(body.room) !== authRoom) {
+          return Response.json({ success: false, error: 'এই রুমের OCR অনুমোদিত নয়।' }, { status: 403, headers: CORS_HEADERS });
         }
+
         const reqColName = String(body.collectorName || body.collector_name || '').trim();
-        if (reqColName && body.room) {
-          const blocked = await getRoomBlockedCollectors(body.room);
+        if (reqColName && ocrRoom) {
+          const blocked = await getRoomBlockedCollectors(ocrRoom);
           if (blocked.some(b => b.toLowerCase() === reqColName.toLowerCase())) {
             return Response.json({ success: false, error: `সহকারী "${reqColName}"-এর এক্সেস কোঅর্ডিনেটর কর্তৃক স্থগিত করা হয়েছে।` }, { status: 403, headers: CORS_HEADERS });
           }
         }
-        let gKey = userGKey || (hasValidCollectorToken ? envGKey : '');
-        let dKey = userDKey || (hasValidCollectorToken ? envDKey : '');
+        let gKey = userGKey || envGKey;
+        let dKey = userDKey || envDKey;
         const ocrDeadlineMs = Date.now() + 55000;
         let dsCompletionAlreadyRan = false;
         let gemCompletionAlreadyRan = false;
@@ -3254,7 +3431,9 @@ ${JSON.stringify(sourceOnly)}`;
         'Connection': 'keep-alive',
         'X-Accel-Buffering': 'no'
       };
-      const room = normalizeWorkerRoomCode(url.searchParams.get('room'));
+      const room = authIsAdmin
+        ? normalizeWorkerRoomCode(url.searchParams.get('room'))
+        : authRoom;
       const lastEventHdr = Number(request.headers.get('last-event-id') || 0);
       const initialSince = Math.max(Number(url.searchParams.get('since') || 0), Number.isFinite(lastEventHdr) ? lastEventHdr : 0);
       const peerId = sanitizeWorkerPeerId(url.searchParams.get('peerId') || '');
@@ -3336,7 +3515,9 @@ ${JSON.stringify(sourceOnly)}`;
       };
       try {
         if (request.method === 'GET') {
-          const room = normalizeWorkerRoomCode(url.searchParams.get('room'));
+          const room = authIsAdmin
+            ? normalizeWorkerRoomCode(url.searchParams.get('room'))
+            : authRoom;
           const since = Number(url.searchParams.get('since') || 0);
           const metaOnly = url.searchParams.get('metaOnly') === '1';
           const peerId = sanitizeWorkerPeerId(url.searchParams.get('peerId') || '');
@@ -3363,7 +3544,11 @@ ${JSON.stringify(sourceOnly)}`;
 
         if (request.method === 'POST') {
           const body = await request.json();
-          const room = normalizeWorkerRoomCode(body.room || url.searchParams.get('room'));
+          const requestedRoom = body.room || url.searchParams.get('room');
+          if (!authIsAdmin && requestedRoom && normalizeWorkerRoomCode(requestedRoom) !== authRoom) {
+            return Response.json({ success: false, error: 'এই রুমের বার্তার অনুমতি নেই।' }, { status: 403, headers: ROOM_RESP_HEADERS });
+          }
+          const room = authIsAdmin ? normalizeWorkerRoomCode(requestedRoom) : authRoom;
           const nowMs = Date.now();
           const peerId = sanitizeWorkerPeerId(body.peerId || body.senderId || '');
           const peerName = clampUtf8String(String(body.peerName || body.senderName || 'ডিভাইস').slice(0, 50), 140);
@@ -3378,7 +3563,7 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: true, room, presence: true, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
 
-          const msg = normalizeWorkerRoomMsg(body, room, { useServerTs: true, authoritativeTs: nowMs });
+          const msg = normalizeWorkerRoomMsg({ ...body, room }, room, { useServerTs: true, authoritativeTs: nowMs });
           const preview = clampUtf8String((msg.text || (msg.type === 'nid_data' ? (msg.payload?.name_bn || msg.payload?.doc_number || 'NID ডেটা') : 'বার্তা')).slice(0, 120), 340);
           const savedState = await r2UpdateJsonWithCas(env, roomStateKey(msg.room), () => defaultRoomState(msg.room), (state) => {
             const next = state && typeof state === 'object' ? { ...defaultRoomState(msg.room), ...state } : defaultRoomState(msg.room);
@@ -3414,7 +3599,11 @@ ${JSON.stringify(sourceOnly)}`;
         }
 
         if (request.method === 'DELETE') {
-          const room = normalizeWorkerRoomCode(url.searchParams.get('room'));
+          const requestedRoom = url.searchParams.get('room');
+          if (!authIsAdmin && requestedRoom && normalizeWorkerRoomCode(requestedRoom) !== authRoom) {
+            return Response.json({ success: false, error: 'এই রুমের বার্তা মুছতে অনুমতি নেই।' }, { status: 403, headers: ROOM_RESP_HEADERS });
+          }
+          const room = authIsAdmin ? normalizeWorkerRoomCode(requestedRoom) : authRoom;
           const clearedAt = Date.now();
           await r2UpdateJsonWithCas(env, roomStateKey(room), () => defaultRoomState(room), (state) => {
             const next = state && typeof state === 'object' ? { ...defaultRoomState(room), ...state } : defaultRoomState(room);
@@ -3442,9 +3631,7 @@ ${JSON.stringify(sourceOnly)}`;
 
     if (path === '/api/error-logs') {
       const LOG_HEADERS = {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
+        ...CORS_HEADERS,
         'Cache-Control': 'no-cache, no-store, must-revalidate'
       };
       if (request.method === 'POST') {
@@ -3487,6 +3674,10 @@ ${JSON.stringify(sourceOnly)}`;
       if (request.method === 'POST') {
         try {
           const raw = await request.json();
+          const suppliedRoom = raw.roomCode || raw.room_code || '';
+          if (!authIsAdmin && suppliedRoom && normalizeWorkerRoomCode(suppliedRoom) !== authRoom) {
+            return Response.json({ success: false, error: 'এই রুমের টাইমার ডেটা অনুমোদিত নয়।' }, { status: 403, headers: TIMER_HEADERS });
+          }
           const now = Date.now();
           const rawStart = Number(raw.startedAtMs ?? raw.started_at_ms ?? 0);
           const rawEnd = Number(raw.endedAtMs ?? raw.ended_at_ms ?? now);
@@ -3514,7 +3705,9 @@ ${JSON.stringify(sourceOnly)}`;
             applicantName: String(raw.applicantName || raw.applicant_name || '').trim().slice(0, 120),
             docType: String(raw.docType || raw.doc_type || '').trim().slice(0, 40),
             source: String(raw.source || 'web').trim().slice(0, 40),
-            roomCode: raw.roomCode || raw.room_code ? normalizeWorkerRoomCode(raw.roomCode || raw.room_code) : '',
+            roomCode: authIsAdmin
+              ? (suppliedRoom ? normalizeWorkerRoomCode(suppliedRoom) : '')
+              : authRoom,
             deviceName: String(raw.deviceName || raw.device_name || '').trim().slice(0, 60),
             surveyStatus: String(raw.surveyStatus || raw.survey_status || 'COMPLETED').trim().slice(0, 40),
             status,
@@ -3553,17 +3746,27 @@ ${JSON.stringify(sourceOnly)}`;
                 const cards = { ...(idx?.cards || {}) };
                 let changed = false;
                 for (const tid of targetDocIds) {
-                  if (houses[tid]) { houses[tid] = { ...houses[tid], ...timerMeta }; changed = true; }
-                  if (cards[tid]) { cards[tid] = { ...cards[tid], ...timerMeta }; changed = true; }
+                  if (houses[tid] && (authIsAdmin || normalizeWorkerRoomCode(houses[tid].room_code || '') === entry.roomCode)) {
+                    houses[tid] = { ...houses[tid], ...timerMeta };
+                    changed = true;
+                  }
+                  if (cards[tid] && (authIsAdmin || normalizeWorkerRoomCode(cards[tid].room_code || '') === entry.roomCode)) {
+                    cards[tid] = { ...cards[tid], ...timerMeta };
+                    changed = true;
+                  }
                 }
                 if (!changed) return { abort: true, result: { ok: true } };
                 return { data: { houses, cards }, result: { ok: true } };
               }).catch(() => {});
               for (const tid of targetDocIds) {
                 const c = await r2ReadJson(env, `cards/docs/${tid}.json`, null).catch(() => null);
-                if (c) await r2PutJson(env, `cards/docs/${tid}.json`, { ...c, ...timerMeta }).catch(() => {});
+                if (c && (authIsAdmin || normalizeWorkerRoomCode(c.room_code || '') === entry.roomCode)) {
+                  await r2PutJson(env, `cards/docs/${tid}.json`, { ...c, ...timerMeta }).catch(() => {});
+                }
                 const h = await r2ReadJson(env, `houses/docs/${tid}.json`, null).catch(() => null);
-                if (h) await r2PutJson(env, `houses/docs/${tid}.json`, { ...h, ...timerMeta }).catch(() => {});
+                if (h && (authIsAdmin || normalizeWorkerRoomCode(h.room_code || '') === entry.roomCode)) {
+                  await r2PutJson(env, `houses/docs/${tid}.json`, { ...h, ...timerMeta }).catch(() => {});
+                }
               }
             }
             if (entry.roomCode) {
@@ -3586,7 +3789,9 @@ ${JSON.stringify(sourceOnly)}`;
         try {
           const parsedTimerLimit = parseInt(url.searchParams.get('limit') || '40', 10);
           const limit = Math.min(100, Math.max(1, Number.isFinite(parsedTimerLimit) ? parsedTimerLimit : 40));
-          const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
+          const roomFilter = authIsAdmin
+            ? (url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '')
+            : authRoom;
           const rec = await r2ReadJson(env, R2_TIMERS_RECENT_KEY, () => ({ timers: [] }));
           let timers = Array.isArray(rec?.timers) ? rec.timers.slice() : [];
           if (roomFilter) {
@@ -3640,12 +3845,16 @@ ${JSON.stringify(sourceOnly)}`;
             const listRoomRaw = url.searchParams.get('room');
             const isListMode = Boolean(listRoomRaw) || url.searchParams.get('list') === '1';
             if (isListMode) {
-              const roomFilter = listRoomRaw ? normalizeWorkerRoomCode(listRoomRaw) : '';
+              const roomFilter = authIsAdmin
+                ? (listRoomRaw ? normalizeWorkerRoomCode(listRoomRaw) : '')
+                : authRoom;
               const limit = Math.min(300, Math.max(1, parseInt(url.searchParams.get('limit') || '150', 10) || 150));
               const idx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
               let cards = Object.entries(idx?.cards || {}).map(([id, c]) => compactSummaryEntry(id, c));
               if (roomFilter) {
-                cards = cards.filter((c) => !c.room_code || normalizeWorkerRoomCode(c.room_code) === roomFilter);
+                cards = cards.filter((c) => authIsAdmin
+                  ? (!c.room_code || normalizeWorkerRoomCode(c.room_code) === roomFilter)
+                  : normalizeWorkerRoomCode(c.room_code || '') === roomFilter);
               }
               return Response.json({ success: true, ...(roomFilter ? { room: roomFilter } : {}), cards: cards.slice(0, limit) }, { headers: CARD_HEADERS });
             }
@@ -3654,6 +3863,7 @@ ${JSON.stringify(sourceOnly)}`;
           for (const cand of candIds) {
             const cardDoc = await r2ReadJson(env, `cards/docs/${cand}.json`, null).catch(() => null);
             if (cardDoc && typeof cardDoc === 'object') {
+              if (!authIsAdmin && normalizeWorkerRoomCode(cardDoc.room_code || '') !== authRoom) continue;
               const parsed = { ...cardDoc, docId: cardDoc.docId || cand };
               let latestBackup = parsed.latestBackup || null;
               if (!latestBackup && parsed.latest_backup_json) {
@@ -3670,6 +3880,10 @@ ${JSON.stringify(sourceOnly)}`;
       if (request.method === 'POST' || request.method === 'PATCH') {
         try {
           const body = await request.json().catch(() => ({}));
+          const requestedRoom = normalizeWorkerRoomCode(body.room || body.roomCode || body.room_code || authRoom);
+          if (!authIsAdmin && requestedRoom !== authRoom) {
+            return Response.json({ success: false, error: 'এই রুমের রেকর্ড সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: CARD_HEADERS });
+          }
           const rawFid = normalizeDigits(body.fid || body.familyId || body.docId || body.data?.family_id || body.backup?.familyId || '').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 96);
           const rawNid = normalizeDigits(body.nid || body.data?.nid_number || body.data?.birth_reg_no || body.data?.doc_number || body.backup?.nid || body.backup?.step1?.docNumber || '').replace(/[^0-9]/g, '').slice(0, 24);
           const docId = rawFid || (rawNid ? `nid_${rawNid}` : '');
@@ -3679,7 +3893,11 @@ ${JSON.stringify(sourceOnly)}`;
 
           const nowIso = new Date().toISOString();
           const existing = await r2ReadJson(env, `cards/docs/${docId}.json`, null).catch(() => null);
+          if (!authIsAdmin && existing && normalizeWorkerRoomCode(existing.room_code || '') !== authRoom) {
+            return Response.json({ success: false, error: 'এই রুমের রেকর্ড সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: CARD_HEADERS });
+          }
           let nextCard = { ...(existing && typeof existing === 'object' ? existing : {}), docId, updated_at: nowIso };
+          if (requestedRoom) nextCard.room_code = requestedRoom;
           if (body.fields && typeof body.fields === 'object') {
             for (const [k, v] of Object.entries(body.fields)) {
               if (v && typeof v === 'object' && ('stringValue' in v || 'integerValue' in v || 'doubleValue' in v || 'booleanValue' in v || 'timestampValue' in v)) {
@@ -3724,6 +3942,7 @@ ${JSON.stringify(sourceOnly)}`;
           } else {
             const syncedOk = await syncWorkerToR2(body.data || {}, {
               familyId: rawFid || docId,
+              roomCode: requestedRoom,
               lat: body.lat,
               lng: body.lng,
               accuracy: body.accuracy,
@@ -3802,7 +4021,9 @@ ${JSON.stringify(sourceOnly)}`;
           const sinceMs = /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : (Date.parse(sinceRaw) || 0);
           const roomParam = url.searchParams.get('room');
           const onlyRoom = url.searchParams.get('onlyRoom') === '1';
-          const roomFilter = (roomParam && onlyRoom) ? normalizeWorkerRoomCode(roomParam) : '';
+          const roomFilter = authIsAdmin
+            ? ((roomParam && onlyRoom) ? normalizeWorkerRoomCode(roomParam) : '')
+            : authRoom;
           const idx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
           const rawHouses = idx?.houses || {};
           const rawCards = idx?.cards || {};
@@ -3830,8 +4051,12 @@ ${JSON.stringify(sourceOnly)}`;
           for (const h of houses) { const t = getEntryMs(h); if (t > housesVer) housesVer = t; }
           for (const c of cards) { const t = getEntryMs(c); if (t > housesVer) housesVer = t; }
           if (roomFilter) {
-            houses = houses.filter((h) => !h.room_code || normalizeWorkerRoomCode(h.room_code) === roomFilter);
-            cards = cards.filter((c) => !c.room_code || normalizeWorkerRoomCode(c.room_code) === roomFilter);
+            houses = houses.filter((h) => authIsAdmin
+              ? (!h.room_code || normalizeWorkerRoomCode(h.room_code) === roomFilter)
+              : normalizeWorkerRoomCode(h.room_code || '') === roomFilter);
+            cards = cards.filter((c) => authIsAdmin
+              ? (!c.room_code || normalizeWorkerRoomCode(c.room_code) === roomFilter)
+              : normalizeWorkerRoomCode(c.room_code || '') === roomFilter);
           }
           if (sinceMs > 0) {
             houses = houses.filter((h) => getEntryMs(h) >= sinceMs);
@@ -3857,6 +4082,18 @@ ${JSON.stringify(sourceOnly)}`;
           if (!docId) {
             return Response.json({ success: false, error: 'house docId প্রয়োজন।' }, { status: 400, headers: HOUSE_HEADERS });
           }
+          const suppliedRoom = raw.room_code || body.room || body.roomCode || '';
+          if (!authIsAdmin && suppliedRoom && normalizeWorkerRoomCode(suppliedRoom) !== authRoom) {
+            return Response.json({ success: false, error: 'এই রুমের রেকর্ড সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: HOUSE_HEADERS });
+          }
+          const requestedRoom = authIsAdmin
+            ? normalizeWorkerRoomCode(suppliedRoom || 'FC-101')
+            : authRoom;
+          const existingHouse = await r2ReadJson(env, `houses/docs/${docId}.json`, null).catch(() => null);
+          const existingCard = await r2ReadJson(env, `cards/docs/${docId}.json`, null).catch(() => null);
+          if (!authIsAdmin && [existingHouse, existingCard].some((entry) => entry && normalizeWorkerRoomCode(entry.room_code || '') !== authRoom)) {
+            return Response.json({ success: false, error: 'এই রুমের রেকর্ড সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: HOUSE_HEADERS });
+          }
           const nowIso = raw.updated_at || new Date().toISOString();
           const cleanName = String(raw.ladyName || raw.lady_name || raw.primary_lady_name_bn || '').trim().slice(0, 140);
           const cleanNid = normalizeDigits(raw.nid_number || raw.nid || '').replace(/[^0-9]/g, '').slice(0, 24);
@@ -3864,7 +4101,8 @@ ${JSON.stringify(sourceOnly)}`;
           const patch = {
             docId,
             updated_at: nowIso,
-            survey_status: String(raw.survey_status || 'INCOMPLETE_ACTIONABLE').slice(0, 48)
+            survey_status: String(raw.survey_status || 'INCOMPLETE_ACTIONABLE').slice(0, 48),
+            room_code: requestedRoom
           };
           if (cleanName) {
             patch.lady_name = cleanName;
@@ -3878,7 +4116,6 @@ ${JSON.stringify(sourceOnly)}`;
           if (raw.village) patch.village = String(raw.village).trim().slice(0, 120);
           if (raw.notes) patch.notes = String(raw.notes).trim().slice(0, 600);
           if (raw.source) patch.source = String(raw.source).trim().slice(0, 48);
-          if (raw.room_code || body.room) patch.room_code = normalizeWorkerRoomCode(raw.room_code || body.room);
           if (raw.collector_name || raw.collectorName) patch.collector_name = String(raw.collector_name || raw.collectorName).trim().slice(0, 64);
           if (Array.isArray(raw.missing_items) && raw.missing_items.length) {
             patch.missing_items = raw.missing_items.slice(0, 20).join(',');
@@ -3895,9 +4132,12 @@ ${JSON.stringify(sourceOnly)}`;
             patch.geo_recorded_at = raw.geo_recorded_at || nowIso;
           }
 
-          await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+          const indexWrite = await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
             const houses = { ...(idx?.houses || {}) };
             const cards = { ...(idx?.cards || {}) };
+            if (!authIsAdmin && [houses[docId], cards[docId]].some((entry) => entry && normalizeWorkerRoomCode(entry.room_code || '') !== authRoom)) {
+              return { abort: true, result: { ok: false } };
+            }
             houses[docId] = compactSummaryEntry(docId, { ...(houses[docId] || {}), ...patch });
             cards[docId] = compactSummaryEntry(docId, { ...(cards[docId] || {}), ...patch });
             if (cleanFid && cleanNid && docId !== `nid_${cleanNid}` && houses[`nid_${cleanNid}`]) {
@@ -3905,12 +4145,27 @@ ${JSON.stringify(sourceOnly)}`;
             }
             return { data: { houses, cards }, result: { ok: true } };
           });
+          if (!indexWrite?.ok) {
+            return Response.json({ success: false, error: 'এই রুমের রেকর্ড সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: HOUSE_HEADERS });
+          }
+
+          try {
+            const requiredWrites = [
+              r2PutJson(env, `houses/docs/${docId}.json`, { ...(existingHouse || {}), ...patch }),
+              r2PutJson(env, `cards/docs/${docId}.json`, { ...(existingCard || {}), ...patch })
+            ];
+            const results = await Promise.all(requiredWrites);
+            if (results.some((result) => !result)) {
+              throw new Error('Required R2 document write was rejected.');
+            }
+          } catch (err) {
+            return Response.json(
+              { success: false, error: 'Required house/card persistence failed.', detail: err.message },
+              { status: 502, headers: HOUSE_HEADERS }
+            );
+          }
 
           const postWork = (async () => {
-            const prevHouse = await r2ReadJson(env, `houses/docs/${docId}.json`, null).catch(() => null);
-            await r2PutJson(env, `houses/docs/${docId}.json`, { ...(prevHouse || {}), ...patch }).catch(() => {});
-            const prevCard = await r2ReadJson(env, `cards/docs/${docId}.json`, null).catch(() => null);
-            await r2PutJson(env, `cards/docs/${docId}.json`, { ...(prevCard || {}), ...patch }).catch(() => {});
             if (cleanFid && cleanNid && docId !== `nid_${cleanNid}`) {
               const nidHouse = await r2ReadJson(env, `houses/docs/nid_${cleanNid}.json`, null).catch(() => null);
               if (nidHouse) {
@@ -3975,6 +4230,9 @@ ${JSON.stringify(sourceOnly)}`;
               return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
             }
             const application = parseSurveyApplicationDoc(docObj);
+            if (!authIsAdmin && application.roomCode !== authRoom) {
+              return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+            }
             let media = null;
             if (includeMedia) {
               const mDoc = await r2ReadJson(env, `apps/media/${singleId}.json`, null).catch(() => null);
@@ -4019,6 +4277,7 @@ ${JSON.stringify(sourceOnly)}`;
                 }
               }
             }
+            if (foundApp && !authIsAdmin && foundApp.roomCode !== authRoom) foundApp = null;
             return Response.json({
               success: true,
               exists: Boolean(foundApp),
@@ -4030,7 +4289,9 @@ ${JSON.stringify(sourceOnly)}`;
           const parsedAppLimit = parseInt(url.searchParams.get('limit') || '120', 10);
           const limit = Math.min(300, Math.max(1, Number.isFinite(parsedAppLimit) ? parsedAppLimit : 120));
           const statusFilter = String(url.searchParams.get('status') || 'all').trim().toLowerCase();
-          const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
+          const roomFilter = authIsAdmin
+            ? (url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '')
+            : authRoom;
           const collectorFilter = String(url.searchParams.get('collector') || '').trim();
           const liteMode = url.searchParams.get('lite') === '1';
 
@@ -4189,6 +4450,9 @@ ${JSON.stringify(sourceOnly)}`;
                 return { abort: true, result: { ok: false, status: 404, error: 'আবেদনটি পাওয়া যায়নি।' } };
               }
               const existing = parseSurveyApplicationDoc(rawExisting);
+              if (!authIsAdmin && existing.roomCode !== authRoom) {
+                return { abort: true, result: { ok: false, status: 404, error: 'আবেদনটি পাওয়া যায়নি।' } };
+              }
               const expectedMs = Number(raw.expectedUpdatedAtMs ?? raw.expected_updated_at_ms ?? 0);
               if (!raw.force && expectedMs > 0 && existing.updatedAtMs && Number(existing.updatedAtMs) !== expectedMs) {
                 return {
@@ -4205,7 +4469,9 @@ ${JSON.stringify(sourceOnly)}`;
               }
               const actionColName = String(raw.collector_name || raw.collectorName || '').trim();
               if (actionColName) {
-                const actionRoom = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existing.roomCode || 'FC-101');
+                const actionRoom = authIsAdmin
+                  ? normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existing.roomCode || 'FC-101')
+                  : authRoom;
                 const blocked = await getRoomBlockedCollectors(actionRoom);
                 if (blocked.some(b => b.toLowerCase() === actionColName.toLowerCase())) {
                   return { abort: true, result: { ok: false, status: 403, error: `সহকারী "${actionColName}"-এর এক্সেস স্থগিত করা হয়েছে।` } };
@@ -4278,7 +4544,9 @@ ${JSON.stringify(sourceOnly)}`;
             }
 
             const updatedDoc = casOutcome.application;
-            const actionRoom = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || updatedDoc.roomCode || 'FC-101');
+            const actionRoom = authIsAdmin
+              ? normalizeWorkerRoomCode(raw.room_code || raw.roomCode || updatedDoc.roomCode || 'FC-101')
+              : authRoom;
             // Commit per-app doc + room realtime signal synchronously for read-after-write consistency
             await Promise.all([
               r2PutJson(env, `apps/docs/${targetId}.json`, updatedDoc).catch(() => {}),
@@ -4304,6 +4572,11 @@ ${JSON.stringify(sourceOnly)}`;
 
           // Upsert full application payload (from Web Clone Form / Scanner)
           const payload = (raw.payload && typeof raw.payload === 'object') ? raw.payload : raw;
+          const suppliedRoomRaw = raw.room_code || raw.roomCode || payload.room_code || payload.roomCode || '';
+          const requestedRoom = normalizeWorkerRoomCode(suppliedRoomRaw || authRoom);
+          if (!authIsAdmin && requestedRoom !== authRoom) {
+            return Response.json({ success: false, error: 'এই রুমের আবেদন সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: APP_HEADERS });
+          }
           const step1 = payload.step1 || {};
           const step2 = payload.step2 || {};
           const step4 = payload.step4 || {};
@@ -4329,6 +4602,9 @@ ${JSON.stringify(sourceOnly)}`;
           const appId = makeApplicationId(canonicalDoc, raw.appId || raw.app_id);
           const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
           const existingApp = idxBefore?.apps?.[appId] ? parseSurveyApplicationDoc(idxBefore.apps[appId]) : null;
+          if (existingApp && !authIsAdmin && existingApp.roomCode !== authRoom) {
+            return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+          }
 
           if (raw.checkDuplicateOnly) {
             return Response.json({ success: true, exists: Boolean(existingApp), application: existingApp }, { headers: APP_HEADERS });
@@ -4375,7 +4651,7 @@ ${JSON.stringify(sourceOnly)}`;
           }
 
           const colNameForCheck = String(raw.collector_name || raw.collectorName || '').trim();
-          const roomForCheck = normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existingApp?.roomCode || 'FC-101');
+          const roomForCheck = requestedRoom;
           if (colNameForCheck && roomForCheck) {
             const blocked = await getRoomBlockedCollectors(roomForCheck);
             if (blocked.some(b => b.toLowerCase() === colNameForCheck.toLowerCase())) {
@@ -4495,7 +4771,7 @@ ${JSON.stringify(sourceOnly)}`;
             queue_status: queueStatus,
             collector_name: String(raw.collector_name || raw.collectorName || existingApp?.collectorName || 'ফিল্ড সহকারী').trim().slice(0, 64),
             collector_id: String(raw.collector_id || raw.collectorId || existingApp?.collectorId || '').trim().slice(0, 64),
-            room_code: normalizeWorkerRoomCode(raw.room_code || raw.roomCode || existingApp?.roomCode || 'FC-101'),
+            room_code: requestedRoom,
             claimed_by: queueStatus === 'queued' ? '' : (existingApp?.claimedBy || ''),
             claimed_at_ms: queueStatus === 'queued' ? 0 : (existingApp?.claimedAtMs || 0),
             submitted_at_ms: queueStatus === 'submitted' ? (existingApp?.submittedAtMs || now) : (existingApp?.submittedAtMs || 0),
@@ -4618,29 +4894,17 @@ ${JSON.stringify(sourceOnly)}`;
     // Collector Roster Block/Unblock API
     if (path === '/api/collectors') {
       if (request.method === 'GET') {
-        const room = normalizeWorkerRoomCode(url.searchParams.get('room') || 'FC-101');
+        const room = authIsAdmin
+          ? normalizeWorkerRoomCode(url.searchParams.get('room') || 'FC-101')
+          : authRoom;
         const blocked = await getRoomBlockedCollectors(room);
         return Response.json({ success: true, room, blocked }, { headers: CORS_HEADERS });
       }
       if (request.method === 'POST') {
+        if (!authIsAdmin) {
+          return Response.json({ success: false, error: 'কোঅর্ডিনেটর অ্যাডমিন অ্যাক্সেস প্রয়োজন।' }, { status: 403, headers: CORS_HEADERS });
+        }
         const body = await request.json().catch(() => ({}));
-        const expectedAdminToken = String(env.FC_ADMIN_TOKEN || '').trim();
-        const suppliedAdminToken = String(request.headers.get('x-admin-token') || body.adminToken || body.admin_token || '').trim();
-        let isAuthorizedAdmin = false;
-        if (expectedAdminToken) {
-          if (!suppliedAdminToken || suppliedAdminToken !== expectedAdminToken) {
-            return Response.json({ success: false, error: 'কোঅর্ডিনেটর অ্যাডমিন টোকেন সঠিক নয়।' }, { status: 403, headers: CORS_HEADERS });
-          }
-          isAuthorizedAdmin = true;
-        }
-        const allowedColTokensRaw = String(env.FC_COLLECTOR_TOKENS || '').trim();
-        if (!isAuthorizedAdmin && allowedColTokensRaw) {
-          const allowed = allowedColTokensRaw.split(',').map(s => s.trim()).filter(Boolean);
-          const suppliedCol = String(request.headers.get('x-collector-token') || body.collectorToken || body.collector_token || '').trim();
-          if (allowed.length && (!suppliedCol || !allowed.includes(suppliedCol))) {
-            return Response.json({ success: false, error: 'অ্যাসিস্ট্যান্ট/কোঅর্ডিনেটর টোকেন সঠিক নয়।' }, { status: 403, headers: CORS_HEADERS });
-          }
-        }
         const room = normalizeWorkerRoomCode(body.room || body.roomCode || 'FC-101');
         const action = String(body.action || '').trim().toLowerCase();
         const collector = String(body.collector || body.collectorName || '').trim().slice(0, 64);
@@ -4675,36 +4939,47 @@ ${JSON.stringify(sourceOnly)}`;
     if (path === '/api/pairing-code') {
       const PAIR_HEADERS = { ...CORS_HEADERS, 'Cache-Control': 'no-store, no-cache, must-revalidate' };
       const now = Date.now();
-      for (const [k, v] of WORKER_PAIRING_CACHE.entries()) {
-        if (!v || now > Number(v.expiresAtMs || 0)) WORKER_PAIRING_CACHE.delete(k);
+      const ipHash = await hashWorkerDeviceSessionToken(String(request.headers.get('CF-Connecting-IP') || 'unknown'));
+      const rateKey = `security/rate/pairing/${ipHash}.json`;
+      const rateResult = await r2UpdateJsonWithCas(env, rateKey, () => ({ windowStartMs: now, count: 0 }), (current) => {
+        const windowStartMs = Number(current?.windowStartMs || 0);
+        const count = now - windowStartMs >= 5 * 60 * 1000 ? 0 : Number(current?.count || 0);
+        if (count >= 12) return { abort: true, result: { limited: true } };
+        return { data: { windowStartMs: count ? windowStartMs : now, count: count + 1 }, result: { limited: false } };
+      });
+      if (rateResult?.limited) {
+        return Response.json({ success: false, error: 'অনেকবার পেয়ারিং চেষ্টা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।' }, {
+          status: 429,
+          headers: { ...PAIR_HEADERS, 'Retry-After': '300' }
+        });
       }
 
       if (request.method === 'POST') {
         const body = await request.json().catch(() => ({}));
+        const requestedRoom = normalizeWorkerRoomCode(body.room || body.roomCode || authRoom);
+        if (!authIsAdmin && requestedRoom !== authRoom) {
+          return Response.json({ success: false, error: 'এই রুমের পেয়ারিং অনুমোদিত নয়।' }, { status: 403, headers: PAIR_HEADERS });
+        }
         const pairing = {
-          room: normalizeWorkerRoomCode(body.room || 'FC-101'),
+          room: requestedRoom,
           collectorName: String(body.collectorName || '').trim().slice(0, 64),
-          gkey: String(body.gkey || '').trim().slice(0, 256),
-          dkey: String(body.dkey || '').trim().slice(0, 256),
-          provider: String(body.provider || '').trim().slice(0, 40),
-          gmodel: String(body.gmodel || '').trim().slice(0, 64),
-          token: String(body.token || '').trim().slice(0, 128),
           createdAtMs: now,
           expiresAtMs: now + PAIRING_CODE_TTL_MS,
           used: false
         };
-        if (!pairing.gkey && !pairing.dkey && !pairing.token && !pairing.collectorName) {
-          return Response.json({ success: false, error: 'পেয়ারিং তথ্য খালি।' }, { status: 400, headers: PAIR_HEADERS });
+        const code = generateWorkerPairingCode(12);
+        const putRes = await r2PutJson(env, `pairing/${code}.json`, pairing).catch((err) => {
+          console.error('[WorkerPairing] Could not persist pairing code:', err?.message || err);
+          return null;
+        });
+        if (!putRes) {
+          return Response.json({ success: false, error: 'পেয়ারিং কোড সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।' }, { status: 503, headers: PAIR_HEADERS });
         }
-        const code = generateWorkerPairingCode(8);
-        WORKER_PAIRING_CACHE.set(code, pairing);
-        const putRes = await r2PutJson(env, `pairing/${code}.json`, pairing).catch(() => null);
         return Response.json({
           success: true,
           code,
           expiresAtMs: pairing.expiresAtMs,
-          ttlSeconds: Math.round(PAIRING_CODE_TTL_MS / 1000),
-          persisted: Boolean(putRes)
+          ttlSeconds: Math.round(PAIRING_CODE_TTL_MS / 1000)
         }, { headers: PAIR_HEADERS });
       }
 
@@ -4713,32 +4988,46 @@ ${JSON.stringify(sourceOnly)}`;
         if (!code || code.length < 4 || code.length > 16) {
           return Response.json({ success: false, error: 'সঠিক পেয়ারিং কোড দিন।' }, { status: 400, headers: PAIR_HEADERS });
         }
-        const cachedRec = WORKER_PAIRING_CACHE.get(code) || null;
-        if (cachedRec) WORKER_PAIRING_CACHE.delete(code);
-
         const pKey = `pairing/${code}.json`;
-        const cur = await r2ReadWithEtag(env, pKey, null).catch(() => ({ exists: false, data: null }));
-        let rec = cur.exists ? cur.data : cachedRec;
-        if (cur.exists && cur.data) {
-          if (cur.data.used) {
-            return Response.json({ success: false, error: 'পেয়ারিং কোড ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 409, headers: PAIR_HEADERS });
-          }
-          const consumedPut = await r2PutJson(env, pKey, { ...cur.data, used: true, usedAtMs: now }, {
-            onlyIf: cur.etag ? { etagMatches: cur.etag } : undefined
-          }).catch(() => null);
-          if (!consumedPut) {
-            return Response.json({ success: false, error: 'পেয়ারিং কোড ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 409, headers: PAIR_HEADERS });
-          }
-          const delPromise = getMediaBucket(env).delete(pKey).catch(() => {});
-          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delPromise);
-        }
+        const cur = await r2ReadWithEtag(env, pKey, null);
+        const rec = cur.exists ? cur.data : null;
         if (!rec || rec.used) {
           return Response.json({ success: false, error: 'পেয়ারিং কোড পাওয়া যায়নি বা ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 404, headers: PAIR_HEADERS });
         }
-        if (Date.now() > Number(rec.expiresAtMs || 0)) {
+        if (now > Number(rec.expiresAtMs || 0)) {
           return Response.json({ success: false, error: 'পেয়ারিং কোডের মেয়াদ (৫ মিনিট) শেষ হয়েছে।' }, { status: 410, headers: PAIR_HEADERS });
         }
-        return Response.json({ success: true, pairing: rec }, { headers: PAIR_HEADERS });
+        const consumedPut = await r2PutJson(env, pKey, { ...rec, used: true, usedAtMs: now }, {
+          onlyIf: cur.etag ? { etagMatches: cur.etag } : undefined
+        }).catch((err) => {
+          console.error('[WorkerPairing] Could not consume pairing code:', err?.message || err);
+          return null;
+        });
+        if (!consumedPut) {
+          return Response.json({ success: false, error: 'পেয়ারিং কোড ইতিমধ্যে ব্যবহৃত হয়েছে।' }, { status: 409, headers: PAIR_HEADERS });
+        }
+        const sessionToken = generateWorkerDeviceSessionToken();
+        const tokenHash = await hashWorkerDeviceSessionToken(sessionToken);
+        const expiresAtMs = now + DEVICE_SESSION_TTL_MS;
+        try {
+          await r2PutJson(env, `auth/sessions/${tokenHash}.json`, {
+            room: normalizeWorkerRoomCode(rec.room),
+            collectorName: String(rec.collectorName || '').slice(0, 64),
+            scopes: ['applications', 'cards', 'houses', 'room', 'ocr'],
+            createdAtMs: now,
+            expiresAtMs
+          });
+        } catch (err) {
+          console.error('[WorkerPairing] Could not persist device session:', err?.message || err);
+          return Response.json({ success: false, error: 'ডিভাইস সেশন তৈরি করা যায়নি। পুনরায় পেয়ার করুন।' }, { status: 503, headers: PAIR_HEADERS });
+        }
+        return Response.json({
+          success: true,
+          sessionToken,
+          expiresAtMs,
+          room: normalizeWorkerRoomCode(rec.room),
+          collectorName: String(rec.collectorName || '').slice(0, 64)
+        }, { headers: PAIR_HEADERS });
       }
     }
 

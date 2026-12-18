@@ -39,7 +39,7 @@
         </div>
         <div class="oa-field">
           <label for="oaRoomCode">🔗 রুম কোড</label>
-          <input type="text" id="oaRoomCode" value="FC-101" placeholder="FC-101" maxlength="24">
+          <input type="text" id="oaRoomCode" value="QXMW8" placeholder="QXMW8" maxlength="24">
         </div>
         <div class="oa-field">
           <label>⚡ দ্রুত অ্যাকশন</label>
@@ -53,6 +53,7 @@
       <div id="oaNeedsFixBanner" class="oa-alert warn" style="margin-top:10px;"></div>
       <div id="oaDupWarning" class="oa-alert err" style="margin-top:10px;"></div>
       <div id="oaSaveStatusBanner" class="oa-alert ok" style="margin-top:10px;"></div>
+      <div id="oaApiConnectionStatus" class="oa-alert warn" role="status" aria-live="polite" style="display:none; margin-top:10px;"></div>
     </section>
 
     <!-- Device Pairing & AI Key Config Panel (for other phones/tablets) -->
@@ -94,6 +95,7 @@
         </div>
       </div>
       <div class="oa-chips" style="margin-top:8px;">
+        <button type="button" id="btnConnectThisDevice" class="oa-btn oa-btn-primary oa-btn-sm">🔐 এই ডিভাইস সংযোগ করুন</button>
         <button type="button" id="btnSaveDeviceConfig" class="oa-btn oa-btn-primary oa-btn-sm">💾 সেটিংস সেভ</button>
         <button type="button" id="btnCopyPairingLink" class="oa-btn oa-btn-accent oa-btn-sm">🔗 পেয়ারিং লিংক + QR তৈরি করুন</button>
         <button type="button" id="btnInviteWhatsapp" class="oa-btn oa-btn-outline oa-btn-sm" style="display:none;">📲 WhatsApp-এ পাঠান</button>

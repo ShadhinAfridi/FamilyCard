@@ -47,6 +47,14 @@
     }
   }
 
+  function setApiConnectionStatus(kind, message) {
+    const el = $('oaApiConnectionStatus');
+    if (!el) return;
+    el.className = `oa-alert ${kind}`;
+    el.textContent = message;
+    el.style.display = message ? 'block' : 'none';
+  }
+
   let activeAppId = '';
   let activeMedia = { photoData: '', signatureData: '', houseData: '', nidFrontData: '' };
   let pendingOcrReviewGate = false;
@@ -452,6 +460,13 @@
       try {
         const res = await fetch(u, { cache: 'no-store', ...options, headers: mergedHeaders, ...(ctrl ? { signal: ctrl.signal } : {}) });
         const json = await res.json().catch(() => null);
+        if (res.status === 403) {
+          setApiConnectionStatus('warn', `🔒 ${requestRoom} রুমে API অনুমতি নেই। সেটিংসে সঠিক রুম কোড ও অ্যাক্সেস টোকেন দিন, তারপর “এই ডিভাইস সংযোগ করুন” চাপুন।`);
+        } else if (res.status >= 500) {
+          setApiConnectionStatus('err', `⚠️ সার্ভার ত্রুটি (${res.status})${json?.error ? `: ${json.error}` : ''}`);
+        } else if (res.ok && deviceSession) {
+          setApiConnectionStatus('ok', `✅ ${requestRoom} রুমের সার্ভারে সংযুক্ত।`);
+        }
         if (json && (res.status !== 404 || i === urls.length - 1)) {
           if (res.status >= 500 && i < urls.length - 1) {
             lastErr = new Error(json?.error || `HTTP ${res.status}`);
@@ -469,6 +484,7 @@
         if (timer) clearTimeout(timer);
       }
     }
+    if (lastErr) setApiConnectionStatus('err', `⚠️ সার্ভারের সাথে সংযোগ হয়নি: ${lastErr.message}`);
     throw lastErr || new Error('সার্ভারের সাথে সংযোগ হয়নি');
   }
 
@@ -587,6 +603,78 @@
         expiresAtMs: 0,
         warning: 'সার্ভার সংযোগ না থাকায় API কী ছাড়া নিরাপদ রুম লিংক তৈরি হয়েছে।'
       };
+    }
+  }
+
+  async function connectCurrentDevice() {
+    const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+    const token = String($('oaCollectorToken')?.value || '').trim();
+    const collectorName = String($('oaCollectorName')?.value || '').trim();
+    const button = $('btnConnectThisDevice');
+    if (!token) {
+      setApiConnectionStatus('warn', '🔑 এই রুমের অ্যাক্সেস টোকেন দিন।');
+      return false;
+    }
+
+    const sessionKey = STORAGE_KEYS.deviceSession;
+    const previousSession = sessionStorage.getItem(sessionKey);
+    if (button) button.disabled = true;
+    sessionStorage.removeItem(sessionKey);
+    try {
+      const createResult = await apiFetchJson('/api/pairing-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-fc-room': room, 'x-collector-token': token },
+        body: JSON.stringify({ room, collectorName })
+      });
+      if (!createResult.ok || !createResult.json?.success || !createResult.json.code) {
+        throw new Error(createResult.json?.error || `HTTP ${createResult.status || 'unknown'}`);
+      }
+
+      const pairResult = await apiFetchJson(`/api/pairing-code?code=${encodeURIComponent(createResult.json.code)}`, {
+        headers: { 'x-fc-room': room }
+      });
+      const pairedRoom = normalizeRoomCode(pairResult.json?.room || '');
+      const expiresAtMs = Number(pairResult.json?.expiresAtMs || 0);
+      if (!pairResult.ok || !pairResult.json?.success || !pairResult.json.sessionToken || pairedRoom !== room || expiresAtMs <= Date.now()) {
+        throw new Error(pairResult.json?.error || `HTTP ${pairResult.status || 'unknown'}`);
+      }
+
+      sessionStorage.setItem(sessionKey, JSON.stringify({
+        token: pairResult.json.sessionToken,
+        room: pairedRoom,
+        expiresAtMs
+      }));
+      localStorage.setItem(STORAGE_KEYS.room, pairedRoom);
+      if (collectorName) localStorage.setItem(STORAGE_KEYS.collector, collectorName);
+      $('oaCollectorToken').value = '';
+      setApiConnectionStatus('ok', `✅ ${pairedRoom} রুমের সার্ভারে সংযুক্ত। এই ডিভাইস সেশন ৮ ঘণ্টা বৈধ।`);
+      if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ডিভাইসটি নিরাপদ স্বল্পমেয়াদি সেশনে যুক্ত হয়েছে।';
+
+      if (typeof refreshCloneBlockedCollectors === 'function') {
+        Promise.resolve(refreshCloneBlockedCollectors()).catch(() => {
+          setApiConnectionStatus('err', '⚠️ রুম সংযুক্ত হয়েছে, কিন্তু সহকারী তালিকা লোড করা যায়নি।');
+        });
+      }
+      if (typeof loadQueueList === 'function') {
+        Promise.resolve(loadQueueList(true)).catch(() => {
+          setApiConnectionStatus('err', '⚠️ রুম সংযুক্ত হয়েছে, কিন্তু আবেদন কিউ লোড করা যায়নি।');
+        });
+      }
+      if (typeof connectCloneEventStream === 'function') {
+        Promise.resolve(connectCloneEventStream(true)).catch(() => {
+          setApiConnectionStatus('warn', '⚠️ রুম সংযুক্ত হয়েছে; লাইভ আপডেট না এলে পোলিং চালু থাকবে।');
+        });
+      }
+      return true;
+    } catch (err) {
+      if (previousSession) sessionStorage.setItem(sessionKey, previousSession);
+      else sessionStorage.removeItem(sessionKey);
+      const message = String(err?.message || err || 'connection_failed');
+      setApiConnectionStatus('err', `❌ ${room} রুমে সংযোগ ব্যর্থ: ${message}`);
+      if ($('oaPairingHint')) $('oaPairingHint').textContent = `❌ সংযোগ ব্যর্থ: ${message}`;
+      return false;
+    } finally {
+      if (button) button.disabled = false;
     }
   }
 
@@ -4069,7 +4157,7 @@
     window.addEventListener('offline', updateNetPill);
 
     $('oaCollectorName').value = localStorage.getItem(STORAGE_KEYS.collector) || 'সজীব';
-    $('oaRoomCode').value = localStorage.getItem(STORAGE_KEYS.room) || 'FC-101';
+    $('oaRoomCode').value = localStorage.getItem(STORAGE_KEYS.room) || 'QXMW8';
     try { localStorage.removeItem(STORAGE_KEYS.collectorToken); } catch (_) {}
     if ($('oaCollectorToken')) $('oaCollectorToken').value = '';
     const syncCollectorToEntry = () => {
@@ -4117,6 +4205,9 @@
         localStorage.setItem(STORAGE_KEYS.aiProvider, $('oaAiProvider')?.value || 'economy');
         if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ডিভাইসের AI সেটিংস সংরক্ষিত হয়েছে।';
       });
+    }
+    if ($('btnConnectThisDevice')) {
+      $('btnConnectThisDevice').addEventListener('click', () => { connectCurrentDevice(); });
     }
     if ($('btnCopyPairingLink')) {
       $('btnCopyPairingLink').addEventListener('click', async () => {

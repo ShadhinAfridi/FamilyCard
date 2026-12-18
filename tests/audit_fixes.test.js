@@ -4024,7 +4024,7 @@ test('Step 8 live DOM (ফ্যামিলি সদস্য / tab="6"): read
   assert.match(appSrc, /data-m-field="govCardType"/);
 });
 
-test('Clone App (/online-application-family-card): room-scoped pairing, live translit, smart OCR member inference & GPS/draft sync', () => {
+test('Clone App (/online-application-family-card): room-scoped pairing, live translit, smart OCR member inference & GPS/draft sync', async () => {
   const appSrc = readRepoFile('public/online-application-family-card/app.js');
   const htmlSrc = readRepoFile('public/online-application-family-card/index.html');
 
@@ -4089,6 +4089,64 @@ test('Clone App (/online-application-family-card): room-scoped pairing, live tra
   assert.ok(pairUrl.startsWith('https://familycard-10n.pages.dev/online-application-family-card/?room=FC-202&collector=Karim'));
   assert.doesNotMatch(pairUrl, /gkey=|dkey=|#token=/);
 
+  const connectCode = extractDeclCode(appSrc, [
+    'STORAGE_KEYS',
+    'normalizeRoomCode',
+    'setApiConnectionStatus',
+    'connectCurrentDevice'
+  ]);
+  const connectionStorage = new Map();
+  const connectionSession = new Map();
+  const connectionElements = {
+    oaRoomCode: { value: 'QXMW8' },
+    oaCollectorToken: { value: 'room-token-once' },
+    oaCollectorName: { value: 'Test Operator' },
+    btnConnectThisDevice: { disabled: false },
+    oaApiConnectionStatus: { className: '', textContent: '', style: {} },
+    oaPairingHint: { textContent: '' }
+  };
+  const apiCalls = [];
+  let queueRefreshes = 0;
+  let roomRefreshes = 0;
+  let eventRefreshes = 0;
+  const connectSandbox = createSandbox({
+    $: (id) => connectionElements[id] || null,
+    sessionStorage: {
+      getItem: (key) => connectionSession.get(key) || null,
+      setItem: (key, value) => connectionSession.set(key, String(value)),
+      removeItem: (key) => connectionSession.delete(key)
+    },
+    localStorage: {
+      getItem: (key) => connectionStorage.get(key) || null,
+      setItem: (key, value) => connectionStorage.set(key, String(value))
+    },
+    apiFetchJson: async (url, options = {}) => {
+      apiCalls.push({ url, options });
+      if (url === '/api/pairing-code') {
+        return { ok: true, status: 200, json: { success: true, code: 'PAIR1234' } };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: { success: true, sessionToken: 'device-session', room: 'QXMW8', expiresAtMs: Date.now() + 8 * 60 * 60 * 1000 }
+      };
+    },
+    refreshCloneBlockedCollectors: async () => { roomRefreshes++; },
+    loadQueueList: async () => { queueRefreshes++; },
+    connectCloneEventStream: async () => { eventRefreshes++; }
+  });
+  vm.runInContext(connectCode, connectSandbox);
+  assert.equal(await connectSandbox.connectCurrentDevice(), true);
+  assert.equal(apiCalls[0].options.headers['x-collector-token'], 'room-token-once');
+  assert.match(apiCalls[1].url, /PAIR1234/);
+  assert.equal(JSON.parse(connectionSession.get('fc_oa_device_session_v1')).room, 'QXMW8');
+  assert.equal(connectionElements.oaCollectorToken.value, '');
+  assert.equal(connectionElements.oaApiConnectionStatus.className, 'oa-alert ok');
+  assert.equal(connectionStorage.get('fc_collector_token'), undefined);
+  assert.equal(roomRefreshes, 1);
+  assert.equal(queueRefreshes, 1);
+  assert.equal(eventRefreshes, 1);
+
   // Smart transliteration & inferred scanned members (spouse vs school child)
   assert.equal(sandbox.simpleBnToEnUpper('মোঃ আব্দুল রহমান'), 'MD. ABDUL RAHMAN');
   assert.match(sandbox.simpleBnToEnUpper('মোছাঃ সখিনা খাতুন'), /^MST\..*KHATUN$/);
@@ -4113,6 +4171,9 @@ test('Clone App (/online-application-family-card): room-scoped pairing, live tra
 
   // Verify UI & handler wiring
   assert.match(htmlSrc, /id="oaDeviceConfigPanel"/);
+  assert.match(htmlSrc, /id="btnConnectThisDevice"/);
+  assert.match(htmlSrc, /id="oaApiConnectionStatus"/);
+  assert.match(htmlSrc, /id="oaRoomCode" value="QXMW8"/);
   assert.match(htmlSrc, /id="btnCopyPairingLink"/);
   assert.match(htmlSrc, /id="btnScanMemberCam"/);
   assert.match(htmlSrc, /id="btnAutoNominee"/);

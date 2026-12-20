@@ -4682,6 +4682,69 @@ test('Clone App exposes applicant edits and only the village address field while
   assert.match(bmSrc, /'ভূমিহীন \(০\.০০ একর\)':\s*\['ভূমিহীন \(০\.০০ একর\)',\s*'০\.৫০ একর বা তার কম'\]/);
 });
 
+test('Clone App supervisor pre-check blocks definite data conflicts and requires review for advisory flags', () => {
+  const src = readRepoFile('public/online-application-family-card/app.js');
+  const code = extractDeclCode(src, ['buildCloneSupervisorReview']);
+  const gateWarnings = [{ id: 'POLICY-TEST', step: 8, text: 'policy needs supervisor review' }];
+  const ctx = createSandbox({
+    normalizeDigits: (value) => String(value || ''),
+    normalizeMobile: (value) => String(value || ''),
+    computeAgeFromDob: (value) => value === '1984-05-06' ? '42' : '',
+    toBnDigits: (value) => String(value),
+    selfMemberOverrides: {},
+    FC_HOUSEHOLD_DAG: {
+      validateHouseholdGate: () => ({
+        blockers: [],
+        disqualifiers: [{ id: 'DQ-TEST', text: 'eligibility needs confirmation' }],
+        pmtWarnings: gateWarnings
+      })
+    }
+  });
+  vm.runInContext(code, ctx);
+
+  const valid = {
+    canonical_doc_number: '1234567890',
+    dob: '1984-05-06',
+    name_bn: 'আবেদনকারী',
+    mobile_number: '01711000111',
+    payload: {
+      step1: { docNumber: '1234567890' },
+      step4: { village: 'গ্রাম' },
+      step5: { totalMembers: 2, maleCount: 1, femaleCount: 1, transCount: 0 },
+      step9_members: [{ docNum: '1234567891' }],
+      step10_money: { food: 2500 },
+      step12_consent: { agreed: true }
+    }
+  };
+  const validReview = ctx.buildCloneSupervisorReview(valid);
+  assert.equal(validReview.blockers.length, 0);
+  assert.equal(validReview.warnings.length, 2, 'policy and consistency flags should remain advisory');
+
+  const invalid = JSON.parse(JSON.stringify(valid));
+  invalid.canonical_doc_number = '123';
+  invalid.mobile_number = '000';
+  invalid.payload.step4.village = '';
+  invalid.payload.step5.totalMembers = 3;
+  invalid.payload.step5.maleCount = 1.5;
+  invalid.payload.step10_money.food = 2300.5;
+  invalid.payload.step9_members[0].docNum = '1234567890';
+  invalid.payload.step9_members[0].docType = 'birth_certificate';
+  invalid.payload.step7_nominee = { docNumber: '123' };
+  invalid.payload.step12_consent.agreed = false;
+  const invalidReview = ctx.buildCloneSupervisorReview(invalid);
+  const blockerIds = new Set(invalidReview.blockers.map((item) => item.id));
+  for (const id of ['SUP-IDENTITY', 'SUP-MOBILE', 'SUP-VILLAGE', 'SUP-MEMBER-COUNT', 'SUP-MEMBER-TOTAL', 'SUP-MEMBER-GENDER', 'SUP-MONEY-VALUE', 'SUP-MONEY-TOTAL', 'SUP-DUPLICATE-ID-1', 'SUP-MEMBER-DOC-1', 'SUP-NOMINEE-DOC', 'SUP-CONSENT']) {
+    assert.ok(blockerIds.has(id), `expected supervisor blocker ${id}`);
+  }
+
+  const submitCode = extractDeclCode(src, ['submitApplication']);
+  assert.match(submitCode, /const review = buildCloneSupervisorReview\(body\)/);
+  assert.match(submitCode, /renderClonePmtGate\(body\)/);
+  assert.match(submitCode, /review\.warnings\.length && !supervisorWarningsAcknowledged/);
+  assert.doesNotMatch(submitCode, /autoDistribute2500\(\)/, 'submission must not silently rebalance household declarations');
+});
+
+
 test('Clone App main applicant overrides preserve editable income and occupation, and zero student income', () => {
   const oaApp = readRepoFile('public/online-application-family-card/app.js');
   const builderCode = extractDeclCode(oaApp, ['buildSelfMemberEntry']);
@@ -5064,7 +5127,7 @@ test('Cross-Step Similar & Dependent Field Synchronization across Bookmarklet, E
   assert.match(extSrc, /clampedAbroadKeys/);
   assert.match(bmSrc, /__fcVMenuSyncAttached/);
   assert.match(bmSrc, /if \(f\.type === 'select'\)/);
-  assert.match(oaApp, /nomDoc && nomDoc === body\.canonical_doc_number/);
+  assert.match(oaApp, /blockers\.push\(\.\.\.gate\.blockers\)/, 'clone app must enforce shared household validation blockers');
 
   // 4. Deep research engine/concurrency/relation fixes
   const engCode = extractDeclCode(bmSrc, ['normalizeBn', 'inferGenderFromRelation', 'isMenuHostClosed', 'collectVuetifyMenuItems']);
@@ -7102,7 +7165,7 @@ test('Deep Line-by-Line Audit Regression Suite: Hang/Scroll, Dropdown Lock, Post
   // 3. Clone App: unknown doc_type rejection, member count includes applicant + dependents, GPS cleanup
   const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
   assert.match(cloneSrc, /d\.doc_type === 'unknown'/, 'clone app must reject unknown doc_type OCR responses');
-  assert.match(cloneSrc, /const expectedTotal = 1 \+ membersList\.length;/, 'clone app submit must count applicant (1) + dependents');
+  assert.match(cloneSrc, /const expectedMembers = 1 \+ members\.length;/, 'clone app supervisor check must count applicant (1) + dependents');
   assert.match(cloneSrc, /let activeGpsWatchId = null;/, 'clone app must track and clear active GPS watcher');
   assert.match(cloneSrc, /let isHydratingForm = false;/, 'clone app must guard draft autosave during form hydration');
 

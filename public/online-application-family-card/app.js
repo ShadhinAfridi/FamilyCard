@@ -58,6 +58,8 @@
   let activeAppId = '';
   let activeMedia = { photoData: '', signatureData: '', houseData: '', nidFrontData: '' };
   let pendingOcrReviewGate = false;
+  let supervisorReviewSignature = '';
+  let supervisorWarningsAcknowledged = false;
   let membersList = [];
   let selfMemberOverrides = {};
   const PORTAL_OCCUPATION_OPTIONS = [
@@ -771,6 +773,7 @@
       try {
         const body = collectFormPayload();
         persistDraftSafe(body);
+        if (typeof renderClonePmtGate === 'function') renderClonePmtGate(body);
       } catch (_) {}
     }, 260);
   }
@@ -3059,11 +3062,100 @@
     };
   }
 
-  function renderClonePmtGate() {
-    const box = $('oaPmtGateBox');
-    if (!box || typeof FC_HOUSEHOLD_DAG === 'undefined') return;
-    const built = collectFormPayload();
+  function buildCloneSupervisorReview(built = collectFormPayload()) {
     const p = built.payload || {};
+    const blockers = [];
+    const warnings = [];
+    const docNumber = normalizeDigits(built.canonical_doc_number || '').replace(/[^0-9]/g, '');
+    const applicantDocType = p.step1?.docType || built.doc_type || 'nid';
+    const isValidDocumentNumber = (number, docType) => (
+      docType === 'birth_certificate' ? /^\d{17}$/.test(number) : /^(?:\d{10}|\d{13}|\d{17})$/.test(number)
+    );
+    if (!isValidDocumentNumber(docNumber, applicantDocType)) {
+      blockers.push({ id: 'SUP-IDENTITY', step: 1, text: 'NID/BRC অবশ্যই সঠিক ১০, ১৩ বা ১৭ ডিজিটের হতে হবে।' });
+    }
+    if (!built.dob || !computeAgeFromDob(built.dob)) {
+      blockers.push({ id: 'SUP-DOB', step: 1, text: 'জন্ম তারিখ দিন এবং ক্যালেন্ডারের বৈধ তারিখ নিশ্চিত করুন।' });
+    }
+    if (!String(built.name_bn || '').trim()) {
+      blockers.push({ id: 'SUP-NAME', step: 2, text: 'আবেদনকারীর বাংলা নাম পূরণ করুন।' });
+    }
+    if (!/^01[3-9]\d{8}$/.test(normalizeMobile(built.mobile_number || ''))) {
+      blockers.push({ id: 'SUP-MOBILE', step: 2, text: 'বাংলাদেশি মোবাইল নম্বরটি ১১ ডিজিটের বৈধ নম্বর হতে হবে।' });
+    }
+    if (!String(p.step4?.village || '').trim()) {
+      blockers.push({ id: 'SUP-VILLAGE', step: 4, text: 'গ্রাম/বাড়ি/রোড/ব্লক/সেকশন ঠিকানা পূরণ করুন।' });
+    }
+    if (p.step12_consent?.agreed === false) {
+      blockers.push({ id: 'SUP-CONSENT', step: 11, text: 'আবেদনকারীর সম্মতি না থাকলে কিউতে পাঠানো যাবে না।' });
+    }
+
+    const members = Array.isArray(p.step9_members) ? p.step9_members : [];
+    const step5 = p.step5 || {};
+    const countKeys = ['totalMembers', 'maleCount', 'femaleCount', 'transCount', 'abroadMale', 'abroadFemale', 'abroadTrans'];
+    const counts = Object.fromEntries(countKeys.map((key) => [key, Number(step5[key] || 0)]));
+    const declaredMembers = Number.isFinite(counts.totalMembers) ? counts.totalMembers : 0;
+    const genderCount = ['maleCount', 'femaleCount', 'transCount']
+      .reduce((sum, key) => sum + (Number.isFinite(counts[key]) ? counts[key] : 0), 0);
+    const expectedMembers = 1 + members.length;
+    if (countKeys.some((key) => !Number.isInteger(counts[key]) || counts[key] < 0)) {
+      blockers.push({ id: 'SUP-MEMBER-COUNT', step: 5, text: 'সদস্য ও বিদেশে থাকা সদস্যের সংখ্যা শূন্য বা তার বেশি পূর্ণসংখ্যা হতে হবে।' });
+    }
+    if (!Number.isInteger(declaredMembers) || declaredMembers !== expectedMembers) {
+      blockers.push({
+        id: 'SUP-MEMBER-TOTAL',
+        step: 5,
+        text: `মোট সদস্য ${toBnDigits(declaredMembers)} জন, কিন্তু আবেদনকারীসহ তালিকায় ${toBnDigits(expectedMembers)} জন। মিলিয়ে নিন।`
+      });
+    }
+    if (genderCount !== declaredMembers) {
+      blockers.push({
+        id: 'SUP-MEMBER-GENDER',
+        step: 5,
+        text: `পুরুষ/নারী/তৃতীয় লিঙ্গের যোগফল ${toBnDigits(genderCount)}; ঘোষিত মোট সদস্য ${toBnDigits(declaredMembers)}।`
+      });
+    }
+
+    const money = p.step10_money || {};
+    const moneyKeys = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other'];
+    const moneyValues = moneyKeys.map((key) => Number(money[key] || 0));
+    if (moneyValues.some((value) => !Number.isInteger(value) || value < 0)) {
+      blockers.push({ id: 'SUP-MONEY-VALUE', step: 10, text: 'প্রতিটি অর্থের পরিমাণ শূন্য বা তার বেশি পূর্ণসংখ্যা হতে হবে।' });
+    }
+    const moneyTotal = moneyValues.reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0);
+    if (moneyTotal !== 2500) {
+      blockers.push({
+        id: 'SUP-MONEY-TOTAL',
+        step: 10,
+        text: `অর্থ ব্যবহারের যোগফল ৳${toBnDigits(moneyTotal)}; কিউতে পাঠানোর আগে ৳২,৫০০ করুন।`
+      });
+    }
+
+    const seenDocuments = new Set();
+    for (const [index, member] of [p.step1, ...members].entries()) {
+      const number = normalizeDigits(member?.docNumber || member?.docNum || '').replace(/[^0-9]/g, '');
+      if (!number) {
+        if (index > 0) warnings.push({ id: `SUP-MEMBER-ID-${index}`, step: 9, text: `সদস্য ${toBnDigits(index + 1)}-এর NID/BRC নম্বর নেই; মূল নথি দেখে নিশ্চিত করুন।` });
+        continue;
+      }
+      if (!isValidDocumentNumber(number, member?.docType || 'nid')) {
+        blockers.push({ id: `SUP-MEMBER-DOC-${index}`, step: index === 0 ? 1 : 9, text: `সদস্য ${toBnDigits(index + 1)}-এর NID/BRC নম্বরের দৈর্ঘ্য সনদের ধরনের সাথে মেলে না।` });
+      }
+      if (seenDocuments.has(number)) {
+        blockers.push({ id: `SUP-DUPLICATE-ID-${index}`, step: index === 0 ? 1 : 9, text: `একই NID/BRC একাধিক সদস্যের জন্য ব্যবহৃত হয়েছে (সদস্য ${toBnDigits(index + 1)})।` });
+      }
+      seenDocuments.add(number);
+    }
+    const nominee = p.step7_nominee || {};
+    const nomineeDoc = normalizeDigits(nominee.docNumber || '').replace(/[^0-9]/g, '');
+    if (nomineeDoc && !isValidDocumentNumber(nomineeDoc, nominee.docType || 'nid')) {
+      blockers.push({ id: 'SUP-NOMINEE-DOC', step: 7, text: 'নমিনীর NID/BRC নম্বরের দৈর্ঘ্য সনদের ধরনের সাথে মেলে না।' });
+    }
+
+    if (typeof FC_HOUSEHOLD_DAG === 'undefined' || typeof FC_HOUSEHOLD_DAG.validateHouseholdGate !== 'function') {
+      blockers.push({ id: 'SUP-CHECKER', step: 1, text: 'সুপারভাইজার যাচাই মডিউল লোড হয়নি; পৃষ্ঠা রিফ্রেশ করে আবার চেষ্টা করুন।' });
+      return { blockers, warnings };
+    }
     const gate = FC_HOUSEHOLD_DAG.validateHouseholdGate({
       step1: p.step1,
       step2: p.step2,
@@ -3074,23 +3166,51 @@
       step8_eligibility: p.step8_eligibility,
       step10_money: p.step10_money,
       selfMember: selfMemberOverrides,
-      members: p.step9_members || []
+      members
     });
-    if (!gate.blockers.length && !gate.disqualifiers.length && !gate.pmtWarnings.length) {
-      box.innerHTML = '<div style="background:#f0fdf4; border:1px solid #86efac; color:#166534; padding:7px 10px; border-radius:8px; font-size:0.78rem; font-weight:700;">✅ PMT ও ক্রস-স্টেপ যাচাই: কোনো অসঙ্গতি বা অযোগ্যতার ঝুঁকি পাওয়া যায়নি।</div>';
-      return;
+    blockers.push(...gate.blockers);
+    warnings.push(
+      ...gate.disqualifiers.map((item) => ({
+        ...item,
+        id: `POLICY-${item.id}`,
+        text: `নীতি/যোগ্যতা যাচাই করুন—এটি স্বয়ংক্রিয় সিদ্ধান্ত নয়। ${item.text}`
+      })),
+      ...gate.pmtWarnings
+    );
+    return { blockers, warnings };
+  }
+
+  function renderClonePmtGate(built = null) {
+    const box = $('oaPmtGateBox');
+    if (!box) return null;
+    const form = built || collectFormPayload();
+    const review = buildCloneSupervisorReview(form);
+    const p = form.payload || {};
+    const signature = JSON.stringify({
+      warnings: review.warnings.map((item) => [item.id || '', item.text]),
+      fields: [p.step1, p.step2, p.step5, p.step6, p.step7_nominee, p.step8_eligibility, p.step9_members, p.step10_money]
+    });
+    if (signature !== supervisorReviewSignature) {
+      supervisorReviewSignature = signature;
+      supervisorWarningsAcknowledged = false;
     }
     const parts = [];
-    if (gate.disqualifiers.length) {
-      parts.push(`<div style="background:#fef2f2; border:1.5px solid #dc2626; color:#991b1b; padding:8px 10px; border-radius:8px; font-size:0.78rem; margin-bottom:6px;"><b>🚨 ফ্যামিলি কার্ড ২০২৬ অযোগ্যতা সতর্কতা:</b><ul style="margin:4px 0 0 16px; padding:0;">${gate.disqualifiers.map((d) => `<li>${escapeHtml(d.text)}</li>`).join('')}</ul></div>`);
+    if (review.blockers.length) {
+      parts.push(`<div style="background:#fff7ed; border:1.5px solid #ea580c; color:#9a3412; padding:8px 10px; border-radius:8px; font-size:0.78rem; margin-bottom:6px;"><b>⛔ কিউতে পাঠানোর আগে ঠিক করুন:</b><ul style="margin:4px 0 0 16px; padding:0;">${review.blockers.map((item) => `<li>${escapeHtml(item.text)}</li>`).join('')}</ul></div>`);
     }
-    if (gate.blockers.length) {
-      parts.push(`<div style="background:#fff7ed; border:1.5px solid #ea580c; color:#9a3412; padding:8px 10px; border-radius:8px; font-size:0.78rem; margin-bottom:6px;"><b>⛔ সাবমিটের আগে ঠিক করুন:</b><ul style="margin:4px 0 0 16px; padding:0;">${gate.blockers.map((b) => `<li>${escapeHtml(b.text)}</li>`).join('')}</ul></div>`);
-    }
-    if (gate.pmtWarnings.length) {
-      parts.push(`<div style="background:#fefce8; border:1px solid #eab308; color:#854d0e; padding:7px 10px; border-radius:8px; font-size:0.76rem;"><b>⚠️ PMT সামঞ্জস্য পরামর্শ:</b><ul style="margin:4px 0 0 16px; padding:0;">${gate.pmtWarnings.map((w) => `<li>${escapeHtml(w.text)}</li>`).join('')}</ul></div>`);
+    if (review.warnings.length) {
+      parts.push(`<div style="background:#fefce8; border:1px solid #eab308; color:#854d0e; padding:7px 10px; border-radius:8px; font-size:0.76rem;"><b>⚠️ যাচাই প্রয়োজন — নীতি-সংক্রান্ত সতর্কতা স্বয়ংক্রিয়ভাবে অযোগ্যতা নির্ধারণ করে না:</b><ul style="margin:4px 0 0 16px; padding:0;">${review.warnings.map((item) => `<li>${escapeHtml(item.text)}</li>`).join('')}</ul><label style="display:flex; gap:6px; align-items:flex-start; margin-top:8px; font-weight:600;"><input type="checkbox" id="chkSupervisorWarningsReviewed" ${supervisorWarningsAcknowledged ? 'checked' : ''}><span>আমি সতর্কতাগুলো মূল নথি/আবেদনকারীর তথ্যের সাথে মিলিয়ে দেখেছি।</span></label></div>`);
+    } else if (!review.blockers.length) {
+      parts.push('<div style="background:#f0fdf4; border:1px solid #86efac; color:#166534; padding:7px 10px; border-radius:8px; font-size:0.78rem; font-weight:700;">✅ স্বয়ংক্রিয় প্রি-চেকে কোনো পরিচিত অসঙ্গতি পাওয়া যায়নি। এটি সরকারি অনুমোদনের নিশ্চয়তা নয়।</div>');
     }
     box.innerHTML = parts.join('');
+    const acknowledge = $('chkSupervisorWarningsReviewed');
+    if (acknowledge) {
+      acknowledge.addEventListener('change', () => {
+        supervisorWarningsAcknowledged = acknowledge.checked;
+      });
+    }
+    return review;
   }
 
   function applySmartNomineeFromFamily() {
@@ -3739,42 +3859,17 @@
           focusFieldAndExpandStep($('chkOcrVerifiedGate'));
           return;
         }
-        if (!/^(?:\d{10}|\d{13}|\d{17})$/.test(body.canonical_doc_number || '')) {
-          alert('বুকমার্কলেটে পাঠাতে সঠিক ১০, ১৩ বা ১৭ ডিজিটের NID / BRC নম্বর দিন (১৩ ডিজিট হলে জন্ম তারিখও দিন)।');
-          focusFieldAndExpandStep($('s1DocNumber'));
+        const review = buildCloneSupervisorReview(body);
+        renderClonePmtGate(body);
+        if (review.blockers.length) {
+          showBanner($('oaSaveStatusBanner'), `⛔ সুপারভাইজার প্রি-চেকে ${toBnDigits(review.blockers.length)}টি সমস্যা পাওয়া গেছে। উপরের সতর্কতা ঠিক করে আবার পাঠান।`, 'err');
+          $('oaPmtGateSection')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
           return;
         }
-        if (!body.dob) {
-          alert('জন্ম তারিখ দিন।');
-          focusFieldAndExpandStep($('s1Dob'));
+        if (review.warnings.length && !supervisorWarningsAcknowledged) {
+          alert('সুপারভাইজার প্রি-চেকের সতর্কতাগুলো মূল নথি/আবেদনকারীর তথ্যের সাথে মিলিয়ে উপরের চেকবক্সে টিক দিন।');
+          $('oaPmtGateSection')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
           return;
-        }
-        if (!body.name_bn) {
-          alert('আবেদনকারীর বাংলা নাম দিন।');
-          focusFieldAndExpandStep($('s2NameBn'));
-          return;
-        }
-        if (!/^01[3-9]\d{8}$/.test(body.mobile_number || '')) {
-          alert('সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
-          focusFieldAndExpandStep($('s2Mobile'));
-          return;
-        }
-        const nomDoc = normalizeDigits(body.payload?.step7_nominee?.docNumber || '').replace(/[^0-9]/g, '');
-        if (nomDoc && nomDoc === body.canonical_doc_number) {
-          alert('আবেদনকারী ও নমিনীর NID/জন্ম নিবন্ধন নম্বর একই হতে পারবে না। অনুগ্রহ করে পরিবারের অন্য সদস্যকে নমিনী দিন।');
-          if ($('s7NomDoc')) focusFieldAndExpandStep($('s7NomDoc'));
-          return;
-        }
-        const s5TotalNum = Number($('s5Total')?.value || 0);
-        const expectedTotal = 1 + membersList.length;
-        if (membersList.length > 0 && s5TotalNum !== expectedTotal) {
-          syncMemberCountsToStep5();
-          Object.assign(body, collectFormPayload(), { queue_status: targetStatus });
-        }
-        const sum10 = updateStep10Total();
-        if (sum10 !== 2500) {
-          autoDistribute2500();
-          Object.assign(body, collectFormPayload(), { queue_status: targetStatus });
         }
       }
 

@@ -52,11 +52,71 @@ const elBtnChatCancelReply = document.getElementById('btnChatCancelReply');
 
 const EDGE_ROOM_API = 'https://familycard-10n.pages.dev/api/room-messages';
 const EDGE_EVENTS_API = 'https://familycard-10n.pages.dev/api/events';
+const EDGE_EVENTS_TICKET_API = 'https://familycard-10n.pages.dev/api/events-ticket';
+const EDGE_PAIRING_API = 'https://familycard-10n.pages.dev/api/pairing-code';
 const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
 const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
 const EDGE_HOUSES_API = 'https://familycard-10n.pages.dev/api/houses';
+const WEB_DEVICE_SESSION_KEY = 'fc_web_device_session_v1';
+const ROOM_DEVICE_SESSION_PREFIX = 'fc_device_session_v1:';
 const isStaticHost = /(?:^|\.)github\.io$/i.test(window.location.hostname || '');
 const fcBroadcastChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fc_realtime_sync_v1') : null;
+
+function getStoredRoomSession(room, legacyKey) {
+  const targetRoom = normalizeRoomCode(room);
+  const persistentKey = `${ROOM_DEVICE_SESSION_PREFIX}${targetRoom}`;
+  const isValid = (session) => session
+    && session.token
+    && Number(session.expiresAtMs || 0) > Date.now()
+    && normalizeRoomCode(session.room) === targetRoom;
+  try {
+    const saved = JSON.parse(localStorage.getItem(persistentKey) || 'null');
+    if (isValid(saved)) return saved;
+    if (saved) localStorage.removeItem(persistentKey);
+    const legacy = JSON.parse(sessionStorage.getItem(legacyKey) || 'null');
+    if (!isValid(legacy)) {
+      if (legacy) sessionStorage.removeItem(legacyKey);
+      return null;
+    }
+    localStorage.setItem(persistentKey, JSON.stringify(legacy));
+    sessionStorage.removeItem(legacyKey);
+    return legacy;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveStoredRoomSession(room, session, legacyKey) {
+  const targetRoom = normalizeRoomCode(room);
+  localStorage.setItem(`${ROOM_DEVICE_SESSION_PREFIX}${targetRoom}`, JSON.stringify(session));
+  try { sessionStorage.removeItem(legacyKey); } catch (_) {}
+}
+
+function getRoomApiHeaders(room, extraHeaders = {}) {
+  const savedRoom = typeof elRoomCode !== 'undefined' ? elRoomCode?.value : '';
+  const targetRoom = normalizeRoomCode(room || savedRoom || 'FC-101');
+  const headers = { ...extraHeaders, 'x-fc-room': targetRoom };
+  const session = getStoredRoomSession(targetRoom, WEB_DEVICE_SESSION_KEY);
+  if (session) headers['x-device-session'] = session.token;
+  return headers;
+}
+
+function isLocalRoomRelay() {
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+}
+
+function getRoomAuthRequiredMessage(room = normalizeRoomCode(elRoomCode?.value || 'FC-101')) {
+  return `🔒 রুম ${room} সুরক্ষিত। অ্যাক্সেস টোকেন দিন এবং “নিরাপদে যুক্ত করুন” চাপুন।`;
+}
+
+function showRoomAuthRequired(room) {
+  if (!elRoomPeersStatus) return;
+  elRoomPeersStatus.style.background = '#fffbeb';
+  elRoomPeersStatus.style.borderColor = '#fcd34d';
+  elRoomPeersStatus.style.color = '#92400e';
+  elRoomPeersStatus.textContent = getRoomAuthRequiredMessage(room);
+}
 
 const SURVEY_TIMER_STORAGE_KEY = 'fc_mobile_active_survey_timer_v1';
 const SURVEY_TIMER_PENDING_KEY = 'fc_mobile_pending_survey_timers_v1';
@@ -270,13 +330,12 @@ async function syncWebSurveyTimerToDb(entry, opts = {}) {
 
   let synced = false;
   try {
-    const host = window.location.hostname;
-    const isLocalRelay = host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    const isLocalRelay = isLocalRoomRelay();
     const endpoints = isLocalRelay ? ['/api/survey-timer', EDGE_SURVEY_TIMER_API] : [EDGE_SURVEY_TIMER_API];
     for (const apiEndpoint of endpoints) {
       const apiRes = await fetch(apiEndpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getRoomApiHeaders(payload.room, { 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
         keepalive: true
       }).catch(() => null);
@@ -404,12 +463,15 @@ async function fetchWebSurveyTimerHistory() {
     if (Array.isArray(raw)) localHist = raw;
   } catch (_) {}
   try {
-    const host = window.location.hostname;
-    const isLocalRelay = host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    const isLocalRelay = isLocalRoomRelay();
     const endpoints = isLocalRelay ? ['/api/survey-timer', EDGE_SURVEY_TIMER_API] : [EDGE_SURVEY_TIMER_API];
     let remote = [];
     for (const baseEp of endpoints) {
-      const r = await fetch(`${baseEp}?limit=100&t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+      const room = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+      const r = await fetch(`${baseEp}?limit=100&t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: getRoomApiHeaders(room)
+      }).catch(() => null);
       if (!r || !r.ok) continue;
       const data = await r.json().catch(() => ({}));
       if (data && data.success && Array.isArray(data.timers)) {
@@ -476,12 +538,11 @@ async function logTelemetryError(level = 'error', stage = 'general', message = '
       if (list.length > 50) list.length = 50;
       localStorage.setItem('fc_error_logs', JSON.stringify(list));
     } catch (_) {}
-    const host = window.location.hostname;
-    const isLocalRelay = host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    const isLocalRelay = isLocalRoomRelay();
     const logEp = isLocalRelay ? '/api/error-logs' : EDGE_ERROR_LOGS_API;
     await fetch(logEp, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getRoomApiHeaders(elRoomCode?.value, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(entry)
     }).catch(() => null);
   } catch (_) {}
@@ -653,10 +714,20 @@ function saveAiPreferences(showNotice = false) {
     if (elDefaultKeySlot) localStorage.setItem('fc_default_key_slot', elDefaultKeySlot.value);
     if (elGeminiModel) localStorage.setItem('fc_gemini_model', elGeminiModel.value);
     if (elDeepSeekModel) localStorage.setItem('fc_deepseek_model', elDeepSeekModel.value);
-  } catch (_) {}
+    if (elApiKey) localStorage.setItem('fc_gemini_api_key', elApiKey.value.trim());
+    if (elDeepSeekKey) localStorage.setItem('fc_deepseek_api_key', elDeepSeekKey.value.trim());
+  } catch (_) {
+    if (showNotice && elSaveDefaultsMsg) {
+      elSaveDefaultsMsg.textContent = '⚠️ ব্রাউজার সেটিংস সেভ করতে পারেনি। স্টোরেজ অনুমতি পরীক্ষা করুন।';
+      elSaveDefaultsMsg.style.color = '#b91c1c';
+      elSaveDefaultsMsg.style.display = 'block';
+    }
+    return;
+  }
   renderCostPreview();
   if (showNotice && elSaveDefaultsMsg) {
     elSaveDefaultsMsg.textContent = '✅ ডিফল্ট API কী ও মডেল সেভ হয়েছে!';
+    elSaveDefaultsMsg.style.color = '#15803d';
     elSaveDefaultsMsg.style.display = 'block';
     setTimeout(() => { elSaveDefaultsMsg.style.display = 'none'; }, 2200);
   }
@@ -711,6 +782,8 @@ if (elDeviceName) {
 }
 if (elChatRoomLabel) elChatRoomLabel.textContent = normalizeRoomCode(elRoomCode.value);
 try {
+  if (elApiKey) elApiKey.value = localStorage.getItem('fc_gemini_api_key') || '';
+  if (elDeepSeekKey) elDeepSeekKey.value = localStorage.getItem('fc_deepseek_api_key') || '';
   if (localStorage.getItem('fc_ai_provider') && elProvider) {
     elProvider.value = localStorage.getItem('fc_ai_provider');
   }
@@ -738,6 +811,9 @@ try {
   if (elGeminiModel) elGeminiModel.value = DEFAULT_GEMINI_MODEL;
 }
 [elProvider, elDefaultKeySlot, elGeminiModel, elDeepSeekModel].forEach((el) => {
+  if (el) el.addEventListener('change', () => saveAiPreferences(false));
+});
+[elApiKey, elDeepSeekKey].forEach((el) => {
   if (el) el.addEventListener('change', () => saveAiPreferences(false));
 });
 if (elBtnSaveDefaults) {
@@ -977,7 +1053,11 @@ async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, metaObj = null,
     const sinceParam = lastSeenRoomMsgTs > 0 ? `&since=${encodeURIComponent(lastSeenRoomMsgTs)}` : '';
     const fullRes = await fetch(
       `${EDGE_ROOM_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=0${sinceParam}&t=${Date.now()}`,
-      { cache: 'no-store', ...(ctrl ? { signal: ctrl.signal } : {}) }
+      {
+        cache: 'no-store',
+        headers: getRoomApiHeaders(targetRoom),
+        ...(ctrl ? { signal: ctrl.signal } : {})
+      }
     ).catch(() => null);
     if (tmr) clearTimeout(tmr);
     if (normalizeRoomCode(elRoomCode.value) !== targetRoom) return true;
@@ -1028,9 +1108,26 @@ function connectRoomEventStream(forceReconnect = false) {
   const host = window.location.hostname;
   const isLocalRelay = host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
   const sseBase = isLocalRelay ? '/api/events' : EDGE_EVENTS_API;
+  const ticketApi = isLocalRelay ? '/api/events-ticket' : EDGE_EVENTS_TICKET_API;
   const peerName = getDeviceName();
-  const sseUrl = `${sseBase}?room=${encodeURIComponent(targetRoom)}&since=${encodeURIComponent(lastSeenRoomMsgTs)}&peerId=${encodeURIComponent(MY_CLIENT_ID)}&peerName=${encodeURIComponent(peerName)}&peerClient=companion`;
-  try {
+  const headers = getRoomApiHeaders(targetRoom, { 'Content-Type': 'application/json' });
+  if (!headers['x-device-session']) {
+    showRoomAuthRequired(targetRoom);
+    return;
+  }
+  fetch(ticketApi, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ room: targetRoom }),
+    cache: 'no-store'
+  }).then(async (ticketResponse) => {
+    const ticketResult = await ticketResponse.json().catch(() => null);
+    if (!ticketResponse.ok || !ticketResult?.success || !ticketResult.ticket) {
+      if (ticketResponse.status === 403) showRoomAuthRequired(targetRoom);
+      return;
+    }
+    if (normalizeRoomCode(elRoomCode?.value || 'FC-101') !== targetRoom) return;
+    const sseUrl = `${sseBase}?room=${encodeURIComponent(targetRoom)}&ticket=${encodeURIComponent(ticketResult.ticket)}&since=${encodeURIComponent(lastSeenRoomMsgTs)}&peerId=${encodeURIComponent(MY_CLIENT_ID)}&peerName=${encodeURIComponent(peerName)}&peerClient=companion`;
     const es = new EventSource(sseUrl);
     roomEventSource = es;
     roomEventSourceRoom = targetRoom;
@@ -1077,7 +1174,11 @@ function connectRoomEventStream(forceReconnect = false) {
         }
       }
     };
-  } catch (_) {}
+  }).catch(() => {
+    if (normalizeRoomCode(elRoomCode?.value || 'FC-101') === targetRoom) {
+      showRoomAuthRequired(targetRoom);
+    }
+  });
 }
 
 async function fetchCloudRoomMessages(forceFull = false) {
@@ -1109,7 +1210,10 @@ async function fetchCloudRoomMessages(forceFull = false) {
     // 1. Primary: Cloudflare Edge API (zero 404s on brand-new rooms + atomic peer heartbeat)
     try {
       const edgeUrl = `${EDGE_ROOM_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(MY_CLIENT_ID)}&peerName=${encodeURIComponent(peerName)}&peerClient=companion&t=${Date.now()}`;
-      const er = await fetchWithTimeout(edgeUrl, { cache: 'no-store' }, 8000);
+      const er = await fetchWithTimeout(edgeUrl, {
+        cache: 'no-store',
+        headers: getRoomApiHeaders(targetRoom)
+      }, 8000);
       if (mySeq !== roomFetchSeq || normalizeRoomCode(elRoomCode.value) !== targetRoom) return;
       if (er.ok) {
         const ej = await er.json().catch(() => ({}));
@@ -1144,6 +1248,9 @@ async function fetchCloudRoomMessages(forceFull = false) {
           });
           if (handled) return;
         }
+      } else if (er.status === 403) {
+        showRoomAuthRequired(targetRoom);
+        return;
       }
     } catch (_) {}
 
@@ -1207,7 +1314,7 @@ async function sendRoomMessage({ type = 'text', text = '', payload = null, silen
       const tmr = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
       const er = await fetch(EDGE_ROOM_API, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getRoomApiHeaders(room, { 'Content-Type': 'application/json' }),
         body: JSON.stringify(msg),
         cache: 'no-store',
         ...(ctrl ? { signal: ctrl.signal } : {})
@@ -1224,6 +1331,8 @@ async function sendRoomMessage({ type = 'text', text = '', payload = null, silen
           }
           if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, room);
         }
+      } else if (er.status === 403) {
+        showRoomAuthRequired(room);
       }
     } catch (_) {}
   }
@@ -1356,6 +1465,68 @@ function updateStatus(connected, labelText) {
   }
 }
 
+async function connectMainRoomWithToken() {
+  const room = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+  const tokenInput = document.getElementById('roomAccessToken');
+  const button = document.getElementById('btnPairRoomToken');
+  const token = String(tokenInput?.value || '').trim();
+  if (!token) {
+    showRoomAuthRequired(room);
+    tokenInput?.focus();
+    return false;
+  }
+  if (button) button.disabled = true;
+  const pairingApi = isLocalRoomRelay() ? '/api/pairing-code' : EDGE_PAIRING_API;
+  try {
+    const createResponse = await fetch(pairingApi, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-fc-room': room,
+        'x-collector-token': token
+      },
+      body: JSON.stringify({ room, collectorName: getDeviceName() }),
+      cache: 'no-store'
+    });
+    const createResult = await createResponse.json().catch(() => null);
+    if (!createResponse.ok || !createResult?.success || !createResult.code) {
+      throw new Error(createResult?.error || `HTTP ${createResponse.status}`);
+    }
+
+    const pairResponse = await fetch(`${pairingApi}?code=${encodeURIComponent(createResult.code)}`, {
+      headers: { 'x-fc-room': room },
+      cache: 'no-store'
+    });
+    const pairResult = await pairResponse.json().catch(() => null);
+    const pairedRoom = normalizeRoomCode(pairResult?.room || '');
+    const expiresAtMs = Number(pairResult?.expiresAtMs || 0);
+    if (!pairResponse.ok || !pairResult?.success || !pairResult.sessionToken || pairedRoom !== room || expiresAtMs <= Date.now()) {
+      throw new Error(pairResult?.error || `HTTP ${pairResponse.status}`);
+    }
+
+    saveStoredRoomSession(pairedRoom, {
+      token: pairResult.sessionToken,
+      room: pairedRoom,
+      expiresAtMs
+    }, WEB_DEVICE_SESSION_KEY);
+    localStorage.setItem('fc_room_code', pairedRoom);
+    if (elRoomCode) elRoomCode.value = pairedRoom;
+    if (tokenInput) tokenInput.value = '';
+    joinCurrentRoom(true);
+    return true;
+  } catch (error) {
+    if (elRoomPeersStatus) {
+      elRoomPeersStatus.style.background = '#fef2f2';
+      elRoomPeersStatus.style.borderColor = '#fecaca';
+      elRoomPeersStatus.style.color = '#991b1b';
+      elRoomPeersStatus.textContent = `❌ ${room} রুমে সংযোগ ব্যর্থ: ${String(error?.message || error)}`;
+    }
+    return false;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function joinCurrentRoom(showToast = false) {
   const room = normalizeRoomCode(elRoomCode.value);
   const roomChanged = Boolean(lastJoinedRoom && lastJoinedRoom !== room);
@@ -1404,6 +1575,11 @@ function joinCurrentRoom(showToast = false) {
 btnConnect.addEventListener('click', () => {
   joinCurrentRoom(true);
 });
+
+const btnPairRoomToken = document.getElementById('btnPairRoomToken');
+if (btnPairRoomToken) {
+  btnPairRoomToken.addEventListener('click', () => { connectMainRoomWithToken(); });
+}
 
 if (elRoomCode) {
   elRoomCode.addEventListener('input', () => {
@@ -1470,7 +1646,11 @@ if (elBtnChatClear) {
     clearChatUnreadBadge();
     renderRoomChat();
     if (socket && socket.connected) socket.emit('clear-room-messages', { room });
-    await fetch(`${EDGE_ROOM_API}?room=${encodeURIComponent(room)}`, { method: 'DELETE', cache: 'no-store' }).catch(() => null);
+    await fetch(`${EDGE_ROOM_API}?room=${encodeURIComponent(room)}`, {
+      method: 'DELETE',
+      headers: getRoomApiHeaders(room),
+      cache: 'no-store'
+    }).catch(() => null);
     lastRoomMetaSig = `${room}||${clearedAt}`;
   });
 }
@@ -2391,7 +2571,7 @@ btnCapture.addEventListener('click', async () => {
           updateWebScanProgress(32, 'AI সার্ভারে ছবি পাঠানো হচ্ছে...', 'ধাপ: OCR রিকোয়েস্ট প্রসেস হচ্ছে');
           resp = await fetch('/api/ocr-nid', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getRoomApiHeaders(room, { 'Content-Type': 'application/json' }),
             body: payload
           }).catch(() => null);
         }
@@ -2399,7 +2579,7 @@ btnCapture.addEventListener('click', async () => {
           updateWebScanProgress(48, 'Cloudflare Edge OCR-এ পাঠানো হচ্ছে...', 'ধাপ: Edge রুট প্রসেসিং');
           resp = await fetch('https://familycard-10n.pages.dev/api/ocr-nid', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getRoomApiHeaders(room, { 'Content-Type': 'application/json' }),
             body: payload
           }).catch(() => null);
         }
@@ -4298,7 +4478,7 @@ async function syncHouseRecordToCloud(houseObj) {
     try {
       const res = await fetch(ep, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getRoomApiHeaders(room, { 'Content-Type': 'application/json' }),
         body: bodyStr
       });
       if (res && res.ok) return true;
@@ -4417,7 +4597,11 @@ async function fetchAllSurveyHouses(opts = {}) {
     const sinceQuery = deltaOnly ? `&since=${encodeURIComponent(Math.max(0, lastHousesServerSyncMs - 5000))}` : '';
     for (const ep of endpoints) {
       try {
-        const res = await fetch(`${ep}?t=${Date.now()}${sinceQuery}`, { cache: 'no-store' }).catch(() => null);
+        const room = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+        const res = await fetch(`${ep}?t=${Date.now()}${sinceQuery}`, {
+          cache: 'no-store',
+          headers: getRoomApiHeaders(room)
+        }).catch(() => null);
         if (!res || !res.ok) continue;
         const j = await res.json().catch(() => null);
         if (j && j.success && (Array.isArray(j.houses) || Array.isArray(j.cards))) {
@@ -4951,9 +5135,14 @@ async function fetchTeamObserverApplications() {
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tmr = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
-      const res = await fetch(ep, { cache: 'no-store', ...(ctrl ? { signal: ctrl.signal } : {}) });
+      const res = await fetch(ep, {
+        cache: 'no-store',
+        headers: getRoomApiHeaders(room),
+        ...(ctrl ? { signal: ctrl.signal } : {})
+      });
       if (tmr) clearTimeout(tmr);
       if (mySeq !== observerFetchSeq || normalizeRoomCode(elRoomCode?.value || 'FC-101') !== room) return;
+      if (res.status === 403) showRoomAuthRequired(room);
       if (!res.ok) continue;
       const json = await res.json().catch(() => null);
       if (json && json.success && Array.isArray(json.applications)) {

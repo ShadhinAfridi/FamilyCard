@@ -26,6 +26,10 @@
     collector: 'fc_oa_collector_name',
     room: 'fc_room_code',
     draft: 'fc_oa_active_draft_v1',
+    draftPrefix: 'fc_oa_active_draft_v2',
+    draftPointerPrefix: 'fc_oa_active_draft_pointer_v2',
+    surveyTimerPrefix: 'fc_oa_survey_timer_v1',
+    surveyTimerPending: 'fc_oa_survey_timer_pending_v1',
     outbox: 'fc_oa_offline_outbox_v1',
     geminiKey: 'fc_gemini_api_key',
     deepseekKey: 'fc_deepseek_api_key',
@@ -33,18 +37,41 @@
     geminiModel: 'fc_gemini_model',
     collectorToken: 'fc_collector_token',
     deviceSession: 'fc_oa_device_session_v1',
-    customDefaults: 'fc_oa_custom_defaults_v1'
+    customDefaults: 'fc_oa_custom_defaults_v1',
+    villageList: 'fc_village_list',
+    defaultVillage: 'fc_default_village',
+    villageLocked: 'fc_oa_village_locked',
+    lockedVillage: 'fc_oa_locked_village'
   };
 
   function getDeviceSession(room) {
     try {
-      const session = JSON.parse(sessionStorage.getItem(STORAGE_KEYS.deviceSession) || 'null');
-      if (!session || !session.token || Number(session.expiresAtMs || 0) <= Date.now()) return null;
-      if (normalizeRoomCode(session.room) !== normalizeRoomCode(room)) return null;
-      return session;
+      const targetRoom = normalizeRoomCode(room);
+      const persistentKey = `fc_device_session_v1:${targetRoom}`;
+      const isValid = (session) => session
+        && session.token
+        && Number(session.expiresAtMs || 0) > Date.now()
+        && normalizeRoomCode(session.room) === targetRoom;
+      const saved = JSON.parse(localStorage.getItem(persistentKey) || 'null');
+      if (isValid(saved)) return saved;
+      if (saved) localStorage.removeItem(persistentKey);
+      const legacy = JSON.parse(sessionStorage.getItem(STORAGE_KEYS.deviceSession) || 'null');
+      if (!isValid(legacy)) {
+        if (legacy) sessionStorage.removeItem(STORAGE_KEYS.deviceSession);
+        return null;
+      }
+      localStorage.setItem(persistentKey, JSON.stringify(legacy));
+      sessionStorage.removeItem(STORAGE_KEYS.deviceSession);
+      return legacy;
     } catch (_) {
       return null;
     }
+  }
+
+  function saveDeviceSession(room, session) {
+    const targetRoom = normalizeRoomCode(room);
+    localStorage.setItem(`fc_device_session_v1:${targetRoom}`, JSON.stringify(session));
+    try { sessionStorage.removeItem(STORAGE_KEYS.deviceSession); } catch (_) {}
   }
 
   function setApiConnectionStatus(kind, message) {
@@ -146,8 +173,137 @@
   }
   let justSubmittedForm = false;
   let activeAppOriginalMeta = null;
+  let activeDraftScope = null;
+  let activeDraftSessionId = '';
+  let activeDraftDirty = false;
+  let cloneSurveyTimer = null;
+  let cloneSurveyTicker = null;
+  let cloneTimerSyncChain = Promise.resolve();
 
   const $ = (id) => document.getElementById(id);
+
+  function makeCloneSessionId(prefix) {
+    const random = window.crypto?.randomUUID?.().replace(/-/g, '')
+      || Math.random().toString(36).slice(2, 12);
+    return `${prefix}_${Date.now().toString(36)}_${random}`;
+  }
+
+  function getCloneDraftScope(roomCode = $('oaRoomCode')?.value, collectorName = $('oaCollectorName')?.value) {
+    return {
+      roomCode: normalizeRoomCode(roomCode || localStorage.getItem(STORAGE_KEYS.room) || 'FC-101'),
+      collectorName: String(collectorName || localStorage.getItem(STORAGE_KEYS.collector) || 'সজীব').trim().slice(0, 40) || 'সজীব'
+    };
+  }
+
+  function encodeCloneDraftScope(scope) {
+    return `${encodeURIComponent(scope.roomCode)}:${encodeURIComponent(scope.collectorName.toLocaleLowerCase())}`;
+  }
+
+  function getCloneDraftStorageKey(scope, sessionId) {
+    return `${STORAGE_KEYS.draftPrefix}:${encodeCloneDraftScope(scope)}:${encodeURIComponent(sessionId)}`;
+  }
+
+  function getCloneDraftPointerKey(scope) {
+    return `${STORAGE_KEYS.draftPointerPrefix}:${encodeCloneDraftScope(scope)}`;
+  }
+
+  function getCloneDraftIdbKey(scope, sessionId) {
+    return `oa_active_draft_v2:${encodeCloneDraftScope(scope)}:${encodeURIComponent(sessionId)}`;
+  }
+
+  function getCloneSurveyTimerStorageKey(scope, sessionId) {
+    return `${STORAGE_KEYS.surveyTimerPrefix}:${encodeCloneDraftScope(scope)}:${encodeURIComponent(sessionId)}`;
+  }
+
+  function ensureCloneDraftSession(scope = null, sessionId = '') {
+    if (scope) activeDraftScope = getCloneDraftScope(scope.roomCode, scope.collectorName);
+    if (!activeDraftScope) activeDraftScope = getCloneDraftScope();
+    if (sessionId) activeDraftSessionId = String(sessionId);
+    if (!activeDraftSessionId) activeDraftSessionId = makeCloneSessionId('oa');
+    return { ...activeDraftScope, sessionId: activeDraftSessionId };
+  }
+
+  function formatCloneSurveyClock(totalSec = 0) {
+    const sec = Math.max(0, Math.round(Number(totalSec) || 0));
+    const pad = (n) => toBnDigits(String(n).padStart(2, '0'));
+    const hrs = Math.floor(sec / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    const rem = sec % 60;
+    return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(rem)}` : `${pad(mins)}:${pad(rem)}`;
+  }
+
+  function getCloneSurveyElapsedSec(state = cloneSurveyTimer, nowMs = Date.now()) {
+    if (!state?.startedAtMs) return 0;
+    const end = state.status === 'ended' ? Number(state.endedAtMs || nowMs) : nowMs;
+    return Math.max(0, Math.round((end - Number(state.startedAtMs)) / 1000));
+  }
+
+  function renderCloneSurveyStatus() {
+    const status = $('oaSurveyStatus');
+    const clock = $('oaSurveyClock');
+    if (!status || !clock) return;
+    const timer = cloneSurveyTimer;
+    clock.textContent = formatCloneSurveyClock(getCloneSurveyElapsedSec(timer));
+    if (!timer) {
+      status.textContent = '⏱️ সার্ভে শুরু হয়নি';
+      status.className = '';
+    } else if (timer.status === 'running') {
+      status.textContent = '🟢 সার্ভে চলছে';
+      status.className = 'survey-running';
+    } else {
+      status.textContent = '✅ সার্ভে সম্পন্ন';
+      status.className = 'survey-ended';
+    }
+  }
+
+  function stopCloneSurveyTicker() {
+    if (cloneSurveyTicker) clearInterval(cloneSurveyTicker);
+    cloneSurveyTicker = null;
+  }
+
+  function activateCloneSurveyTimer(scope, sessionId) {
+    stopCloneSurveyTicker();
+    cloneSurveyTimer = null;
+    if (!scope || !sessionId) {
+      renderCloneSurveyStatus();
+      return;
+    }
+    try {
+      const saved = JSON.parse(localStorage.getItem(getCloneSurveyTimerStorageKey(scope, sessionId)) || 'null');
+      if (saved && saved.sessionId === sessionId) cloneSurveyTimer = saved;
+    } catch (error) {
+      updateDraftSaveStatus('error', `টাইমারের অবস্থা পড়া যায়নি: ${error.message}`);
+    }
+    renderCloneSurveyStatus();
+    if (cloneSurveyTimer?.status === 'running') {
+      cloneSurveyTicker = setInterval(renderCloneSurveyStatus, 1000);
+    }
+  }
+
+  function saveCloneSurveyTimer(state) {
+    const key = getCloneSurveyTimerStorageKey(state, state.sessionId);
+    try {
+      localStorage.setItem(key, JSON.stringify(state));
+      cloneSurveyTimer = state;
+      renderCloneSurveyStatus();
+      return true;
+    } catch (error) {
+      updateDraftSaveStatus('error', `সার্ভে টাইমার সেভ হয়নি: ${error.message}`);
+      return false;
+    }
+  }
+
+  function updateDraftSaveStatus(state, detail = '') {
+    const el = $('oaDraftSaveStatus');
+    if (!el) return;
+    el.className = state === 'error' ? 'save-error' : (state === 'saving' ? 'save-pending' : '');
+    if (state === 'saving') el.textContent = '⏳ ড্রাফট সেভ হচ্ছে…';
+    else if (state === 'error') el.textContent = `⚠️ ${detail || 'ড্রাফট সেভ হয়নি'}`;
+    else if (state === 'saved') {
+      const at = new Date(Number(detail) || Date.now()).toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
+      el.textContent = `✅ ডিভাইসে সেভ ${at}`;
+    } else el.textContent = 'অটো-সেভ চালু';
+  }
 
   function escapeHtml(str) {
     return String(str || '')
@@ -490,6 +646,155 @@
     throw lastErr || new Error('সার্ভারের সাথে সংযোগ হয়নি');
   }
 
+  function cloneSurveyTimerPayload(state) {
+    const elapsedSec = getCloneSurveyElapsedSec(state, state.endedAtMs || Date.now());
+    return {
+      sessionId: state.sessionId,
+      roomCode: state.roomCode,
+      collectorName: state.collectorName,
+      familyId: state.docId || '',
+      docId: state.docId || '',
+      applicantName: state.applicantName || '',
+      docType: state.docType || '',
+      source: 'clone_app',
+      status: state.status,
+      surveyStatus: state.status === 'ended' ? 'COMPLETED' : 'IN_PROGRESS',
+      startReason: state.startReason || 'first_interaction',
+      endReason: state.endReason || 'survey_ended',
+      startedAtMs: state.startedAtMs,
+      endedAtMs: state.endedAtMs || state.startedAtMs,
+      durationSec: elapsedSec,
+      durationMs: elapsedSec * 1000,
+      durationLabel: formatCloneSurveyClock(elapsedSec),
+      skipDocPatch: true
+    };
+  }
+
+  function updatePendingCloneTimer(payload, remove = false) {
+    try {
+      const current = JSON.parse(localStorage.getItem(STORAGE_KEYS.surveyTimerPending) || '[]');
+      const pending = Array.isArray(current) ? current.filter((item) => item?.sessionId !== payload.sessionId) : [];
+      if (!remove) pending.push(payload);
+      localStorage.setItem(STORAGE_KEYS.surveyTimerPending, JSON.stringify(pending.slice(-30)));
+    } catch (error) {
+      updateDraftSaveStatus('error', `টাইমার সিঙ্ক কিউ সেভ হয়নি: ${error.message}`);
+    }
+  }
+
+  function syncCloneSurveyTimerState(state) {
+    const payload = cloneSurveyTimerPayload(state);
+    updatePendingCloneTimer(payload);
+    cloneTimerSyncChain = cloneTimerSyncChain.catch(() => false).then(async () => {
+      if (navigator.onLine === false) return false;
+      try {
+        const result = await apiFetchJson('/api/survey-timer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!result.ok || !result.json?.success) throw new Error(result.json?.error || `HTTP ${result.status}`);
+        updatePendingCloneTimer(payload, true);
+        if (cloneSurveyTimer?.sessionId === payload.sessionId) {
+          cloneSurveyTimer = { ...cloneSurveyTimer, syncedToDb: true };
+          saveCloneSurveyTimer(cloneSurveyTimer);
+        }
+        return true;
+      } catch (error) {
+        if (cloneSurveyTimer?.sessionId === payload.sessionId) {
+          cloneSurveyTimer = { ...cloneSurveyTimer, syncedToDb: false };
+          saveCloneSurveyTimer(cloneSurveyTimer);
+        }
+        updateDraftSaveStatus('error', `টাইমার সার্ভারে সিঙ্ক হয়নি; অনলাইনে/রুমে সংযুক্ত হলে আবার চেষ্টা হবে: ${error.message}`);
+        return false;
+      }
+    });
+    return cloneTimerSyncChain;
+  }
+
+  async function flushPendingCloneSurveyTimers() {
+    if (navigator.onLine === false) return;
+    let pending = [];
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.surveyTimerPending) || '[]');
+      pending = Array.isArray(raw) ? raw : [];
+    } catch (error) {
+      updateDraftSaveStatus('error', `টাইমার সিঙ্ক কিউ পড়া যায়নি: ${error.message}`);
+      return;
+    }
+    const scope = getCloneDraftScope();
+    for (const payload of pending) {
+      if (normalizeRoomCode(payload?.roomCode || '') !== scope.roomCode
+        || String(payload?.collectorName || '').trim().toLocaleLowerCase() !== scope.collectorName.toLocaleLowerCase()) continue;
+      await syncCloneSurveyTimerState(payload);
+    }
+  }
+
+  function ensureCloneSurveyStarted(startReason = 'first_interaction') {
+    const session = ensureCloneDraftSession();
+    if (cloneSurveyTimer?.sessionId === session.sessionId && cloneSurveyTimer.status === 'running') return cloneSurveyTimer;
+    const timer = {
+      sessionId: makeCloneSessionId('oa_survey'),
+      roomCode: session.roomCode,
+      collectorName: session.collectorName,
+      docId: '',
+      applicantName: '',
+      docType: '',
+      status: 'running',
+      startedAtMs: Date.now(),
+      endedAtMs: 0,
+      startReason,
+      endReason: '',
+      syncedToDb: false
+    };
+    activeDraftSessionId = timer.sessionId;
+    activeDraftDirty = true;
+    saveCloneSurveyTimer(timer);
+    try {
+      localStorage.setItem(getCloneDraftPointerKey(activeDraftScope), activeDraftSessionId);
+    } catch (error) {
+      updateDraftSaveStatus('error', `ড্রাফট সেশন সেভ হয়নি: ${error.message}`);
+    }
+    stopCloneSurveyTicker();
+    cloneSurveyTicker = setInterval(renderCloneSurveyStatus, 1000);
+    syncCloneSurveyTimerState(timer);
+    return timer;
+  }
+
+  async function clearCloneDraftStorage(scope, sessionId, clearTimer = true) {
+    if (!scope || !sessionId) return false;
+    let cleared = true;
+    try {
+      localStorage.removeItem(getCloneDraftStorageKey(scope, sessionId));
+      const pointerKey = getCloneDraftPointerKey(scope);
+      if (localStorage.getItem(pointerKey) === sessionId) localStorage.removeItem(pointerKey);
+      if (clearTimer) localStorage.removeItem(getCloneSurveyTimerStorageKey(scope, sessionId));
+    } catch (error) {
+      updateDraftSaveStatus('error', `ড্রাফট মুছতে সমস্যা হয়েছে: ${error.message}`);
+      cleared = false;
+    }
+    if (!(await removeDraftIdb(scope, sessionId))) cleared = false;
+    return cleared;
+  }
+
+  function endCloneSurveyTimer(body, endReason = 'application_queued') {
+    if (!cloneSurveyTimer || cloneSurveyTimer.status !== 'running') return false;
+    const endedAtMs = Math.max(cloneSurveyTimer.startedAtMs, Date.now());
+    const timer = {
+      ...cloneSurveyTimer,
+      status: 'ended',
+      endedAtMs,
+      docId: body?.canonical_doc_number || cloneSurveyTimer.docId || '',
+      applicantName: body?.name_bn || cloneSurveyTimer.applicantName || '',
+      docType: body?.doc_type || cloneSurveyTimer.docType || '',
+      endReason,
+      syncedToDb: false
+    };
+    const saved = saveCloneSurveyTimer(timer);
+    stopCloneSurveyTicker();
+    if (saved) syncCloneSurveyTimerState(timer);
+    return saved;
+  }
+
   function hydrateDevicePairingFromUrl() {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -526,20 +831,22 @@
             return;
           }
           const pairedRoom = normalizeRoomCode(json.room || 'FC-101');
-          sessionStorage.setItem(STORAGE_KEYS.deviceSession, JSON.stringify({
+          saveDeviceSession(pairedRoom, {
             token: json.sessionToken,
             room: pairedRoom,
             expiresAtMs: Number(json.expiresAtMs || 0)
-          }));
+          });
           localStorage.setItem(STORAGE_KEYS.room, pairedRoom);
           if ($('oaRoomCode')) $('oaRoomCode').value = pairedRoom;
           if (json.collectorName) {
             localStorage.setItem(STORAGE_KEYS.collector, json.collectorName.trim());
             if ($('oaCollectorName')) $('oaCollectorName').value = json.collectorName.trim();
           }
-          if (typeof showOaToast === 'function') showOaToast('✅ সীমিত-মেয়াদের ডিভাইস সেশন যুক্ত হয়েছে!', 'ok');
-          if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ট্যাবে নির্দিষ্ট রুমের সেশন সংরক্ষিত হয়েছে।';
-        }).catch(() => {});
+          if (typeof showOaToast === 'function') showOaToast('✅ সীমিত-মেয়াদের ডিভাইস সেশন এই ব্রাউজারে যুক্ত হয়েছে!', 'ok');
+          if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ব্রাউজারে নির্দিষ্ট রুমের সেশন সংরক্ষিত হয়েছে; ৮ ঘণ্টা পর মেয়াদ শেষ হবে।';
+        }).catch((error) => {
+          if (typeof showOaToast === 'function') showOaToast(`পেয়ারিং সেশন সেভ হয়নি: ${String(error?.message || error)}`, 'warn');
+        });
       }
     } catch (_) {}
   }
@@ -618,10 +925,9 @@
       return false;
     }
 
-    const sessionKey = STORAGE_KEYS.deviceSession;
-    const previousSession = sessionStorage.getItem(sessionKey);
+    const sessionKey = `fc_device_session_v1:${room}`;
+    const previousSession = localStorage.getItem(sessionKey);
     if (button) button.disabled = true;
-    sessionStorage.removeItem(sessionKey);
     try {
       const createResult = await apiFetchJson('/api/pairing-code', {
         method: 'POST',
@@ -641,15 +947,16 @@
         throw new Error(pairResult.json?.error || `HTTP ${pairResult.status || 'unknown'}`);
       }
 
-      sessionStorage.setItem(sessionKey, JSON.stringify({
+      saveDeviceSession(pairedRoom, {
         token: pairResult.json.sessionToken,
         room: pairedRoom,
         expiresAtMs
-      }));
+      });
+      if (typeof flushPendingCloneSurveyTimers === 'function') flushPendingCloneSurveyTimers();
       localStorage.setItem(STORAGE_KEYS.room, pairedRoom);
       if (collectorName) localStorage.setItem(STORAGE_KEYS.collector, collectorName);
       $('oaCollectorToken').value = '';
-      setApiConnectionStatus('ok', `✅ ${pairedRoom} রুমের সার্ভারে সংযুক্ত। এই ডিভাইস সেশন ৮ ঘণ্টা বৈধ।`);
+      setApiConnectionStatus('ok', `✅ ${pairedRoom} রুমের সার্ভারে সংযুক্ত। এই ব্রাউজার সেশন ৮ ঘণ্টা বৈধ।`);
       if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ডিভাইসটি নিরাপদ স্বল্পমেয়াদি সেশনে যুক্ত হয়েছে।';
 
       if (typeof refreshCloneBlockedCollectors === 'function') {
@@ -669,8 +976,8 @@
       }
       return true;
     } catch (err) {
-      if (previousSession) sessionStorage.setItem(sessionKey, previousSession);
-      else sessionStorage.removeItem(sessionKey);
+      if (previousSession) localStorage.setItem(sessionKey, previousSession);
+      else localStorage.removeItem(sessionKey);
       const message = String(err?.message || err || 'connection_failed');
       setApiConnectionStatus('err', `❌ ${room} রুমে সংযোগ ব্যর্থ: ${message}`);
       if ($('oaPairingHint')) $('oaPairingHint').textContent = `❌ সংযোগ ব্যর্থ: ${message}`;
@@ -747,34 +1054,77 @@
 
   function persistDraftSafe(body) {
     if (!body || typeof body !== 'object') return false;
+    activeDraftDirty = true;
+    const session = ensureCloneDraftSession(activeDraftScope, body.draft_session_id);
+    const scope = { roomCode: session.roomCode, collectorName: session.collectorName };
+    body.draft_session_id = session.sessionId;
+    const storageKey = getCloneDraftStorageKey(scope, session.sessionId);
+    const pointerKey = getCloneDraftPointerKey(scope);
     const hasMedia = Boolean(body.media && Object.values(body.media).some(Boolean));
-    if (hasMedia && typeof saveDraftIdb === 'function') {
-      saveDraftIdb(body).catch((err) => {
-        console.warn('[CloneDraft] IndexedDB media draft save failed:', err?.message || err);
-      });
-    }
+    const idbSave = hasMedia && typeof saveDraftIdb === 'function'
+      ? saveDraftIdb(body, scope, session.sessionId)
+      : Promise.resolve(false);
     const liteBody = { ...body, media: {}, ...(hasMedia ? { _hasIdbMedia: true } : {}) };
+    let storedWithMedia = false;
     try {
-      localStorage.setItem(STORAGE_KEYS.draft, JSON.stringify(body));
-      return true;
+      localStorage.setItem(storageKey, JSON.stringify(body));
+      localStorage.setItem(pointerKey, session.sessionId);
+      storedWithMedia = hasMedia;
     } catch (_) {
       try {
-        localStorage.setItem(STORAGE_KEYS.draft, JSON.stringify(liteBody));
-        return true;
-      } catch (_) {
+        localStorage.setItem(storageKey, JSON.stringify(liteBody));
+        localStorage.setItem(pointerKey, session.sessionId);
+      } catch (error) {
+        updateDraftSaveStatus('error', `স্থানীয় ড্রাফট সেভ হয়নি: ${error.message}`);
         return false;
       }
+    }
+    if (hasMedia) {
+      updateDraftSaveStatus('saving');
+      idbSave.then((saved) => {
+        if (saved) {
+          updateDraftSaveStatus('saved', Date.now());
+        } else if (storedWithMedia) {
+          updateDraftSaveStatus('saved', Date.now());
+        } else {
+          updateDraftSaveStatus('error', 'ফর্মের তথ্য সেভ হয়েছে, কিন্তু ছবি IndexedDB-তে সেভ হয়নি। অনলাইনে ছবি আবার যুক্ত করুন।');
+        }
+      }).catch((error) => {
+        updateDraftSaveStatus('error', `ফর্ম সেভ হয়েছে, কিন্তু ছবি ব্যাকআপ হয়নি: ${error.message}`);
+      });
+    } else {
+      updateDraftSaveStatus('saved', Date.now());
+    }
+    return true;
+  }
+
+  function flushScheduledDraftSave() {
+    if (draftSaveTimer) {
+      clearTimeout(draftSaveTimer);
+      draftSaveTimer = null;
+    }
+    if (!activeDraftDirty) return false;
+    try {
+      return persistDraftSafe(collectFormPayload());
+    } catch (error) {
+      updateDraftSaveStatus('error', `ড্রাফট তৈরি করা যায়নি: ${error.message}`);
+      return false;
     }
   }
 
   function scheduleDraftSaveAndReadiness() {
     clearTimeout(draftSaveTimer);
+    updateDraftSaveStatus('saving');
     draftSaveTimer = setTimeout(() => {
+      draftSaveTimer = null;
       try {
         const body = collectFormPayload();
-        persistDraftSafe(body);
+        const saved = persistDraftSafe(body);
+        if (!saved) updateDraftSaveStatus('error', 'ড্রাফট সেভ হয়নি। স্টোরেজ খালি করে আবার চেষ্টা করুন।');
         if (typeof renderClonePmtGate === 'function') renderClonePmtGate(body);
-      } catch (_) {}
+      } catch (error) {
+        updateDraftSaveStatus('error', `ড্রাফট সেভ হয়নি: ${error.message}`);
+      }
     }, 260);
   }
 
@@ -784,7 +1134,8 @@
       persistDraftSafe(body);
       if (typeof renderClonePmtGate === 'function') renderClonePmtGate();
       return body;
-    } catch (_) {
+    } catch (error) {
+      updateDraftSaveStatus('error', `ফর্ম সেভ হয়নি: ${error.message}`);
       return null;
     }
   }
@@ -802,6 +1153,40 @@
     el.innerHTML = msg;
   }
 
+  function requestNewBlankForm() {
+    if (justSubmittedForm) {
+      resetBlankForm();
+      return;
+    }
+    if (!activeDraftDirty && !activeAppId) {
+      resetBlankForm();
+      return;
+    }
+    const dialog = $('oaNewFormDialog');
+    if (dialog?.showModal) {
+      dialog.showModal();
+      return;
+    }
+    if (window.confirm('বর্তমান ড্রাফট বাতিল করে নতুন ফর্ম শুরু করবেন?')) resetBlankForm();
+  }
+
+  async function saveAndStartNewForm() {
+    const dialog = $('oaNewFormDialog');
+    if (activeAppId) {
+      const saved = persistDraftSafe(collectFormPayload());
+      if (saved) {
+        dialog?.close?.();
+        resetBlankForm({ preserveDraft: true });
+      }
+      return;
+    }
+    const saved = await submitApplication('draft');
+    if (saved) {
+      dialog?.close?.();
+      resetBlankForm({ preserveDraft: true });
+    }
+  }
+
   function updateNetPill() {
     const el = $('oaNetStatus');
     if (!el) return;
@@ -816,6 +1201,24 @@
 
   // Accordion & Step Jump Navigation (ARIA-accessible + scroll-spy)
   function initStepNavigation() {
+    const cards = Array.from(document.querySelectorAll('.oa-step-card'));
+    const activateStepCard = (card) => {
+      if (!card) return;
+      card.classList.remove('collapsed');
+      if (card.classList.contains('oa-hidden-auto')) {
+        document.querySelector('.oa-wrap')?.classList.add('oa-show-all-defaults');
+      }
+      card.querySelector('.oa-step-hdr')?.setAttribute('aria-expanded', 'true');
+      const step = card.getAttribute('data-step');
+      const pill = document.querySelector(`#oaStepPills [data-jump-step="${step}"]`);
+      if (pill) {
+        document.querySelectorAll('#oaStepPills .oa-step-pill').forEach((btn) => {
+          btn.classList.toggle('active', btn === pill);
+          btn.setAttribute('aria-selected', btn === pill ? 'true' : 'false');
+        });
+      }
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
     document.querySelectorAll('.oa-step-card .oa-step-hdr').forEach((hdr) => {
       const card = hdr.closest('.oa-step-card');
       hdr.setAttribute('role', 'button');
@@ -842,12 +1245,29 @@
           b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
         });
         const card = document.querySelector(`.oa-step-card[data-step="${step}"]`);
-        if (card) {
-          card.classList.remove('collapsed');
-          card.querySelector('.oa-step-hdr')?.setAttribute('aria-expanded', 'true');
-          card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
+        activateStepCard(card);
       });
+    });
+    cards.forEach((card, index) => {
+      const actions = document.createElement('div');
+      actions.className = 'oa-step-actions';
+      if (index > 0) {
+        const previous = document.createElement('button');
+        previous.type = 'button';
+        previous.className = 'oa-btn oa-btn-outline oa-btn-sm';
+        previous.textContent = '← আগের ধাপ';
+        previous.addEventListener('click', () => activateStepCard(cards[index - 1]));
+        actions.appendChild(previous);
+      }
+      if (index < cards.length - 1) {
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.className = 'oa-btn oa-btn-primary oa-btn-sm';
+        next.textContent = 'পরের ধাপ →';
+        next.addEventListener('click', () => activateStepCard(cards[index + 1]));
+        actions.appendChild(next);
+      }
+      card.querySelector('.oa-step-body')?.appendChild(actions);
     });
     if (typeof IntersectionObserver !== 'undefined') {
       const io = new IntersectionObserver((entries) => {
@@ -1041,6 +1461,161 @@
     }
   }
 
+  function getCloneVillageConfig(fallbackVillage = SAJIB_DEFAULT_ADDRESS.village) {
+    const defaults = [SAJIB_DEFAULT_ADDRESS.village, 'কলিমহর', 'চর কলিমহর'];
+    let rawList = defaults;
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.villageList) || 'null');
+      if (Array.isArray(parsed) && parsed.length) rawList = parsed;
+    } catch (_) {}
+    const villages = [];
+    const seen = new Set();
+    for (const raw of [...rawList, fallbackVillage]) {
+      const name = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const key = name.toLocaleLowerCase();
+      if (name && !seen.has(key)) {
+        seen.add(key);
+        villages.push(name);
+      }
+    }
+    if (!villages.length) villages.push(SAJIB_DEFAULT_ADDRESS.village);
+    let requestedDefault = '';
+    try { requestedDefault = String(localStorage.getItem(STORAGE_KEYS.defaultVillage) || '').trim(); } catch (_) {}
+    const defaultVillage = villages.includes(requestedDefault)
+      ? requestedDefault
+      : (villages.includes(fallbackVillage) ? fallbackVillage : villages[0]);
+    let locked = false;
+    let lockedVillage = '';
+    try {
+      locked = localStorage.getItem(STORAGE_KEYS.villageLocked) === 'true';
+      lockedVillage = String(localStorage.getItem(STORAGE_KEYS.lockedVillage) || '').trim();
+    } catch (_) {}
+    if (locked && lockedVillage && !villages.includes(lockedVillage)) villages.unshift(lockedVillage);
+    return {
+      villages,
+      defaultVillage,
+      locked,
+      lockedVillage: locked && lockedVillage ? lockedVillage : defaultVillage
+    };
+  }
+
+  function renderCloneVillageControls(selectedVillage = null) {
+    const select = $('s4Village');
+    if (!select) return;
+    const cfg = getCloneVillageConfig();
+    const selected = String(selectedVillage ?? select.value ?? cfg.lockedVillage).replace(/\s+/g, ' ').trim() || cfg.lockedVillage;
+    const villages = cfg.villages.includes(selected) ? cfg.villages : [selected, ...cfg.villages];
+    select.innerHTML = villages.map((name) =>
+      `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`
+    ).join('');
+    select.value = selected;
+    select.disabled = cfg.locked;
+
+    const lockButton = $('btnToggleVillageLock');
+    if (lockButton) {
+      lockButton.textContent = cfg.locked ? `🔓 গ্রাম আনলক (${cfg.lockedVillage})` : '🔒 এই গ্রাম লক করুন';
+      lockButton.setAttribute('aria-pressed', cfg.locked ? 'true' : 'false');
+    }
+    const lockStatus = $('villageLockStatus');
+    if (lockStatus) {
+      lockStatus.textContent = cfg.locked
+        ? `🔒 নতুন আবেদনের জন্য ${cfg.lockedVillage} লক করা আছে`
+        : 'গ্রাম তালিকা এই ডিভাইসে সেভ থাকে';
+    }
+    const chips = $('villageListChips');
+    if (chips) {
+      chips.innerHTML = cfg.villages.map((name) => {
+        const isCurrent = name === selected;
+        const canRemove = cfg.villages.length > 1 && !(cfg.locked && name === cfg.lockedVillage);
+        return `<span style="display:inline-flex; align-items:center; gap:4px; padding:4px 8px; border:1px solid ${isCurrent ? '#0ea5e9' : '#cbd5e1'}; border-radius:999px; background:${isCurrent ? '#e0f2fe' : '#f8fafc'}; color:#334155; font-size:0.76rem;">
+          <button type="button" data-select-village="${escapeHtml(name)}" style="border:0; background:transparent; color:inherit; font:inherit; font-weight:700; cursor:pointer;">${escapeHtml(name)}</button>
+          ${canRemove ? `<button type="button" data-remove-village="${escapeHtml(name)}" aria-label="${escapeHtml(name)} তালিকা থেকে মুছুন" style="border:0; background:transparent; color:#b91c1c; font-weight:800; cursor:pointer;">×</button>` : ''}
+        </span>`;
+      }).join('');
+    }
+  }
+
+  function persistCloneVillageConfig(villages, defaultVillage) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.villageList, JSON.stringify(villages));
+      localStorage.setItem(STORAGE_KEYS.defaultVillage, defaultVillage);
+      return true;
+    } catch (error) {
+      showBanner($('oaSaveStatusBanner'), `গ্রামের সেটিংস সেভ করা যায়নি: ${String(error?.message || error)}`, 'err');
+      return false;
+    }
+  }
+
+  function setCloneVillageValue(village) {
+    const name = String(village || '').replace(/\s+/g, ' ').trim() || SAJIB_DEFAULT_ADDRESS.village;
+    renderCloneVillageControls(name);
+  }
+
+  function addCloneVillage() {
+    const input = $('newVillageName');
+    const name = String(input?.value || '').replace(/\s+/g, ' ').trim();
+    if (!name) {
+      input?.focus();
+      return;
+    }
+    if (name.length > 80) {
+      showBanner($('oaSaveStatusBanner'), 'গ্রামের নাম ৮০ অক্ষরের মধ্যে দিন।', 'err');
+      return;
+    }
+    const cfg = getCloneVillageConfig();
+    const duplicate = cfg.villages.find((v) => v.toLocaleLowerCase() === name.toLocaleLowerCase());
+    const villages = duplicate ? cfg.villages : [...cfg.villages, name];
+    const selected = cfg.locked ? cfg.lockedVillage : (duplicate || name);
+    const nextDefault = cfg.locked ? cfg.defaultVillage : (duplicate || name);
+    if (!persistCloneVillageConfig(villages, nextDefault)) return;
+    if (input) input.value = '';
+    if (!cfg.locked) setCloneVillageValue(selected);
+    else renderCloneVillageControls(selected);
+    updatePermAddressVisibility();
+    collectFormPayload();
+  }
+
+  function removeCloneVillage(name) {
+    const cfg = getCloneVillageConfig();
+    if (cfg.villages.length <= 1 || (cfg.locked && name === cfg.lockedVillage)) return;
+    const villages = cfg.villages.filter((v) => v !== name);
+    const current = $('s4Village')?.value || cfg.defaultVillage;
+    const selected = cfg.locked
+      ? cfg.lockedVillage
+      : (current === name ? villages[0] : current);
+    const nextDefault = cfg.defaultVillage === name ? villages[0] : cfg.defaultVillage;
+    if (!persistCloneVillageConfig(villages, nextDefault)) return;
+    setCloneVillageValue(selected);
+    updatePermAddressVisibility();
+    collectFormPayload();
+  }
+
+  function toggleCloneVillageLock() {
+    const cfg = getCloneVillageConfig();
+    if (cfg.locked) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.villageLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedVillage);
+      } catch (error) {
+        showBanner($('oaSaveStatusBanner'), `গ্রাম আনলক করা যায়নি: ${String(error?.message || error)}`, 'err');
+        return;
+      }
+      renderCloneVillageControls($('s4Village')?.value || cfg.lockedVillage);
+      return;
+    }
+    const selected = String($('s4Village')?.value || cfg.defaultVillage).trim();
+    const villages = cfg.villages.includes(selected) ? cfg.villages : [...cfg.villages, selected];
+    if (!persistCloneVillageConfig(villages, selected)) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.villageLocked, 'true');
+      localStorage.setItem(STORAGE_KEYS.lockedVillage, selected);
+    } catch (error) {
+      showBanner($('oaSaveStatusBanner'), `গ্রাম লক করা যায়নি: ${String(error?.message || error)}`, 'err');
+      return;
+    }
+    renderCloneVillageControls(selected);
+  }
+
   function getOaCustomDefaults() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.customDefaults) || '{}');
@@ -1106,6 +1681,8 @@
   function applyDefaultSajibAddressToForm(forcePermanent = true) {
     const saved = getOaCustomDefaults().step4 || {};
     const addr = { ...SAJIB_DEFAULT_ADDRESS, ...saved };
+    const villageConfig = getCloneVillageConfig(addr.village);
+    addr.village = villageConfig.locked ? villageConfig.lockedVillage : villageConfig.defaultVillage;
     if ($('s4Division')) $('s4Division').value = addr.division;
     if ($('s4District')) $('s4District').value = addr.district;
     if ($('s4AreaType')) $('s4AreaType').value = addr.areaType;
@@ -1114,7 +1691,7 @@
     if ($('s4Union')) $('s4Union').value = addr.union;
     if ($('s4Ward')) $('s4Ward').value = addr.ward;
     if ($('s4Postcode')) $('s4Postcode').value = addr.postcode;
-    if ($('s4Village')) $('s4Village').value = addr.village;
+    setCloneVillageValue(addr.village);
     if (forcePermanent) {
       if ($('s4PermSame')) $('s4PermSame').checked = true;
       if ($('s4PermDivision')) $('s4PermDivision').value = addr.division;
@@ -2214,6 +2791,9 @@
       name_bn: nameBn,
       name_en: nameEn,
       mobile_number: mobile,
+      draft_session_id: activeDraftSessionId || '',
+      survey_session_id: cloneSurveyTimer?.sessionId || '',
+      survey_started_at_ms: cloneSurveyTimer?.startedAtMs || 0,
       collector_name: effectiveCollector,
       room_code: effectiveRoom,
       readiness_pct: score,
@@ -2406,8 +2986,17 @@
       justSubmittedForm = false;
       activeAppOriginalMeta = activeAppId ? {
         collectorName: app.collectorName || app.collector_name || '',
-        roomCode: app.roomCode || app.room_code ? normalizeRoomCode(app.roomCode || app.room_code) : ''
+        roomCode: app.roomCode || app.room_code ? normalizeRoomCode(app.roomCode || app.room_code) : '',
+        canonicalDocNumber: normalizeDigits(app.canonicalDocNumber || app.canonical_doc_number || s1.docNumber || '').replace(/[^0-9]/g, ''),
+        queueStatus: app.queueStatus || app.queue_status || 'draft'
       } : null;
+      activeDraftScope = getCloneDraftScope(
+        app.roomCode || app.room_code || $('oaRoomCode')?.value,
+        app.collectorName || app.collector_name || $('oaCollectorName')?.value
+      );
+      activeDraftSessionId = app.draft_session_id || p.draft_session_id || makeCloneSessionId('oa');
+      activeDraftDirty = Boolean(activeAppId || app.canonicalDocNumber || app.canonical_doc_number || app.name_bn);
+      activateCloneSurveyTimer(activeDraftScope, activeDraftSessionId);
       customizedStepsSet = new Set(Array.isArray(p._customizedSteps) ? p._customizedSteps : []);
       customizedStepsSet.add('step8_eligibility');
       $('s1DocType').value = s1.docType || app.docType || app.doc_type || 'nid';
@@ -2435,7 +3024,7 @@
       $('s4Union').value = s4.union || SAJIB_DEFAULT_ADDRESS.union;
       $('s4Ward').value = s4.ward || SAJIB_DEFAULT_ADDRESS.ward;
       $('s4Postcode').value = s4.postcode || SAJIB_DEFAULT_ADDRESS.postcode;
-      $('s4Village').value = s4.village || SAJIB_DEFAULT_ADDRESS.village;
+      setCloneVillageValue(s4.village || SAJIB_DEFAULT_ADDRESS.village);
       $('s4PermSame').checked = s4.permSame !== false;
       if ($('s4PermDivision')) $('s4PermDivision').value = s4.permDivision || s4.division || SAJIB_DEFAULT_ADDRESS.division;
       if ($('s4PermDistrict')) $('s4PermDistrict').value = s4.permDistrict || s4.district || SAJIB_DEFAULT_ADDRESS.district;
@@ -2566,17 +3155,28 @@
     }
   }
 
-  function resetBlankForm() {
+  function resetBlankForm(options = {}) {
     clearTimeout(draftSaveTimer);
     draftSaveTimer = null;
+    const previousScope = activeDraftScope;
+    const previousSessionId = activeDraftSessionId;
+    const preserveDraft = Boolean(options.preserveDraft);
+    if (!preserveDraft && previousScope && previousSessionId) {
+      clearCloneDraftStorage(previousScope, previousSessionId, true);
+    }
+    stopCloneSurveyTicker();
+    cloneSurveyTimer = null;
+    renderCloneSurveyStatus();
     activeAppId = '';
     justSubmittedForm = false;
     activeAppOriginalMeta = null;
+    activeDraftScope = getCloneDraftScope();
+    activeDraftSessionId = '';
+    activeDraftDirty = false;
     pendingOcrReviewGate = false;
     oaApplicantOcrSnapshot = null;
     if ($('oaOcrVerifyGate')) $('oaOcrVerifyGate').style.display = 'none';
     if ($('chkOcrVerifiedGate')) $('chkOcrVerifiedGate').checked = false;
-    try { localStorage.removeItem(STORAGE_KEYS.draft); } catch (_) {}
     clearAllUserEditedFlags();
     customizedStepsSet.clear();
     customizedStepsSet.add('step8_eligibility');
@@ -3074,6 +3674,25 @@
     if (!isValidDocumentNumber(docNumber, applicantDocType)) {
       blockers.push({ id: 'SUP-IDENTITY', step: 1, text: 'NID/BRC অবশ্যই সঠিক ১০, ১৩ বা ১৭ ডিজিটের হতে হবে।' });
     }
+    if (typeof activeAppOriginalMeta !== 'undefined' && activeAppOriginalMeta?.canonicalDocNumber && docNumber !== activeAppOriginalMeta.canonicalDocNumber) {
+      blockers.push({
+        id: 'SUP-IDENTITY-REPLACEMENT',
+        step: 1,
+        fieldId: 's1DocNumber',
+        text: 'লোড করা আবেদনের NID/BRC পরিবর্তিত হয়েছে। পুরোনো আবেদন আপডেট হবে না—নতুন ফর্ম শুরু করুন বা মূল আবেদনকারীর নম্বর ফিরিয়ে দিন।'
+      });
+    }
+    if (typeof activeDraftScope !== 'undefined' && activeDraftScope && (
+      normalizeRoomCode(built.room_code || '') !== activeDraftScope.roomCode
+      || String(built.collector_name || '').trim().toLocaleLowerCase() !== activeDraftScope.collectorName.toLocaleLowerCase()
+    )) {
+      blockers.push({
+        id: 'SUP-DRAFT-SCOPE',
+        step: 1,
+        fieldId: 'oaRoomCode',
+        text: 'এই ড্রাফট অন্য রুম/সংগ্রহকারীর নামে শুরু হয়েছে। বর্তমান জরিপ সেভ বা বাতিল করে নতুন রুমে শুরু করুন।'
+      });
+    }
     if (!built.dob || !computeAgeFromDob(built.dob)) {
       blockers.push({ id: 'SUP-DOB', step: 1, text: 'জন্ম তারিখ দিন এবং ক্যালেন্ডারের বৈধ তারিখ নিশ্চিত করুন।' });
     }
@@ -3180,6 +3799,33 @@
     return { blockers, warnings };
   }
 
+  function getSupervisorBlockerFocusTarget(blocker) {
+    if (blocker?.fieldId) return $(blocker.fieldId);
+    const id = String(blocker?.id || '');
+    const fieldById = {
+      'SUP-IDENTITY': 's1DocNumber',
+      'SUP-DOB': 's1Dob',
+      'SUP-NAME': 's2NameBn',
+      'SUP-MOBILE': 's2Mobile',
+      'SUP-VILLAGE': 's4Village',
+      'SUP-CONSENT': 's12Consent',
+      'BLK-5': 's7NomDoc'
+    };
+    if (fieldById[id]) return $(fieldById[id]);
+    if (id.indexOf('SUP-MEMBER') === 0) return $('s5Total');
+    if (id.indexOf('SUP-MONEY') === 0) return $('s10Food');
+    if (id.indexOf('SUP-NOMINEE') === 0) return $('s7NomDoc');
+    if (id.indexOf('SUP-DUPLICATE-ID') === 0) return $('s1DocNumber');
+    const step = document.querySelector(`.oa-step-card[data-step="${Number(blocker?.step) || 1}"]`);
+    return step?.querySelector('input:not([type="hidden"]), select, textarea, .oa-step-hdr') || step?.querySelector('.oa-step-hdr');
+  }
+
+  function focusFirstSupervisorBlocker(blockers) {
+    const target = getSupervisorBlockerFocusTarget(blockers?.[0]);
+    if (target) focusFieldAndExpandStep(target);
+    else $('oaPmtGateSection')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }
+
   function renderClonePmtGate(built = null) {
     const box = $('oaPmtGateBox');
     if (!box) return null;
@@ -3196,7 +3842,7 @@
     }
     const parts = [];
     if (review.blockers.length) {
-      parts.push(`<div style="background:#fff7ed; border:1.5px solid #ea580c; color:#9a3412; padding:8px 10px; border-radius:8px; font-size:0.78rem; margin-bottom:6px;"><b>⛔ কিউতে পাঠানোর আগে ঠিক করুন:</b><ul style="margin:4px 0 0 16px; padding:0;">${review.blockers.map((item) => `<li>${escapeHtml(item.text)}</li>`).join('')}</ul></div>`);
+      parts.push(`<div style="background:#fff7ed; border:1.5px solid #ea580c; color:#9a3412; padding:8px 10px; border-radius:8px; font-size:0.78rem; margin-bottom:6px;"><b>⛔ কিউতে পাঠানোর আগে ঠিক করুন:</b><ul style="margin:4px 0 0 16px; padding:0;">${review.blockers.map((item, index) => `<li>${escapeHtml(item.text)} <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-supervisor-focus="${index}">সংশোধনে যান</button></li>`).join('')}</ul></div>`);
     }
     if (review.warnings.length) {
       parts.push(`<div style="background:#fefce8; border:1px solid #eab308; color:#854d0e; padding:7px 10px; border-radius:8px; font-size:0.76rem;"><b>⚠️ যাচাই প্রয়োজন — নীতি-সংক্রান্ত সতর্কতা স্বয়ংক্রিয়ভাবে অযোগ্যতা নির্ধারণ করে না:</b><ul style="margin:4px 0 0 16px; padding:0;">${review.warnings.map((item) => `<li>${escapeHtml(item.text)}</li>`).join('')}</ul><label style="display:flex; gap:6px; align-items:flex-start; margin-top:8px; font-weight:600;"><input type="checkbox" id="chkSupervisorWarningsReviewed" ${supervisorWarningsAcknowledged ? 'checked' : ''}><span>আমি সতর্কতাগুলো মূল নথি/আবেদনকারীর তথ্যের সাথে মিলিয়ে দেখেছি।</span></label></div>`);
@@ -3204,6 +3850,11 @@
       parts.push('<div style="background:#f0fdf4; border:1px solid #86efac; color:#166534; padding:7px 10px; border-radius:8px; font-size:0.78rem; font-weight:700;">✅ স্বয়ংক্রিয় প্রি-চেকে কোনো পরিচিত অসঙ্গতি পাওয়া যায়নি। এটি সরকারি অনুমোদনের নিশ্চয়তা নয়।</div>');
     }
     box.innerHTML = parts.join('');
+    box.onclick = (event) => {
+      const button = event.target.closest?.('[data-supervisor-focus]');
+      if (!button) return;
+      focusFieldAndExpandStep(getSupervisorBlockerFocusTarget(review.blockers[Number(button.dataset.supervisorFocus)]));
+    };
     const acknowledge = $('chkSupervisorWarningsReviewed');
     if (acknowledge) {
       acknowledge.addEventListener('change', () => {
@@ -3317,14 +3968,16 @@
     return oaOfflineDbPromise;
   }
 
-  async function saveDraftIdb(item) {
+  async function saveDraftIdb(item, scope = activeDraftScope, sessionId = activeDraftSessionId) {
     const db = await openCloneOfflineIdb();
     if (!db || !item) return false;
+    const targetScope = scope || getCloneDraftScope(item.room_code, item.collector_name);
+    const targetSession = sessionId || item.draft_session_id || makeCloneSessionId('oa');
     return new Promise((resolve) => {
       try {
         const tx = db.transaction('offline_backups', 'readwrite');
         tx.objectStore('offline_backups').put({
-          fid: 'oa_active_draft_v1',
+          fid: getCloneDraftIdbKey(targetScope, targetSession),
           kind: 'clone_draft',
           savedAt: Date.now(),
           item
@@ -3336,26 +3989,26 @@
     });
   }
 
-  async function loadDraftIdb() {
+  async function loadDraftIdb(scope, sessionId) {
     const db = await openCloneOfflineIdb();
-    if (!db) return null;
+    if (!db || !scope || !sessionId) return null;
     return new Promise((resolve) => {
       try {
         const tx = db.transaction('offline_backups', 'readonly');
-        const req = tx.objectStore('offline_backups').get('oa_active_draft_v1');
+        const req = tx.objectStore('offline_backups').get(getCloneDraftIdbKey(scope, sessionId));
         req.onsuccess = () => resolve(req.result?.item || null);
         req.onerror = () => resolve(null);
       } catch (_) { resolve(null); }
     });
   }
 
-  async function removeDraftIdb() {
+  async function removeDraftIdb(scope = activeDraftScope, sessionId = activeDraftSessionId) {
     const db = await openCloneOfflineIdb();
-    if (!db) return false;
+    if (!db || !scope || !sessionId) return false;
     return new Promise((resolve) => {
       try {
         const tx = db.transaction('offline_backups', 'readwrite');
-        tx.objectStore('offline_backups').delete('oa_active_draft_v1');
+        tx.objectStore('offline_backups').delete(getCloneDraftIdbKey(scope, sessionId));
         tx.oncomplete = () => resolve(true);
         tx.onerror = () => resolve(false);
         tx.onabort = () => resolve(false);
@@ -3578,8 +4231,16 @@
           || membersList.length > 0
         );
         if (justSubmittedForm || (incomingDocNum.length >= 10 && incomingDocNum !== currentDocNum && (currentDocNum.length >= 10 || hasPreviousAppState))) {
-          resetBlankForm();
+          const confirmed = typeof window.confirm === 'function'
+            && window.confirm('⚠️ বর্তমান আবেদনকারীর তথ্য বদলে যাবে। বর্তমান ফর্মের স্থানীয় ড্রাফট আগে সেভ করে নতুন আবেদনকারীর ফর্ম শুরু করবেন?');
+          if (!confirmed) {
+            if (!opts.silentStatus) showBanner(statusEl, 'বর্তমান আবেদনকারীর তথ্য অপরিবর্তিত রাখা হয়েছে। নতুন আবেদন শুরু করে আবার স্ক্যান করুন।', 'warn');
+            return { ok: false, replacementCancelled: true };
+          }
+          if (!justSubmittedForm && activeDraftDirty) persistDraftSafe(collectFormPayload());
+          resetBlankForm({ preserveDraft: !justSubmittedForm });
         }
+        ensureCloneSurveyStarted('applicant_ocr');
         const compactNidRef = await makeCompactNidRef(dataUrl);
         if (compactNidRef) activeMedia.nidFrontData = compactNidRef;
         oaApplicantOcrSnapshot = {
@@ -3653,6 +4314,7 @@
         }
         return { ok: true, data: d };
       } else {
+        ensureCloneSurveyStarted('member_ocr');
         const memObj = inferScannedMemberDefaults(d, {
           nameBn: $('s2NameBn')?.value.trim() || '',
           nameEn: $('s2NameEn')?.value.trim() || '',
@@ -3805,6 +4467,7 @@
 
   async function saveOutboxLocal(item) {
     const idbOk = await saveOutboxItemIdb(item).catch(() => false);
+    let localSaved = false;
     try {
       const arr = JSON.parse(localStorage.getItem(STORAGE_KEYS.outbox) || '[]');
       const key = item.canonical_doc_number || item.app_id || '';
@@ -3813,11 +4476,14 @@
       if (idx !== -1) arr[idx] = compactItem;
       else arr.unshift(compactItem);
       localStorage.setItem(STORAGE_KEYS.outbox, JSON.stringify(arr.slice(0, 40)));
+      localSaved = true;
       await updateOutboxBadge();
-    } catch (_) {
+    } catch (error) {
+      updateDraftSaveStatus('error', `অফলাইন আবেদন সংরক্ষণ হয়নি: ${error.message}`);
       await updateOutboxBadge();
     }
-    return idbOk;
+    const hasMedia = Boolean(item.media && Object.values(item.media).some(Boolean));
+    return { accepted: idbOk || localSaved, mediaSaved: idbOk || !hasMedia };
   }
 
   function getOutboxLocal() {
@@ -3838,7 +4504,7 @@
   }
 
   async function submitApplication(targetStatus = 'queued') {
-    if (isSubmitting) return;
+    if (isSubmitting) return false;
     isSubmitting = true;
     const sendBtn = $('btnSendToQueue');
     const draftBtn = $('btnSaveDraft');
@@ -3852,6 +4518,14 @@
       }
       const body = collectFormPayload();
       body.queue_status = targetStatus;
+      const review = buildCloneSupervisorReview(body);
+      const protectedBlockers = review.blockers.filter((item) => item.id === 'SUP-IDENTITY-REPLACEMENT' || item.id === 'SUP-DRAFT-SCOPE');
+      if (protectedBlockers.length) {
+        renderClonePmtGate(body);
+        showBanner($('oaSaveStatusBanner'), `⛔ ${escapeHtml(protectedBlockers[0].text)}`, 'err');
+        focusFirstSupervisorBlocker(protectedBlockers);
+        return false;
+      }
 
       if (targetStatus === 'queued') {
         if (pendingOcrReviewGate && $('oaOcrVerifyGate')?.style.display !== 'none' && !$('chkOcrVerifiedGate')?.checked) {
@@ -3859,17 +4533,16 @@
           focusFieldAndExpandStep($('chkOcrVerifiedGate'));
           return;
         }
-        const review = buildCloneSupervisorReview(body);
         renderClonePmtGate(body);
         if (review.blockers.length) {
           showBanner($('oaSaveStatusBanner'), `⛔ সুপারভাইজার প্রি-চেকে ${toBnDigits(review.blockers.length)}টি সমস্যা পাওয়া গেছে। উপরের সতর্কতা ঠিক করে আবার পাঠান।`, 'err');
-          $('oaPmtGateSection')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-          return;
+          focusFirstSupervisorBlocker(review.blockers);
+          return false;
         }
         if (review.warnings.length && !supervisorWarningsAcknowledged) {
           alert('সুপারভাইজার প্রি-চেকের সতর্কতাগুলো মূল নথি/আবেদনকারীর তথ্যের সাথে মিলিয়ে উপরের চেকবক্সে টিক দিন।');
           $('oaPmtGateSection')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-          return;
+          return false;
         }
       }
 
@@ -3880,12 +4553,17 @@
       persistDraftSafe(body);
 
       if (navigator.onLine === false) {
-        const idbSaved = await saveOutboxLocal(body);
-        const mediaNote = (!idbSaved && body.media && Object.values(body.media).some(Boolean))
+        const outboxResult = await saveOutboxLocal(body);
+        if (!outboxResult.accepted) {
+          showBanner($('oaSaveStatusBanner'), '🚫 অফলাইনে আবেদনটি সংরক্ষণ করা যায়নি। স্টোরেজ খালি করুন এবং আবার চেষ্টা করুন।', 'err');
+          return false;
+        }
+        if (targetStatus === 'queued') endCloneSurveyTimer(body, 'offline_outbox_accepted');
+        const mediaNote = !outboxResult.mediaSaved
           ? ' (⚠️ সতর্কতা: IndexedDB-তে ছবি সেভ করা যায়নি — অনলাইন হলে ছবি আবার সংযুক্ত করতে হতে পারে)'
           : '';
         showBanner($('oaSaveStatusBanner'), `📴 ইন্টারনেট নেই — আবেদনটি অফলাইন আউটবক্সে সংরক্ষিত হয়েছে। নেট ফিরলেই সিঙ্ক হবে!${mediaNote}`, 'warn');
-        return;
+        return true;
       }
 
       try {
@@ -3899,12 +4577,12 @@
         if (status === 409 && json?.duplicate) {
           showBanner($('oaDupWarning'), `🚫 ${escapeHtml(json.error)}`, 'err');
           showBanner($('oaSaveStatusBanner'), '');
-          return;
+          return false;
         }
         // Terminal 4xx errors (400 bad request, 403 blocked, 409 locked, 413 too large): NEVER poison-pill offline outbox
         if (!ok && status >= 400 && status < 500) {
           showBanner($('oaSaveStatusBanner'), `🚫 সার্ভার অনুরোধ গ্রহণ করেনি (HTTP ${status}): ${escapeHtml(json?.error || 'তথ্য যাচাই করুন')}`, 'err');
-          return;
+          return false;
         }
         if (!ok || !json?.success) {
           throw new Error(json?.error || `HTTP ${status}`);
@@ -3914,8 +4592,13 @@
         draftSaveTimer = null;
         activeAppId = json.application.appId;
         justSubmittedForm = targetStatus === 'queued';
-        try { localStorage.removeItem(STORAGE_KEYS.draft); } catch (_) {}
-        removeDraftIdb().catch(() => false);
+        if (targetStatus === 'queued') {
+          if (activeDraftScope && activeDraftSessionId) clearCloneDraftStorage(activeDraftScope, activeDraftSessionId, false);
+          endCloneSurveyTimer(body);
+        } else {
+          body.app_id = activeAppId;
+          persistDraftSafe(body);
+        }
         emitCloneBroadcast('apps_changed', { appId: activeAppId, queueStatus: targetStatus });
         loadQueueList(true).catch((e) => console.warn('[CloneQueue] refresh error:', e?.message || e));
 
@@ -3942,12 +4625,19 @@
         } else {
           showBanner($('oaSaveStatusBanner'), `💾 ড্রাফট ক্লাউডে সেভ হয়েছে (${escapeHtml(activeAppId)})।${combinedMediaWarn}`, combinedMediaWarn ? 'warn' : 'ok');
         }
+        return true;
       } catch (err) {
-        const idbSaved = await saveOutboxLocal(body);
-        const mediaNote = (!idbSaved && body.media && Object.values(body.media).some(Boolean))
+        const outboxResult = await saveOutboxLocal(body);
+        if (!outboxResult.accepted) {
+          showBanner($('oaSaveStatusBanner'), `🚫 সার্ভার সংযোগ ব্যর্থ (${escapeHtml(err.message)}) এবং অফলাইন সংরক্ষণও ব্যর্থ হয়েছে.`, 'err');
+          return false;
+        }
+        if (targetStatus === 'queued') endCloneSurveyTimer(body, 'offline_outbox_accepted');
+        const mediaNote = !outboxResult.mediaSaved
           ? ' (⚠️ ছবি IndexedDB-তে সংরক্ষণ ব্যর্থ)'
           : '';
         showBanner($('oaSaveStatusBanner'), `⚠️ সার্ভার সংযোগ ব্যর্থ (${escapeHtml(err.message)}) — অফলাইন আউটবক্সে সংরক্ষিত হয়েছে।${mediaNote}`, 'warn');
+        return true;
       }
     } finally {
       isSubmitting = false;
@@ -4247,6 +4937,7 @@
       updateNetPill();
       connectCloneEventStream(true);
       flushOfflineOutbox();
+      flushPendingCloneSurveyTimers();
       loadQueueList(true);
     });
     window.addEventListener('offline', updateNetPill);
@@ -4359,8 +5050,16 @@
         const map = { '4': 'step4', '6': 'step6', '8': 'step8_eligibility', '10': 'step10_money' };
         if (st && map[st]) customizedStepsSet.add(map[st]);
       };
-      formWrap.addEventListener('input', (e) => { markStepEdited(e); scheduleDraftSaveAndReadiness(); });
-      formWrap.addEventListener('change', (e) => { markStepEdited(e); scheduleDraftSaveAndReadiness(); });
+      const handleSurveyEdit = (e) => {
+        markStepEdited(e);
+        const target = e.target;
+        if (e.isTrusted && !isHydratingForm && target?.closest?.('[data-step]') && target.matches?.('input, select, textarea')) {
+          ensureCloneSurveyStarted('first_edit');
+        }
+        scheduleDraftSaveAndReadiness();
+      };
+      formWrap.addEventListener('input', handleSurveyEdit);
+      formWrap.addEventListener('change', handleSurveyEdit);
     }
     if ($('btnToggleAllDefaults') && formWrap) {
       $('btnToggleAllDefaults').addEventListener('click', () => {
@@ -4456,7 +5155,8 @@
           const keepNum = $('s1DocNumber').value;
           const keepType = $('s1DocType').value;
           const keepDob = $('s1Dob').value;
-          resetBlankForm();
+          if (activeDraftDirty) persistDraftSafe(collectFormPayload());
+          resetBlankForm({ preserveDraft: true });
           $('s1DocNumber').value = keepNum;
           $('s1DocType').value = keepType;
           $('s1Dob').value = keepDob;
@@ -4516,7 +5216,53 @@
       collectFormPayload();
     });
     if ($('s4Village')) {
+      const villageConfig = getCloneVillageConfig();
+      renderCloneVillageControls(villageConfig.locked ? villageConfig.lockedVillage : villageConfig.defaultVillage);
+      $('s4Village').addEventListener('change', () => {
+        const cfg = getCloneVillageConfig();
+        const selected = $('s4Village').value;
+        if (cfg.locked && selected !== cfg.lockedVillage) {
+          setCloneVillageValue(cfg.lockedVillage);
+          return;
+        }
+        if (!persistCloneVillageConfig(cfg.villages, selected)) return;
+        renderCloneVillageControls(selected);
+        updatePermAddressVisibility();
+        collectFormPayload();
+      });
       $('s4Village').addEventListener('input', () => {
+        updatePermAddressVisibility();
+        collectFormPayload();
+      });
+    }
+    if ($('btnToggleVillageLock')) {
+      $('btnToggleVillageLock').addEventListener('click', toggleCloneVillageLock);
+    }
+    if ($('btnAddVillage')) {
+      $('btnAddVillage').addEventListener('click', addCloneVillage);
+    }
+    if ($('newVillageName')) {
+      $('newVillageName').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          addCloneVillage();
+        }
+      });
+    }
+    if ($('villageListChips')) {
+      $('villageListChips').addEventListener('click', (event) => {
+        const removeButton = event.target.closest('[data-remove-village]');
+        if (removeButton) {
+          removeCloneVillage(removeButton.getAttribute('data-remove-village'));
+          return;
+        }
+        const selectButton = event.target.closest('[data-select-village]');
+        if (!selectButton) return;
+        const cfg = getCloneVillageConfig();
+        if (cfg.locked) return;
+        const selected = selectButton.getAttribute('data-select-village');
+        if (!persistCloneVillageConfig(cfg.villages, selected)) return;
+        setCloneVillageValue(selected);
         updatePermAddressVisibility();
         collectFormPayload();
       });
@@ -5365,7 +6111,13 @@
       if (btn) loadSingleApplication(btn.getAttribute('data-load-app'));
     });
 
-    $('btnNewBlankForm').addEventListener('click', resetBlankForm);
+    $('btnNewBlankForm').addEventListener('click', requestNewBlankForm);
+    $('btnSaveAndNewForm')?.addEventListener('click', saveAndStartNewForm);
+    $('btnDiscardAndNewForm')?.addEventListener('click', () => {
+      $('oaNewFormDialog')?.close?.();
+      resetBlankForm();
+    });
+    $('btnCancelNewForm')?.addEventListener('click', () => $('oaNewFormDialog')?.close?.());
     $('btnSaveDraft').addEventListener('click', () => submitApplication('draft'));
     $('btnSendToQueue').addEventListener('click', () => submitApplication('queued'));
     $('btnFlushOffline').addEventListener('click', flushOfflineOutbox);
@@ -5397,12 +6149,15 @@
     }, 12000);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        flushScheduledDraftSave();
         disconnectCloneEventStream();
       } else {
+        flushPendingCloneSurveyTimers();
         connectCloneEventStream(true);
         refreshCloneBlockedCollectors().then(() => loadQueueList(true));
       }
     });
+    window.addEventListener('pagehide', flushScheduledDraftSave);
 
     const params = new URLSearchParams(window.location.search);
     const editId = params.get('edit');
@@ -5410,7 +6165,33 @@
       loadSingleApplication(editId);
     } else {
       try {
-        const savedDraft = JSON.parse(localStorage.getItem(STORAGE_KEYS.draft) || 'null');
+        const currentScope = getCloneDraftScope();
+        activeDraftScope = currentScope;
+        const pointerKey = getCloneDraftPointerKey(currentScope);
+        let sessionId = localStorage.getItem(pointerKey) || '';
+        let savedDraft = null;
+        if (sessionId) {
+          savedDraft = JSON.parse(localStorage.getItem(getCloneDraftStorageKey(currentScope, sessionId)) || 'null');
+        }
+        if (!savedDraft) {
+          const legacyDraft = JSON.parse(localStorage.getItem(STORAGE_KEYS.draft) || 'null');
+          if (legacyDraft?.payload) {
+            const legacyScope = getCloneDraftScope(
+              legacyDraft.room_code || legacyDraft.roomCode || currentScope.roomCode,
+              legacyDraft.collector_name || legacyDraft.collectorName || currentScope.collectorName
+            );
+            if (encodeCloneDraftScope(legacyScope) === encodeCloneDraftScope(currentScope)) {
+              activeDraftSessionId = legacyDraft.draft_session_id || makeCloneSessionId('oa');
+              savedDraft = { ...legacyDraft, draft_session_id: activeDraftSessionId };
+              if (persistDraftSafe(savedDraft)) localStorage.removeItem(STORAGE_KEYS.draft);
+              sessionId = activeDraftSessionId;
+            }
+          }
+        }
+        if (sessionId) {
+          activeDraftSessionId = sessionId;
+          activateCloneSurveyTimer(currentScope, sessionId);
+        }
         const hydrateDraft = (draftObj) => {
           if (!draftObj || !draftObj.payload) return;
           const s4Old = draftObj.payload.step4 || {};
@@ -5436,7 +6217,7 @@
           hydrateDraft(savedDraft);
         }
         if ((!savedDraft || !hasLocalMedia) && typeof loadDraftIdb === 'function') {
-          loadDraftIdb().then((idbDraft) => {
+          loadDraftIdb(currentScope, sessionId || savedDraft?.draft_session_id || '').then((idbDraft) => {
             if (!idbDraft || !idbDraft.payload) return;
             if (!savedDraft) {
               hydrateDraft(idbDraft);
@@ -5453,10 +6234,15 @@
                 updateReadinessAndCollect();
               }
             }
-          }).catch(() => {});
+          }).catch((error) => {
+            updateDraftSaveStatus('error', `IndexedDB ড্রাফট পড়া যায়নি: ${error.message}`);
+          });
         }
-      } catch (_) {}
+      } catch (error) {
+        updateDraftSaveStatus('error', `ড্রাফট পুনরুদ্ধার করা যায়নি: ${error.message}`);
+      }
     }
+    flushPendingCloneSurveyTimers();
   }
 
   document.addEventListener('DOMContentLoaded', init);

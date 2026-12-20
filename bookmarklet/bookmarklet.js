@@ -1848,23 +1848,42 @@
   const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
   const PAIRING_API_BASE = 'https://familycard-10n.pages.dev/api/pairing-code';
   const BM_DEVICE_SESSION_KEY = 'fc_bm_device_session_v1';
+  const ROOM_DEVICE_SESSION_PREFIX = 'fc_device_session_v1:';
   const __fcRecentLogDedup = new Map();
 
   function getBookmarkletApiHeaders(room = '') {
     const targetRoom = normalizeRoomCode(room || localStorage.getItem('fc_room_code') || 'FC-101');
     const headers = { 'x-fc-room': targetRoom };
     try {
-      const session = JSON.parse(sessionStorage.getItem(BM_DEVICE_SESSION_KEY) || 'null');
-      if (
-        session
+      const persistentKey = `${ROOM_DEVICE_SESSION_PREFIX}${targetRoom}`;
+      const isValid = (session) => session
         && session.token
         && Number(session.expiresAtMs || 0) > Date.now()
-        && normalizeRoomCode(session.room) === targetRoom
+        && normalizeRoomCode(session.room) === targetRoom;
+      const saved = JSON.parse(localStorage.getItem(persistentKey) || 'null');
+      if (isValid(saved)) {
+        headers['x-device-session'] = saved.token;
+        return headers;
+      }
+      if (saved) localStorage.removeItem(persistentKey);
+      const session = JSON.parse(sessionStorage.getItem(BM_DEVICE_SESSION_KEY) || 'null');
+      if (
+        isValid(session)
       ) {
+        localStorage.setItem(persistentKey, JSON.stringify(session));
+        sessionStorage.removeItem(BM_DEVICE_SESSION_KEY);
         headers['x-device-session'] = session.token;
+      } else if (session && Number(session.expiresAtMs || 0) <= Date.now()) {
+        sessionStorage.removeItem(BM_DEVICE_SESSION_KEY);
       }
     } catch (_) {}
     return headers;
+  }
+
+  function saveBookmarkletDeviceSession(room, session) {
+    const targetRoom = normalizeRoomCode(room);
+    localStorage.setItem(`${ROOM_DEVICE_SESSION_PREFIX}${targetRoom}`, JSON.stringify(session));
+    try { sessionStorage.removeItem(BM_DEVICE_SESSION_KEY); } catch (_) {}
   }
 
   function fetchBookmarkletApi(url, options = {}, room = '') {
@@ -1989,8 +2008,8 @@
   }
 
   let lastExtractedData = null;
-  let savedApiKey = '';
-  let savedDeepSeekKey = '';
+  let savedApiKey = localStorage.getItem('fc_gemini_api_key') || '';
+  let savedDeepSeekKey = localStorage.getItem('fc_deepseek_api_key') || '';
   let savedAiProvider = localStorage.getItem('fc_ai_provider') || 'economy';
   let savedDefaultKeySlot = localStorage.getItem('fc_default_key_slot') || 'deepseek';
   let savedGeminiModel = localStorage.getItem('fc_gemini_model') || DEFAULT_GEMINI_MODEL;
@@ -5606,6 +5625,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     savedDefaultKeySlot = (selectDefaultKey && selectDefaultKey.value) || savedDefaultKeySlot || 'auto';
     savedGeminiModel = (selectGeminiModel && selectGeminiModel.value) || savedGeminiModel || DEFAULT_GEMINI_MODEL;
     savedDeepSeekModel = (selectDeepSeekModel && selectDeepSeekModel.value) || savedDeepSeekModel || 'deepseek-flash';
+    localStorage.setItem('fc_gemini_api_key', savedApiKey);
+    localStorage.setItem('fc_deepseek_api_key', savedDeepSeekKey);
     localStorage.setItem('fc_ai_provider', savedAiProvider);
     localStorage.setItem('fc_default_key_slot', savedDefaultKeySlot);
     localStorage.setItem('fc_gemini_model', savedGeminiModel);
@@ -13813,9 +13834,9 @@ ${JSON.stringify(sourceOnly)}`;
 
   // --- SECTION 3: IMAGE GUARDIAN & COMPLIANCE SYSTEM ---
   // Compresses, crops, and normalizes EXIF orientation for camera/gallery images:
-  // - Applicant Photo: 1:1 (600x600), < 195 KB, JPEG
-  // - Signature: 5:2 (600x240), < 195 KB, JPEG
-  // - House Photo: 3:2 (<= 600x400), < 195 KB, JPEG
+  // - Applicant Photo: 1:1 (600x600), <= 190 KB, JPEG
+  // - Signature: 5:2 (600x240), <= 190 KB, JPEG
+  // - House Photo: 3:2 (<= 600x400), <= 190 KB, JPEG
   const FC_S3_SLOT_SPECS = {
     photo: { id: 'image', title: '👤 আবেদনকারীর ছবি (১:১)', fname: 'applicant_photo.jpg', maxW: 600, maxH: 600, cropAspect: 1, aspectCss: '1 / 1', guideHint: 'মুখমণ্ডল ১:১ বর্গাকার সবুজ ফ্রেমের ভেতর রাখুন', borderColor: '#22c55e', maxWidthCss: 'min(76%, 290px)' },
     signature: { id: 'signature', title: '✍️ স্বাক্ষর তুলুন (৫:২)', fname: 'signature.jpg', maxW: 600, maxH: 240, cropAspect: 2.5, aspectCss: '5 / 2', guideHint: 'সাদা কাগজে স্বাক্ষর ৫:২ ফ্রেমের ভেতর রাখুন', borderColor: '#f59e0b', maxWidthCss: '90%' },
@@ -20815,6 +20836,11 @@ ${JSON.stringify(sourceOnly)}`;
               <button type="button" id="fc-bm-chat-refresh" class="fc-chat-chip" title="রিফ্রেশ">🔄</button>
               <button type="button" id="fc-bm-chat-clear" class="fc-chat-chip" title="মুছুন">🗑️</button>
             </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+              <input type="password" id="fc-bm-room-token" placeholder="এই রুমের অ্যাক্সেস টোকেন" autocomplete="new-password" style="flex:1; min-width:190px; padding:7px 9px; border:1px solid #cbd5e1; border-radius:7px;">
+              <button type="button" id="fc-bm-room-token-connect" class="fc-chat-chip primary">🔑 টোকেন দিয়ে যুক্ত</button>
+            </div>
+            <small style="color:#64748b;">রুমের গোপন টোকেন সংরক্ষণ করা হয় না। পেয়ারিংয়ের পর সীমিত-মেয়াদের সেশন এই সাইটের ব্রাউজার স্টোরেজে থাকে এবং ৮ ঘণ্টা পর শেষ হয়।</small>
             <div id="fc-bm-chat-status" style="font-size:10.5px; color:#0f766e; font-weight:700;">☁️ ক্লাউড রুম সক্রিয় (${escapeHtml(roomCode)})</div>
           </div>
 
@@ -20855,19 +20881,87 @@ ${JSON.stringify(sourceOnly)}`;
           throw new Error(result?.error || 'পেয়ারিং কোড অবৈধ বা মেয়াদ শেষ।');
         }
         const pairedRoom = normalizeRoomCode(result.room || 'FC-101');
-        sessionStorage.setItem(BM_DEVICE_SESSION_KEY, JSON.stringify({
+        saveBookmarkletDeviceSession(pairedRoom, {
           token: result.sessionToken,
           room: pairedRoom,
           expiresAtMs: Number(result.expiresAtMs || 0)
-        }));
+        });
         roomCode = pairedRoom;
         localStorage.setItem('fc_room_code', pairedRoom);
-        if (typeof showToast === 'function') showToast(`✅ ${pairedRoom} রুমে এই ট্যাব ৮ ঘণ্টার জন্য যুক্ত হয়েছে`);
+        if (typeof showToast === 'function') showToast(`✅ ${pairedRoom} রুমে এই ব্রাউজারে সেশন ৮ ঘণ্টার জন্য সংরক্ষিত হয়েছে`);
         connectBmRoomEventStream(true);
         fetchRoomMessages(true);
         fetchTopQueueApplications(true);
       } catch (error) {
         if (typeof showToast === 'function') showToast(error?.message || 'পেয়ারিং ব্যর্থ হয়েছে');
+      }
+    };
+    cm.querySelector('#fc-bm-room-token-connect').onclick = async (event) => {
+      const tokenInput = cm.querySelector('#fc-bm-room-token');
+      const button = event.currentTarget;
+      const room = normalizeRoomCode(inpRoom.value);
+      const token = String(tokenInput.value || '').trim();
+      const status = cm.querySelector('#fc-bm-chat-status');
+      if (!token) {
+        if (status) {
+          status.style.color = '#92400e';
+          status.textContent = `🔒 রুম ${room}: অ্যাক্সেস টোকেন দিন।`;
+        }
+        tokenInput.focus();
+        return;
+      }
+      button.disabled = true;
+      try {
+        const createResponse = await fetch(PAIRING_API_BASE, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-fc-room': room,
+            'x-collector-token': token
+          },
+          body: JSON.stringify({ room, collectorName: inpName.value.trim() }),
+          cache: 'no-store'
+        });
+        const createResult = await createResponse.json().catch(() => null);
+        if (!createResponse.ok || !createResult?.success || !createResult.code) {
+          throw new Error(createResult?.error || `HTTP ${createResponse.status}`);
+        }
+        const pairResponse = await fetch(`${PAIRING_API_BASE}?code=${encodeURIComponent(createResult.code)}`, {
+          headers: { 'x-fc-room': room },
+          cache: 'no-store'
+        });
+        const pairResult = await pairResponse.json().catch(() => null);
+        const pairedRoom = normalizeRoomCode(pairResult?.room || '');
+        const expiresAtMs = Number(pairResult?.expiresAtMs || 0);
+        if (!pairResponse.ok || !pairResult?.success || !pairResult.sessionToken || pairedRoom !== room || expiresAtMs <= Date.now()) {
+          throw new Error(pairResult?.error || `HTTP ${pairResponse.status}`);
+        }
+        saveBookmarkletDeviceSession(pairedRoom, {
+          token: pairResult.sessionToken,
+          room: pairedRoom,
+          expiresAtMs
+        });
+        roomCode = pairedRoom;
+        inpRoom.value = pairedRoom;
+        localStorage.setItem('fc_room_code', pairedRoom);
+        myDeviceName = inpName.value.trim() || 'ট্যাব-বুকমার্কলেট';
+        localStorage.setItem('fc_device_name', myDeviceName);
+        tokenInput.value = '';
+        if (status) {
+          status.style.color = '#047857';
+          status.textContent = `✅ ${pairedRoom} রুমে নিরাপদে যুক্ত। এই ব্রাউজারে সেশন ৮ ঘণ্টা বৈধ।`;
+        }
+        showToast(`✅ ${pairedRoom} রুমে এই ডিভাইস যুক্ত হয়েছে`);
+        connectBmRoomEventStream(true);
+        fetchRoomMessages(true);
+        fetchTopQueueApplications(true);
+      } catch (error) {
+        if (status) {
+          status.style.color = '#991b1b';
+          status.textContent = `❌ ${room} রুমে সংযোগ ব্যর্থ: ${String(error?.message || error)}`;
+        }
+      } finally {
+        button.disabled = false;
       }
     };
     cm.onclick = (e) => { if (e.target === cm) { cm.style.display = 'none'; syncBmModalBodyLock(); } };
@@ -21293,7 +21387,16 @@ ${JSON.stringify(sourceOnly)}`;
         body: JSON.stringify({ room: targetRoom })
       }, targetRoom);
       const ticketResult = await ticketResponse.json().catch(() => null);
-      if (!ticketResponse.ok || !ticketResult?.success || !ticketResult.ticket) return;
+      if (!ticketResponse.ok || !ticketResult?.success || !ticketResult.ticket) {
+        if (ticketResponse.status === 403) {
+          const status = document.getElementById('fc-bm-chat-status');
+          if (status) {
+            status.style.color = '#92400e';
+            status.textContent = `🔒 রুম ${targetRoom}: টোকেন দিয়ে এই ডিভাইস পেয়ার করুন।`;
+          }
+        }
+        return;
+      }
       ticket = ticketResult.ticket;
     } catch (_) {
       return;
@@ -21375,6 +21478,14 @@ ${JSON.stringify(sourceOnly)}`;
         const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=bookmarklet&t=${Date.now()}`;
         const er = await fetchRoomWithTimeout(edgeUrl, { cache: 'no-store' }, 8000);
         if (targetRoom !== roomCode) return;
+        if (er.status === 403) {
+          const status = document.getElementById('fc-bm-chat-status');
+          if (status) {
+            status.style.color = '#92400e';
+            status.textContent = `🔒 রুম ${targetRoom}: টোকেন দিয়ে এই ডিভাইস পেয়ার করুন।`;
+          }
+          return;
+        }
         if (er.ok) {
           const ej = await er.json().catch(() => ({}));
           if (ej && ej.success) {
@@ -22543,38 +22654,80 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function queuePendingSubmittedApp(item) {
-    if (!item || !item.appId) return;
+    if (!item || !item.appId) return false;
     try {
       const arr = safeJsonParse(localStorage.getItem(PENDING_SUBMITTED_APPS_KEY), []);
       const next = (Array.isArray(arr) ? arr : []).filter((x) => x && x.appId !== item.appId);
-      next.push({ ...item, ts: item.ts || Date.now() });
+      next.push({ ...item, ts: item.ts || Date.now(), syncState: 'pending', attempts: Number(item.attempts || 0) });
       localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, JSON.stringify(next.slice(-30)));
-    } catch (_) {}
+      return true;
+    } catch (error) {
+      console.warn('[FamilyCard] Could not persist pending submission status:', error);
+      return false;
+    }
+  }
+
+  function getPendingSubmittedApps() {
+    try {
+      const pending = safeJsonParse(localStorage.getItem(PENDING_SUBMITTED_APPS_KEY), []);
+      return Array.isArray(pending) ? pending.filter((item) => item && item.appId) : [];
+    } catch (error) {
+      console.warn('[FamilyCard] Could not read pending submission statuses:', error);
+      return [];
+    }
   }
 
   async function flushPendingSubmittedApps() {
     if (isFlushingPendingSubmitted || navigator.onLine === false) return;
     isFlushingPendingSubmitted = true;
     try {
-      const arr = safeJsonParse(localStorage.getItem(PENDING_SUBMITTED_APPS_KEY), []);
+      const arr = getPendingSubmittedApps();
       if (!Array.isArray(arr) || arr.length === 0) return;
       const remaining = [];
       for (const item of arr) {
-        if (!item || !item.appId) continue;
+        if (item.syncState === 'failed') {
+          remaining.push(item);
+          continue;
+        }
         const r = await callAppsApi('', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'submitted', appId: item.appId, govFamilyId: item.govFamilyId || '', reason: item.reason || 'retry_submitted' })
         }).catch(() => null);
-        if (!r || (!r.ok && r.status !== 404 && r.status !== 400)) {
-          remaining.push(item);
-        }
+        if (r && r.ok && r.json?.success === true) continue;
+        const status = Number(r?.status || 0);
+        remaining.push({
+          ...item,
+          syncState: status === 400 || status === 404 || (r && r.ok) ? 'failed' : 'pending',
+          attempts: Number(item.attempts || 0) + 1,
+          lastAttemptAtMs: Date.now(),
+          lastError: String(r?.json?.error || (status ? `HTTP ${status}` : 'নেটওয়ার্ক ত্রুটি')).slice(0, 180)
+        });
       }
       localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, JSON.stringify(remaining));
-    } catch (_) {}
-    finally {
+    } catch (error) {
+      console.warn('[FamilyCard] Submission status sync failed:', error);
+    } finally {
       isFlushingPendingSubmitted = false;
     }
+  }
+
+  async function retryPendingSubmittedApp(appId) {
+    const pending = getPendingSubmittedApps();
+    const item = pending.find((entry) => entry.appId === appId);
+    if (!item) return;
+    item.syncState = 'pending';
+    item.lastError = '';
+    try {
+      localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, JSON.stringify(pending));
+    } catch (error) {
+      console.warn('[FamilyCard] Could not persist submission retry request:', error);
+      showToast('❌ সার্ভার স্ট্যাটাস পুনরায় সিঙ্ক করার অনুরোধ সংরক্ষণ করা যায়নি।');
+      return;
+    }
+    await flushPendingSubmittedApps();
+    renderTopQueueBar();
+    fetchTopQueueApplications(true);
   }
 
   function buildNormalizedStepDataFromApp(app) {
@@ -22627,15 +22780,17 @@ ${JSON.stringify(sourceOnly)}`;
       .fc-tq-head-btns { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
       .fc-tq-controls-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.14); }
       .fc-tq-body { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
-      .fc-tq-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; max-height: 220px; overflow-y: auto; padding-bottom: 2px; }
+      .fc-tq-chips { display: flex; flex-direction: column; align-items: stretch; gap: 6px; max-height: 270px; overflow-y: auto; padding: 2px 2px 4px 0; }
+      .fc-tq-date-group { display: flex; flex-direction: column; gap: 4px; }
+      .fc-tq-date-label { display: flex; justify-content: space-between; align-items: center; padding: 3px 6px; color: #ccfbf1; font-size: 10px; font-weight: 800; background: rgba(15,23,42,0.42); border-radius: 5px; }
       @media (max-width: 520px) {
         #fc-bm-top-queue-bar { top: 56px; right: 8px; width: min(300px, calc(100% - 16px)); }
       }
       .fc-tq-chip {
-        flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+        width: 100%; display: flex; align-items: center; gap: 6px; text-align: left;
         background: rgba(255,255,255,0.12); border: 1.5px solid rgba(94,234,212,0.52);
-        color: #fff; border-radius: 999px; padding: 5px 10px; min-height: 32px; font-size: 11.5px; font-weight: 700;
-        cursor: pointer; white-space: nowrap; transition: all 0.15s ease;
+        color: #fff; border-radius: 8px; padding: 5px 7px; min-height: 35px; font-size: 10.5px; font-weight: 700;
+        cursor: pointer; transition: all 0.15s ease;
       }
       .fc-tq-chip:hover { background: rgba(45,212,191,0.28); transform: translateY(-1px); }
       .fc-tq-chip.active { background: #10b981; border-color: #a7f3d0; box-shadow: 0 0 0 2px rgba(167,243,208,0.45); color: #052e16; }
@@ -22678,6 +22833,9 @@ ${JSON.stringify(sourceOnly)}`;
         <div class="fc-tq-controls-row">
           <button type="button" class="fc-tq-btn" data-tq-filter="queued">⏳ নতুন</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="in_progress">✍️ চলমান</button>
+          <button type="button" class="fc-tq-btn" data-tq-filter="submitted">✅ সাবমিট</button>
+          <button type="button" class="fc-tq-btn" data-tq-filter="needs_fix">⚠️ ফেরত</button>
+          <button type="button" class="fc-tq-btn" data-tq-filter="sync_pending">📡 সিঙ্ক বাকি</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="all">সব</button>
           <select id="fc-tq-collector" aria-label="সংগ্রহকারী ফিল্টার" style="max-width:104px; padding:3px 5px; border-radius:6px; border:1px solid rgba(255,255,255,0.3); background:rgba(15,23,42,0.75); color:#fff; font-size:11px;">
             <option value="all">👥 সব</option>
@@ -22760,10 +22918,99 @@ ${JSON.stringify(sourceOnly)}`;
       });
     });
     bar.querySelector('#fc-tq-chips').addEventListener('click', (e) => {
+      const retryBtn = e.target.closest('[data-tq-retry-submitted]');
+      if (retryBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        retryPendingSubmittedApp(retryBtn.getAttribute('data-tq-retry-submitted'));
+        return;
+      }
       const chip = e.target.closest('[data-tq-appid]');
       if (!chip) return;
       selectAndClaimApplication(chip.getAttribute('data-tq-appid'));
     });
+  }
+
+  function getQueueTimestamp(app) {
+    const submittedAt = Number(app?.submittedAtMs || 0);
+    const createdAt = Number(app?.createdAtMs || 0);
+    const updatedAt = Number(app?.updatedAtMs || 0);
+    return app?.queueStatus === 'submitted' && submittedAt
+      ? submittedAt
+      : (createdAt || submittedAt || updatedAt);
+  }
+
+  function getQueueDateInfo(timestamp) {
+    const date = new Date(Number(timestamp || 0));
+    if (!Number.isFinite(date.getTime()) || date.getTime() <= 0) {
+      return { key: 'unknown', label: 'তারিখ অজানা', time: 'সময় নেই' };
+    }
+    try {
+      const dateParts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(date);
+      const values = {};
+      dateParts.forEach((part) => { if (part.type !== 'literal') values[part.type] = part.value; });
+      return {
+        key: `${values.year}-${values.month}-${values.day}`,
+        label: date.toLocaleDateString('bn-BD', { timeZone: 'Asia/Dhaka', year: 'numeric', month: 'long', day: 'numeric' }),
+        time: date.toLocaleTimeString('bn-BD', { timeZone: 'Asia/Dhaka', hour: '2-digit', minute: '2-digit' })
+      };
+    } catch (_) {
+      return {
+        key: date.toISOString().slice(0, 10),
+        label: date.toLocaleDateString('bn-BD'),
+        time: date.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' })
+      };
+    }
+  }
+
+  function formatQueueCount(value) {
+    if (value === undefined || value === null || String(value).trim() === '') return '—';
+    return toBnDigits(normalizeDigits(String(value)).trim());
+  }
+
+  function getLockedAppHouseholdCounts(app) {
+    const payload = app?.payload && typeof app.payload === 'object' ? app.payload : {};
+    const step5 = payload.step5 && typeof payload.step5 === 'object' ? payload.step5 : {};
+    const members = Array.isArray(payload.step9_members) ? payload.step9_members : [];
+    const applicant = payload.step1 && typeof payload.step1 === 'object' ? payload.step1 : {};
+    const genderCounts = { male: 0, female: 0, trans: 0 };
+    [applicant, ...members].forEach((member) => {
+      const gender = normalizeBn(member?.gender || '');
+      if (gender.includes('পুরুষ') || gender === 'male') genderCounts.male++;
+      else if (gender.includes('নারী') || gender.includes('মহিলা') || gender === 'female') genderCounts.female++;
+      else if (gender.includes('হিজড়া') || gender.includes('তৃতীয়') || gender === 'trans') genderCounts.trans++;
+    });
+    const total = step5.totalMembers ?? app?.memberCount ?? (members.length + 1);
+    const male = step5.maleCount ?? genderCounts.male;
+    const female = step5.femaleCount ?? genderCounts.female;
+    const trans = step5.transCount ?? genderCounts.trans;
+    const step8 = payload.step8_eligibility && typeof payload.step8_eligibility === 'object'
+      ? payload.step8_eligibility
+      : {};
+    const declaredChildren = step8.children_count;
+    const childCount = declaredChildren !== undefined && declaredChildren !== null && String(declaredChildren).trim() !== ''
+      ? declaredChildren
+      : countMinorMembers([applicant, ...members]);
+    return {
+      total: formatQueueCount(total),
+      male: formatQueueCount(male),
+      female: formatQueueCount(female),
+      trans: formatQueueCount(trans),
+      children: formatQueueCount(childCount)
+    };
+  }
+
+  function getQueueStatusDisplay(app, pendingSync) {
+    if (pendingSync?.syncState === 'failed') {
+      return { icon: '⚠️', label: 'স্ট্যাটাস আপডেট ব্যর্থ', detail: pendingSync.lastError || '' };
+    }
+    if (pendingSync) return { icon: '📡', label: 'সাবমিট হয়েছে · সার্ভার সিঙ্ক বাকি', detail: '' };
+    if (app.queueStatus === 'submitted') return { icon: '✅', label: 'সার্ভারে সাবমিট সম্পন্ন', detail: '' };
+    if (app.queueStatus === 'needs_fix') return { icon: '⚠️', label: 'সংশোধনের জন্য ফেরত', detail: app.fixNote || '' };
+    if (app.queueStatus === 'in_progress') return { icon: '✍️', label: 'এন্ট্রি চলছে', detail: '' };
+    return { icon: '⏳', label: 'অপেক্ষমান', detail: '' };
   }
 
   function renderTopQueueBar() {
@@ -22834,11 +23081,21 @@ ${JSON.stringify(sourceOnly)}`;
         activeBanner.style.display = 'flex';
         activeBanner.className = 'fc-tq-active-strip';
         const hasNidRef = Boolean(activeLockedMedia && activeLockedMedia.nidFrontData);
-        const activeBannerSig = `${activeLockedApp.appId}|${activeLockedApp.govFamilyId || ''}|${autoPilotActive}|${hasNidRef}|${activeLockedApp.collectorName || ''}`;
+        const counts = getLockedAppHouseholdCounts(activeLockedApp);
+        const media = activeLockedMedia || {};
+        const mediaSig = ['photoData', 'houseData', 'signatureData'].map((key) => {
+          const value = String(media[key] || '');
+          return `${value.length}:${value.slice(0, 48)}`;
+        }).join('|');
+        const activeBannerSig = `${activeLockedApp.appId}|${activeLockedApp.govFamilyId || ''}|${autoPilotActive}|${hasNidRef}|${activeLockedApp.collectorName || ''}|${activeLockedApp.updatedAtMs || ''}|${JSON.stringify(counts)}|${mediaSig}`;
         if (activeBanner.dataset.lastRenderSig !== activeBannerSig) {
           activeBanner.dataset.lastRenderSig = activeBannerSig;
           activeBanner.innerHTML = `
-          <span>🔒 <b>লকড আবেদন:</b> ${escapeHtml(activeLockedApp.applicantNameBn || 'নাম নেই')} • ID: <b>${escapeHtml(activeLockedApp.canonicalDocNumber)}</b> • সংগ্রহ: <b>${colLabel}</b> ${activeLockedApp.govFamilyId ? `• Gov ID: <b>${escapeHtml(activeLockedApp.govFamilyId)}</b>` : ''}</span>
+          <div style="width:100%; display:flex; flex-direction:column; gap:5px;">
+            <span>🔒 <b>লকড আবেদন:</b> ${escapeHtml(activeLockedApp.applicantNameBn || 'নাম নেই')} • ID: <b>${escapeHtml(activeLockedApp.canonicalDocNumber)}</b> • সংগ্রহ: <b>${colLabel}</b> ${activeLockedApp.govFamilyId ? `• Gov ID: <b>${escapeHtml(activeLockedApp.govFamilyId)}</b>` : ''}</span>
+            <div style="font-size:10.5px; line-height:1.55;">👪 সদস্য: <b>${counts.total}</b> • পুরুষ: <b>${counts.male}</b> • নারী: <b>${counts.female}</b>${counts.trans !== '০' && counts.trans !== '0' && counts.trans !== '—' ? ` • তৃতীয় লিঙ্গ: <b>${counts.trans}</b>` : ''} • শিশু: <b>${counts.children}</b></div>
+            <div id="fc-tq-media-thumbs" style="display:flex; flex-wrap:wrap; gap:5px;"></div>
+          </div>
           <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
             ${hasNidRef ? '<button type="button" id="fc-tq-btn-nidref" class="fc-tq-btn" style="background:#0284c7; border-color:#7dd3fc;">🪪 NID দেখুন</button>' : ''}
             <button type="button" id="fc-tq-btn-autopilot" class="fc-tq-btn ${autoPilotActive ? 'warn' : 'primary'}">${autoPilotActive ? '⏸️ অটো-পাইলট চলছে...' : '🤖 অটো-পাইলট'}</button>
@@ -22848,6 +23105,30 @@ ${JSON.stringify(sourceOnly)}`;
             <button type="button" id="fc-tq-btn-unlock" class="fc-tq-btn" style="background:#b45309; border-color:#fcd34d;" title="বর্তমান আবেদনটি আনলক করে পরে করার জন্য কিউতে ফিরিয়ে নিন">⏸️ পরে করবো</button>
           </div>
         `;
+          const thumbs = activeBanner.querySelector('#fc-tq-media-thumbs');
+          [
+            { key: 'photoData', label: 'আবেদনকারীর ছবি', short: '👤 ছবি' },
+            { key: 'houseData', label: 'বাড়ির ছবি', short: '🏠 বাড়ি' },
+            { key: 'signatureData', label: 'স্বাক্ষর', short: '✍️ স্বাক্ষর' }
+          ].forEach((item) => {
+            const src = String(media[item.key] || '');
+            if (!src || !thumbs) return;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'fc-tq-btn';
+            button.title = `${item.label} বড় করে দেখুন`;
+            button.style.cssText = 'display:flex; align-items:center; gap:4px; padding:3px 5px; min-height:30px; background:rgba(15,23,42,0.5);';
+            const img = document.createElement('img');
+            img.src = src;
+            img.alt = item.label;
+            img.loading = 'lazy';
+            img.style.cssText = 'width:34px; height:26px; object-fit:cover; background:#fff; border-radius:3px;';
+            const label = document.createElement('span');
+            label.textContent = item.short;
+            button.append(img, label);
+            button.onclick = () => showNidRefLightbox(src, `${item.label} — ${activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber}`);
+            thumbs.appendChild(button);
+          });
           const nidRefBtn = activeBanner.querySelector('#fc-tq-btn-nidref');
           if (nidRefBtn) {
             nidRefBtn.onclick = () => showNidRefLightbox(activeLockedMedia?.nidFrontData, `${activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber} (${activeLockedApp.collectorName || 'সহকারী'})`);
@@ -22915,27 +23196,60 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     const qNorm = normalizeDigits(topQueueSearch);
+    const pendingSubmitted = new Map(getPendingSubmittedApps().map((item) => [item.appId, item]));
     const list = topQueueApps.filter((a) => {
-      if (topQueueFilter !== 'all' && a.queueStatus !== topQueueFilter) return false;
+      const pendingSync = pendingSubmitted.get(a.appId);
+      if (topQueueFilter === 'sync_pending' && !pendingSync) return false;
+      if (topQueueFilter !== 'all' && topQueueFilter !== 'sync_pending' && a.queueStatus !== topQueueFilter) return false;
       if (topQueueCollectorFilter !== 'all' && String(a.collectorName || '').trim() !== topQueueCollectorFilter) return false;
       if (!qNorm) return true;
       return normalizeDigits(`${a.applicantNameBn} ${a.canonicalDocNumber} ${a.collectorName} ${a.mobileNumber}`).toLowerCase().includes(qNorm);
-    });
+    }).sort((a, b) => getQueueTimestamp(b) - getQueueTimestamp(a));
 
     if (!chipsWrap) return;
+    const filterLabels = {
+      queued: 'নতুন', in_progress: 'চলমান', submitted: 'সাবমিট',
+      needs_fix: 'সংশোধনের জন্য ফেরত', sync_pending: 'সার্ভার সিঙ্ক বাকি', all: 'সব'
+    };
     const chipsHtml = list.length === 0
-      ? `<span style="opacity:0.8;">এই তালিকায় কোনো আবেদন নেই (${escapeHtml(topQueueFilter)})। ওয়েবসাইট থেকে নতুন আবেদন পাঠান।</span>`
-      : list.slice(0, 30).map((a) => {
-        const isCur = activeLockedApp && activeLockedApp.appId === a.appId;
-        const cls = isCur ? 'active' : (a.queueStatus === 'in_progress' ? 'inprog' : (a.queueStatus === 'submitted' ? 'done' : ''));
-        const icon = isCur ? '🔒' : (a.queueStatus === 'submitted' ? '✅' : (a.queueStatus === 'in_progress' ? '✍️' : '🪪'));
-        return `<button type="button" class="fc-tq-chip ${cls}" data-tq-appid="${escapeHtml(a.appId)}" title="সংগ্রহকারী: ${escapeHtml(a.collectorName || '-')} • মোবাইল: ${escapeHtml(a.mobileNumber || '-')}">
-        <span>${icon}</span>
-        <span>${escapeHtml(a.applicantNameBn || 'নাম নেই')}</span>
-        <span style="opacity:0.9; font-family:monospace;">(${escapeHtml(a.canonicalDocNumber || '-')})</span>
-        <span style="background:rgba(0,0,0,0.25); padding:1px 5px; border-radius:999px; font-size:9.5px;">${escapeHtml(a.collectorName || 'টিম')}</span>
-      </button>`;
-      }).join('');
+      ? `<span style="opacity:0.8;">এই তালিকায় কোনো আবেদন নেই (${escapeHtml(filterLabels[topQueueFilter] || topQueueFilter)})। ওয়েবসাইট থেকে নতুন আবেদন পাঠান।</span>`
+      : (() => {
+        const shown = list.slice(0, 30);
+        const groups = new Map();
+        shown.forEach((app, index) => {
+          const dateInfo = getQueueDateInfo(getQueueTimestamp(app));
+          if (!groups.has(dateInfo.key)) groups.set(dateInfo.key, { label: dateInfo.label, apps: [] });
+          groups.get(dateInfo.key).apps.push({ app, dateInfo, serial: index + 1 });
+        });
+        const groupHtml = Array.from(groups.values()).map((group) => `
+          <section class="fc-tq-date-group">
+            <div class="fc-tq-date-label"><span>📅 ${escapeHtml(group.label)}</span><span>${toBnDigits(group.apps.length)}টি</span></div>
+            ${group.apps.map(({ app, dateInfo, serial }) => {
+              const isCur = activeLockedApp && activeLockedApp.appId === app.appId;
+              const pendingSync = pendingSubmitted.get(app.appId);
+              const status = getQueueStatusDisplay(app, pendingSync);
+              const cls = isCur ? 'active' : (pendingSync?.syncState === 'failed' ? 'warn' : (app.queueStatus === 'in_progress' ? 'inprog' : (app.queueStatus === 'submitted' ? 'done' : '')));
+              return `<div style="display:flex; align-items:stretch; gap:4px;">
+                <button type="button" class="fc-tq-chip ${cls}" data-tq-appid="${escapeHtml(app.appId)}" title="সংগ্রহকারী: ${escapeHtml(app.collectorName || '-')} • মোবাইল: ${escapeHtml(app.mobileNumber || '-')}">
+                  <span style="min-width:20px; opacity:0.85;">${toBnDigits(serial)}.</span>
+                  <span style="font-size:15px;">${isCur ? '🔒' : status.icon}</span>
+                  <span style="flex:1; min-width:0; display:flex; flex-direction:column; gap:1px;">
+                    <b style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(app.applicantNameBn || 'নাম নেই')}</b>
+                    <small style="opacity:0.82; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(app.canonicalDocNumber || '-')} · ${escapeHtml(app.collectorName || 'টিম')}</small>
+                  </span>
+                  <span style="display:flex; flex-direction:column; align-items:flex-end; gap:1px; text-align:right;">
+                    <small style="font-size:9px;">${escapeHtml(status.label)}</small>
+                    <small style="opacity:0.85; white-space:nowrap;">🕒 ${escapeHtml(dateInfo.time)}</small>
+                    ${status.detail ? `<small style="max-width:90px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#fecaca;" title="${escapeHtml(status.detail)}">${escapeHtml(status.detail)}</small>` : ''}
+                  </span>
+                </button>
+                ${pendingSync?.syncState === 'failed' ? `<button type="button" class="fc-tq-btn warn" data-tq-retry-submitted="${escapeHtml(app.appId)}" title="সার্ভার স্ট্যাটাস আবার সিঙ্ক করুন">↻</button>` : ''}
+              </div>`;
+            }).join('')}
+          </section>
+        `).join('');
+        return `${groupHtml}${list.length > shown.length ? `<small style="opacity:0.75; text-align:center;">আরও ${toBnDigits(list.length - shown.length)}টি আবেদন আছে।</small>` : ''}`;
+      })();
     if (chipsWrap.dataset.lastRenderHtml !== chipsHtml) {
       chipsWrap.dataset.lastRenderHtml = chipsHtml;
       chipsWrap.innerHTML = chipsHtml;
@@ -23381,55 +23695,77 @@ ${JSON.stringify(sourceOnly)}`;
     return true;
   }
 
-  function fitDataUrlForPortalSlot(dataUrl, maxW = 600, maxH = 600, maxBytes = 192 * 1024, opts = {}) {
-    if (!dataUrl || typeof Image === 'undefined' || typeof document === 'undefined' || !String(dataUrl).startsWith('data:image/')) {
-      return Promise.resolve(dataUrl);
+  function fitDataUrlForPortalSlot(dataUrl, maxW = 600, maxH = 600, maxBytes = 190 * 1024, opts = {}) {
+    if (!dataUrl || typeof Image === 'undefined' || typeof document === 'undefined' || !/^data:image\//i.test(String(dataUrl))) {
+      return Promise.reject(new Error('ছবির ডাটা বা প্রয়োজনীয় ব্রাউজার API পাওয়া যায়নি'));
     }
+    const targetW = Math.max(1, Number(maxW) || 600);
+    const targetH = Math.max(1, Number(maxH) || 600);
+    const byteLimit = Math.max(1, Number(maxBytes) || (190 * 1024));
     const cropAspect = Number(opts?.cropAspect) > 0 ? Number(opts.cropAspect) : 0;
-    return new Promise((resolve) => {
+    const dataUrlByteLength = (value) => {
+      const base64 = String(value).match(/^data:[^;,]+;base64,([\s\S]*)$/i);
+      if (!base64) return Infinity;
+      const encoded = base64[1];
+      const padding = encoded.endsWith('==') ? 2 : (encoded.endsWith('=') ? 1 : 0);
+      return Math.max(0, Math.floor(encoded.length * 3 / 4) - padding);
+    };
+    return new Promise((resolve, reject) => {
       const img = new Image();
-      img.onerror = () => resolve(dataUrl);
+      img.onerror = () => reject(new Error('সার্ভার থেকে পাওয়া ছবিটি পড়া যাচ্ছে না'));
       img.onload = () => {
         try {
-          const w0 = img.naturalWidth || img.width || maxW;
-          const h0 = img.naturalHeight || img.height || maxH;
-          const approxBytes = Math.ceil((String(dataUrl).split(',')[1] || '').length * 0.75);
-          const aspectMatch = !cropAspect || Math.abs((w0 / Math.max(1, h0)) - cropAspect) <= cropAspect * 0.03;
-          if (w0 <= maxW && h0 <= maxH && approxBytes <= maxBytes && aspectMatch && /^data:image\/jpe?g/i.test(dataUrl)) {
+          const w0 = img.naturalWidth || img.width || 0;
+          const h0 = img.naturalHeight || img.height || 0;
+          if (!w0 || !h0) throw new Error('ছবির মাত্রা নির্ধারণ করা যায়নি');
+          const originalAspect = w0 / h0;
+          const aspectMatch = !cropAspect || Math.abs(originalAspect - cropAspect) <= cropAspect * 0.005;
+          if (
+            w0 <= targetW && h0 <= targetH && dataUrlByteLength(dataUrl) <= byteLimit &&
+            aspectMatch && /^data:image\/jpeg;base64,/i.test(dataUrl)
+          ) {
             return resolve(dataUrl);
           }
           let sx = 0, sy = 0, sw = w0, sh = h0;
           if (cropAspect > 0) {
             const curAspect = w0 / Math.max(1, h0);
-            if (curAspect > cropAspect * 1.01) {
+            if (curAspect > cropAspect) {
               sw = Math.max(1, Math.round(h0 * cropAspect));
               sx = Math.max(0, Math.round((w0 - sw) / 2));
-            } else if (curAspect < cropAspect * 0.99) {
+            } else if (curAspect < cropAspect) {
               sh = Math.max(1, Math.round(w0 / cropAspect));
               sy = Math.max(0, Math.round((h0 - sh) / 2));
             }
           }
-          const scale = Math.min(1, maxW / sw, maxH / sh);
-          const cw = Math.max(1, Math.round(sw * scale));
-          const ch = Math.max(1, Math.round(sh * scale));
+          const scale = Math.min(1, targetW / sw, targetH / sh);
+          let cw = Math.max(1, Math.round(sw * scale));
+          let ch = Math.max(1, cropAspect > 0 ? Math.round(cw / cropAspect) : Math.round(sh * scale));
           const canvas = document.createElement('canvas');
-          canvas.width = cw;
-          canvas.height = ch;
           const ctx = canvas.getContext('2d');
-          if (!ctx) return resolve(dataUrl);
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, cw, ch);
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
-          for (const q of [0.92, 0.86, 0.80, 0.72, 0.62, 0.50, 0.38]) {
-            const out = canvas.toDataURL('image/jpeg', q);
-            const outBytes = Math.ceil((out.split(',')[1] || '').length * 0.75);
-            if (outBytes <= maxBytes || q === 0.38) return resolve(out);
+          if (!ctx) throw new Error('ছবি রূপান্তরের ক্যানভাস তৈরি করা যায়নি');
+          const qualities = [0.92, 0.86, 0.80, 0.72, 0.62, 0.50, 0.38, 0.3];
+          for (let resizePass = 0; resizePass < 16; resizePass++) {
+            canvas.width = cw;
+            canvas.height = ch;
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, cw, ch);
+            ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+            for (const quality of qualities) {
+              const output = canvas.toDataURL('image/jpeg', quality);
+              if (!/^data:image\/jpeg;base64,/i.test(output)) {
+                throw new Error('ব্রাউজার JPEG ছবি তৈরি করতে পারেনি');
+              }
+              if (dataUrlByteLength(output) <= byteLimit) return resolve(output);
+            }
+            if (Math.max(cw, ch) <= 128) break;
+            cw = Math.max(1, Math.floor(cw * 0.85));
+            ch = Math.max(1, cropAspect > 0 ? Math.round(cw / cropAspect) : Math.floor(ch * 0.85));
           }
-          resolve(dataUrl);
-        } catch (_) {
-          resolve(dataUrl);
+          throw new Error(`রূপান্তরের পর ছবিটি ${Math.round(byteLimit / 1024)} KB সীমার মধ্যে আনা যায়নি`);
+        } catch (error) {
+          reject(error);
         }
       };
       img.src = dataUrl;
@@ -23439,21 +23775,14 @@ ${JSON.stringify(sourceOnly)}`;
   async function applyDataUrlToFileInput(inputEl, dataUrl, fileName, opts = {}) {
     if (!inputEl || !dataUrl || typeof DataTransfer === 'undefined') return false;
     try {
-      const fittedUrl = opts.alreadyOptimized
-        ? dataUrl
-        : await fitDataUrlForPortalSlot(dataUrl, opts.maxW || 600, opts.maxH || 600, opts.maxBytes || (192 * 1024), { cropAspect: opts.cropAspect });
+      const fittedUrl = await fitDataUrlForPortalSlot(dataUrl, opts.maxW || 600, opts.maxH || 600, opts.maxBytes || (190 * 1024), { cropAspect: opts.cropAspect });
       let file = null;
       const m = String(fittedUrl || '').match(/^data:([^;,]+);base64,(.+)$/i);
-      if (m) {
-        const bin = atob(m[2]);
-        const arr = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-        file = new File([arr], fileName, { type: m[1] || 'image/jpeg' });
-      } else {
-        const resp = await fetch(fittedUrl);
-        const blob = await resp.blob();
-        file = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
-      }
+      if (!m || m[1].toLowerCase() !== 'image/jpeg') throw new Error('রূপান্তরের ফলাফল বৈধ JPEG ডাটা নয়');
+      const bin = atob(m[2]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      file = new File([arr], fileName, { type: 'image/jpeg' });
       const dt = new DataTransfer();
       dt.items.add(file);
       inputEl.files = dt.files;
@@ -23461,7 +23790,8 @@ ${JSON.stringify(sourceOnly)}`;
       inputEl.dispatchEvent(new Event('change', { bubbles: true }));
       inputEl.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
-    } catch (_) {
+    } catch (error) {
+      console.warn(`[FamilyCard] ${fileName || 'ছবি'} সংযুক্ত করা যায়নি:`, error);
       return false;
     }
   }
@@ -24287,7 +24617,7 @@ ${JSON.stringify(sourceOnly)}`;
             payload: bk || undefined
           })
         }).catch(() => null);
-        if (res && res.ok) {
+        if (res && res.ok && res.json?.success === true) {
           fetchTopQueueApplications(true);
           return true;
         }
@@ -24309,9 +24639,14 @@ ${JSON.stringify(sourceOnly)}`;
           }
         })
       }).catch(() => null);
-      if (upsertRes && upsertRes.ok) {
+      if (upsertRes && upsertRes.ok && upsertRes.json?.success === true) {
         fetchTopQueueApplications(true);
         return true;
+      }
+      if (matched?.appId) {
+        const savedForRetry = queuePendingSubmittedApp({ appId: matched.appId, govFamilyId, reason, ts: Date.now() });
+        if (!savedForRetry) showToast('❌ পোর্টাল সাবমিট হয়েছে, কিন্তু সার্ভার স্ট্যাটাস রিট্রাই সংরক্ষণ করা যায়নি।');
+        fetchTopQueueApplications(true);
       }
       return false;
     } catch (_) {
@@ -24376,15 +24711,18 @@ ${JSON.stringify(sourceOnly)}`;
           ...(memberCount ? { memberCount } : {})
         })
       }).catch(() => null);
-      const subOk = Boolean(subRes && subRes.ok);
+      const subOk = Boolean(subRes && subRes.ok && subRes.json?.success === true);
+      let savedForRetry = true;
       if (!subOk) {
-        queuePendingSubmittedApp({ appId, govFamilyId, reason, ts: Date.now() });
+        savedForRetry = queuePendingSubmittedApp({ appId, govFamilyId, reason, ts: Date.now() });
       }
       clearActiveLockedApp();
       fetchTopQueueApplications(true);
       showToast(subOk
         ? `✅ "${applicantName}" সাবমিট সম্পন্ন ও কিউ থেকে ক্লিয়ার করা হয়েছে!`
-        : `⚠️ "${applicantName}" পোর্টালে সাবমিট হয়েছে — সার্ভার স্ট্যাটাস পরে অটো-সিঙ্ক হবে`);
+        : (savedForRetry
+          ? `⚠️ "${applicantName}" পোর্টালে সাবমিট হয়েছে — সার্ভার স্ট্যাটাস পরে অটো-সিঙ্ক হবে`
+          : `❌ "${applicantName}"-এর সার্ভার স্ট্যাটাস সিঙ্ক ব্যর্থ এবং রিট্রাই সংরক্ষণ করা যায়নি`));
     } finally {
       isCompletingApp = false;
     }

@@ -114,7 +114,7 @@ The architecture implements a triple-redundant backend to ensure zero downtime i
 ## 3. Communication & Synchronization Protocols
 
 ### 3.1. Room-Based Pairing Protocol
-Operators pair a clone app or bookmarklet to an authorized room with a one-use code (5-minute expiry). The exchange issues an eight-hour, room-scoped device session; collector tokens and AI keys are not embedded in pairing links. The default room remains `FC-101`.
+The main web app and clone app can pair a device by exchanging its room token for an eight-hour, room-scoped session. The bookmarklet can pair directly with a room token or consume a one-use code (5-minute expiry). Room tokens and device sessions are never added to share links; sessions stay in tab-scoped `sessionStorage`, while room codes persist in origin-scoped `localStorage`. A room-only link does not grant access. The default room remains `FC-101`.
 
 ```mermaid
 sequenceDiagram

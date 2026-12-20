@@ -306,6 +306,14 @@
         <button id="btnCopyRoomLink" type="button" class="btn btn-outline" style="flex:1;">📋 লিংক কপি</button>
         <button id="btnJumpChat" type="button" class="btn btn-outline" style="flex:0 0 auto; padding-left:12px; padding-right:12px;" title="রুম চ্যাটে যান">💬 চ্যাট</button>
       </div>
+      <div class="form-row" style="margin-top:8px; align-items:flex-end;">
+        <div class="form-group flex-1">
+          <label for="roomAccessToken">🔐 এই রুমের অ্যাক্সেস টোকেন</label>
+          <input type="password" id="roomAccessToken" placeholder="টোকেন শুধু এই ডিভাইস যুক্ত করতে লাগবে" autocomplete="new-password">
+        </div>
+        <button id="btnPairRoomToken" type="button" class="btn btn-primary" style="flex:0 0 auto;">🔑 নিরাপদে যুক্ত করুন</button>
+      </div>
+      <small style="display:block; color:#64748b; margin-top:4px;">গোপন টোকেন শুধু পেয়ারিংয়ে ব্যবহার হয়, সংরক্ষিত হয় না। রুম সেশন এই ব্রাউজারে থাকে এবং ৮ ঘণ্টা পর শেষ হয়। অন্য ডিভাইস আলাদাভাবে পেয়ার করুন।</small>
       <div id="roomPeersStatus" style="margin-top:8px; font-size:0.78rem; color:#475569; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:6px 10px;">⏳ রুম সংযোগ ও সক্রিয় ডিভাইস যাচাই হচ্ছে...</div>
 
       <details class="settings-details">
@@ -354,7 +362,7 @@
             <button type="button" id="btnToggleDsKey" class="pw-toggle-btn" aria-label="DeepSeek API Key দেখুন/লুকান" title="দেখুন/লুকান">👁️</button>
           </div>
           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:8px;">
-            <small>আপনার কী ও ডিফল্ট ব্রাউজারে সেভ থাকে।</small>
+            <small>API কী এই সাইটের ব্রাউজারে সেভ হয়; bookmarklet-এর সাইট স্টোরেজ আলাদা।</small>
             <button type="button" id="btnSaveDefaults" class="btn btn-secondary" style="padding:8px 12px; font-size:12.5px;">💾 ডিফল্ট সেভ করুন</button>
           </div>
           <div id="saveDefaultsMsg" style="display:none; font-size:12px; color:#15803d; font-weight:700; margin-top:4px;"></div>

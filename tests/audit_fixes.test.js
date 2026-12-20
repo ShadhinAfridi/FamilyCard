@@ -1035,6 +1035,11 @@ test('app.js: Mobile survey timer starts, stops on survey end, stores to Firesto
     'toBnDigits',
     'escapeHtml',
     'normalizeRoomCode',
+    'ROOM_DEVICE_SESSION_PREFIX',
+    'getRoomApiHeaders',
+    'getStoredRoomSession',
+    'WEB_DEVICE_SESSION_KEY',
+    'isLocalRoomRelay',
     'getDeviceName',
     'EDGE_SURVEY_TIMER_API',
     'SURVEY_TIMER_STORAGE_KEY',
@@ -1801,7 +1806,7 @@ test('Map system & GPS tracking audit fixes: ghost prevention, R2 lossless merge
 
   // 2. Runtime verification on app.js map parsing, ghost filtering, lossless merge, Plus Code & distance
   const mapCode = extractDeclCode(appSrc, [
-    'toBnDigits', 'escapeHtml', 'TAG_CONFIG', 'isValidLatLng', 'calculateDistanceMeters',
+    'toBnDigits', 'escapeHtml', 'normalizeRoomCode', 'ROOM_DEVICE_SESSION_PREFIX', 'getRoomApiHeaders', 'getStoredRoomSession', 'WEB_DEVICE_SESSION_KEY', 'TAG_CONFIG', 'isValidLatLng', 'calculateDistanceMeters',
     'formatDistanceBn', 'encodePlusCode', 'isGhostTimerOnlyDoc',
     'mergeHouseIntoMap', 'fetchAllSurveyHouses',
   ], 'script');
@@ -1813,6 +1818,8 @@ test('Map system & GPS tracking audit fixes: ghost prevention, R2 lossless merge
     surveyHousesMap: housesMap,
     isStaticHost: true,
     EDGE_HOUSES_API: 'https://fs.test/api/houses',
+    elRoomCode: { value: 'FC-101' },
+    sessionStorage: { getItem: () => null, removeItem: () => {} },
     houseListFeed: null,
     PENDING_HOUSES_STORAGE_KEY: 'fc_pending_survey_houses_v1',
     navigator: { onLine: true },
@@ -3148,6 +3155,137 @@ test('Step 3 (ছবি ও সনাক্তকরণ / tab="9") 3-slot inspec
   assert.equal(attachedCalls[0].opts.maxH, 400);
 });
 
+test('Bookmarklet queue groups dates, displays household/submission state, and rejects noncompliant media fallbacks', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const queueCode = extractDeclCode(bmSrc, [
+    'getQueueTimestamp',
+    'getQueueDateInfo',
+    'formatQueueCount',
+    'getLockedAppHouseholdCounts',
+    'getQueueStatusDisplay',
+  ]);
+  const queueSandbox = createSandbox({
+    Intl,
+    normalizeDigits: (value) => String(value),
+    normalizeBn: (value) => String(value),
+    toBnDigits: (value) => String(value).replace(/\d/g, (digit) => '০১২৩৪৫৬৭৮৯'[Number(digit)]),
+    countMinorMembers: () => null,
+  });
+  vm.runInContext(queueCode, queueSandbox);
+
+  const submittedAt = Date.parse('2024-01-01T18:30:00Z');
+  assert.equal(queueSandbox.getQueueTimestamp({ queueStatus: 'submitted', submittedAtMs: submittedAt }), submittedAt);
+  assert.equal(queueSandbox.getQueueDateInfo(submittedAt).key, '2024-01-02');
+  const counts = queueSandbox.getLockedAppHouseholdCounts({
+    payload: {
+      step1: { gender: 'নারী' },
+      step5: { totalMembers: 4, maleCount: 2, femaleCount: 2, transCount: 0 },
+      step8_eligibility: { children_count: 2 },
+      step9_members: [],
+    },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(counts)), {
+    total: '৪', male: '২', female: '২', trans: '০', children: '২',
+  });
+  assert.equal(
+    queueSandbox.getQueueStatusDisplay({ queueStatus: 'in_progress' }, { syncState: 'pending' }).label,
+    'সাবমিট হয়েছে · সার্ভার সিঙ্ক বাকি',
+  );
+  assert.equal(
+    queueSandbox.getQueueStatusDisplay({ queueStatus: 'in_progress' }, { syncState: 'failed', lastError: 'HTTP 404' }).detail,
+    'HTTP 404',
+  );
+
+  let pendingStorage = '';
+  let syncAttempt = 0;
+  const submissionSandbox = createSandbox({
+    navigator: { onLine: true },
+    localStorage: {
+      getItem: () => pendingStorage,
+      setItem: (_key, value) => { pendingStorage = value; },
+    },
+    safeJsonParse: (value, fallback) => {
+      try { return JSON.parse(value || 'null') ?? fallback; } catch (_) { return fallback; }
+    },
+    callAppsApi: async () => {
+      syncAttempt++;
+      return syncAttempt === 1
+        ? { ok: false, status: 503, json: { error: 'temporary outage' } }
+        : { ok: true, status: 200, json: { success: true } };
+    },
+  });
+  vm.runInContext(
+    `var PENDING_SUBMITTED_APPS_KEY = 'pending'; var isFlushingPendingSubmitted = false;\n${extractDeclCode(bmSrc, [
+      'queuePendingSubmittedApp',
+      'getPendingSubmittedApps',
+      'flushPendingSubmittedApps',
+    ])}`,
+    submissionSandbox,
+  );
+  assert.equal(submissionSandbox.queuePendingSubmittedApp({ appId: 'app-1' }), true);
+  await submissionSandbox.flushPendingSubmittedApps();
+  assert.equal(submissionSandbox.getPendingSubmittedApps()[0].syncState, 'pending');
+  assert.equal(submissionSandbox.getPendingSubmittedApps()[0].attempts, 1);
+  await submissionSandbox.flushPendingSubmittedApps();
+  assert.deepEqual(JSON.parse(JSON.stringify(submissionSandbox.getPendingSubmittedApps())), []);
+
+  const successfulCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({ fillRect() {}, drawImage() {} }),
+    toDataURL: () => 'data:image/jpeg;base64,AAAA',
+  };
+  class MockImage {
+    set src(_value) {
+      this.naturalWidth = 1200;
+      this.naturalHeight = 800;
+      this.onload();
+    }
+  }
+  const mediaSandbox = createSandbox({
+    Image: MockImage,
+    document: { createElement: () => successfulCanvas },
+  });
+  vm.runInContext(extractDeclCode(bmSrc, ['fitDataUrlForPortalSlot']), mediaSandbox);
+  const fitted = await mediaSandbox.fitDataUrlForPortalSlot(
+    'data:image/png;base64,AAAA', 600, 400, 190 * 1024, { cropAspect: 1.5 },
+  );
+  assert.match(fitted, /^data:image\/jpeg;base64,/);
+  assert.deepEqual([successfulCanvas.width, successfulCanvas.height], [600, 400]);
+
+  const nonJpegCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({ fillRect() {}, drawImage() {} }),
+    toDataURL: () => 'data:image/png;base64,AAAA',
+  };
+  const nonJpegSandbox = createSandbox({
+    Image: MockImage,
+    document: { createElement: () => nonJpegCanvas },
+  });
+  vm.runInContext(extractDeclCode(bmSrc, ['fitDataUrlForPortalSlot']), nonJpegSandbox);
+  await assert.rejects(
+    nonJpegSandbox.fitDataUrlForPortalSlot('data:image/png;base64,AAAA', 600, 400, 190 * 1024, { cropAspect: 1.5 }),
+  );
+
+  const oversizedCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({ fillRect() {}, drawImage() {} }),
+    toDataURL: () => `data:image/jpeg;base64,${'A'.repeat(260000)}`,
+  };
+  const oversizedSandbox = createSandbox({
+    Image: MockImage,
+    document: { createElement: () => oversizedCanvas },
+  });
+  vm.runInContext(extractDeclCode(bmSrc, ['fitDataUrlForPortalSlot']), oversizedSandbox);
+  await assert.rejects(
+    oversizedSandbox.fitDataUrlForPortalSlot('data:image/png;base64,AAAA', 600, 400, 190 * 1024, { cropAspect: 1.5 }),
+  );
+  assert.match(bmSrc, /data-tq-filter="sync_pending"/);
+  assert.match(bmSrc, /r && r\.ok && r\.json\?\.success === true/);
+});
+
 test('Step 4 (যোগাযোগের তথ্য / tab="2") 19-field detection, Same-as-Collection default ON/OFF & full permanent mirroring', async () => {
   const oaHtml = readRepoFile('public/online-application-family-card/index.html');
   ['s4PermDivision', 's4PermDistrict', 's4PermUpazila', 's4PermUnion', 's4PermWard', 's4PermPostcode', 's4PermVillage', 's4PermModeBadge'].forEach((id) => {
@@ -4092,6 +4230,7 @@ test('Clone App (/online-application-family-card): room-scoped pairing, live tra
   const connectCode = extractDeclCode(appSrc, [
     'STORAGE_KEYS',
     'normalizeRoomCode',
+    'saveDeviceSession',
     'setApiConnectionStatus',
     'connectCurrentDevice'
   ]);
@@ -4139,7 +4278,7 @@ test('Clone App (/online-application-family-card): room-scoped pairing, live tra
   assert.equal(await connectSandbox.connectCurrentDevice(), true);
   assert.equal(apiCalls[0].options.headers['x-collector-token'], 'room-token-once');
   assert.match(apiCalls[1].url, /PAIR1234/);
-  assert.equal(JSON.parse(connectionSession.get('fc_oa_device_session_v1')).room, 'QXMW8');
+  assert.equal(JSON.parse(connectionStorage.get('fc_device_session_v1:QXMW8')).room, 'QXMW8');
   assert.equal(connectionElements.oaCollectorToken.value, '');
   assert.equal(connectionElements.oaApiConnectionStatus.className, 'oa-alert ok');
   assert.equal(connectionStorage.get('fc_collector_token'), undefined);
@@ -4492,7 +4631,8 @@ test('Sajib-side address defaults (Pangsha/Kalimohar/Ward 07/Basakushtia), zero 
   for (const id of ['s4Union', 's4PermUnion']) assert.match(oaHtml, new RegExp(`id="${id}" value="কলিমহর"`));
   for (const id of ['s4Ward', 's4PermWard']) assert.match(oaHtml, new RegExp(`id="${id}" value="ওয়ার্ড নং ০৭"`));
   for (const id of ['s4Postcode', 's4PermPostcode']) assert.match(oaHtml, new RegExp(`id="${id}" value="7721"`));
-  for (const id of ['s4Village', 's4PermVillage']) assert.match(oaHtml, new RegExp(`id="${id}" value="বসাকুষ্টিয়া"`));
+  assert.match(oaHtml, /<select id="s4Village" required>[\s\S]*?<option value="বসাকুষ্টিয়া">/);
+  assert.match(oaHtml, /id="s4PermVillage" value="বসাকুষ্টিয়া"/);
 
   // 2. Duplicate ID & Step 3 photo preview fixes
   const nomIdMatches = oaHtml.match(/id="btnAutoNominee"/g) || [];
@@ -4584,8 +4724,15 @@ test('Clone App exposes applicant edits and only the village address field while
   }
   assert.doesNotMatch(oaHtml, /s4ProfileSelect|btnAddrProf/);
   const step4Chunk = oaHtml.slice(oaHtml.indexOf('data-step="4"'), oaHtml.indexOf('data-step="5"'));
-  assert.match(step4Chunk, /<input type="text" id="s4Village"[^>]*>/);
+  assert.match(step4Chunk, /<select id="s4Village"[^>]*>/);
   assert.doesNotMatch(step4Chunk, /id="s4Village"[^>]*readonly/);
+  for (const villageControl of ['btnToggleVillageLock', 'villageLockStatus', 'newVillageName', 'btnAddVillage', 'villageListChips']) {
+    assert.match(step4Chunk, new RegExp(`id="${villageControl}"`));
+  }
+  assert.match(oaApp, /function getCloneVillageConfig\(/);
+  assert.match(oaApp, /function addCloneVillage\(/);
+  assert.match(oaApp, /function removeCloneVillage\(/);
+  assert.match(oaApp, /function toggleCloneVillageLock\(/);
   assert.match(step4Chunk, /<div class="oa-row-3" style="display:none;">[\s\S]*id="s4Division"/);
   assert.match(step4Chunk, /<div class="oa-row-3" style="display:none;">[\s\S]*id="s4Upazila"/);
   assert.match(step4Chunk, /class="oa-field" style="display:none;">\s*<label for="s4Ward"/);
@@ -4682,6 +4829,82 @@ test('Clone App exposes applicant edits and only the village address field while
   assert.match(bmSrc, /'ভূমিহীন \(০\.০০ একর\)':\s*\['ভূমিহীন \(০\.০০ একর\)',\s*'০\.৫০ একর বা তার কম'\]/);
 });
 
+test('Clone App village list supports persistent selection, add/remove, and a local village lock', () => {
+  const src = readRepoFile('public/online-application-family-card/app.js');
+  const code = extractDeclCode(src, [
+    'SAJIB_DEFAULT_ADDRESS',
+    'STORAGE_KEYS',
+    'getCloneVillageConfig',
+    'renderCloneVillageControls',
+    'persistCloneVillageConfig',
+    'setCloneVillageValue',
+    'addCloneVillage',
+    'removeCloneVillage',
+    'toggleCloneVillageLock',
+  ], 'script');
+  const storage = new Map([
+    ['fc_village_list', JSON.stringify(['বসাকুষ্টিয়া', 'কলিমহর'])],
+    ['fc_default_village', 'বসাকুষ্টিয়া']
+  ]);
+  const villageSelect = {
+    value: 'বসাকুষ্টিয়া',
+    innerHTML: '',
+    disabled: false,
+    setAttribute() {}
+  };
+  const newVillageInput = { value: 'চর নতুনপাড়া', focus() {} };
+  const elements = {
+    s4Village: villageSelect,
+    btnToggleVillageLock: { textContent: '', setAttribute() {} },
+    villageLockStatus: { textContent: '' },
+    villageListChips: { innerHTML: '' },
+    newVillageName: newVillageInput
+  };
+  const sandbox = createSandbox({
+    localStorage: {
+      getItem: (key) => storage.has(key) ? storage.get(key) : null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: (key) => storage.delete(key)
+    },
+    $: (id) => elements[id] || null,
+    escapeHtml: (value) => String(value),
+    showBanner() {},
+    updatePermAddressVisibility() {},
+    collectFormPayload() {}
+  });
+  vm.runInContext(code, sandbox, { filename: 'clone-app.js' });
+
+  sandbox.addCloneVillage();
+  assert.equal(villageSelect.value, 'চর নতুনপাড়া');
+  assert.equal(newVillageInput.value, '');
+  assert.deepEqual(JSON.parse(storage.get('fc_village_list')), ['বসাকুষ্টিয়া', 'কলিমহর', 'চর নতুনপাড়া']);
+  assert.equal(storage.get('fc_default_village'), 'চর নতুনপাড়া');
+
+  sandbox.toggleCloneVillageLock();
+  assert.equal(villageSelect.disabled, true);
+  assert.equal(storage.get('fc_oa_village_locked'), 'true');
+  assert.equal(storage.get('fc_oa_locked_village'), 'চর নতুনপাড়া');
+  sandbox.removeCloneVillage('চর নতুনপাড়া');
+  assert.ok(JSON.parse(storage.get('fc_village_list')).includes('চর নতুনপাড়া'), 'the active locked village must not be removable');
+
+  villageSelect.value = 'কলিমহর';
+  sandbox.removeCloneVillage('কলিমহর');
+  assert.equal(villageSelect.value, 'চর নতুনপাড়া', 'removing another village must preserve the locked selection');
+  assert.ok(!JSON.parse(storage.get('fc_village_list')).includes('কলিমহর'));
+
+  villageSelect.value = 'কলিমহর';
+  newVillageInput.value = 'আরেক গ্রাম';
+  sandbox.addCloneVillage();
+  assert.equal(villageSelect.value, 'চর নতুনপাড়া', 'adding a village while locked must not change the active village');
+  assert.ok(JSON.parse(storage.get('fc_village_list')).includes('আরেক গ্রাম'));
+
+  sandbox.toggleCloneVillageLock();
+  assert.equal(villageSelect.disabled, false);
+  sandbox.removeCloneVillage('চর নতুনপাড়া');
+  assert.equal(villageSelect.value, 'বসাকুষ্টিয়া');
+  assert.equal(storage.get('fc_default_village'), 'বসাকুষ্টিয়া');
+});
+
 test('Clone App supervisor pre-check blocks definite data conflicts and requires review for advisory flags', () => {
   const src = readRepoFile('public/online-application-family-card/app.js');
   const code = extractDeclCode(src, ['buildCloneSupervisorReview']);
@@ -4689,6 +4912,7 @@ test('Clone App supervisor pre-check blocks definite data conflicts and requires
   const ctx = createSandbox({
     normalizeDigits: (value) => String(value || ''),
     normalizeMobile: (value) => String(value || ''),
+    normalizeRoomCode: (value) => String(value || '').trim().toUpperCase(),
     computeAgeFromDob: (value) => value === '1984-05-06' ? '42' : '',
     toBnDigits: (value) => String(value),
     selfMemberOverrides: {},
@@ -4720,6 +4944,15 @@ test('Clone App supervisor pre-check blocks definite data conflicts and requires
   assert.equal(validReview.blockers.length, 0);
   assert.equal(validReview.warnings.length, 2, 'policy and consistency flags should remain advisory');
 
+  ctx.activeAppOriginalMeta = { canonicalDocNumber: '1234567890' };
+  const changedApplicant = { ...valid, canonical_doc_number: '1234567899' };
+  assert.ok(ctx.buildCloneSupervisorReview(changedApplicant).blockers.some((item) => item.id === 'SUP-IDENTITY-REPLACEMENT'));
+  ctx.activeAppOriginalMeta = null;
+  ctx.activeDraftScope = { roomCode: 'FC-101', collectorName: 'Collector A' };
+  const changedScope = { ...valid, room_code: 'FC-102', collector_name: 'Collector A' };
+  assert.ok(ctx.buildCloneSupervisorReview(changedScope).blockers.some((item) => item.id === 'SUP-DRAFT-SCOPE'));
+  ctx.activeDraftScope = null;
+
   const invalid = JSON.parse(JSON.stringify(valid));
   invalid.canonical_doc_number = '123';
   invalid.mobile_number = '000';
@@ -4742,8 +4975,30 @@ test('Clone App supervisor pre-check blocks definite data conflicts and requires
   assert.match(submitCode, /renderClonePmtGate\(body\)/);
   assert.match(submitCode, /review\.warnings\.length && !supervisorWarningsAcknowledged/);
   assert.doesNotMatch(submitCode, /autoDistribute2500\(\)/, 'submission must not silently rebalance household declarations');
+  assert.match(submitCode, /protectedBlockers/, 'loaded applications must retain applicant and room identity on draft saves too');
+  assert.match(submitCode, /endCloneSurveyTimer\(body/, 'the timer ends only after server/outbox queue acceptance');
 });
 
+test('Clone App local draft keys are isolated by room and collector', () => {
+  const src = readRepoFile('public/online-application-family-card/app.js');
+  const code = extractDeclCode(src, [
+    'STORAGE_KEYS',
+    'encodeCloneDraftScope',
+    'getCloneDraftStorageKey',
+    'getCloneDraftPointerKey',
+    'getCloneDraftIdbKey'
+  ]);
+  const ctx = createSandbox();
+  vm.runInContext(code, ctx);
+  const scopeA = { roomCode: 'FC-101', collectorName: 'Collector A' };
+  const scopeB = { roomCode: 'FC-102', collectorName: 'Collector A' };
+  const scopeC = { roomCode: 'FC-101', collectorName: 'Collector B' };
+  const keyA = ctx.getCloneDraftStorageKey(scopeA, 'session-1');
+  assert.notEqual(keyA, ctx.getCloneDraftStorageKey(scopeB, 'session-1'));
+  assert.notEqual(keyA, ctx.getCloneDraftStorageKey(scopeC, 'session-1'));
+  assert.notEqual(ctx.getCloneDraftPointerKey(scopeA), ctx.getCloneDraftPointerKey(scopeB));
+  assert.notEqual(ctx.getCloneDraftIdbKey(scopeA, 'session-1'), ctx.getCloneDraftIdbKey(scopeA, 'session-2'));
+});
 
 test('Clone App main applicant overrides preserve editable income and occupation, and zero student income', () => {
   const oaApp = readRepoFile('public/online-application-family-card/app.js');
@@ -8023,6 +8278,116 @@ test('P3: 429 Retry-After backoff, dead mirror removal, gitignore cleanup & shor
   assert.match(cloneSrc, /async function createShortLivedPairingUrl\(/);
   assert.match(cloneSrc, /#pair=\$\{encodeURIComponent\(json\.code\)\}/);
   assert.match(cloneSrc, /const pcode = hParams\.get\('pair'\)/);
+});
+
+test('Main web app and bookmarklet persist expiring room sessions without retaining room secrets', () => {
+  const mainHtml = readRepoFile('index.html');
+  const mainSrc = readRepoFile('app.js');
+  assert.match(mainHtml, /id="roomAccessToken"/);
+  assert.match(mainHtml, /id="btnPairRoomToken"/);
+  assert.match(mainSrc, /async function connectMainRoomWithToken\(/);
+  assert.match(mainSrc, /'x-collector-token': token/);
+  assert.match(mainSrc, /saveStoredRoomSession\(pairedRoom/);
+  assert.match(mainSrc, /ROOM_DEVICE_SESSION_PREFIX = 'fc_device_session_v1:'/);
+  assert.match(mainSrc, /headers: getRoomApiHeaders\(targetRoom\)/);
+  assert.match(mainSrc, /EDGE_EVENTS_TICKET_API/);
+
+  const bookmarkletSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bookmarkletSrc, /id="fc-bm-room-token"/);
+  assert.match(bookmarkletSrc, /id="fc-bm-room-token-connect"/);
+  assert.match(bookmarkletSrc, /'x-collector-token': token/);
+  assert.match(bookmarkletSrc, /saveBookmarkletDeviceSession\(pairedRoom/);
+  assert.match(bookmarkletSrc, /ROOM_DEVICE_SESSION_PREFIX = 'fc_device_session_v1:'/);
+  assert.match(bookmarkletSrc, /headers\['x-device-session'\] = session\.token/);
+});
+
+test('Main web token pairing clears the submitted token and saves a room-scoped session', async () => {
+  const src = readRepoFile('app.js');
+  const code = extractDeclCode(src, [
+    'normalizeRoomCode',
+    'WEB_DEVICE_SESSION_KEY',
+    'ROOM_DEVICE_SESSION_PREFIX',
+    'saveStoredRoomSession',
+    'EDGE_PAIRING_API',
+    'isLocalRoomRelay',
+    'connectMainRoomWithToken',
+  ], 'script');
+  const localValues = new Map();
+  const tokenInput = { value: 'room-secret', focus() {} };
+  const button = { disabled: false };
+  const calls = [];
+  let joined = false;
+  const ctx = createSandbox({
+    window: { location: { hostname: 'familycard-10n.pages.dev' } },
+    document: {
+      getElementById: (id) => id === 'roomAccessToken' ? tokenInput : id === 'btnPairRoomToken' ? button : null
+    },
+    elRoomCode: { value: 'qxmw8' },
+    getDeviceName: () => 'Field tablet',
+    joinCurrentRoom: () => { joined = true; },
+    sessionStorage: {
+      getItem: () => null,
+      removeItem() {}
+    },
+    localStorage: {
+      getItem: (key) => localValues.get(key) || null,
+      setItem: (key, value) => localValues.set(key, String(value))
+    },
+    fetch: async (url, init = {}) => {
+      calls.push({ url: String(url), init });
+      return calls.length === 1
+        ? { ok: true, status: 200, json: async () => ({ success: true, code: 'PAIRCODE12345' }) }
+        : { ok: true, status: 200, json: async () => ({ success: true, room: 'QXMW8', sessionToken: 'scoped-session', expiresAtMs: Date.now() + 8 * 60 * 60 * 1000 }) };
+    }
+  });
+  vm.runInContext(code, ctx, { filename: 'app.js' });
+
+  assert.equal(await ctx.connectMainRoomWithToken(), true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].init.headers['x-collector-token'], 'room-secret');
+  assert.equal(calls[1].init.method, undefined);
+  assert.equal(tokenInput.value, '');
+  assert.equal(localValues.get('fc_room_code'), 'QXMW8');
+  const session = JSON.parse(localValues.get('fc_device_session_v1:QXMW8'));
+  assert.equal(session.token, 'scoped-session');
+  assert.equal(session.room, 'QXMW8');
+  assert.ok(session.expiresAtMs > Date.now());
+  assert.equal(joined, true);
+  assert.equal(button.disabled, false);
+});
+
+test('AI API keys persist locally in the main app, Clone App, and bookmarklet origin', () => {
+  const mainSrc = readRepoFile('app.js');
+  assert.match(mainSrc, /elApiKey\.value = localStorage\.getItem\('fc_gemini_api_key'\)/);
+  assert.match(mainSrc, /elDeepSeekKey\.value = localStorage\.getItem\('fc_deepseek_api_key'\)/);
+  const saveCode = extractDeclCode(mainSrc, ['saveAiPreferences']);
+  const values = new Map();
+  const message = { textContent: '', style: {}, };
+  const ctx = createSandbox({
+    elProvider: { value: 'economy' },
+    elDefaultKeySlot: { value: 'deepseek' },
+    elGeminiModel: { value: 'gemini-3.5-flash-lite' },
+    elDeepSeekModel: { value: 'deepseek-flash' },
+    elApiKey: { value: ' gemini-test-key ' },
+    elDeepSeekKey: { value: ' deepseek-test-key ' },
+    elSaveDefaultsMsg: message,
+    localStorage: { setItem: (key, value) => values.set(key, String(value)) },
+    renderCostPreview() {}
+  });
+  vm.runInContext(saveCode, ctx);
+  ctx.saveAiPreferences(true);
+  assert.equal(values.get('fc_gemini_api_key'), 'gemini-test-key');
+  assert.equal(values.get('fc_deepseek_api_key'), 'deepseek-test-key');
+  assert.match(message.textContent, /সেভ হয়েছে/);
+
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  assert.match(cloneSrc, /oaGeminiKey'\)\.value = localStorage\.getItem\(STORAGE_KEYS\.geminiKey\)/);
+  assert.match(cloneSrc, /oaDeepseekKey'\)\.value = localStorage\.getItem\(STORAGE_KEYS\.deepseekKey\)/);
+  const bookmarkletSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.match(bookmarkletSrc, /savedApiKey = localStorage\.getItem\('fc_gemini_api_key'\)/);
+  assert.match(bookmarkletSrc, /savedDeepSeekKey = localStorage\.getItem\('fc_deepseek_api_key'\)/);
+  assert.match(bookmarkletSrc, /localStorage\.setItem\('fc_gemini_api_key', savedApiKey\)/);
+  assert.match(bookmarkletSrc, /localStorage\.setItem\('fc_deepseek_api_key', savedDeepSeekKey\)/);
 });
 
 test('Cloudflare R2 & Pages Consolidation: familycard-10n.pages.dev only, zero Firebase/Firestore refs remain', () => {

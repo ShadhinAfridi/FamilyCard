@@ -91,7 +91,7 @@
           <input type="password" id="oaCollectorToken" placeholder="অনুমোদিত রুম টোকেন দিন" autocomplete="off">
         </div>
         <div class="oa-field" style="justify-content:flex-end; color:#475569; font-size:0.75rem;">
-          AI কী বা সার্ভার টোকেন পেয়ারিং লিংকে পাঠানো হয় না।
+          AI কী এই সাইটের ব্রাউজারে সেভ থাকে; রুম টোকেন সেভ হয় না। AI কী বা সার্ভার টোকেন পেয়ারিং লিংকে পাঠানো হয় না।
         </div>
       </div>
       <div class="oa-chips" style="margin-top:8px;">
@@ -438,7 +438,18 @@
           </div>
           <div class="oa-field" style="grid-column:1 / -1;">
             <label for="s4Village">গ্রাম/বাড়ি নং, রোড নং, ব্লক নং, সেকশন*</label>
-            <input type="text" id="s4Village" value="বসাকুষ্টিয়া" placeholder="গ্রামের নাম লিখুন">
+            <select id="s4Village" required>
+              <option value="বসাকুষ্টিয়া">বসাকুষ্টিয়া</option>
+            </select>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+              <button type="button" id="btnToggleVillageLock" class="oa-btn oa-btn-outline oa-btn-sm" aria-pressed="false">🔒 এই গ্রাম লক করুন</button>
+              <span id="villageLockStatus" style="align-self:center; font-size:0.76rem; color:#475569;" aria-live="polite"></span>
+            </div>
+            <div style="display:flex; gap:6px; margin-top:8px;">
+              <input type="text" id="newVillageName" maxlength="80" placeholder="নতুন গ্রামের নাম লিখুন" autocomplete="off">
+              <button type="button" id="btnAddVillage" class="oa-btn oa-btn-outline oa-btn-sm">➕ গ্রাম যোগ</button>
+            </div>
+            <div id="villageListChips" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;" aria-label="সেভ করা গ্রামের তালিকা"></div>
           </div>
         </div>
         <div style="display:none;">
@@ -986,7 +997,14 @@
   <footer class="oa-sticky-footer">
     <div class="oa-footer-inner">
       <div class="oa-footer-progress"><div id="oaFooterProgressFill" class="oa-footer-progress-fill"></div></div>
-      <div style="font-size:0.78rem; font-weight:700; color:#334155;">
+      <div class="oa-footer-status">
+        <div>
+          <strong id="oaSurveyStatus" role="status" aria-live="polite">⏱️ সার্ভে শুরু হয়নি</strong>
+          <span id="oaSurveyClock" aria-live="off">০০:০০</span>
+        </div>
+        <small id="oaDraftSaveStatus" role="status" aria-live="polite">অটো-সেভ চালু</small>
+      </div>
+      <div class="oa-footer-readiness" style="font-size:0.78rem; font-weight:700; color:#334155;">
         প্রস্তুতি: <span id="oaReadinessText" style="color:#0f766e;">০%</span> • <span id="oaFooterAppId">নতুন আবেদন</span>
       </div>
       <div class="oa-chips" style="display:flex; gap:8px;">
@@ -995,6 +1013,16 @@
       </div>
     </div>
   </footer>
+
+  <dialog id="oaNewFormDialog" class="oa-confirm-dialog" aria-labelledby="oaNewFormDialogTitle">
+    <h2 id="oaNewFormDialogTitle">বর্তমান জরিপে তথ্য আছে</h2>
+    <p>নতুন আবেদন শুরু করার আগে বর্তমান তথ্য সংরক্ষণ বা বাতিল করুন। বাতিল করলে এই ডিভাইসের স্থানীয় ড্রাফট মুছে যাবে; সার্ভারে আগে থেকে থাকা আবেদন মুছবে না।</p>
+    <div class="oa-confirm-actions">
+      <button type="button" id="btnSaveAndNewForm" class="oa-btn oa-btn-primary">💾 ড্রাফট সেভ করে নতুন ফর্ম</button>
+      <button type="button" id="btnDiscardAndNewForm" class="oa-btn oa-btn-warn">🗑️ ড্রাফট বাতিল করে নতুন ফর্ম</button>
+      <button type="button" id="btnCancelNewForm" class="oa-btn oa-btn-outline">চালিয়ে যান</button>
+    </div>
+  </dialog>
 
   <script src="/online-application-family-card/household_dag.js?v=2.0.0"></script>
   <script src="/online-application-family-card/app.js?v=3.0.0"></script>

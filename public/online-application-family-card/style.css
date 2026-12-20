@@ -198,7 +198,10 @@ body.oa-cam-open {
   border-radius: 14px;
   overflow: hidden;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-  scroll-margin-top: 112px;
+  scroll-margin-top: 124px;
+}
+@media (max-width: 640px) {
+  .oa-step-card { scroll-margin-top: 60px; }
 }
 .oa-step-hdr {
   padding: 12px 14px;
@@ -248,6 +251,14 @@ body.oa-cam-open {
   gap: 10px;
 }
 .oa-step-card.collapsed .oa-step-body { display: none; }
+.oa-step-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+.oa-step-actions .oa-btn { min-width: 132px; }
 
 .oa-row {
   display: grid;
@@ -876,7 +887,17 @@ body.oa-cam-open {
   aspect-ratio: 3 / 2;
   object-fit: cover;
 }
-
+.oa-footer-status {
+  display: grid;
+  gap: 1px;
+  min-width: 180px;
+  font-size: 0.76rem;
+  color: #334155;
+}
+.oa-footer-status strong { color: #0f766e; }
+.oa-footer-status small { color: #475569; }
+.oa-footer-status .save-error { color: #b91c1c; }
+.oa-footer-status .save-pending { color: #a16207; }
 .oa-sticky-footer {
   position: fixed;
   bottom: 0;
@@ -899,9 +920,27 @@ body.oa-cam-open {
   flex-wrap: wrap;
 }
 @media (max-width: 600px) {
+  body { padding-bottom: calc(172px + env(safe-area-inset-bottom)); }
   .oa-footer-inner > .oa-chips { width: 100%; }
   .oa-footer-inner > .oa-chips .oa-btn { flex: 1; }
+  .oa-footer-inner { gap: 6px; }
+  .oa-footer-status { flex: 1 1 55%; min-width: 0; }
+  .oa-footer-readiness { flex: 1 1 35%; text-align: right; }
+  .oa-step-actions .oa-btn { flex: 1; min-width: 0; }
 }
+
+.oa-confirm-dialog {
+  width: min(94vw, 460px);
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 18px;
+  color: var(--text);
+  box-shadow: 0 18px 60px rgba(15, 23, 42, 0.3);
+}
+.oa-confirm-dialog::backdrop { background: rgba(15, 23, 42, 0.58); }
+.oa-confirm-dialog h2 { margin: 0 0 8px; font-size: 1rem; }
+.oa-confirm-dialog p { margin: 0 0 14px; color: var(--muted); font-size: 0.84rem; }
+.oa-confirm-actions { display: grid; gap: 8px; }
 
 .oa-queue-item {
   border: 1px solid #cbd5e1;

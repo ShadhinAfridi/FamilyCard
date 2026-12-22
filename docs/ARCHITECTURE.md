@@ -113,28 +113,71 @@ The architecture implements a triple-redundant backend to ensure zero downtime i
 
 ## 3. Communication & Synchronization Protocols
 
-### 3.1. Room-Based Pairing Protocol
-The main web app and clone app can pair a device by exchanging its room token for an eight-hour, room-scoped session. The bookmarklet can pair directly with a room token or consume a one-use code (5-minute expiry). Room tokens and device sessions are never added to share links; sessions stay in tab-scoped `sessionStorage`, while room codes persist in origin-scoped `localStorage`. A room-only link does not grant access. The default room remains `FC-101`.
+### 3.1. Room-Based Pairing, Draft Sync & Queue Lifecycle
+The main web app and clone app (`/online-application-family-card/`) pair a device by exchanging a room collector token or single-use pairing code (`5`-minute expiry, via `#pair=CODE` URL hash) for an eight-hour, room-scoped session persisted in origin-scoped `localStorage` (`fc_device_session_v1:<room>`). The bookmarklet can pair directly with a room token or consume a one-use code. Room tokens and device sessions are never added to share links, URL hashes are stripped after redemption, and a room-only link does not grant access. The default room remains `FC-101`.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Clone as Clone App
-    actor Tablet as Bookmarklet on Portal
-    participant Edge as Cloudflare Worker
-    participant R2 as Cloudflare R2
+    actor Collector as Field Collector (Clone App)
+    participant Clone as Clone App UI & Local Store
+    participant IDB as IndexedDB (Media & Outbox)
+    participant Edge as Cloudflare Worker / Node API
+    participant Store as R2 / Local JSON Store
+    actor Tablet as Operator (Bookmarklet on Portal)
 
-    Clone->>Edge: Create one-use room pairing code (authorized session)
-    Edge->>R2: Store room + expiry (no raw keys)
-    Tablet->>Edge: Redeem pairing code
-    Edge->>R2: Consume code; persist only session-token hash
-    Edge->>Tablet: Return short-lived room-scoped session
-    Clone->>Edge: Submit application with room/session headers
-    Edge->>R2: Persist shared application queue
-    Tablet->>Edge: Claim queue item in same room
-    Edge->>R2: Update queue state with CAS
-    Tablet->>Tablet: Detect Portal Tab & Trigger Reactive Auto-Fill
-    Tablet->>Edge: Acknowledge "Auto-Fill Completed"
+    Note over Collector,Store: 1. Room Pairing & Session Hydration
+    Collector->>Clone: Enter room token or open #pair=CODE invite link
+    alt Direct device connect
+        Clone->>Edge: POST /api/pairing-code (x-collector-token)
+        Edge->>Store: Store single-use 5m pairing code
+        Clone->>Edge: GET /api/pairing-code?code=CODE
+    else Invite link with #pair=CODE
+        Clone->>Edge: GET /api/pairing-code?code=CODE
+    end
+    Edge->>Store: Consume code; persist hashed session token
+    Edge-->>Clone: Return 8h room-scoped sessionToken
+    Clone->>Clone: Save fc_device_session_v1:<room> & strip URL hash
+    Clone->>Edge: Refresh /api/collectors, /api/applications & /api/events-ticket
+    Clone->>Edge: Open SSE /api/events?ticket=...
+
+    Note over Collector,IDB: 2. Survey Capture, Reactive DAG & Scoped Draft Sync
+    Collector->>Clone: Scan NID/BRC or edit Steps 1, 2, 2A, 3, 4, 5, 8
+    Clone->>Edge: POST /api/survey-timer (start / resume)
+    opt Document OCR Scan
+        Clone->>Edge: POST /api/ocr-nid (DeepSeek Flash primary, Gemini fallback)
+        Edge-->>Clone: Normalized bilingual JSON & OCR warnings
+    end
+    Clone->>Clone: Evaluate FC_HOUSEHOLD_DAG & Supervisor Pre-Check
+    Clone->>Clone: Auto-save form JSON to room/collector-scoped localStorage
+    Clone->>IDB: Persist compressed photos & offline backups
+
+    Note over Collector,Tablet: 3. Queue Submission, Bookmarklet Claim & Needs-Fix Loop
+    alt Online Submit
+        Collector->>Clone: Click "বুকমার্কলেটে পাঠান" (queued)
+        Clone->>Edge: POST /api/applications (queue_status=queued)
+        Edge->>Store: Guard against overwriting submitted, locked, or queued apps
+        Edge-->>Clone: 200 OK (appId + mediaSaved)
+        Edge-->>Tablet: Push SSE delta (application_queued)
+    else Offline Submit
+        Clone->>IDB: Save queued payload to offline_outbox
+        Clone-->>Collector: Show offline outbox confirmation
+        Note over Clone,Edge: Auto-flush when navigator.onLine returns
+    end
+
+    Tablet->>Edge: Claim queue item in same room (action=claim)
+    Edge->>Store: Update status=in_progress with 15m lock (CAS)
+    alt Operator finds issue and returns form
+        Tablet->>Edge: POST /api/applications (action=needs_fix, fixNote)
+        Edge-->>Clone: Push SSE delta (application_status)
+        Clone-->>Collector: Show needs_fix banner & quick-load button
+        Collector->>Clone: Open form, fix fields & resubmit to queued
+    else Operator completes portal submission
+        Tablet->>Tablet: Detect Portal Tab & Trigger Reactive Auto-Fill
+        Tablet->>Edge: POST /api/applications (action=submitted, govFamilyId)
+        Edge-->>Clone: Push SSE delta (application_status)
+        Clone-->>Collector: Show submitted banner & prompt New Form
+    end
 ```
 
 ### 3.2. Heartbeat & Presence Tracking

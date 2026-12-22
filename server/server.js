@@ -223,7 +223,8 @@ app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 const PROTECTED_API_PREFIXES = [
   '/api/cards', '/api/sync-card', '/api/houses', '/api/applications',
   '/api/room-messages', '/api/rooms', '/api/survey-timer', '/api/error-logs',
-  '/api/events', '/api/events-ticket', '/api/pairing-code', '/api/collectors', '/api/ocr-nid', '/api/extract-nid'
+  '/api/events', '/api/events-ticket', '/api/pairing-code', '/api/collectors', '/api/ocr-nid', '/api/extract-nid',
+  '/api/supervisor-review'
 ];
 const localDeviceSessions = new Map();
 const localEventTickets = new Map();
@@ -242,7 +243,7 @@ app.use('/api', async (req, res, next) => {
     try {
       const target = new URL(req.originalUrl || req.url, `${edgeOrigin}/`);
       const headers = {};
-      for (const name of ['content-type', 'authorization', 'x-admin-token', 'x-collector-token', 'x-device-session', 'x-fc-room']) {
+      for (const name of ['content-type', 'authorization', 'x-admin-token', 'x-collector-token', 'x-device-session', 'x-fc-room', 'x-fc-client']) {
         const value = req.headers[name];
         if (value) headers[name] = value;
       }
@@ -295,7 +296,7 @@ app.use('/api', async (req, res, next) => {
   if (!isAdmin && room && requestedRoomRaw && normalizeRoomCode(requestedRoomRaw) !== room) {
     return res.status(403).json({ success: false, error: 'Requested room does not match the authorized room.' });
   }
-  const requiredScope = requestPath.startsWith('/api/applications')
+  const requiredScope = (requestPath.startsWith('/api/applications') || requestPath.startsWith('/api/supervisor-review'))
     ? 'applications'
     : (requestPath.startsWith('/api/cards') || requestPath.startsWith('/api/sync-card'))
       ? 'cards'
@@ -2777,6 +2778,233 @@ async function handleExtractNidRoute(req, res) {
 app.post('/api/ocr-nid', handleExtractNidRoute);
 app.post('/api/extract-nid', handleExtractNidRoute);
 
+app.post('/api/supervisor-review', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const payload = (body && typeof body.payload === 'object' && body.payload) ? body.payload : body;
+    const context = (body && typeof body.context === 'object' && body.context) ? body.context : {};
+    const p = (payload && typeof payload === 'object') ? payload : {};
+    const s1 = p.step1 || {};
+    const s2 = p.step2 || {};
+    const s4 = p.step4 || {};
+    const s5 = p.step5 || {};
+    const s6 = p.step6 || {};
+    const s7 = p.step7_nominee || {};
+    const s8 = p.step8_eligibility || {};
+    const s9 = Array.isArray(p.step9_members) ? p.step9_members : [];
+    const s10 = p.step10_money || {};
+    const normDigits = (v = '') => String(v || '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+    const isYes = (v = '') => ['হ্যাঁ', 'হ্যা', 'yes', 'true', '1'].includes(String(v || '').trim().toLowerCase());
+    const blockers = [];
+    const warnings = [];
+    const autoFixes = {};
+    let score = 100;
+
+    const docNum = normDigits(s1.docNumber || s1.docNum || '').replace(/[^0-9]/g, '');
+    const validDoc = String(s1.docType || 'nid').toLowerCase() === 'birth_certificate'
+      ? /^\d{17}$/.test(docNum)
+      : /^(?:\d{10}|\d{13}|\d{17})$/.test(docNum);
+    if (!validDoc) {
+      blockers.push({ step: 1, field: 'docNumber', reason_bn: 'NID (১০/১৩/১৭ ডিজিট) বা জন্ম নিবন্ধন (১৭ ডিজিট) সঠিক নয়।', fix_hint_bn: 'মূল কার্ড দেখে নম্বর যাচাই করুন।' });
+      score -= 25;
+    }
+    const mobile = normDigits(s2.mobile || '').replace(/[^0-9]/g, '');
+    if (!/^01[3-9]\d{8}$/.test(mobile)) {
+      blockers.push({ step: 2, field: 'mobile', reason_bn: 'মোবাইল নম্বর অবশ্যই ১১ ডিজিটের বৈধ বাংলাদেশি নম্বর (013-019) হতে হবে।', fix_hint_bn: 'সঠিক মোবাইল নম্বর দিন।' });
+      score -= 15;
+    }
+    if (!String(s2.nameBn || '').trim()) {
+      blockers.push({ step: 2, field: 'nameBn', reason_bn: 'আবেদনকারীর বাংলা নাম খালি রয়েছে।', fix_hint_bn: 'NID অনুযায়ী বাংলা নাম পূরণ করুন।' });
+      score -= 15;
+    }
+    if (!String(s4.village || '').trim()) {
+      blockers.push({ step: 4, field: 'village', reason_bn: 'গ্রাম/বাড়ি/রোড ঠিকানা খালি রয়েছে।', fix_hint_bn: 'সংগ্রহ ও স্থায়ী ঠিকানা পূরণ করুন।' });
+      score -= 10;
+    }
+    const expectedTotal = 1 + s9.length;
+    if (Number(s5.totalMembers || 0) !== expectedTotal || (Number(s5.maleCount || 0) + Number(s5.femaleCount || 0) + Number(s5.transCount || 0)) !== expectedTotal) {
+      const fixedMale = [s1, ...s9].filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
+      const fixedTrans = [s1, ...s9].filter((m) => String(m?.gender || '').includes('তৃতীয়')).length;
+      const fixedFemale = Math.max(0, expectedTotal - fixedMale - fixedTrans);
+      autoFixes.step5 = { ...(s5 || {}), totalMembers: expectedTotal, maleCount: fixedMale, femaleCount: fixedFemale, transCount: fixedTrans, abroadTrans: s5.abroadTrans || 'না' };
+      blockers.push({ step: 5, field: 'totalMembers', reason_bn: `খানার মোট সদস্য (${Number(s5.totalMembers || 0)}) ও তালিকাভুক্ত সদস্য (${expectedTotal}) মিলছে না।`, fix_hint_bn: `মোট ${expectedTotal} জন সেট করুন।` });
+      score -= 15;
+    } else if (!s5.abroadTrans) {
+      autoFixes.step5 = { ...(s5 || {}), abroadTrans: 'না' };
+    }
+    const moneySum = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other'].reduce((acc, k) => acc + (Number(s10[k] || 0) || 0), 0);
+    if (moneySum !== 2500) {
+      const hasChild = s9.some((m) => /সন্তান|ছেলে|মেয়ে|নাতি/.test(String(m?.relation || '')));
+      autoFixes.step10_money = { food: hasChild ? 1000 : 1200, health: 500, education: hasChild ? 500 : 0, income: hasChild ? 500 : 800, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 };
+      blockers.push({ step: 10, field: 'step10_money', reason_bn: `অর্থ ব্যবহারের যোগফল ৳${moneySum} — অবশ্যই ঠিক ৳২,৫০০ হতে হবে।`, fix_hint_bn: 'অটো-ফিক্স দিয়ে ৳২,৫০০ ব্যালেন্স করুন।' });
+      score -= 15;
+    }
+    const seenDocs = new Set();
+    for (const [idx, mem] of [s1, ...s9].entries()) {
+      const num = normDigits(mem?.docNumber || mem?.docNum || '').replace(/[^0-9]/g, '');
+      if (!num) continue;
+      if (seenDocs.has(num)) {
+        blockers.push({ step: idx === 0 ? 1 : 9, field: 'docNumber', reason_bn: `একই NID/BRC (${num}) একাধিক সদস্যের জন্য ব্যবহৃত হয়েছে।`, fix_hint_bn: 'প্রকৃত সদস্যের আলাদা সনদ নম্বর দিন।' });
+        score -= 20;
+      }
+      seenDocs.add(num);
+    }
+    if (s1.dob) {
+      const yrMatch = normDigits(s1.dob).match(/\b(19\d\d|20\d\d)\b/);
+      if (yrMatch) {
+        const approxAge = new Date().getFullYear() - Number(yrMatch[1]);
+        if (approxAge < 18) {
+          blockers.push({ step: 1, field: 'dob', reason_bn: `আবেদনকারীর বয়স ১৮ বছরের কম (${approxAge} বছর) — অপ্রাপ্তবয়স্ক প্রধান আবেদনকারী হতে পারেন না।`, fix_hint_bn: '১৮+ প্রাপ্তবয়স্ক নারীকে আবেদনকারী করুন।' });
+          score -= 25;
+        }
+      }
+    }
+    if (s1.gender && !String(s1.gender).includes('নারী')) {
+      autoFixes.step1 = { ...(s1 || {}), gender: 'নারী' };
+      blockers.push({ step: 1, field: 'gender', reason_bn: 'প্রধান আবেদনকারী অবশ্যই "নারী" হতে হবে — পুরুষ হলে সুপারভাইজার/পোর্টাল আবেদন রিজেক্ট করবে।', fix_hint_bn: 'আবেদনকারীর লিঙ্গ নারী করুন।' });
+      score -= 25;
+    }
+    if (String(s2.maritalStatus || '').includes('বিবাহিত') && !String(s2.maritalStatus || '').includes('অবিবাহিত') && !String(s2.spouseBn || '').trim()) {
+      warnings.push({ step: 2, field: 'spouseBn', reason_bn: 'বৈবাহিক অবস্থা "বিবাহিত" কিন্তু স্বামীর নাম খালি রয়েছে।' });
+      score -= 5;
+    }
+    const householdReligion = String(s2.religion || '').trim();
+    const memberFixes = [];
+    let hasMemberFix = false;
+    const currentYear = new Date().getFullYear();
+    for (let idx = 0; idx < s9.length; idx++) {
+      const m = s9[idx] || {};
+      const mFix = { ...m };
+      let fixedThis = false;
+      const rel = String(m.relation || m.relationship || '').trim();
+      const marital = String(m.maritalStatus || '').trim();
+      const mRel = String(m.religion || '').trim();
+      const occ = String(m.occupation || '').trim();
+      const edu = String(m.education || '').trim();
+      const lit = String(m.literacy || '').trim();
+      const stuYes = m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা';
+      const yrM = m.dob ? normDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
+      const mAge = yrM ? (currentYear - Number(yrM[1])) : (Number.isFinite(Number(m.age)) && m.age !== '' ? Number(m.age) : null);
+      if (householdReligion && mRel && mRel !== householdReligion) {
+        mFix.religion = householdReligion;
+        fixedThis = true;
+        blockers.push({ step: 9, field: `member_${idx}_religion`, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর ধর্ম (${mRel}) পরিবারের ধর্ম (${householdReligion})-এর সাথে মিলছে না।` });
+        score -= 15;
+      } else if (householdReligion && !mRel) {
+        mFix.religion = householdReligion;
+        fixedThis = true;
+      }
+      if (rel === 'ছেলের বউ' && marital === 'অবিবাহিত') {
+        mFix.maritalStatus = 'বিবাহিত';
+        mFix.gender = 'নারী';
+        fixedThis = true;
+        blockers.push({ step: 9, field: `member_${idx}_marital`, reason_bn: `ছেলের বউ "${m.nameBn || (idx + 2)}" কখনো "অবিবাহিত" হতে পারেন না।` });
+        score -= 15;
+      }
+      if (mAge !== null && mAge < 18 && marital.includes('বিবাহিত') && !marital.includes('অবিবাহিত')) {
+        warnings.push({ step: 9, field: `member_${idx}_child_marriage`, confirm_required: true, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর বয়স ${mAge} বছর (<১৮) এবং বৈবাহিক অবস্থা "বিবাহিত" — বাল্যবিবাহ সত্যি হলে যাচাই করে কনফার্ম করুন, নতুবা "অবিবাহিত" করুন।` });
+        score -= 4;
+      }
+      if (isYes(m.govtJob) && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য/.test(occ)) {
+        mFix.govtJob = 'না';
+        fixedThis = true;
+        blockers.push({ step: 9, field: `member_${idx}_govtJob`, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর পেশা "${occ}" (সরকারি চাকরি নয়), কিন্তু সরকারি চাকরিজীবী "হ্যাঁ" দেওয়া আছে।` });
+        score -= 15;
+      }
+      const isIllit = /নিরক্ষর|শিক্ষা\s*প্রতিষ্ঠানে\s*যায়নি|শিক্ষা\s*প্রতিষ্ঠানে\s*যায়নি/.test(edu);
+      if (stuYes && ((mAge !== null && (mAge <= 4 || mAge > 34)) || isIllit)) {
+        mFix.isStudent = 'না';
+        fixedThis = true;
+        blockers.push({ step: 9, field: `member_${idx}_isStudent`, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}" পড়াশোনা করেন না বা বয়সসীমার (৩–৩৪) বাইরে, তবুও "বর্তমান শিক্ষার্থী = হ্যাঁ" দেওয়া।` });
+        score -= 12;
+      }
+      if (isIllit && (lit.includes('পড়তে ও লিখতে') || lit.includes('পড়তে ও লিখতে'))) {
+        mFix.literacy = 'কোনোটিই পারেন না';
+        fixedThis = true;
+        warnings.push({ step: 9, field: `member_${idx}_literacy`, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}" নিরক্ষর কিন্তু "পড়তে ও লিখতে পারেন" দেওয়া।` });
+        score -= 5;
+      }
+      memberFixes.push(mFix);
+      if (fixedThis) hasMemberFix = true;
+    }
+    if (hasMemberFix) autoFixes.step9_members = memberFixes;
+    if (Number(s5.abroadMale || 0) > Number(s5.maleCount || 0) || Number(s5.abroadFemale || 0) > Number(s5.femaleCount || 0) || Number(s5.abroadTrans || 0) > Number(s5.transCount || 0)) {
+      blockers.push({ step: 5, field: 'abroad', reason_bn: 'বিদেশে থাকা সদস্য সংখ্যা মোট সদস্যের চেয়ে বেশি হতে পারে না।' });
+      score -= 12;
+    }
+    if (/পাকা|ছাদ/.test(String(s8.roofMaterial || '')) && /মাটি|বাঁশ/.test(String(s8.wallMaterial || ''))) {
+      warnings.push({ step: 8, field: 'wallMaterial', reason_bn: 'ছাদ পাকা/কংক্রিট অথচ ঘরের দেয়াল মাটি/বাঁশ দেওয়া।' });
+      score -= 6;
+    }
+    if (String(s8.cookingFuel || '').includes('এলপিজি') && (!normDigits(s8.lpgUsage || '').replace(/[^0-9]/g, '') || Number(normDigits(s8.lpgUsage || '').replace(/[^0-9]/g, '')) === 0)) {
+      warnings.push({ step: 8, field: 'lpgUsage', reason_bn: 'রান্নার জ্বালানি এলপিজি গ্যাস কিন্তু গ্যাসের পরিমাণ ০ কেজি দেওয়া।' });
+      score -= 5;
+    }
+    if (!String(s7.nameBn || '').trim() && s9.length > 0) {
+      warnings.push({ step: 7, field: 'nominee', reason_bn: 'নমিনীর তথ্য খালি রয়েছে।' });
+      score -= 5;
+    }
+    if (!String(s6.accountType || '').trim()) {
+      warnings.push({ step: 6, field: 'accountType', reason_bn: 'ব্যাংক বা এমএফএস হিসাবের ধরন নির্বাচন করা হয়নি।' });
+      score -= 5;
+    } else if (/এমএফএস|বিকাশ|নগদ|রকেট|mfs/i.test(String(s6.accountType || ''))) {
+      const mfsNum = normDigits(s6.accountNumber || '').replace(/[^0-9]/g, '');
+      if (!/^01[3-9]\d{8}$/.test(mfsNum)) {
+        blockers.push({ step: 6, field: 'accountNumber', reason_bn: 'এমএফএস (বিকাশ/নগদ/রকেট) নম্বরটি অবশ্যই ১১ ডিজিটের বৈধ মোবাইল নম্বর হতে হবে।', fix_hint_bn: '১১ ডিজিটের MFS নম্বর দিন।' });
+        score -= 12;
+      }
+    } else if (/ব্যাংক|bank/i.test(String(s6.accountType || ''))) {
+      if (!String(s6.accountNumber || '').trim() || !String(s6.bankName || '').trim()) {
+        warnings.push({ step: 6, field: 'accountNumber', reason_bn: 'ব্যাংক নাম বা হিসাব নম্বর খালি রয়েছে।' });
+        score -= 8;
+      }
+    }
+    if (context?.mediaFlags) {
+      const mf = context.mediaFlags;
+      const missingMedia = [!mf.photo && 'আবেদনকারীর ছবি', !mf.signature && 'স্বাক্ষর', !mf.house && 'বাড়ির ছবি'].filter(Boolean);
+      if (missingMedia.length) {
+        warnings.push({ step: 3, field: 'media', reason_bn: `ধাপ ৩-এ ${missingMedia.join(', ')} সংযুক্ত নেই — পোর্টালে সাবমিটের আগে অবশ্যই লাগবে।` });
+        score -= (mf.photo ? 4 : 10);
+      }
+    }
+    const rawStep = context?.step ?? context?.activeStep ?? context?.page ?? null;
+    const targetStep = (rawStep !== null && rawStep !== undefined && rawStep !== '' && rawStep !== 'all' && Number.isInteger(Number(rawStep)) && Number(rawStep) >= 1 && Number(rawStep) <= 11)
+      ? Number(rawStep)
+      : null;
+    const stepFixKeyMap = {
+      1: ['step1'], 2: ['step2'], 3: [], 4: ['step4'], 5: ['step5'], 6: ['step6'],
+      7: ['step7_nominee'], 8: ['step8_eligibility'], 9: ['step9_members'], 10: ['step10_money'], 11: ['step11']
+    };
+    const scopedBlockers = targetStep ? blockers.filter((b) => Number(b.step) === targetStep) : blockers;
+    const scopedWarnings = targetStep ? warnings.filter((w) => Number(w.step) === targetStep) : warnings;
+    const scopedAutoFixes = targetStep
+      ? Object.fromEntries((stepFixKeyMap[targetStep] || []).filter((k) => autoFixes[k] !== undefined).map((k) => [k, autoFixes[k]]))
+      : autoFixes;
+    const scopedScore = targetStep
+      ? Math.max(0, Math.min(100, 100 - (scopedBlockers.length * 18) - (scopedWarnings.length * 5)))
+      : Math.max(0, Math.min(100, score));
+    const clampedScore = scopedScore;
+    const risk_level = scopedBlockers.length > 0 ? 'critical' : (clampedScore < 60 ? 'high' : (clampedScore < 85 ? 'medium' : 'low'));
+    const stepPrefix = targetStep ? `ধাপ ${targetStep}: ` : '';
+    res.json({
+      success: true,
+      approval_score: clampedScore,
+      risk_level,
+      summary_bn: scopedBlockers.length
+        ? `${stepPrefix}${scopedBlockers.length}টি জরুরি ত্রুটি সংশোধন করলে ${targetStep ? 'এই ধাপ' : 'আবেদনটি সাবমিটের জন্য'} প্রস্তুত হবে।`
+        : (scopedWarnings.length ? `${stepPrefix}ব্লকার নেই, তবে নীতিমালা-সংক্রান্ত সতর্কতা যাচাই করুন।` : `${targetStep ? `ধাপ ${targetStep}-এর সব তথ্য সামঞ্জস্যপূর্ণ ও প্রস্তুত।` : 'আবেদনটি নীতিমালা ও ৪৬৩টি সফল আবেদনের মানদণ্ড অনুযায়ী প্রস্তুত।'}`),
+      blockers: scopedBlockers,
+      warnings: scopedWarnings,
+      auto_fixes: scopedAutoFixes,
+      scoped_step: targetStep,
+      model_used: 'deterministic-policy-v2',
+      context_mode: context?.mode || 'default'
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || 'Supervisor review failed' });
+  }
+});
+
 const SERVER_ERROR_LOGS = [];
 app.post('/api/error-logs', async (req, res) => {
   try {
@@ -3978,44 +4206,130 @@ app.get('/api/applications', async (req, res) => {
       return res.json({ success: true, application, media });
     }
 
-    if (nidCheck || String(req.query.doc || '').trim()) {
+    const govFidCheck = normalizeDigits(req.query.govFamilyId || req.query.gov_family_id || '').replace(/[^0-9]/g, '');
+    const memberDocsParam = String(req.query.memberDocs || '').trim();
+    const excludeAppId = String(req.query.excludeAppId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+    const docsMatchVariants = (a, b) => {
+      if (!a || !b) return false;
+      if (a === b) return true;
+      if (a.length === 13 && b.length === 17 && b.endsWith(a)) return true;
+      if (b.length === 13 && a.length === 17 && a.endsWith(b)) return true;
+      return false;
+    };
+
+    if (memberDocsParam) {
+      const checkDocs = Array.from(new Set(memberDocsParam.split(',').map((d) => normalizeDigits(d).replace(/[^0-9]/g, '')).filter((d) => d.length >= 10))).slice(0, 40);
+      const conflicts = [];
+      if (checkDocs.length) {
+        for (const [k, rawDoc] of Object.entries(store.apps || {})) {
+          const parsed = normalizeStoredSurveyApplication(rawDoc, k);
+          if (!parsed || (excludeAppId && parsed.appId === excludeAppId)) continue;
+          const appDoc = normalizeDigits(parsed.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+          for (const md of checkDocs) {
+            if (appDoc && docsMatchVariants(md, appDoc)) {
+              conflicts.push({
+                memberDoc: md, matchedRole: 'applicant',
+                matchedMemberName: parsed.applicantNameBn || parsed.applicantNameEn || '',
+                matchedAppId: parsed.appId, matchedApplicantName: parsed.applicantNameBn || parsed.applicantNameEn || '',
+                matchedApplicantDoc: appDoc, matchedQueueStatus: parsed.queueStatus || 'queued',
+                matchedGovFamilyId: parsed.govFamilyId || ''
+              });
+            }
+            const mems = Array.isArray(parsed.payload?.step9_members) ? parsed.payload.step9_members : [];
+            for (const mem of mems) {
+              const mDoc = normalizeDigits(mem?.docNumber || mem?.docNum || '').replace(/[^0-9]/g, '');
+              if (mDoc && docsMatchVariants(md, mDoc)) {
+                conflicts.push({
+                  memberDoc: md, matchedRole: 'member',
+                  matchedMemberName: mem.nameBn || mem.nameEn || '',
+                  matchedAppId: parsed.appId, matchedApplicantName: parsed.applicantNameBn || parsed.applicantNameEn || '',
+                  matchedApplicantDoc: appDoc, matchedQueueStatus: parsed.queueStatus || 'queued',
+                  matchedGovFamilyId: parsed.govFamilyId || ''
+                });
+              }
+            }
+          }
+        }
+      }
+      return res.json({ success: true, conflicts });
+    }
+
+    if (nidCheck || govFidCheck || String(req.query.doc || '').trim()) {
+      const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
+      const isAdmin = Boolean(adminToken && String(req.headers['x-admin-token'] || '').trim() === adminToken);
+      const nidRoomFilter = (!isAdmin && (req.headers['x-fc-room'] || req.query.room))
+        ? normalizeRoomCode(req.headers['x-fc-room'] || req.query.room)
+        : '';
       let foundApp = null;
+      let memberMatch = null;
       if (nidCheck) {
         const directIds = [`APP_${nidCheck}`];
         if (nidCheck.length === 17) directIds.push(`APP_${nidCheck.slice(4)}`);
         for (const candId of directIds) {
           if (store.apps?.[candId]) {
-            foundApp = normalizeStoredSurveyApplication(store.apps[candId], candId);
-            break;
-          }
-        }
-        if (!foundApp) {
-          for (const [k, rawDoc] of Object.entries(store.apps || {})) {
-            const parsed = normalizeStoredSurveyApplication(rawDoc, k);
-            if (parsed && parsed.canonicalDocNumber === nidCheck) {
-              foundApp = parsed;
+            const parsedCand = normalizeStoredSurveyApplication(store.apps[candId], candId);
+            if (parsedCand && (!nidRoomFilter || parsedCand.roomCode === nidRoomFilter)) {
+              foundApp = parsedCand;
               break;
             }
           }
         }
       }
-      return res.json({ success: true, exists: Boolean(foundApp), application: foundApp, applications: foundApp ? [foundApp] : [] });
+      if (!foundApp) {
+        for (const [k, rawDoc] of Object.entries(store.apps || {})) {
+          const parsed = normalizeStoredSurveyApplication(rawDoc, k);
+          if (!parsed || (nidRoomFilter && parsed.roomCode !== nidRoomFilter)) continue;
+          const gFid = normalizeDigits(parsed.govFamilyId || '').replace(/[^0-9]/g, '');
+          if ((nidCheck && docsMatchVariants(nidCheck, parsed.canonicalDocNumber || '')) || (govFidCheck && gFid && gFid === govFidCheck)) {
+            foundApp = parsed;
+            break;
+          }
+          if (nidCheck && !memberMatch) {
+            const mems = Array.isArray(parsed.payload?.step9_members) ? parsed.payload.step9_members : [];
+            const hit = mems.find((m) => docsMatchVariants(nidCheck, normalizeDigits(m?.docNumber || m?.docNum || '').replace(/[^0-9]/g, '')));
+            if (hit) {
+              memberMatch = { memberName: hit.nameBn || hit.nameEn || '', relation: hit.relation || '', application: parsed };
+            }
+          }
+        }
+      }
+      let media = null;
+      if (foundApp && includeMedia) {
+        const mf = store.appMedia?.[foundApp.appId];
+        if (mf && typeof mf === 'object') {
+          media = {
+            photoData: mf.photo_data || mf.photoData || '',
+            signatureData: mf.signature_data || mf.signatureData || '',
+            houseData: mf.house_data || mf.houseData || '',
+            nidFrontData: mf.nid_front_data || mf.nidFrontData || '',
+            nidBackData: mf.nid_back_data || mf.nidBackData || ''
+          };
+        }
+      }
+      return res.json({ success: true, exists: Boolean(foundApp), application: foundApp, media, memberMatch, applications: foundApp ? [foundApp] : [] });
     }
 
-    const limit = Math.min(300, Math.max(1, parseInt(req.query.limit, 10) || 120));
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 120));
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const statusFilter = String(req.query.status || 'all').trim().toLowerCase();
     const roomFilter = req.query.room ? normalizeRoomCode(req.query.room) : '';
     const collectorFilter = String(req.query.collector || '').trim();
+    const dateFilter = String(req.query.date || '').trim();
+    const searchFilter = normalizeDigits(String(req.query.q || '').trim()).toLowerCase();
     const liteMode = req.query.lite === '1';
 
     let allApps = Object.entries(store.apps || {})
       .map(([k, v]) => normalizeStoredSurveyApplication(v, k))
       .filter(Boolean)
-      .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+      .sort((a, b) => (b.updatedAtMs || b.submittedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.submittedAtMs || a.createdAtMs || 0));
     if (roomFilter) allApps = allApps.filter((a) => a.roomCode === roomFilter);
 
     const todayDhakaKey = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
-    const toDhakaDayKey = (ms) => new Date((Number(ms) || Date.now()) + 6 * 3600000).toISOString().slice(0, 10);
+    const toDhakaDayKey = (ms) => {
+      const n = Number(ms) || 0;
+      return n > 0 ? new Date(n + 6 * 3600000).toISOString().slice(0, 10) : '';
+    };
+    const getAppEventTs = (a) => Number(a?.updatedAtMs || a?.submittedAtMs || a?.createdAtMs || 0) || 0;
     const summary = {
       total: allApps.length,
       draft: 0,
@@ -4037,6 +4351,7 @@ app.get('/api/applications', async (req, res) => {
         topFields: []
       }
     };
+    const availableDatesSet = new Set();
     for (const a of allApps) {
       if (a.canonicalDocNumber) summary.docHashes.push(a.canonicalDocNumber);
       const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
@@ -4044,7 +4359,7 @@ app.get('/api/applications', async (req, res) => {
       const cName = a.collectorName || 'অজানা';
       if (!summary.byCollector[cName]) {
         summary.byCollector[cName] = {
-          total: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0,
+          total: 0, draft: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0,
           todayTotal: 0, todaySubmitted: 0,
           ocrTracked: 0, cleanOcrCount: 0, ocrCorrectedCount: 0, totalCorrectedFields: 0,
           accuracyPct: null, topCorrectedFields: {}
@@ -4053,7 +4368,8 @@ app.get('/api/applications', async (req, res) => {
       const cRec = summary.byCollector[cName];
       cRec.total += 1;
       if (cRec[st] !== undefined) cRec[st] += 1;
-      const appDay = toDhakaDayKey(a.updatedAtMs || a.createdAtMs || 0);
+      const appDay = toDhakaDayKey(getAppEventTs(a) || Date.now());
+      if (appDay) availableDatesSet.add(appDay);
       if (appDay === todayDhakaKey) {
         summary.todayTotal += 1;
         cRec.todayTotal += 1;
@@ -4100,8 +4416,22 @@ app.get('/api/applications', async (req, res) => {
     let filtered = allApps;
     if (statusFilter && statusFilter !== 'all') filtered = filtered.filter((a) => a.queueStatus === statusFilter);
     if (collectorFilter) filtered = filtered.filter((a) => a.collectorName === collectorFilter);
-    filtered.sort((a, b) => (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0));
+    if (dateFilter && /^\d{4}-\d{2}-\d{2}$/.test(dateFilter)) {
+      filtered = filtered.filter((a) => toDhakaDayKey(getAppEventTs(a)) === dateFilter);
+    }
+    if (searchFilter) {
+      filtered = filtered.filter((a) => {
+        const hay = normalizeDigits(`${a.applicantNameBn || ''} ${a.applicantNameEn || ''} ${a.canonicalDocNumber || ''} ${a.collectorName || ''} ${a.mobileNumber || ''} ${a.govFamilyId || ''} ${a.village || ''}`).toLowerCase();
+        return hay.includes(searchFilter);
+      });
+    }
+    filtered.sort((a, b) => getAppEventTs(b) - getAppEventTs(a));
     summary.docHashes = Array.from(new Set(summary.docHashes));
+    summary.availableDates = Array.from(availableDatesSet).sort((a, b) => b.localeCompare(a));
+    const totalItems = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+    const safePage = Math.min(page, totalPages);
+    const startIdx = (safePage - 1) * limit;
     const stripMediaForLite = (app) => {
       if (!liteMode || !app || typeof app !== 'object') return app;
       const copy = { ...app };
@@ -4130,7 +4460,19 @@ app.get('/api/applications', async (req, res) => {
       }
       return copy;
     };
-    res.json({ success: true, applications: filtered.slice(0, limit).map(stripMediaForLite), summary });
+    res.json({
+      success: true,
+      applications: filtered.slice(startIdx, startIdx + limit).map(stripMediaForLite),
+      pagination: {
+        page: safePage,
+        limit,
+        totalItems,
+        totalPages,
+        hasPrev: safePage > 1,
+        hasNext: safePage < totalPages
+      },
+      summary
+    });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message, applications: [] });
   }
@@ -4140,9 +4482,20 @@ async function handleApplicationsWriteRoute(req, res) {
   try {
     const raw = req.body || {};
     const action = String(raw.action || 'upsert').trim().toLowerCase();
+    const clientHeader = String(req.headers['x-fc-client'] || '').trim().toLowerCase();
+    const isBookmarkletClient = clientHeader === 'bookmarklet' || String(raw.source || '').trim().toLowerCase() === 'bookmarklet';
     const now = Date.now();
+    const STATUS_ONLY_ACTIONS = new Set(['claim', 'release', 'needs_fix', 'submitted', 'link_family_id']);
 
-    if (['claim', 'release', 'needs_fix', 'submitted', 'link_family_id'].includes(action)) {
+    if (isBookmarkletClient && !STATUS_ONLY_ACTIONS.has(action)) {
+      return res.status(403).json({
+        success: false,
+        readOnly: true,
+        error: 'বুকমার্কলেট থেকে আবেদনের তথ্য এডিট বা পরিবর্তন বন্ধ আছে — শুধু স্ট্যাটাস আপডেট করা যাবে। তথ্য এডিট করতে Clone App ব্যবহার করুন।'
+      });
+    }
+
+    if (STATUS_ONLY_ACTIONS.has(action)) {
       const targetId = String(raw.appId || raw.app_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
       if (!targetId) return res.status(400).json({ success: false, error: 'appId প্রয়োজন।' });
       const store = loadServerStore();
@@ -4208,12 +4561,12 @@ async function handleApplicationsWriteRoute(req, res) {
           nextRec.govFamilyId = gfid;
           nextRec.gov_family_id = gfid;
         }
-        if (raw.payload && typeof raw.payload === 'object') {
+        if (!isBookmarkletClient && raw.payload && typeof raw.payload === 'object') {
           const mergedPayload = stripLargePayloadFields({ ...(existing.payload || {}), ...raw.payload });
           nextRec.payload = mergedPayload;
           delete nextRec.payload_json;
         }
-        if (Number.isFinite(Number(raw.memberCount)) && Number(raw.memberCount) > 0) {
+        if (!isBookmarkletClient && Number.isFinite(Number(raw.memberCount)) && Number(raw.memberCount) > 0) {
           nextRec.memberCount = Math.round(Number(raw.memberCount));
           nextRec.member_count = nextRec.memberCount;
         }
@@ -4272,6 +4625,19 @@ async function handleApplicationsWriteRoute(req, res) {
         return res.json({ success: true, updatedExisting: true, application: existingApp });
       }
       return res.status(409).json({ success: false, duplicate: true, error: `এই NID/BRC (${canonicalDoc}) ইতিমধ্যেই সরকারি পোর্টালে সাবমিট করা হয়েছে।`, application: existingApp });
+    }
+    if (
+      existingApp
+      && existingApp.queueStatus === 'queued'
+      && queueStatus === 'draft'
+      && !raw.forceOverwrite
+    ) {
+      return res.status(409).json({
+        success: false,
+        duplicate: true,
+        error: `এই NID/BRC (${canonicalDoc}) ইতিমধ্যেই কিউতে পাঠানো হয়েছে — ড্রাফট হিসেবে ওভাররাইট করা যাবে না।`,
+        application: existingApp
+      });
     }
     const existingLockAgeMs = now - (existingApp?.claimedAtMs || 0);
     if (

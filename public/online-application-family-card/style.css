@@ -19,7 +19,7 @@
 }
 
 * { box-sizing: border-box; }
-html { overflow-x: clip; }
+html { overflow-x: clip; scroll-padding-bottom: 180px; }
 body {
   margin: 0;
   font-family: var(--font-bn);
@@ -27,7 +27,7 @@ body {
   color: var(--text);
   line-height: 1.5;
   overflow-x: clip;
-  padding-bottom: calc(116px + env(safe-area-inset-bottom));
+  padding-bottom: calc(144px + env(safe-area-inset-bottom));
 }
 body.oa-cam-open {
   overflow: hidden;
@@ -173,6 +173,12 @@ body.oa-cam-open {
 }
 @media (max-width: 640px) {
   .oa-step-pills { top: 0; z-index: 65; }
+}
+@media (min-width: 760px) {
+  .oa-step-pills {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
 }
 .oa-step-pill {
   flex: 0 0 auto;
@@ -920,7 +926,7 @@ body.oa-cam-open {
   flex-wrap: wrap;
 }
 @media (max-width: 600px) {
-  body { padding-bottom: calc(172px + env(safe-area-inset-bottom)); }
+  body { padding-bottom: calc(196px + env(safe-area-inset-bottom)); }
   .oa-footer-inner > .oa-chips { width: 100%; }
   .oa-footer-inner > .oa-chips .oa-btn { flex: 1; }
   .oa-footer-inner { gap: 6px; }
@@ -942,6 +948,49 @@ body.oa-cam-open {
 .oa-confirm-dialog p { margin: 0 0 14px; color: var(--muted); font-size: 0.84rem; }
 .oa-confirm-actions { display: grid; gap: 8px; }
 
+.oa-queue-controls {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 6px;
+  align-items: center;
+}
+.oa-queue-controls input,
+.oa-queue-controls select {
+  padding: 6px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  background: #f8fafc;
+  color: #0f172a;
+}
+@media (max-width: 600px) {
+  .oa-queue-controls {
+    grid-template-columns: 1fr 1fr;
+  }
+  .oa-queue-controls input {
+    grid-column: 1 / -1;
+  }
+}
+.oa-queue-date-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.oa-queue-date-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+  font-size: 0.76rem;
+  font-weight: 800;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
 .oa-queue-item {
   border: 1px solid #cbd5e1;
   border-radius: 10px;
@@ -952,6 +1001,31 @@ body.oa-cam-open {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.oa-queue-time {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #0369a1;
+  margin-top: 2px;
+}
+.oa-queue-pagination {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oa-queue-page-info {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #334155;
+}
+.oa-q-tab-cnt {
+  opacity: 0.85;
+  font-size: 0.72rem;
 }
 .oa-status-tag {
   padding: 2px 8px;
@@ -1043,4 +1117,43 @@ body.oa-cam-open {
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* Single-Page-Per-Step Survey Wizard */
+.oa-wrap[data-wizard-view="start"] #oaStepPills,
+.oa-wrap[data-wizard-view="start"] #oaTwoPersonModeBanner,
+.oa-wrap[data-wizard-view="start"] .oa-step-card,
+.oa-wrap[data-wizard-view="start"] #oaPmtGateSection,
+.oa-wrap[data-wizard-view="start"] #oaSubmissionSuccessPage {
+  display: none !important;
+}
+.oa-wrap[data-wizard-view="steps"] #oaStartPage,
+.oa-wrap[data-wizard-view="steps"] #oaSubmissionSuccessPage {
+  display: none !important;
+}
+.oa-wrap[data-wizard-view="steps"] .oa-step-card:not(.oa-wizard-active) {
+  display: none !important;
+}
+.oa-wrap[data-wizard-view="steps"] .oa-step-card.oa-wizard-active {
+  display: block !important;
+}
+#s2AutoIdentityWrap.is-collapsed {
+  display: none !important;
+}
+
+.oa-wrap[data-wizard-view="steps"] .oa-step-card.oa-wizard-active:not(.collapsed) .oa-step-body {
+  display: flex;
+}
+.oa-wrap[data-wizard-view="steps"] #oaPmtGateSection {
+  display: block !important;
+}
+.oa-wrap[data-wizard-view="submitted"] #oaStartPage,
+.oa-wrap[data-wizard-view="submitted"] #oaStepPills,
+.oa-wrap[data-wizard-view="submitted"] #oaTwoPersonModeBanner,
+.oa-wrap[data-wizard-view="submitted"] .oa-step-card,
+.oa-wrap[data-wizard-view="submitted"] #oaPmtGateSection {
+  display: none !important;
+}
+.oa-wrap[data-wizard-view="submitted"] #oaSubmissionSuccessPage {
+  display: block !important;
 }

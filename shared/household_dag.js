@@ -586,19 +586,33 @@
       m.maritalStatus = 'বিবাহিত';
     }
 
-    // Rule: Age 0 to 4 years
+    if (relNorm === 'ছেলের বউ') {
+      m.gender = 'নারী';
+      if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') {
+        m.maritalStatus = 'বিবাহিত';
+      }
+    }
+    if (/বেসরকারি/i.test(_dagNormalizeBn(m.occupation || ''))) {
+      m.govtJob = 'না';
+    }
+
+    // Rule: Age 0 to 4 years (never a current student; not in school)
     if (age !== null && age >= 0 && age <= 4) {
       m.literacy = 'কোনোটিই পারেন না';
       m.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
-      m.isStudent = 'হ্যাঁ';
+      m.isStudent = 'না';
       m.occupation = 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)';
       m.healthStatus = isDisabled ? 'প্রতিবন্ধী' : (age <= 2 ? 'সম্পূর্ণ অক্ষম' : 'আংশিক কর্মক্ষম');
       m.annualIncome = '0';
       m.govtJob = 'না';
-      if (!isSelf && relNorm !== 'স্বামী') {
+      if (!isSelf && relNorm !== 'স্বামী' && relNorm !== 'ছেলের বউ') {
         m.maritalStatus = 'অবিবাহিত';
       }
       return m;
+    }
+
+    if (age !== null && age > 34 && (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা')) {
+      m.isStudent = 'না';
     }
 
     // Rule: বর্তমানে শিক্ষার্থী? (৩–৩৪ বছর) == হ্যাঁ/হ্যা (for age >= 5 or unknown age)
@@ -729,7 +743,7 @@
       if (m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা' || Boolean(String(m.govCardType || '').trim())) {
         anySafetyNet = true;
       }
-      if (m.govtJob === 'হ্যাঁ' || m.govtJob === 'হ্যা' || /সরকারি\s*চাক|mpo|এমপিও/i.test(_dagNormalizeBn(m.occupation || ''))) {
+      if (m.govtJob === 'হ্যাঁ' || m.govtJob === 'হ্যা' || (!/বেসরকারি/i.test(_dagNormalizeBn(m.occupation || '')) && /(?:^|[^ে])সরকারি\s*চাক|mpo|এমপিও/i.test(_dagNormalizeBn(m.occupation || '')))) {
         anyGovtJob = true;
       }
       const inc = Number(_dagNormalizeDigits(String(m.annualIncome ?? '0')).replace(/[^0-9.]/g, '')) || 0;
@@ -908,23 +922,65 @@
       }
     }
 
-    // DQ-1..DQ-4: Bangladesh Family Card 2026 Policy Disqualifiers
-    if (proj.metrics.anyGovtJob) {
-      disqualifiers.push({ id: 'DQ-1', step: 9, text: 'সরকারি/MPO চাকুরিজীবী পাওয়া গেছে — ২০২৬ নীতিমালায় এই পরিবার ফ্যামিলি কার্ডের জন্য অযোগ্য হতে পারে!' });
-    }
-    const landNorm = _dagNormalizeBn(s8.total_land || '');
-    if (/০\.৫১|১\.০১|১\.০০\s*একর|০\.৫১\s*-/.test(landNorm)) {
-      disqualifiers.push({ id: 'DQ-2', step: 8, text: `মোট জমি "${s8.total_land}" (৫০ শতকের বেশি হলে পরিবার অযোগ্য হতে পারে — নিশ্চিত করুন)` });
-    }
-    const assets = Array.isArray(s8.assets_owned) ? s8.assets_owned.map(_dagNormalizeBn) : [];
-    if (assets.some((a) => a === 'গাড়ী' || a === 'গাড়ী')) {
-      disqualifiers.push({ id: 'DQ-3', step: 8, text: 'পরিসম্পদে "গাড়ী" টিক দেওয়া আছে (BRTA যানবাহন মালিক অযোগ্য — ভুলবশত টিক পড়েছে কিনা দেখুন!)' });
-    }
-    if (proj.metrics.totalAnnualIncome > 350000) {
-      disqualifiers.push({ id: 'DQ-4', step: 9, text: `পরিবারের মোট বাৎসরিক আয় ৳${_dagToBnDigits(proj.metrics.totalAnnualIncome)} — উচ্চ আয়ের কারণে PMT স্কোর ৮১৪ ছাড়াতে পারে` });
+    // Data Consistency & Anti-Rejection Rules (Zero card-eligibility/PMT rejection scoring)
+    const appGenderNorm = _dagNormalizeBn(s1.gender || '');
+    if (appGenderNorm && !appGenderNorm.includes('নারী')) {
+      blockers.push({
+        id: 'SUP-GENDER-FEMALE',
+        step: 1,
+        text: 'মূল আবেদনকারী অবশ্যই নারী হতে হবে — পুরুষ আবেদনকারী হলে সুপারভাইজার/পোর্টাল রিজেক্ট করবে!'
+      });
     }
 
-    // PMT-1..PMT-8: Soft Contradiction Checks
+    const householdRelNorm = _dagNormalizeBn(s2.religion || '');
+    for (let i = 0; i < proj.allMembers.length; i++) {
+      const m = proj.allMembers[i];
+      const mAge = computeAgeYears(m.dob || '', m.age ?? '');
+      const mRelNorm = _dagNormalizeBn(m.relation || m.relationship || '');
+      const mMaritalNorm = _dagNormalizeBn(m.maritalStatus || '');
+      const mReligionNorm = _dagNormalizeBn(m.religion || '');
+      const mOccNorm = _dagNormalizeBn(m.occupation || '');
+      const mStuYes = m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা';
+
+      if (i > 0 && householdRelNorm && mReligionNorm && mReligionNorm !== householdRelNorm) {
+        blockers.push({
+          id: 'SUP-RELIGION-LOCK',
+          step: 9,
+          text: `সদস্য "${m.nameBn || (i + 1)}"-এর ধর্ম (${m.religion}) পরিবারের প্রধানের ধর্ম (${s2.religion})-এর সাথে মিলছে না!`
+        });
+      }
+      if (mRelNorm === 'ছেলের বউ' && mMaritalNorm === 'অবিবাহিত') {
+        blockers.push({
+          id: 'SUP-DAUGHTER-IN-LAW',
+          step: 9,
+          text: `ছেলের বউ "${m.nameBn || (i + 1)}" কখনো "অবিবাহিত" হতে পারেন না — অবশ্যই বিবাহিত বা তালাকপ্রাপ্তা/বিধবা হবে!`
+        });
+      }
+      if (mAge !== null && mAge < 18 && mMaritalNorm.includes('বিবাহিত') && !mMaritalNorm.includes('অবিবাহিত')) {
+        pmtWarnings.push({
+          id: 'SUP-CHILD-MARRIAGE',
+          step: i === 0 ? 2 : 9,
+          text: `সদস্য "${m.nameBn || (i + 1)}"-এর বয়স ${_dagToBnDigits(mAge)} বছর (<১৮) কিন্তু বৈবাহিক অবস্থা "বিবাহিত" — বাল্যবিবাহ সত্যি হলে যাচাই করে টিক দিন, নতুবা "অবিবাহিত" করুন।`
+        });
+      }
+      if ((m.govtJob === 'হ্যাঁ' || m.govtJob === 'হ্যা') && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য/.test(mOccNorm)) {
+        blockers.push({
+          id: 'SUP-GOVT-JOB-GUARD',
+          step: 9,
+          text: `সদস্য "${m.nameBn || (i + 1)}"-এর পেশা "${m.occupation}" (সরকারি চাকরি নয়), কিন্তু সরকারি চাকরিজীবী "হ্যাঁ" দেওয়া আছে!`
+        });
+      }
+      if (mStuYes && ((mAge !== null && (mAge <= 4 || mAge > 34)) || isIlliterateEducation(m.education || ''))) {
+        blockers.push({
+          id: 'SUP-STUDENT-CHILD',
+          step: 9,
+          text: `সদস্য "${m.nameBn || (i + 1)}" পড়াশোনা করেন না বা বয়সসীমার (৩–৩৪) বাইরে — "বর্তমান শিক্ষার্থী" অবশ্যই "না" হবে!`
+        });
+      }
+    }
+
+    // Physical & Logical Data Consistency Checks (Anti-Rejection)
+    const assets = Array.isArray(s8.assets_owned) ? s8.assets_owned.map(_dagNormalizeBn) : [];
     const fuelNorm = _dagNormalizeBn(s8.cooking_fuel || '');
     const lpgDigits = _dagNormalizeDigits(s8.lpg_usage || '').replace(/[^0-9]/g, '');
     if (fuelNorm.includes('এলপিজি') && (!lpgDigits || Number(lpgDigits) === 0)) {
@@ -946,9 +1002,6 @@
     const abrSum = Number(s5.abroadMale || 0) + Number(s5.abroadFemale || 0) + Number(s5.abroadTrans || 0);
     if (abrSum > 0 && _dagNormalizeBn(s8.foreign_remittance || '') === 'না') {
       pmtWarnings.push({ id: 'PMT-5', step: 8, text: `বিদেশে ${_dagToBnDigits(abrSum)} জন সদস্য আছেন অথচ রেমিট্যান্স "না" দেওয়া!` });
-    }
-    if (landNorm.includes('ভূমিহীন') && _dagNormalizeBn(s8.land_ownership || '') === 'নিজস্ব') {
-      pmtWarnings.push({ id: 'PMT-6', step: 8, text: 'মোট জমি "ভূমিহীন (০.০০ একর)" কিন্তু বসতঘরের মালিকানা "নিজস্ব" — যাচাই করুন' });
     }
     if (s7.dob && !s7.isAdult) {
       const nAge = computeAgeYears(s7.dob, '');

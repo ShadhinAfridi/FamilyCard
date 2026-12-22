@@ -87,6 +87,8 @@
   let pendingOcrReviewGate = false;
   let supervisorReviewSignature = '';
   let supervisorWarningsAcknowledged = false;
+  let currentActiveWizardStep = 1;
+  let cloneSupervisorScope = 'current'; // 'current' (only active page) | 'all'
   let membersList = [];
   let selfMemberOverrides = {};
   const PORTAL_OCCUPATION_OPTIONS = [
@@ -114,6 +116,12 @@
   let camStream = null;
   let camTarget = 'applicant';
   let activeQueueFilter = 'all';
+  let activeQueuePage = 1;
+  let activeQueuePageSize = 25;
+  let activeQueueSearch = '';
+  let activeQueueDateFilter = '';
+  let queuePaginationMeta = { page: 1, limit: 25, totalItems: 0, totalPages: 1, hasPrev: false, hasNext: false };
+  let queueSummaryMeta = null;
   let queueItemsCache = [];
   let dupCheckTimer = null;
   let draftSaveTimer = null;
@@ -181,6 +189,16 @@
   let cloneTimerSyncChain = Promise.resolve();
 
   const $ = (id) => document.getElementById(id);
+
+  let oaToastTimer = null;
+  function showOaToast(msg, type = 'info') {
+    const t = $('oaToast');
+    if (!t) return;
+    t.textContent = msg;
+    t.className = `oa-toast show ${type === 'err' ? 'err' : (type === 'ok' ? 'ok' : (type === 'warn' ? 'warn' : ''))}`;
+    clearTimeout(oaToastTimer);
+    oaToastTimer = setTimeout(() => { t.classList.remove('show'); }, 3400);
+  }
 
   function makeCloneSessionId(prefix) {
     const random = window.crypto?.randomUUID?.().replace(/-/g, '')
@@ -503,7 +521,12 @@
     if (studentCnt > 0) parts.push(`শিক্ষার্থী ${toBnDigits(studentCnt)} জন`);
     if (specialCnt > 0) parts.push(`প্রবীণ/বিশেষ চাহিদা ${toBnDigits(specialCnt)} জন`);
     if (mobile) parts.push(`মোবাইল ${mobile}`);
-    if (village) parts.push(`${village}${ward ? ` (ওয়ার্ড ${ward})` : ''}`);
+    if (village) {
+      const wardNorm = typeof normalizeBn === 'function' ? normalizeBn(ward) : String(ward || '').trim();
+      const hasWardWord = wardNorm.startsWith('ওয়ার্ড') || wardNorm.startsWith('ওয়ার্ড') || /^ward(?:\s|$)/i.test(ward);
+      const wardLabel = ward ? (hasWardWord ? ward : `ওয়ার্ড ${ward}`) : '';
+      parts.push(`${village}${wardLabel ? ` (${wardLabel})` : ''}`);
+    }
     if (bankName) {
       const bankLabel = (accType === 'ব্যাংক অ্যাকাউন্ট' || accType === 'ব্যাংক হিসাব')
         ? `${bankName}${branchName ? ` (${branchName})` : ''}`
@@ -622,8 +645,12 @@
           setApiConnectionStatus('warn', `🔒 ${requestRoom} রুমে API অনুমতি নেই। সেটিংসে সঠিক রুম কোড ও অ্যাক্সেস টোকেন দিন, তারপর “এই ডিভাইস সংযোগ করুন” চাপুন।`);
         } else if (res.status >= 500) {
           setApiConnectionStatus('err', `⚠️ সার্ভার ত্রুটি (${res.status})${json?.error ? `: ${json.error}` : ''}`);
-        } else if (res.ok && deviceSession) {
-          setApiConnectionStatus('ok', `✅ ${requestRoom} রুমের সার্ভারে সংযুক্ত।`);
+        } else if (res.ok) {
+          if (deviceSession) {
+            setApiConnectionStatus('ok', `✅ ${requestRoom} রুমের সার্ভারে সংযুক্ত।`);
+          } else {
+            setApiConnectionStatus('ok', '');
+          }
         }
         if (json && (res.status !== 404 || i === urls.length - 1)) {
           if (res.status >= 500 && i < urls.length - 1) {
@@ -842,10 +869,14 @@
             localStorage.setItem(STORAGE_KEYS.collector, json.collectorName.trim());
             if ($('oaCollectorName')) $('oaCollectorName').value = json.collectorName.trim();
           }
-          if (typeof showOaToast === 'function') showOaToast('✅ সীমিত-মেয়াদের ডিভাইস সেশন এই ব্রাউজারে যুক্ত হয়েছে!', 'ok');
+          if (!activeAppId && !activeDraftDirty) activeDraftScope = getCloneDraftScope(pairedRoom, json.collectorName || $('oaCollectorName')?.value);
+          if (typeof updateStartRoomSummary === 'function') updateStartRoomSummary();
+          showOaToast('✅ সীমিত-মেয়াদের ডিভাইস সেশন এই ব্রাউজারে যুক্ত হয়েছে!', 'ok');
           if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ব্রাউজারে নির্দিষ্ট রুমের সেশন সংরক্ষিত হয়েছে; ৮ ঘণ্টা পর মেয়াদ শেষ হবে।';
+          refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+          connectCloneEventStream(true);
         }).catch((error) => {
-          if (typeof showOaToast === 'function') showOaToast(`পেয়ারিং সেশন সেভ হয়নি: ${String(error?.message || error)}`, 'warn');
+          showOaToast(`পেয়ারিং সেশন সেভ হয়নি: ${String(error?.message || error)}`, 'warn');
         });
       }
     } catch (_) {}
@@ -1029,16 +1060,23 @@
     if (!el) return;
     const card = el.closest?.('.oa-step-card');
     if (card) {
-      card.classList.remove('collapsed');
-      if (card.classList.contains('oa-hidden-auto')) {
-        document.querySelector('.oa-wrap')?.classList.add('oa-show-all-defaults');
+      if (typeof window.__oaActivateStepCard === 'function') {
+        window.__oaActivateStepCard(card);
+      } else {
+        card.classList.remove('collapsed');
+        if (card.classList.contains('oa-hidden-auto')) {
+          document.querySelector('.oa-wrap')?.classList.add('oa-show-all-defaults');
+        }
       }
     }
     let cur = el.parentElement;
     while (cur) {
-      if (cur.classList?.contains('oa-hidden-auto')) {
+      if (cur.id === 's2AutoIdentityWrap' && cur.classList?.contains('is-collapsed')) {
+        cur.classList.remove('is-collapsed', 'oa-hidden-auto');
+        updateS2ScannedSummary();
+      } else if (cur.classList?.contains('oa-hidden-auto')) {
         if (cur.id === 's2AutoIdentityWrap') {
-          cur.classList.remove('oa-hidden-auto');
+          cur.classList.remove('oa-hidden-auto', 'is-collapsed');
           updateS2ScannedSummary();
         } else if (cur.classList.contains('oa-step-card') || cur.id === 's8AutoFieldsWrap') {
           document.querySelector('.oa-wrap')?.classList.add('oa-show-all-defaults');
@@ -1115,6 +1153,10 @@
   function scheduleDraftSaveAndReadiness() {
     clearTimeout(draftSaveTimer);
     updateDraftSaveStatus('saving');
+    try {
+      const liveBody = collectFormPayload();
+      if (typeof renderClonePmtGate === 'function') renderClonePmtGate(liveBody);
+    } catch (_) {}
     draftSaveTimer = setTimeout(() => {
       draftSaveTimer = null;
       try {
@@ -1156,6 +1198,9 @@
   function requestNewBlankForm() {
     if (justSubmittedForm) {
       resetBlankForm();
+      if (typeof window.__oaActivateStepCard === 'function') {
+        window.__oaActivateStepCard(document.querySelector('.oa-step-card[data-step="1"]'));
+      }
       return;
     }
     if (!activeDraftDirty && !activeAppId) {
@@ -1199,17 +1244,67 @@
     }
   }
 
+  function updateStartRoomSummary() {
+    const sumEl = $('oaStartRoomSummary');
+    if (!sumEl) return;
+    const rm = normalizeRoomCode($('oaRoomCode')?.value?.trim() || 'FC-101');
+    const col = $('oaCollectorName')?.value?.trim() || 'সহকারী';
+    sumEl.textContent = `রুম: ${rm} • সংগ্রহকারী: ${col}`;
+  }
+
   // Accordion & Step Jump Navigation (ARIA-accessible + scroll-spy)
   function initStepNavigation() {
     const cards = Array.from(document.querySelectorAll('.oa-step-card'));
+    const getVisibleWizardCards = () => {
+      const showAll = document.querySelector('.oa-wrap')?.classList.contains('oa-show-all-defaults');
+      return cards.filter((c) => showAll || !c.classList.contains('oa-hidden-auto'));
+    };
+
+    const setWizardView = (view = 'start', meta = null) => {
+      const wrap = document.querySelector('.oa-wrap');
+      if (!wrap) return;
+      wrap.setAttribute('data-wizard-view', view);
+      if (view === 'start') {
+        updateStartRoomSummary();
+      } else if (view === 'submitted' && meta) {
+        const iconEl = $('oaSuccessIcon');
+        const titleEl = $('oaSuccessTitle');
+        const metaEl = $('oaSuccessMeta');
+        const warnEl = $('oaSuccessWarnBox');
+        if (iconEl) iconEl.textContent = meta.offline ? '📴' : '✅';
+        if (titleEl) titleEl.textContent = meta.offline
+          ? 'আবেদন অফলাইন আউটবক্সে সংরক্ষিত হয়েছে!'
+          : 'আবেদন সফলভাবে কিউতে পাঠানো হয়েছে!';
+        if (metaEl) {
+          metaEl.innerHTML = `আবেদনকারী: <b>${escapeHtml(meta.name || 'নাম নেই')}</b> • NID/BRC: <b>${escapeHtml(meta.doc || '—')}</b><br>${meta.offline ? 'ইন্টারনেট সংযোগ ফিরলেই স্বয়ংক্রিয়ভাবে সার্ভারে সিঙ্ক হবে।' : 'এখন আপনি পরবর্তী ব্যক্তির জন্য নতুন আবেদন শুরু করতে পারেন।'}`;
+        }
+        if (warnEl) warnEl.innerHTML = meta.warnHtml || '';
+      }
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+    };
+    window.__oaSetWizardView = setWizardView;
+
     const activateStepCard = (card) => {
       if (!card) return;
+      const wrap = document.querySelector('.oa-wrap');
+      if (wrap) wrap.setAttribute('data-wizard-view', 'steps');
+      cards.forEach((c) => c.classList.toggle('oa-wizard-active', c === card));
       card.classList.remove('collapsed');
       if (card.classList.contains('oa-hidden-auto')) {
-        document.querySelector('.oa-wrap')?.classList.add('oa-show-all-defaults');
+        wrap?.classList.add('oa-show-all-defaults');
       }
+      const visCards = getVisibleWizardCards();
+      const pos = visCards.indexOf(card);
+      const isLast = visCards.length > 0 && pos === visCards.length - 1;
+      wrap?.classList.toggle('oa-wizard-last-step', isLast);
+      const prevBtn = card.querySelector('.oa-step-actions .oa-btn-outline');
+      const nextBtn = card.querySelector('.oa-step-actions .oa-btn-primary');
+      if (prevBtn) prevBtn.textContent = pos === 0 ? '🏠 স্টার্ট' : '← আগের ধাপ';
+      if (nextBtn) nextBtn.textContent = isLast ? '🛡️ যাচাই ও সাবমিট ↓' : 'পরের ধাপ →';
       card.querySelector('.oa-step-hdr')?.setAttribute('aria-expanded', 'true');
       const step = card.getAttribute('data-step');
+      currentActiveWizardStep = Number(step) || 1;
+      if (typeof renderClonePmtGate === 'function') renderClonePmtGate();
       const pill = document.querySelector(`#oaStepPills [data-jump-step="${step}"]`);
       if (pill) {
         document.querySelectorAll('#oaStepPills .oa-step-pill').forEach((btn) => {
@@ -1217,8 +1312,9 @@
           btn.setAttribute('aria-selected', btn === pill ? 'true' : 'false');
         });
       }
-      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
     };
+    window.__oaActivateStepCard = activateStepCard;
     document.querySelectorAll('.oa-step-card .oa-step-hdr').forEach((hdr) => {
       const card = hdr.closest('.oa-step-card');
       hdr.setAttribute('role', 'button');
@@ -1248,27 +1344,82 @@
         activateStepCard(card);
       });
     });
-    cards.forEach((card, index) => {
+    cards.forEach((card) => {
       const actions = document.createElement('div');
       actions.className = 'oa-step-actions';
-      if (index > 0) {
-        const previous = document.createElement('button');
-        previous.type = 'button';
-        previous.className = 'oa-btn oa-btn-outline oa-btn-sm';
-        previous.textContent = '← আগের ধাপ';
-        previous.addEventListener('click', () => activateStepCard(cards[index - 1]));
-        actions.appendChild(previous);
-      }
-      if (index < cards.length - 1) {
-        const next = document.createElement('button');
-        next.type = 'button';
-        next.className = 'oa-btn oa-btn-primary oa-btn-sm';
-        next.textContent = 'পরের ধাপ →';
-        next.addEventListener('click', () => activateStepCard(cards[index + 1]));
-        actions.appendChild(next);
-      }
+      const previous = document.createElement('button');
+      previous.type = 'button';
+      previous.className = 'oa-btn oa-btn-outline oa-btn-sm';
+      previous.textContent = '← আগের ধাপ';
+      previous.addEventListener('click', () => {
+        const vis = getVisibleWizardCards();
+        const pos = vis.indexOf(card);
+        if (pos > 0) activateStepCard(vis[pos - 1]);
+        else setWizardView('start');
+      });
+      actions.appendChild(previous);
+
+      const next = document.createElement('button');
+      next.type = 'button';
+      next.className = 'oa-btn oa-btn-primary oa-btn-sm';
+      next.textContent = 'পরের ধাপ →';
+      next.addEventListener('click', () => {
+        const vis = getVisibleWizardCards();
+        const pos = vis.indexOf(card);
+        if (pos >= 0 && pos < vis.length - 1) {
+          activateStepCard(vis[pos + 1]);
+        } else {
+          const gate = $('oaPmtGateSection');
+          if (gate) {
+            gate.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+            $('btnSendToQueue')?.focus?.();
+          }
+        }
+      });
+      actions.appendChild(next);
       card.querySelector('.oa-step-body')?.appendChild(actions);
     });
+    if ($('btnWizardStartNew')) {
+      $('btnWizardStartNew').addEventListener('click', () => {
+        activateStepCard(cards[0]);
+      });
+    }
+    if ($('btnWizardOpenQueue')) {
+      $('btnWizardOpenQueue').addEventListener('click', () => {
+        const qp = $('oaQueuePanel');
+        if (qp) {
+          const show = qp.style.display === 'none';
+          qp.style.display = show ? 'block' : 'none';
+          if (show) {
+            loadQueueList(true);
+            qp.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+          }
+        }
+      });
+    }
+    if ($('btnWizardOpenSettings')) {
+      $('btnWizardOpenSettings').addEventListener('click', () => {
+        const sp = $('oaDeviceConfigPanel');
+        if (sp) {
+          const show = sp.style.display === 'none';
+          sp.style.display = show ? 'block' : 'none';
+          if (show) sp.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    }
+    if ($('btnWizardNewAfterSubmit')) {
+      $('btnWizardNewAfterSubmit').addEventListener('click', () => {
+        if (typeof resetBlankForm === 'function') resetBlankForm();
+        activateStepCard(cards[0]);
+      });
+    }
+    if ($('btnWizardGoStart')) {
+      $('btnWizardGoStart').addEventListener('click', () => {
+        if (typeof resetBlankForm === 'function') resetBlankForm();
+        setWizardView('start');
+      });
+    }
+    setWizardView('start');
     if (typeof IntersectionObserver !== 'undefined') {
       const io = new IntersectionObserver((entries) => {
         const vis = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
@@ -1399,7 +1550,7 @@
         if (ageNum < 18) minors++;
       }
     }
-    if (known > 0 && membersList.length > 0) {
+    if (known > 0) {
       chEl.value = minors >= 5 ? '৫+' : toBnDigits(minors);
       updateStep8Badge();
     }
@@ -1733,6 +1884,15 @@
     }
   }
 
+  function updateStep6Labels() {
+    const accType = $('s6AccountType')?.value || 'ব্যাংক অ্যাকাউন্ট';
+    const isMfs = /এমএফএস|mfs/i.test(accType);
+    const bankLbl = $('s6BankNameLabel');
+    const branchLbl = $('s6BranchLabel');
+    if (bankLbl) bankLbl.textContent = isMfs ? 'MFS সেবাদাতার নাম*' : 'ব্যাংকের নাম*';
+    if (branchLbl) branchLbl.textContent = isMfs ? 'এজেন্ট / শাখার তথ্য (ঐচ্ছিক)' : 'ব্যাংক শাখার নাম*';
+  }
+
   function syncStep5MfsToStep6() {
     const s5Mfs = $('s5Mfs')?.value || '';
     const isNegativeMfs = ['না', 'নেই', 'প্রযোজ্য নয়', 'প্রযোজ্য নয়'].includes(normalizeBn(s5Mfs));
@@ -1741,12 +1901,25 @@
     if (isNegativeMfs && !isBank && $('s6AccountType') && $('s6AccountType').dataset?.userEdited !== 'true') {
       $('s6AccountType').value = 'ব্যাংক অ্যাকাউন্ট';
       if ($('s6BankName') && $('s6BankName').dataset?.userEdited !== 'true') $('s6BankName').value = 'সোনালী ব্যাংক';
+      if (typeof updateStep6Labels === 'function') updateStep6Labels();
       updateStep6Badge();
       return;
     }
-    if (isBank || !$('s6BankName')) return;
+    if (!isNegativeMfs && isBank && $('s6AccountType') && $('s6AccountType').dataset?.userEdited !== 'true') {
+      $('s6AccountType').value = 'এমএফএস';
+      if ($('s6BankName') && $('s6BankName').dataset?.userEdited !== 'true') $('s6BankName').value = s5Mfs;
+      syncS2MobileDependents();
+      if (typeof updateStep6Labels === 'function') updateStep6Labels();
+      updateStep6Badge();
+      return;
+    }
+    if (isBank || !$('s6BankName')) {
+      if (typeof updateStep6Labels === 'function') updateStep6Labels();
+      return;
+    }
     if (s5Mfs && !isNegativeMfs && $('s6BankName').dataset.userEdited !== 'true') {
       $('s6BankName').value = s5Mfs;
+      if (typeof updateStep6Labels === 'function') updateStep6Labels();
       updateStep6Badge();
     }
   }
@@ -2039,7 +2212,8 @@
     const dob = standardizeDate($('s1Dob')?.value || '');
     const age = computeAgeFromDob(dob);
     const gender = $('s1Gender')?.value || '';
-    const isOpen = $('s2AutoIdentityWrap') && !$('s2AutoIdentityWrap').classList.contains('oa-hidden-auto');
+    const wrapEl = $('s2AutoIdentityWrap');
+    const isOpen = wrapEl && !wrapEl.classList.contains('is-collapsed') && !wrapEl.classList.contains('oa-hidden-auto');
 
     if (!nameBn && !docNum) {
       box.className = 'oa-scanned-summary empty';
@@ -2297,6 +2471,16 @@
       return;
     }
 
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedMidx = activeEl && listEl.contains?.(activeEl) ? activeEl.getAttribute?.('data-midx') : null;
+    const focusedField = activeEl && listEl.contains?.(activeEl) ? activeEl.getAttribute?.('data-m-field') : null;
+    const openExtraIdxSet = new Set();
+    listEl.querySelectorAll('.oa-member-card').forEach((cardEl) => {
+      const idxAttr = cardEl.getAttribute('data-midx');
+      if (idxAttr !== null && cardEl.querySelector('.oa-member-extra-details')?.open) {
+        openExtraIdxSet.add(Number(idxAttr));
+      }
+    });
     const depRelOptions = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
     listEl.innerHTML = membersList.map((m, idx) => {
       const memNum = idx + 2;
@@ -2378,7 +2562,7 @@
             <input type="number" data-m-field="age" data-midx="${idx}" value="${escapeHtml(m.age)}" min="0" max="125">
           </div>
         </div>
-        <details class="oa-member-extra-details" ${isSafetyYes || isHusbandRel ? 'open' : ''}>
+        <details class="oa-member-extra-details" ${isSafetyYes || isHusbandRel || openExtraIdxSet.has(idx) ? 'open' : ''}>
           <summary>⚙️ অতিরিক্ত তথ্য (লিঙ্গ, বৈবাহিক, শিক্ষা, স্বাস্থ্য, পেশা, পিতা-মাতা ও আয়)</summary>
           <div class="oa-member-extra-body">
             <div class="oa-row-3">
@@ -2490,6 +2674,10 @@
       </div>
       `;
     }).join('');
+    if (focusedMidx !== null && focusedField) {
+      const nextEl = listEl.querySelector?.(`[data-midx="${focusedMidx}"][data-m-field="${focusedField}"]`);
+      if (nextEl && typeof nextEl.focus === 'function') nextEl.focus();
+    }
   }
 
   function smartSyncMemberEntry(m, changedField) {
@@ -2549,12 +2737,12 @@
     const ageNum = rawAgeStr !== '' ? parseInt(rawAgeStr, 10) : NaN;
     const isAge0To4 = !Number.isNaN(ageNum) && ageNum >= 0 && ageNum <= 4;
 
-    // Rule 5: Age 0 to 4 year rules (takes precedence over student occupation/health rule)
+    // Rule 5: Age 0 to 4 year rules (infants 0-4 are NOT students)
     if (isAge0To4 && (changedField === 'dob' || changedField === 'age' || !changedField || changedField === 'isStudent' || changedField === 'education')) {
-      if (r !== 'স্বামী' && m.maritalStatus !== 'অবিবাহিত') m.maritalStatus = 'অবিবাহিত';
+      if (r !== 'স্বামী' && r !== 'ছেলের বউ' && m.maritalStatus !== 'অবিবাহিত') m.maritalStatus = 'অবিবাহিত';
       m.literacy = 'কোনোটিই পারেন না';
       m.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
-      m.isStudent = 'হ্যাঁ';
+      m.isStudent = 'না';
       m.occupation = 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)';
       m.healthStatus = (m.disability === 'হ্যাঁ' || normalizeBn(m.healthStatus || '') === 'প্রতিবন্ধী')
         ? 'প্রতিবন্ধী'
@@ -2563,6 +2751,14 @@
       m.govtJob = 'না';
       reRender = true;
       return reRender;
+    }
+    if (r === 'ছেলের বউ') {
+      if (m.gender !== 'নারী') { m.gender = 'নারী'; reRender = true; }
+      if (!m.maritalStatus || m.maritalStatus === 'অবিবাহিত') { m.maritalStatus = 'বিবাহিত'; reRender = true; }
+    }
+    if (/বেসরকারি/.test(String(m.occupation || '')) && m.govtJob === 'হ্যাঁ') {
+      m.govtJob = 'না';
+      reRender = true;
     }
 
     if (changedField === 'education') {
@@ -2594,6 +2790,10 @@
       }
     }
     if (changedField === 'occupation') {
+      if (/বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|কৃষি|প্রযোজ্য/.test(String(m.occupation || '')) && m.govtJob === 'হ্যাঁ') {
+        m.govtJob = 'না';
+        reRender = true;
+      }
       if (m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী') {
         m.isStudent = 'হ্যাঁ';
         m.occupation = 'ছাত্র/ছাত্রী';
@@ -2633,7 +2833,11 @@
     }
     if (changedField === 'dob' || changedField === 'age') {
       if (!Number.isNaN(ageNum)) {
-        if (r !== 'স্বামী' && ageNum < 18 && m.maritalStatus !== 'অবিবাহিত') { m.maritalStatus = 'অবিবাহিত'; reRender = true; }
+        // Keep child marriages (<18 বিবাহিত) and ছেলের বউ intact for human confirmation instead of overwriting silently
+        if (ageNum > 34 && (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা')) {
+          m.isStudent = 'না';
+          reRender = true;
+        }
         if (ageNum >= 5 && ageNum <= 18 && (!m.occupation || m.occupation === 'শিশু' || m.occupation === 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)')) {
           m.education = 'ছাত্র/ছাত্রী';
           m.occupation = 'ছাত্র/ছাত্রী';
@@ -2721,11 +2925,16 @@
     const step9Done = Boolean(nameBn && canonDoc.length >= 10) || membersList.length > 0;
     const step10Done = money.total === 2500;
     let score = 0;
-    if (step1Done) score += 25;
-    if (step2Done) score += 25;
-    if (step5Done) score += 15;
-    if (step8Done) score += 15;
-    if (step9Done) score += 20;
+    if (step1Done) score += 15;
+    if (step2Done) score += 15;
+    if (Boolean(activeMedia.photoData)) score += 10;
+    if (step4Done) score += 10;
+    if (step5Done) score += 10;
+    if (Boolean($('s6AccountType')?.value.trim())) score += 10;
+    if (step8Done) score += 10;
+    if (step9Done) score += 10;
+    if (step10Done) score += 5;
+    if (Boolean($('s12Consent')?.checked !== false)) score += 5;
 
     updateS2ScannedSummary();
     $('badgeStep1').textContent = step1Done ? 'সম্পন্ন ✅' : 'বাকি';
@@ -3074,29 +3283,26 @@
       if (s8.total_land && $('s8TotalLand')) setSelectValueNormalized($('s8TotalLand'), s8.total_land);
       if (s8.separate_kitchen) setSelectValueNormalized($('s8Kitchen'), s8.separate_kitchen);
       if (s8.separate_dining) setSelectValueNormalized($('s8Dining'), s8.separate_dining);
-      if (Array.isArray(s8.floor_materials)) {
-        const normFloors = new Set(s8.floor_materials.map((v) => normalizeBn(v)));
-        document.querySelectorAll('.s8-floor-cb').forEach((cb) => {
-          cb.checked = s8.floor_materials.includes(cb.value) || normFloors.has(normalizeBn(cb.value));
-        });
-      }
+      const normFloors = new Set((Array.isArray(s8.floor_materials) ? s8.floor_materials : ['মাটি']).map((v) => normalizeBn(v)));
+      document.querySelectorAll('.s8-floor-cb').forEach((cb) => {
+        cb.checked = normFloors.has(normalizeBn(cb.value));
+      });
       if (s8.roof_material) setSelectValueNormalized($('s8Roof'), s8.roof_material);
       if (s8.wall_material) setSelectValueNormalized($('s8Wall'), s8.wall_material);
       if (s8.water_source) setSelectValueNormalized($('s8Water'), s8.water_source);
       if (s8.toilet_type) setSelectValueNormalized($('s8Toilet'), s8.toilet_type);
       if (s8.cooking_fuel) setSelectValueNormalized($('s8Fuel'), s8.cooking_fuel);
       if (s8.lpg_usage !== undefined) $('s8LpgKg').value = s8.lpg_usage || '০ কেজি';
+      if ($('s8LpgFieldWrap')) $('s8LpgFieldWrap').style.display = normalizeBn($('s8Fuel')?.value || '').includes('এলপিজি') ? '' : 'none';
       if (s8.electricity_source) setSelectValueNormalized($('s8Electricity'), s8.electricity_source);
       if (s8.foreign_remittance) setSelectValueNormalized($('s8Remittance'), s8.foreign_remittance);
       if (s8.labor_sector) setSelectValueNormalized($('s8Labor'), s8.labor_sector);
       if (s8.diesel_usage !== undefined) $('s8Diesel').value = s8.diesel_usage || '০ কেজি';
       if (s8.safety_net) setSelectValueNormalized($('s8SafetyNet'), s8.safety_net);
-      if (Array.isArray(s8.assets_owned)) {
-        const normAssets = new Set(s8.assets_owned.map((v) => normalizeBn(v)));
-        document.querySelectorAll('.s8-asset-cb').forEach((cb) => {
-          cb.checked = s8.assets_owned.includes(cb.value) || normAssets.has(normalizeBn(cb.value));
-        });
-      }
+      const normAssets = new Set((Array.isArray(s8.assets_owned) ? s8.assets_owned : ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'খাট']).map((v) => normalizeBn(v)));
+      document.querySelectorAll('.s8-asset-cb').forEach((cb) => {
+        cb.checked = normAssets.has(normalizeBn(cb.value));
+      });
       if ($('s12Consent')) $('s12Consent').checked = p.step12_consent?.agreed !== false;
 
       membersList = Array.isArray(p.step9_members)
@@ -3139,15 +3345,17 @@
       updateSpouseVisibility();
       updatePermAddressVisibility();
       updateSection5Totals();
+      updateStep6Labels();
       updateStep6Badge();
       updateStep8Badge();
       updateStep10Total();
       renderMembers();
-      collectFormPayload();
+      const hydratedPayload = collectFormPayload();
+      if (typeof renderClonePmtGate === 'function') renderClonePmtGate(hydratedPayload);
 
       if (app.queueStatus === 'needs_fix' && app.fixNote) {
         showBanner($('oaNeedsFixBanner'), `⚠️ অপারেটর সংশোধনের জন্য ফেরত পাঠিয়েছেন: <b>${escapeHtml(app.fixNote)}</b> — সংশোধন করে আবার "বুকমার্কলেটে পাঠান" চাপুন।`, 'warn');
-      } else {
+      } else if (!(activeQueueFilter !== 'all' || activeQueueDateFilter || activeQueueSearch) || Number(smCounts?.needs_fix || 0) === 0) {
         showBanner($('oaNeedsFixBanner'), '');
       }
     } finally {
@@ -3199,12 +3407,15 @@
     }
     if ($('s2Nationality')) $('s2Nationality').value = 'বাংলাদেশী';
     $('s1DocType').value = 'nid';
-    setSelectValueNormalized($('s1Gender'), customDef.step1?.gender || 'নারী');
+    const initGender = customDef.step1?.gender || 'নারী';
+    setSelectValueNormalized($('s1Gender'), initGender);
     setSelectValueNormalized($('s2Marital'), customDef.step2?.marital || 'বিবাহিত');
     setSelectValueNormalized($('s2Religion'), customDef.step2?.religion || 'ইসলাম');
-    $('s5Male').value = '1';
-    $('s5Female').value = '1';
-    $('s5Trans').value = '0';
+    const isInitMale = normalizeBn(initGender) === 'পুরুষ';
+    const isInitTrans = normalizeBn(initGender).includes('হিজ');
+    $('s5Male').value = isInitMale ? '1' : '0';
+    $('s5Female').value = (!isInitMale && !isInitTrans) ? '1' : '0';
+    $('s5Trans').value = isInitTrans ? '1' : '0';
     $('s5AbroadMale').value = '0';
     $('s5AbroadFemale').value = '0';
     if ($('s5AbroadTrans')) $('s5AbroadTrans').value = '0';
@@ -3215,6 +3426,7 @@
     setSelectValueNormalized($('s6Ownership'), customDef.step6?.ownership || 'নিজ');
     $('s6BankName').value = customDef.step6?.bankName || 'সোনালী ব্যাংক';
     $('s6Branch').value = customDef.step6?.branchText || 'মাছপাড়া শাখা';
+    syncStep5MfsToStep6();
     if ($('s7NomRelation')) setSelectValueNormalized($('s7NomRelation'), 'স্বামী');
     if ($('s7NomDocType')) $('s7NomDocType').value = 'nid';
     const d8 = customDef.step8 || {};
@@ -3227,6 +3439,7 @@
     if ($('s8Water')) setSelectValueNormalized($('s8Water'), d8.water || 'টিউবওয়েল');
     if ($('s8Fuel')) setSelectValueNormalized($('s8Fuel'), d8.fuel || 'খড়/পাতা/তুষ/ভূষি');
     if ($('s8LpgKg')) $('s8LpgKg').value = '০ কেজি';
+    if ($('s8LpgFieldWrap')) $('s8LpgFieldWrap').style.display = normalizeBn($('s8Fuel')?.value || '').includes('এলপিজি') ? '' : 'none';
     if ($('s8Electricity')) setSelectValueNormalized($('s8Electricity'), d8.electricity || 'জাতীয় গ্রিড');
     if ($('s8Labor')) setSelectValueNormalized($('s8Labor'), d8.labor || 'কৃষি খাতে শ্রম');
     if ($('s8Diesel')) $('s8Diesel').value = '০ কেজি';
@@ -3373,7 +3586,7 @@
     });
   }
 
-  function encodeCanvasUnderBase64Cap(canvas, qualities = [0.92, 0.86, 0.80, 0.72, 0.62, 0.50, 0.38], hardCap = 252 * 1024) {
+  function encodeCanvasUnderBase64Cap(canvas, qualities = [0.96, 0.94, 0.92, 0.90, 0.88, 0.86, 0.84, 0.81, 0.78, 0.74, 0.70, 0.64, 0.56, 0.46, 0.36], hardCap = 252 * 1024) {
     let lastOut = '';
     const uniqueQ = Array.from(new Set(qualities.filter((q) => Number.isFinite(q) && q > 0 && q <= 1)));
     for (let i = 0; i < uniqueQ.length; i++) {
@@ -3384,7 +3597,7 @@
     return lastOut;
   }
 
-  function compressImageFile(file, maxW = 480, maxH = 480, quality = 0.88, maxBase64Chars = 252 * 1024, opts = {}) {
+  function compressImageFile(file, maxW = 480, maxH = 480, quality = 0.95, maxBase64Chars = 252 * 1024, opts = {}) {
     const hardCap = Number(maxBase64Chars) > 0 ? Number(maxBase64Chars) : 380 * 1024;
     const cropAspect = Number(opts?.cropAspect) > 0 ? Number(opts.cropAspect) : 0;
     const enhanceDoc = opts?.enhanceDoc !== undefined ? Boolean(opts.enhanceDoc) : (maxW >= 1200 && !cropAspect);
@@ -3437,7 +3650,7 @@
           let curMaxW = maxW;
           let curMaxH = maxH;
           let lastOut = '';
-          const qualities = Array.from(new Set([quality, 0.84, 0.78, 0.70, 0.60, 0.48, 0.36]));
+          const qualities = Array.from(new Set([quality, 0.94, 0.92, 0.90, 0.88, 0.86, 0.84, 0.81, 0.78, 0.74, 0.70, 0.64, 0.56, 0.46]));
           for (let pass = 0; pass < 6; pass++) {
             const scale = Math.min(1, curMaxW / sw, curMaxH / sh);
             const w = Math.max(64, Math.round(sw * scale));
@@ -3619,7 +3832,7 @@
       education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
       occupation = 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)';
       literacy = 'কোনোটিই পারেন না';
-      isStudent = 'হ্যাঁ';
+      isStudent = 'না';
       healthStatus = ageNum <= 2 ? 'সম্পূর্ণ অক্ষম' : 'আংশিক কর্মক্ষম';
       annualIncome = '0';
       govtJob = 'না';
@@ -3705,6 +3918,9 @@
     if (!String(p.step4?.village || '').trim()) {
       blockers.push({ id: 'SUP-VILLAGE', step: 4, text: 'গ্রাম/বাড়ি/রোড/ব্লক/সেকশন ঠিকানা পূরণ করুন।' });
     }
+    if (p.step8_eligibility && !String(p.step8_eligibility.residence_location || '').trim()) {
+      blockers.push({ id: 'SUP-S8-LOCATION', step: 8, fieldId: 's8Location', text: 'ধাপ ৮-এ "বাসস্থান এলাকা" নির্বাচন করুন।' });
+    }
     if (p.step12_consent?.agreed === false) {
       blockers.push({ id: 'SUP-CONSENT', step: 11, text: 'আবেদনকারীর সম্মতি না থাকলে কিউতে পাঠানো যাবে না।' });
     }
@@ -3770,6 +3986,19 @@
     if (nomineeDoc && !isValidDocumentNumber(nomineeDoc, nominee.docType || 'nid')) {
       blockers.push({ id: 'SUP-NOMINEE-DOC', step: 7, text: 'নমিনীর NID/BRC নম্বরের দৈর্ঘ্য সনদের ধরনের সাথে মেলে না।' });
     }
+    const acctType = String(p.step6?.accountType || '');
+    if (/এমএফএস|বিকাশ|নগদ|রকেট|mfs/i.test(acctType)) {
+      const mfsNum = normalizeDigits(p.step6?.accountNumber || '').replace(/[^0-9]/g, '');
+      if (!/^01[3-9]\d{8}$/.test(mfsNum)) {
+        blockers.push({ id: 'SUP-MFS-NUM', step: 6, fieldId: 's6AccountNumber', text: 'এমএফএস (বিকাশ/নগদ/রকেট) নম্বর অবশ্যই ১১ ডিজিটের বৈধ মোবাইল নম্বর হতে হবে।' });
+      }
+    } else if (/ব্যাংক|bank/i.test(acctType) && (!String(p.step6?.bankName || '').trim() || !String(p.step6?.accountNumber || '').trim())) {
+      warnings.push({ id: 'SUP-BANK-MISSING', step: 6, text: 'ব্যাংকের নাম বা হিসাব নম্বর খালি রয়েছে।' });
+    }
+    if (typeof activeMedia !== 'undefined' && activeMedia && (!activeMedia.photoData || !activeMedia.signatureData || !activeMedia.houseData)) {
+      const missingPhotos = [!activeMedia.photoData && 'আবেদনকারীর ছবি', !activeMedia.signatureData && 'স্বাক্ষর', !activeMedia.houseData && 'বাড়ির ছবি'].filter(Boolean);
+      warnings.push({ id: 'SUP-MEDIA-MISSING', step: 3, text: `ধাপ ৩-এ ${missingPhotos.join(', ')} সংযুক্ত নেই — বুকমার্কলেটে অটো-আপলোডের জন্য সংযুক্ত করুন।` });
+    }
 
     if (typeof FC_HOUSEHOLD_DAG === 'undefined' || typeof FC_HOUSEHOLD_DAG.validateHouseholdGate !== 'function') {
       blockers.push({ id: 'SUP-CHECKER', step: 1, text: 'সুপারভাইজার যাচাই মডিউল লোড হয়নি; পৃষ্ঠা রিফ্রেশ করে আবার চেষ্টা করুন।' });
@@ -3788,6 +4017,15 @@
       members
     });
     blockers.push(...gate.blockers);
+    const hasSupMemberTotal = blockers.some((b) => b.id === 'SUP-MEMBER-TOTAL');
+    const hasSupMoneyTotal = blockers.some((b) => b.id === 'SUP-MONEY-TOTAL');
+    if (hasSupMemberTotal || hasSupMoneyTotal) {
+      for (let bi = blockers.length - 1; bi >= 0; bi--) {
+        if ((hasSupMemberTotal && blockers[bi].id === 'BLK-1') || (hasSupMoneyTotal && blockers[bi].id === 'BLK-4')) {
+          blockers.splice(bi, 1);
+        }
+      }
+    }
     warnings.push(
       ...gate.disqualifiers.map((item) => ({
         ...item,
@@ -3796,6 +4034,13 @@
       })),
       ...gate.pmtWarnings
     );
+    const targetStepOpt = (arguments[1] && Number.isInteger(Number(arguments[1].step))) ? Number(arguments[1].step) : null;
+    if (targetStepOpt !== null) {
+      return {
+        blockers: blockers.filter((b) => (Number(b?.step) || 1) === targetStepOpt),
+        warnings: warnings.filter((w) => (Number(w?.step) || 1) === targetStepOpt)
+      };
+    }
     return { blockers, warnings };
   }
 
@@ -3808,6 +4053,7 @@
       'SUP-NAME': 's2NameBn',
       'SUP-MOBILE': 's2Mobile',
       'SUP-VILLAGE': 's4Village',
+      'SUP-S8-LOCATION': 's8Location',
       'SUP-CONSENT': 's12Consent',
       'BLK-5': 's7NomDoc'
     };
@@ -3826,42 +4072,461 @@
     else $('oaPmtGateSection')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }
 
-  function renderClonePmtGate(built = null) {
+  const CLONE_STEP_FIX_KEYS = {
+    1: ['step1'],
+    2: ['step2'],
+    3: [],
+    4: ['step4'],
+    5: ['step5'],
+    6: ['step6'],
+    7: ['step7_nominee'],
+    8: ['step8_eligibility'],
+    9: ['step9_members'],
+    10: ['step10_money'],
+    11: ['step11']
+  };
+  let lastCloneAiSupervisorData = null;
+  const lastCloneAiSupervisorByStep = {};
+
+  function scopeCloneAutoFixesToStep(fixes = {}, targetStep = null) {
+    if (!fixes || typeof fixes !== 'object') return {};
+    if (!targetStep) return { ...fixes };
+    const allowed = CLONE_STEP_FIX_KEYS[Number(targetStep)] || [];
+    const out = {};
+    for (const k of allowed) {
+      if (fixes[k] !== undefined) out[k] = fixes[k];
+    }
+    return out;
+  }
+
+  function buildCloneDeterministicAutoFixes(built = collectFormPayload(), targetStep = null) {
+    const p = built?.payload || {};
+    const fixes = {};
+    const allow = (st) => !targetStep || Number(targetStep) === st;
+    const s1 = p.step1 || {};
+    const s2 = p.step2 || {};
+    const s4 = p.step4 || {};
+    const s5 = p.step5 || {};
+    const s6 = p.step6 || {};
+    const s7 = p.step7_nominee || {};
+    const s8 = p.step8_eligibility || {};
+    const members = Array.isArray(p.step9_members) ? p.step9_members : [];
+    const s10 = p.step10_money || {};
+    const s11 = p.step11_notes || {};
+    const s12 = p.step12_consent || {};
+    const normD = (v) => normalizeDigits(String(v || '')).replace(/[^0-9]/g, '');
+    const appDobStd = standardizeDate(s1.dob || '') || s1.dob || '';
+    const appAge = appDobStd ? Number(computeAgeFromDob(appDobStd) || 0) : null;
+
+    if (allow(1)) {
+      const s1Fix = {};
+      if (s1.gender && !String(s1.gender).includes('নারী')) s1Fix.gender = 'নারী';
+      const rawDoc = String($('s1DocNumber')?.value || '');
+      const normDoc = normD(rawDoc);
+      if (rawDoc && rawDoc.trim() !== normDoc) s1Fix.docNumber = normDoc;
+      if (s1.dob && appDobStd && s1.dob !== appDobStd) s1Fix.dob = appDobStd;
+      if (Object.keys(s1Fix).length) fixes.step1 = s1Fix;
+    }
+
+    if (allow(2)) {
+      const s2Fix = {};
+      const rawMob = String($('s2Mobile')?.value || '');
+      const cleanMob = normalizeMobile(rawMob);
+      if (rawMob && cleanMob && rawMob.trim() !== cleanMob) s2Fix.mobile = cleanMob;
+      const mar = normalizeBn(s2.maritalStatus || '');
+      if (mar === 'অবিবাহিত' && String(s2.spouseBn || '').trim()) {
+        s2Fix.spouseBn = '';
+        s2Fix.spouseEn = '';
+      }
+      if (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.inferReligionFromNames === 'function') {
+        const inf = FC_HOUSEHOLD_DAG.inferReligionFromNames({ name_bn: s2.nameBn, father_name_bn: s2.fatherBn, mother_name_bn: s2.motherBn });
+        if (inf?.confidence === 'high' && inf.religion && s2.religion && s2.religion !== inf.religion) {
+          s2Fix.religion = inf.religion;
+        }
+      }
+      if (Object.keys(s2Fix).length) fixes.step2 = s2Fix;
+    }
+
+    if (allow(4)) {
+      const s4Fix = {};
+      if (!String(s4.division || '').trim()) s4Fix.division = SAJIB_DEFAULT_ADDRESS.division;
+      if (!String(s4.district || '').trim()) s4Fix.district = SAJIB_DEFAULT_ADDRESS.district;
+      if (!String(s4.upazila || '').trim()) s4Fix.upazila = SAJIB_DEFAULT_ADDRESS.upazila;
+      if (!String(s4.union || '').trim()) s4Fix.union = SAJIB_DEFAULT_ADDRESS.union;
+      if (!String(s4.ward || '').trim()) s4Fix.ward = SAJIB_DEFAULT_ADDRESS.ward;
+      if (!/^\d{4}$/.test(normD(s4.postcode))) s4Fix.postcode = SAJIB_DEFAULT_ADDRESS.postcode;
+      if (Object.keys(s4Fix).length) fixes.step4 = s4Fix;
+    }
+
+    if (allow(5)) {
+      const expTotal = 1 + members.length;
+      const allPeople = [{ ...s1, ...(p.selfMember || {}), gender: 'নারী' }, ...members];
+      const fixedMale = allPeople.filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
+      const fixedTrans = allPeople.filter((m) => String(m?.gender || '').includes('হিজ') || String(m?.gender || '').includes('তৃতীয়')).length;
+      const fixedFemale = Math.max(0, expTotal - fixedMale - fixedTrans);
+      const curTotal = Number(s5.totalMembers || 0);
+      const curM = Number(s5.maleCount || 0);
+      const curF = Number(s5.femaleCount || 0);
+      const curT = Number(s5.transCount || 0);
+      const abM = Math.min(Number(s5.abroadMale || 0), fixedMale);
+      const abF = Math.min(Number(s5.abroadFemale || 0), fixedFemale);
+      const abT = Math.min(Number(s5.abroadTrans || 0), fixedTrans);
+      if (curTotal !== expTotal || curM !== fixedMale || curF !== fixedFemale || curT !== fixedTrans || abM !== Number(s5.abroadMale || 0) || abF !== Number(s5.abroadFemale || 0) || abT !== Number(s5.abroadTrans || 0)) {
+        fixes.step5 = {
+          totalMembers: expTotal,
+          maleCount: fixedMale,
+          femaleCount: fixedFemale,
+          transCount: fixedTrans,
+          abroadMale: abM,
+          abroadFemale: abF,
+          abroadTrans: abT
+        };
+      }
+    }
+
+    if (allow(6)) {
+      const acctType = String(s6.accountType || '');
+      const s6Fix = {};
+      if (/এমএফএস|বিকাশ|নগদ|রকেট|mfs/i.test(acctType)) {
+        const curNum = normD(s6.accountNumber || '');
+        const appMob = normalizeMobile(s2.mobile || '');
+        if (!/^01[3-9]\d{8}$/.test(curNum) && /^01[3-9]\d{8}$/.test(appMob)) {
+          s6Fix.accountNumber = appMob;
+        }
+      }
+      if (Object.keys(s6Fix).length) fixes.step6 = s6Fix;
+    }
+
+    if (allow(7)) {
+      const appDoc = normD(built?.canonical_doc_number || s1.docNumber);
+      const nomDoc = normD(s7.docNumber || '');
+      if (((appDoc && nomDoc && appDoc === nomDoc) || !String(s7.nameBn || '').trim()) && members.length > 0 && typeof FC_HOUSEHOLD_DAG?.selectBestNominee === 'function') {
+        const bestNom = FC_HOUSEHOLD_DAG.selectBestNominee({ step1: s1, step2: s2, members });
+        if (bestNom) fixes.step7_nominee = bestNom;
+      }
+    }
+
+    if (allow(8)) {
+      const s8Fix = {};
+      const under18Count = (appAge && appAge > 0 && appAge < 18 ? 1 : 0)
+        + members.filter((m) => {
+          const a = m?.dob ? Number(computeAgeFromDob(m.dob) || 0) : (m?.age !== '' && m?.age !== undefined ? Number(m.age) : null);
+          return Number.isFinite(a) && a >= 0 && a < 18;
+        }).length;
+      const expChildStr = under18Count >= 5 ? '৫+' : toBnDigits(under18Count);
+      if (String(s8.children_count || '০') !== expChildStr) {
+        s8Fix.childrenCount = expChildStr;
+      }
+      const roomsNum = Number(normD(s8.rooms_val || '')) || 0;
+      if (roomsNum < 1) s8Fix.rooms = '1';
+      if (/পাকা|ছাদ/.test(String(s8.roof_material || '')) && /মাটি|বাঁশ/.test(String(s8.wall_material || ''))) {
+        s8Fix.wallMaterial = 'ইট/সিমেন্ট';
+      }
+      if (!String(s8.residence_location || '').trim()) {
+        const inferredLoc = (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.deriveResidenceLocation === 'function')
+          ? FC_HOUSEHOLD_DAG.deriveResidenceLocation(s4)
+          : 'ইউনিয়ন/পল্লী এলাকায়';
+        s8Fix.residenceLocation = inferredLoc || 'ইউনিয়ন/পল্লী এলাকায়';
+      }
+      const fuelStr = String(s8.cooking_fuel || '');
+      const lpgNum = Number(normD(s8.lpg_usage || '')) || 0;
+      if (fuelStr.includes('এলপিজি') && lpgNum === 0) {
+        s8Fix.lpgUsage = '১২ কেজি';
+      } else if (!fuelStr.includes('এলপিজি') && lpgNum > 0) {
+        s8Fix.lpgUsage = '০ কেজি';
+      }
+      if (Object.keys(s8Fix).length) fixes.step8_eligibility = s8Fix;
+    }
+
+    if (allow(9) && members.length > 0) {
+      const hhReligion = String(s2.religion || '').trim();
+      const memFixes = members.map((m) => {
+        const mf = {};
+        const rel = normalizeBn(m?.relation || '');
+        const mar = normalizeBn(m?.maritalStatus || '');
+        const gen = normalizeBn(m?.gender || '');
+        const occ = String(m?.occupation || '').trim();
+        const edu = String(m?.education || '').trim();
+        const lit = String(m?.literacy || '').trim();
+        const mAge = m?.dob ? Number(computeAgeFromDob(m.dob) || 0) : (m?.age !== '' && m?.age !== undefined ? Number(m.age) : null);
+        if (hhReligion && m?.religion !== hhReligion) mf.religion = hhReligion;
+        if (rel === 'ছেলের বউ' && mar === 'অবিবাহিত') { mf.maritalStatus = 'বিবাহিত'; mf.gender = 'নারী'; }
+        if ((m?.govtJob === 'হ্যাঁ' || m?.govtJob === 'হ্যা') && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য/.test(occ)) mf.govtJob = 'না';
+        const isIllit = /নিরক্ষর|প্রতিষ্ঠানে\s*যায়নি|প্রতিষ্ঠানে\s*যায়নি/.test(edu);
+        if ((m?.isStudent === 'হ্যাঁ' || m?.isStudent === 'হ্যা') && ((Number.isFinite(mAge) && (mAge <= 4 || mAge > 34)) || isIllit)) mf.isStudent = 'না';
+        if (isIllit && (lit.includes('পড়তে ও লিখতে') || lit.includes('পড়তে ও লিখতে'))) mf.literacy = 'কোনোটিই পারেন না';
+        if (gen === 'পুরুষ' && mar === 'বিধবা') mf.maritalStatus = 'বিপত্নীক';
+        if (gen === 'নারী' && mar === 'বিপত্নীক') mf.maritalStatus = 'বিধবা';
+        if (Number.isFinite(mAge) && mAge < 12 && Number(normD(m?.annualIncome)) > 0) mf.annualIncome = '0';
+        if ((m?.disability === 'হ্যাঁ' || m?.disability === 'হ্যা') && normalizeBn(m?.healthStatus || '') === 'কর্মক্ষম') mf.healthStatus = 'প্রতিবন্ধী';
+        return Object.keys(mf).length ? mf : null;
+      });
+      if (memFixes.some(Boolean)) fixes.step9_members = memFixes;
+    }
+
+    if (allow(10)) {
+      const mSum = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other'].reduce((acc, k) => acc + (Number(s10[k] || 0) || 0), 0);
+      if (mSum !== 2500) {
+        const hasChild = members.some((m) => /সন্তান|ছেলে|মেয়ে|নাতি/.test(String(m?.relation || '')) || (m?.isStudent === 'হ্যাঁ'));
+        fixes.step10_money = {
+          food: hasChild ? 1000 : 1200,
+          health: 500,
+          education: hasChild ? 500 : 0,
+          income: hasChild ? 500 : 800,
+          housing: 0, clothing: 0, debt: 0, savings: 0, other: 0
+        };
+      }
+    }
+
+    if (allow(11)) {
+      const s11Fix = {};
+      if (!s12.agreed) s11Fix.consentAgreed = true;
+      if (!String(s11.entryUser || '').trim() && $('oaCollectorName')?.value?.trim()) {
+        s11Fix.entryUser = $('oaCollectorName').value.trim();
+      }
+      if (Object.keys(s11Fix).length) fixes.step11 = s11Fix;
+    }
+
+    return fixes;
+  }
+
+  function applyCloneSupervisorAutoFixes(fixes = {}, targetStep = null) {
+    const scoped = scopeCloneAutoFixesToStep(fixes, targetStep);
+    const allow = (st) => !targetStep || Number(targetStep) === st;
+    let appliedCount = 0;
+
+    if (allow(1) && scoped.step1) {
+      if (scoped.step1.gender && $('s1Gender')) { setSelectValueNormalized($('s1Gender'), scoped.step1.gender); appliedCount++; }
+      if (scoped.step1.docNumber && $('s1DocNumber')) { $('s1DocNumber').value = scoped.step1.docNumber; appliedCount++; }
+      if (scoped.step1.dob && $('s1Dob')) { $('s1Dob').value = scoped.step1.dob; appliedCount++; }
+    }
+    if (allow(2) && scoped.step2) {
+      if (scoped.step2.mobile && $('s2Mobile')) { $('s2Mobile').value = scoped.step2.mobile; appliedCount++; }
+      if (scoped.step2.religion && $('s2Religion')) { setSelectValueNormalized($('s2Religion'), scoped.step2.religion); appliedCount++; }
+      if (scoped.step2.spouseBn !== undefined && $('s2SpouseBn')) { $('s2SpouseBn').value = scoped.step2.spouseBn; appliedCount++; }
+      if (scoped.step2.spouseEn !== undefined && $('s2SpouseEn')) { $('s2SpouseEn').value = scoped.step2.spouseEn; appliedCount++; }
+    }
+    if (allow(4) && scoped.step4) {
+      const map4 = { division: 's4Division', district: 's4District', upazila: 's4Upazila', union: 's4Union', ward: 's4Ward', postcode: 's4Postcode', village: 's4Village' };
+      for (const [k, id] of Object.entries(map4)) {
+        if (scoped.step4[k] !== undefined && $(id)) { $(id).value = scoped.step4[k]; appliedCount++; }
+      }
+    }
+    if (allow(5) && scoped.step5) {
+      const map5 = { totalMembers: 's5Total', maleCount: 's5Male', femaleCount: 's5Female', transCount: 's5Trans', abroadMale: 's5AbroadMale', abroadFemale: 's5AbroadFemale', abroadTrans: 's5AbroadTrans' };
+      for (const [k, id] of Object.entries(map5)) {
+        if (scoped.step5[k] !== undefined && $(id)) { $(id).value = scoped.step5[k]; appliedCount++; }
+      }
+    }
+    if (allow(6) && scoped.step6) {
+      if (scoped.step6.accountNumber && $('s6AccountNumber')) { $('s6AccountNumber').value = scoped.step6.accountNumber; appliedCount++; }
+    }
+    if (allow(7) && scoped.step7_nominee) {
+      const n = scoped.step7_nominee;
+      if (n.nameBn && $('s7NomNameBn')) { $('s7NomNameBn').value = n.nameBn; appliedCount++; }
+      if (n.nameEn && $('s7NomNameEn')) $('s7NomNameEn').value = n.nameEn;
+      if (n.relation && $('s7NomRelation')) setSelectValueNormalized($('s7NomRelation'), n.relation);
+      if (n.docType && $('s7NomDocType')) setSelectValueNormalized($('s7NomDocType'), n.docType);
+      if (n.docNumber && $('s7NomDoc')) $('s7NomDoc').value = n.docNumber;
+      if (n.dob && $('s7NomDob')) $('s7NomDob').value = n.dob;
+      if (n.mobile && $('s7NomMobile')) $('s7NomMobile').value = n.mobile;
+    }
+    if (allow(8) && scoped.step8_eligibility) {
+      const s8f = scoped.step8_eligibility;
+      const wallV = s8f.wallMaterial || s8f.wall_material;
+      const roomsV = s8f.rooms || s8f.rooms_val;
+      const childV = s8f.childrenCount || s8f.children_count;
+      const lpgV = s8f.lpgUsage || s8f.lpg_usage;
+      const locV = s8f.residenceLocation || s8f.residence_location;
+      if (locV && $('s8Location') && setSelectValueNormalized($('s8Location'), locV)) appliedCount++;
+      if (wallV && $('s8Wall') && setSelectValueNormalized($('s8Wall'), wallV)) appliedCount++;
+      if (roomsV !== undefined && $('s8Rooms')) { $('s8Rooms').value = roomsV; appliedCount++; }
+      if (childV && $('s8Children') && setSelectValueNormalized($('s8Children'), childV)) appliedCount++;
+      if (lpgV && $('s8LpgKg') && setSelectValueNormalized($('s8LpgKg'), lpgV)) appliedCount++;
+      if (typeof updateStep8Badge === 'function') updateStep8Badge();
+    }
+    if (allow(9) && Array.isArray(scoped.step9_members) && typeof membersList !== 'undefined') {
+      scoped.step9_members.forEach((mf, idx) => {
+        if (!membersList[idx] || !mf) return;
+        for (const key of ['religion', 'maritalStatus', 'gender', 'govtJob', 'isStudent', 'literacy', 'annualIncome', 'healthStatus']) {
+          if (mf[key] !== undefined) { membersList[idx][key] = mf[key]; appliedCount++; }
+        }
+      });
+      if (typeof renderMembers === 'function') renderMembers();
+    }
+    if (allow(10) && scoped.step10_money) {
+      const mMap = { food: 's10Food', health: 's10Health', education: 's10Edu', income: 's10Income', housing: 's10Housing', clothing: 's10Clothing', debt: 's10Debt', savings: 's10Savings', other: 's10Other' };
+      for (const [k, elId] of Object.entries(mMap)) {
+        if ($(elId) && scoped.step10_money[k] !== undefined) { $(elId).value = scoped.step10_money[k]; appliedCount++; }
+      }
+    }
+    if (allow(11) && scoped.step11) {
+      if (scoped.step11.consentAgreed && $('s12Consent')) { $('s12Consent').checked = true; appliedCount++; }
+      if (scoped.step11.entryUser && $('s11EntryUser')) { $('s11EntryUser').value = scoped.step11.entryUser; appliedCount++; }
+    }
+
+    const stepKey = targetStep ? String(targetStep) : 'all';
+    delete lastCloneAiSupervisorByStep[stepKey];
+    lastCloneAiSupervisorData = null;
+    if (typeof scheduleDraftSaveAndReadiness === 'function') scheduleDraftSaveAndReadiness();
+    renderClonePmtGate();
+    showOaToast(targetStep ? `✨ ধাপ ${toBnDigits(targetStep)}-এর অটো-ফিক্স প্রয়োগ হয়েছে!` : '✨ AI সুপারভাইজার সব অটো-ফিক্স প্রয়োগ করেছে!', 'ok');
+    return appliedCount;
+  }
+
+  function renderAiSupervisorResultBox(resBox, json, targetStep = null) {
+    if (!resBox || !json) return;
+    const effectiveStep = targetStep ?? (Number.isInteger(Number(json.scoped_step)) ? Number(json.scoped_step) : null);
+    const allBlockers = Array.isArray(json.blockers) ? json.blockers : [];
+    const allWarnings = Array.isArray(json.warnings) ? json.warnings : [];
+    const aiBlockers = effectiveStep ? allBlockers.filter((b) => Number(b?.step) === effectiveStep) : allBlockers;
+    const aiWarnings = effectiveStep ? allWarnings.filter((w) => Number(w?.step) === effectiveStep) : allWarnings;
+    const scopedFixes = scopeCloneAutoFixesToStep(json.auto_fixes || {}, effectiveStep);
+    const hasFixes = Object.keys(scopedFixes).length > 0;
+    const score = effectiveStep && Number(json.scoped_step) !== effectiveStep
+      ? Math.max(0, Math.min(100, 100 - (aiBlockers.length * 18) - (aiWarnings.length * 5)))
+      : Number(json.approval_score ?? 0);
+    const risk = aiBlockers.length > 0 ? 'critical' : (effectiveStep ? (score < 60 ? 'high' : (score < 85 ? 'medium' : 'low')) : String(json.risk_level || 'medium'));
+    const bg = risk === 'low' ? '#f0fdf4' : (risk === 'medium' ? '#fefce8' : '#fef2f2');
+    const border = risk === 'low' ? '#86efac' : (risk === 'medium' ? '#fde047' : '#fca5a5');
+    const fg = risk === 'low' ? '#166534' : (risk === 'medium' ? '#854d0e' : '#991b1b');
+    const scopeLabel = effectiveStep ? `ধাপ ${toBnDigits(effectiveStep)} ` : '';
+    const wallNote = (!effectiveStep || effectiveStep === 8 || effectiveStep === 3) && json.detected_wall_material
+      ? `<div style="margin-top:4px; font-weight:700;">🏠 ঘরের ছবি Vision AI: ${escapeHtml(json.detected_wall_material)}</div>`
+      : '';
+    resBox.innerHTML = `<div style="background:${bg}; border:1px solid ${border}; color:${fg}; padding:8px 10px; border-radius:8px; font-size:0.77rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+        <b>🤖 ${scopeLabel}AI অনুমোদন স্কোর: ${toBnDigits(score)}/১০০ (${escapeHtml(risk.toUpperCase())})</b>
+        <span style="font-size:0.68rem; opacity:0.8;">${escapeHtml(json.model_used || '')}</span>
+      </div>
+      <div style="margin-top:4px;">${escapeHtml(json.summary_bn || (effectiveStep ? `ধাপ ${toBnDigits(effectiveStep)}-এর যাচাই সম্পন্ন।` : ''))}</div>
+      ${wallNote}
+      ${aiBlockers.length ? `<ul style="margin:4px 0 0 16px; padding:0; font-weight:600;">${aiBlockers.map((b) => `<li>⛔ ${escapeHtml(b.reason_bn || '')}</li>`).join('')}</ul>` : ''}
+      ${aiWarnings.length ? `<ul style="margin:4px 0 0 16px; padding:0;">${aiWarnings.slice(0, 5).map((w) => `<li>⚠️ ${escapeHtml(w.reason_bn || '')}</li>`).join('')}</ul>` : ''}
+      ${hasFixes ? `<button type="button" id="btnApplyAiSupervisorFixes" class="oa-btn oa-btn-primary oa-btn-sm" style="margin-top:6px;">✨ ${effectiveStep ? `ধাপ ${toBnDigits(effectiveStep)} অটো-ফিক্স প্রয়োগ করুন` : 'অটো-ফিক্স প্রয়োগ করুন'}</button>` : ''}
+    </div>`;
+    const fixBtn = $('btnApplyAiSupervisorFixes');
+    if (fixBtn) {
+      fixBtn.addEventListener('click', () => {
+        applyCloneSupervisorAutoFixes(scopedFixes, effectiveStep);
+      });
+    }
+  }
+
+  function renderClonePmtGate(built = null, opts = {}) {
     const box = $('oaPmtGateBox');
     if (!box) return null;
     const form = built || collectFormPayload();
-    const review = buildCloneSupervisorReview(form);
+    const effectiveScope = opts?.forceScope || cloneSupervisorScope || 'current';
+    const activeStepNum = Number(currentActiveWizardStep) || 1;
+    const targetStep = effectiveScope === 'all' ? null : activeStepNum;
+    const fullReview = buildCloneSupervisorReview(form);
+    const review = targetStep
+      ? {
+          blockers: fullReview.blockers.filter((b) => (Number(b?.step) || 1) === targetStep),
+          warnings: fullReview.warnings.filter((w) => (Number(w?.step) || 1) === targetStep)
+        }
+      : fullReview;
+    const detFixes = buildCloneDeterministicAutoFixes(form, targetStep);
+    const detFixCount = Object.keys(detFixes).length;
+    const secTitleEl = document.querySelector('#oaPmtGateSection > strong');
+    if (secTitleEl) {
+      secTitleEl.textContent = targetStep
+        ? `🛡️ ধাপ ${toBnDigits(targetStep)} সুপারভাইজার ও অটো-ফিক্সার`
+        : '🛡️ পূর্ণ আবেদন (ধাপ ১–১১) সুপারভাইজার প্রি-চেক';
+    }
     const p = form.payload || {};
     const signature = JSON.stringify({
-      warnings: review.warnings.map((item) => [item.id || '', item.text]),
+      warnings: fullReview.warnings.map((item) => [item.id || '', item.text]),
       fields: [p.step1, p.step2, p.step5, p.step6, p.step7_nominee, p.step8_eligibility, p.step9_members, p.step10_money]
     });
     if (signature !== supervisorReviewSignature) {
       supervisorReviewSignature = signature;
       supervisorWarningsAcknowledged = false;
     }
+    const stepKey = targetStep ? String(targetStep) : 'all';
+    const stepAiData = lastCloneAiSupervisorByStep[stepKey] || null;
     const parts = [];
+    parts.push(`<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:7px;">
+      <div style="display:flex; gap:5px; flex-wrap:wrap;">
+        <button type="button" id="btnSupScopeCurrent" class="oa-btn oa-btn-sm ${effectiveScope === 'current' ? 'oa-btn-primary' : 'oa-btn-outline'}" style="font-size:0.74rem; padding:4px 9px;">📍 শুধু এই ধাপ (ধাপ ${toBnDigits(activeStepNum)})</button>
+        <button type="button" id="btnSupScopeAll" class="oa-btn oa-btn-sm ${effectiveScope === 'all' ? 'oa-btn-primary' : 'oa-btn-outline'}" style="font-size:0.74rem; padding:4px 9px;">📋 সব ধাপ (${toBnDigits(fullReview.blockers.length)}⛔)</button>
+      </div>
+      ${detFixCount > 0 ? `<button type="button" id="btnApplyStepDetFixes" class="oa-btn oa-btn-primary oa-btn-sm" style="font-size:0.75rem; background:#059669; border-color:#059669;">✨ ${targetStep ? `ধাপ ${toBnDigits(targetStep)} অটো-ফিক্স` : 'সব অটো-ফিক্স'} (${toBnDigits(detFixCount)})</button>` : ''}
+    </div>`);
     if (review.blockers.length) {
-      parts.push(`<div style="background:#fff7ed; border:1.5px solid #ea580c; color:#9a3412; padding:8px 10px; border-radius:8px; font-size:0.78rem; margin-bottom:6px;"><b>⛔ কিউতে পাঠানোর আগে ঠিক করুন:</b><ul style="margin:4px 0 0 16px; padding:0;">${review.blockers.map((item, index) => `<li>${escapeHtml(item.text)} <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-supervisor-focus="${index}">সংশোধনে যান</button></li>`).join('')}</ul></div>`);
+      parts.push(`<div style="background:#fff7ed; border:1.5px solid #ea580c; color:#9a3412; padding:8px 10px; border-radius:8px; font-size:0.78rem; margin-bottom:6px;"><b>⛔ ${targetStep ? `ধাপ ${toBnDigits(targetStep)}-এ ঠিক করুন:` : 'কিউতে পাঠানোর আগে ঠিক করুন:'}</b><ul style="margin:4px 0 0 16px; padding:0;">${review.blockers.map((item, index) => `<li>${escapeHtml(item.text)} <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-supervisor-focus="${index}">সংশোধনে যান</button></li>`).join('')}</ul></div>`);
     }
     if (review.warnings.length) {
-      parts.push(`<div style="background:#fefce8; border:1px solid #eab308; color:#854d0e; padding:7px 10px; border-radius:8px; font-size:0.76rem;"><b>⚠️ যাচাই প্রয়োজন — নীতি-সংক্রান্ত সতর্কতা স্বয়ংক্রিয়ভাবে অযোগ্যতা নির্ধারণ করে না:</b><ul style="margin:4px 0 0 16px; padding:0;">${review.warnings.map((item) => `<li>${escapeHtml(item.text)}</li>`).join('')}</ul><label style="display:flex; gap:6px; align-items:flex-start; margin-top:8px; font-weight:600;"><input type="checkbox" id="chkSupervisorWarningsReviewed" ${supervisorWarningsAcknowledged ? 'checked' : ''}><span>আমি সতর্কতাগুলো মূল নথি/আবেদনকারীর তথ্যের সাথে মিলিয়ে দেখেছি।</span></label></div>`);
+      parts.push(`<div style="background:#fefce8; border:1px solid #eab308; color:#854d0e; padding:7px 10px; border-radius:8px; font-size:0.76rem;"><b>⚠️ ${targetStep ? `ধাপ ${toBnDigits(targetStep)} যাচাই প্রয়োজন:` : 'যাচাই প্রয়োজন — নীতি-সংক্রান্ত সতর্কতা স্বয়ংক্রিয়ভাবে অযোগ্যতা নির্ধারণ করে না:'}</b><ul style="margin:4px 0 0 16px; padding:0;">${review.warnings.map((item) => `<li>${escapeHtml(item.text)}</li>`).join('')}</ul><label style="display:flex; gap:6px; align-items:flex-start; margin-top:8px; font-weight:600;"><input type="checkbox" id="chkSupervisorWarningsReviewed" ${supervisorWarningsAcknowledged ? 'checked' : ''}><span>আমি সতর্কতাগুলো মূল নথি/আবেদনকারীর তথ্যের সাথে মিলিয়ে দেখেছি।</span></label></div>`);
     } else if (!review.blockers.length) {
-      parts.push('<div style="background:#f0fdf4; border:1px solid #86efac; color:#166534; padding:7px 10px; border-radius:8px; font-size:0.78rem; font-weight:700;">✅ স্বয়ংক্রিয় প্রি-চেকে কোনো পরিচিত অসঙ্গতি পাওয়া যায়নি। এটি সরকারি অনুমোদনের নিশ্চয়তা নয়।</div>');
+      parts.push(`<div style="background:#f0fdf4; border:1px solid #86efac; color:#166534; padding:7px 10px; border-radius:8px; font-size:0.78rem; font-weight:700;">✅ ${targetStep ? `ধাপ ${toBnDigits(targetStep)}: এই ধাপে কোনো অসঙ্গতি পাওয়া যায়নি!` : 'স্বয়ংক্রিয় প্রি-চেকে কোনো পরিচিত অসঙ্গতি পাওয়া যায়নি। এটি সরকারি অনুমোদনের নিশ্চয়তা নয়।'}</div>`);
     }
+    parts.push(`<div style="margin-top:7px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;"><button type="button" id="btnRunAiSupervisorClone" class="oa-btn oa-btn-outline oa-btn-sm" style="background:#eef2ff; border-color:#818cf8; color:#3730a3; font-weight:700;">🤖 ${targetStep ? `ধাপ ${toBnDigits(targetStep)} AI সুপারভাইজার যাচাই` : 'AI সুপারভাইজার যাচাই (সব ধাপ)'}</button></div><div id="oaAiSupervisorResult" style="margin-top:6px;"></div>`);
     box.innerHTML = parts.join('');
     box.onclick = (event) => {
       const button = event.target.closest?.('[data-supervisor-focus]');
       if (!button) return;
       focusFieldAndExpandStep(getSupervisorBlockerFocusTarget(review.blockers[Number(button.dataset.supervisorFocus)]));
     };
+    const btnCur = $('btnSupScopeCurrent');
+    const btnAll = $('btnSupScopeAll');
+    if (btnCur) btnCur.addEventListener('click', () => { cloneSupervisorScope = 'current'; renderClonePmtGate(form); });
+    if (btnAll) btnAll.addEventListener('click', () => { cloneSupervisorScope = 'all'; renderClonePmtGate(form); });
+    const btnDetFix = $('btnApplyStepDetFixes');
+    if (btnDetFix) {
+      btnDetFix.addEventListener('click', () => {
+        applyCloneSupervisorAutoFixes(detFixes, targetStep);
+      });
+    }
+    const aiBtn = $('btnRunAiSupervisorClone');
+    if (stepAiData) {
+      renderAiSupervisorResultBox($('oaAiSupervisorResult'), stepAiData, targetStep);
+    }
+    if (aiBtn) {
+      aiBtn.addEventListener('click', async () => {
+        const resBox = $('oaAiSupervisorResult');
+        aiBtn.disabled = true;
+        aiBtn.textContent = targetStep ? `⏳ ধাপ ${toBnDigits(targetStep)} AI যাচাই চলছে...` : '⏳ AI যাচাই চলছে...';
+        try {
+          const builtNow = collectFormPayload();
+          const { ok, json } = await apiFetchJson('/api/supervisor-review', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              payload: builtNow.payload || {},
+              context: {
+                mode: 'clone',
+                step: targetStep,
+                houseImage: (!targetStep || targetStep === 3 || targetStep === 8) ? (activeMedia?.houseData || '') : '',
+                mediaFlags: {
+                  photo: Boolean(activeMedia?.photoData),
+                  signature: Boolean(activeMedia?.signatureData),
+                  house: Boolean(activeMedia?.houseData)
+                }
+              }
+            })
+          });
+          if (!ok || !json?.success) {
+            if (resBox) resBox.innerHTML = `<div style="background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; padding:7px 9px; border-radius:8px; font-size:0.76rem;">⚠️ AI সুপারভাইজার সংযোগ পাওয়া যায়নি: ${escapeHtml(json?.error || 'Server error')}</div>`;
+            return;
+          }
+          lastCloneAiSupervisorData = json;
+          lastCloneAiSupervisorByStep[stepKey] = json;
+          renderAiSupervisorResultBox(resBox, json, targetStep);
+        } finally {
+          aiBtn.disabled = false;
+          aiBtn.textContent = targetStep ? `🤖 ধাপ ${toBnDigits(targetStep)} AI সুপারভাইজার যাচাই` : '🤖 AI সুপারভাইজার যাচাই (সব ধাপ)';
+        }
+      });
+    }
     const acknowledge = $('chkSupervisorWarningsReviewed');
     if (acknowledge) {
       acknowledge.addEventListener('change', () => {
         supervisorWarningsAcknowledged = acknowledge.checked;
       });
     }
-    return review;
+    return fullReview;
   }
 
   function applySmartNomineeFromFamily() {
@@ -4411,7 +5076,9 @@
     const dob = $('s1Dob').value;
     const canon = canonicalizeDocNumber($('s1DocNumber').value, dob, docType);
     if (canon.length < 10) {
-      if (!quietIfClean) showBanner($('oaDupWarning'), '');
+      if (!quietIfClean) {
+        showBanner($('oaDupWarning'), 'ℹ️ ডুপ্লিকেট যাচাই করতে কমপক্ষে ১০ ডিজিটের NID / BRC নম্বর দিন।', 'warn');
+      }
       return null;
     }
     try {
@@ -4445,7 +5112,23 @@
         }
         return ex;
       }
-      showBanner($('oaDupWarning'), '');
+      if (json?.memberMatch?.application && json.memberMatch.application.appId !== activeAppId) {
+        const ma = json.memberMatch.application;
+        playCloneFeedbackTone('dup');
+        showBanner(
+          $('oaDupWarning'),
+          `⚠️ <b>সদস্য হিসেবে নিবন্ধিত!</b> NID/BRC <b>${escapeHtml(canon)}</b> (${escapeHtml(json.memberMatch.memberName || '')}) ইতিমধ্যেই <b>${escapeHtml(ma.applicantNameBn || ma.canonicalDocNumber)}</b>-এর পরিবারে সদস্য হিসেবে যুক্ত আছেন। <button type="button" id="btnLoadExistingDup" class="oa-btn oa-btn-outline oa-btn-sm" style="margin-left:6px;">📂 ওই পরিবার দেখুন</button>`,
+          'warn'
+        );
+        const btn = $('btnLoadExistingDup');
+        if (btn) btn.onclick = () => loadSingleApplication(ma.appId);
+        return ma;
+      }
+      if (!quietIfClean) {
+        showBanner($('oaDupWarning'), `✅ <b>${escapeHtml(canon)}</b> — এই রুমে কোনো ডুপ্লিকেট পাওয়া যায়নি।`, 'ok');
+      } else {
+        showBanner($('oaDupWarning'), '');
+      }
       return null;
     } catch (_) {
       return null;
@@ -4457,8 +5140,11 @@
       const { ok, json } = await apiFetchJson(`/api/applications?id=${encodeURIComponent(appId)}&includeMedia=1`);
       if (ok && json?.application) {
         applyApplicationToForm(json.application, json.media || null);
-        $('oaQueuePanel').style.display = 'none';
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        if (typeof window.__oaActivateStepCard === 'function') {
+          window.__oaActivateStepCard(document.querySelector('.oa-step-card[data-step="1"]'));
+        }
+        if ($('oaQueuePanel')) $('oaQueuePanel').style.display = 'none';
+        window.scrollTo?.({ top: 0, behavior: 'smooth' });
       }
     } catch (err) {
       alert('আবেদন লোড করা যায়নি: ' + err.message);
@@ -4531,7 +5217,7 @@
         if (pendingOcrReviewGate && $('oaOcrVerifyGate')?.style.display !== 'none' && !$('chkOcrVerifiedGate')?.checked) {
           alert('OCR সতর্কতা আছে — অনুগ্রহ করে মূল NID / জন্ম সনদের সাথে মিলিয়ে চেকবক্সে টিক দিন।');
           focusFieldAndExpandStep($('chkOcrVerifiedGate'));
-          return;
+          return false;
         }
         renderClonePmtGate(body);
         if (review.blockers.length) {
@@ -4540,6 +5226,7 @@
           return false;
         }
         if (review.warnings.length && !supervisorWarningsAcknowledged) {
+          renderClonePmtGate(body, { forceScope: 'all' });
           alert('সুপারভাইজার প্রি-চেকের সতর্কতাগুলো মূল নথি/আবেদনকারীর তথ্যের সাথে মিলিয়ে উপরের চেকবক্সে টিক দিন।');
           $('oaPmtGateSection')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
           return false;
@@ -4558,7 +5245,17 @@
           showBanner($('oaSaveStatusBanner'), '🚫 অফলাইনে আবেদনটি সংরক্ষণ করা যায়নি। স্টোরেজ খালি করুন এবং আবার চেষ্টা করুন।', 'err');
           return false;
         }
-        if (targetStatus === 'queued') endCloneSurveyTimer(body, 'offline_outbox_accepted');
+        if (targetStatus === 'queued') {
+          endCloneSurveyTimer(body, 'offline_outbox_accepted');
+          if (typeof window.__oaSetWizardView === 'function') {
+            window.__oaSetWizardView('submitted', {
+              offline: true,
+              name: body.name_bn,
+              doc: body.canonical_doc_number,
+              warnHtml: !outboxResult.mediaSaved ? '<div style="color:#b45309;">⚠️ IndexedDB-তে ছবি সেভ করা যায়নি — অনলাইন হলে ছবি আবার সংযুক্ত করতে হতে পারে।</div>' : ''
+            });
+          }
+        }
         const mediaNote = !outboxResult.mediaSaved
           ? ' (⚠️ সতর্কতা: IndexedDB-তে ছবি সেভ করা যায়নি — অনলাইন হলে ছবি আবার সংযুক্ত করতে হতে পারে)'
           : '';
@@ -4611,6 +5308,14 @@
           : '';
         const combinedMediaWarn = `${mediaSaveWarn}${omittedWarn}`;
         if (targetStatus === 'queued') {
+          if (typeof window.__oaSetWizardView === 'function') {
+            window.__oaSetWizardView('submitted', {
+              offline: false,
+              name: body.name_bn,
+              doc: body.canonical_doc_number,
+              warnHtml: combinedMediaWarn
+            });
+          }
           showBanner(
             $('oaSaveStatusBanner'),
             `✅ <b>${escapeHtml(body.name_bn)}</b> (${escapeHtml(body.canonical_doc_number)}) বুকমার্কলেটের উপরের কিউতে পাঠানো হয়েছে! <button type="button" id="btnStartNextApp" class="oa-btn oa-btn-primary oa-btn-sm" style="margin-left:8px;">🆕 পরের ব্যক্তির ফর্ম শুরু করুন</button>${combinedMediaWarn}`,
@@ -4619,7 +5324,11 @@
           if ($('btnStartNextApp')) {
             $('btnStartNextApp').onclick = () => {
               resetBlankForm();
-              window.scrollTo?.({ top: 0, behavior: 'smooth' });
+              if (typeof window.__oaActivateStepCard === 'function') {
+                window.__oaActivateStepCard(document.querySelector('.oa-step-card[data-step="1"]'));
+              } else {
+                window.scrollTo?.({ top: 0, behavior: 'smooth' });
+              }
             };
           }
         } else {
@@ -4689,31 +5398,155 @@
     }
   }
 
+  function getCloneAppEventTimestamp(app) {
+    return Number(app?.updatedAtMs || app?.submittedAtMs || app?.createdAtMs || 0) || 0;
+  }
+
+  function formatCloneDhakaDateTime(tsMs) {
+    const ms = Number(tsMs || 0);
+    if (!ms || !Number.isFinite(ms)) {
+      return { dayKey: 'unknown', dayLabel: 'তারিখ অজানা', fullDate: 'তারিখ নেই', time: 'সময় নেই' };
+    }
+    const d = new Date(ms);
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(d);
+      const pv = {};
+      parts.forEach((p) => { if (p.type !== 'literal') pv[p.type] = p.value; });
+      const dayKey = `${pv.year}-${pv.month}-${pv.day}`;
+      const todayKey = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
+      const yestKey = new Date(Date.now() + 6 * 3600000 - 86400000).toISOString().slice(0, 10);
+      const bnDate = d.toLocaleDateString('bn-BD', { timeZone: 'Asia/Dhaka', year: 'numeric', month: 'long', day: 'numeric' });
+      const prefix = dayKey === todayKey ? 'আজ · ' : (dayKey === yestKey ? 'গতকাল · ' : '');
+      const time = d.toLocaleTimeString('bn-BD', { timeZone: 'Asia/Dhaka', hour: '2-digit', minute: '2-digit' });
+      return { dayKey, dayLabel: `${prefix}${bnDate}`, fullDate: bnDate, time };
+    } catch (_) {
+      return {
+        dayKey: d.toISOString().slice(0, 10),
+        dayLabel: d.toLocaleDateString('bn-BD'),
+        fullDate: d.toLocaleDateString('bn-BD'),
+        time: d.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' })
+      };
+    }
+  }
+
+  function updateQueueFilterTabCounts(summary = null) {
+    const sm = summary || queueSummaryMeta;
+    if (!sm) return;
+    const countMap = {
+      all: sm.total ?? 0,
+      queued: sm.queued ?? 0,
+      in_progress: sm.in_progress ?? 0,
+      needs_fix: sm.needs_fix ?? 0,
+      submitted: sm.submitted ?? 0,
+      draft: sm.draft ?? 0
+    };
+    document.querySelectorAll('#oaQueueFilters [data-q-count]').forEach((el) => {
+      const key = el.getAttribute('data-q-count');
+      if (key && countMap[key] !== undefined) {
+        el.textContent = `(${toBnDigits(countMap[key])})`;
+      }
+    });
+    const dateSel = $('oaQueueDateFilter');
+    if (dateSel && Array.isArray(sm.availableDates)) {
+      const prev = activeQueueDateFilter || dateSel.value || '';
+      const sig = sm.availableDates.join('|');
+      if (dateSel.dataset.lastDatesSig !== sig) {
+        dateSel.dataset.lastDatesSig = sig;
+        dateSel.innerHTML = '<option value="">📅 সব তারিখ</option>' + sm.availableDates.map((dayKey) => {
+          const d = new Date(`${dayKey}T12:00:00+06:00`);
+          const label = Number.isFinite(d.getTime())
+            ? d.toLocaleDateString('bn-BD', { timeZone: 'Asia/Dhaka', year: 'numeric', month: 'short', day: 'numeric' })
+            : dayKey;
+          return `<option value="${escapeHtml(dayKey)}">📅 ${escapeHtml(label)}</option>`;
+        }).join('');
+      }
+      if (prev && sm.availableDates.includes(prev)) dateSel.value = prev;
+    }
+  }
+
   function renderQueueListFromCache() {
     const listEl = $('oaQueueList');
     if (!listEl) return;
-    const visibleApps = activeQueueFilter === 'all'
-      ? queueItemsCache
-      : queueItemsCache.filter((a) => a.queueStatus === activeQueueFilter);
+    updateQueueFilterTabCounts();
+
+    const qNorm = activeQueueSearch ? normalizeDigits(activeQueueSearch).toLowerCase() : '';
+    const visibleApps = queueItemsCache.filter((a) => {
+      if (activeQueueFilter !== 'all' && a.queueStatus !== activeQueueFilter) return false;
+      if (activeQueueDateFilter) {
+        const dt = formatCloneDhakaDateTime(getCloneAppEventTimestamp(a));
+        if (dt.dayKey !== activeQueueDateFilter) return false;
+      }
+      if (qNorm) {
+        const hay = normalizeDigits(`${a.applicantNameBn || ''} ${a.applicantNameEn || ''} ${a.canonicalDocNumber || ''} ${a.collectorName || ''} ${a.mobileNumber || ''} ${a.govFamilyId || ''} ${a.village || ''}`).toLowerCase();
+        if (!hay.includes(qNorm)) return false;
+      }
+      return true;
+    }).sort((a, b) => getCloneAppEventTimestamp(b) - getCloneAppEventTimestamp(a));
+
+    const pagWrap = $('oaQueuePagination');
+    const prevBtn = $('btnQueuePrevPage');
+    const nextBtn = $('btnQueueNextPage');
+    const pageInfo = $('oaQueuePageInfo');
+    if (pagWrap && pageInfo && prevBtn && nextBtn) {
+      const pg = queuePaginationMeta || {};
+      const curPage = Math.max(1, Number(pg.page || activeQueuePage || 1));
+      const totalPages = Math.max(1, Number(pg.totalPages || 1));
+      const totalItems = Number(pg.totalItems ?? visibleApps.length);
+      pagWrap.style.display = (totalItems > 0 || totalPages > 1) ? 'flex' : 'none';
+      pageInfo.textContent = `পৃষ্ঠা ${toBnDigits(curPage)} / ${toBnDigits(totalPages)} • মোট ${toBnDigits(totalItems)}টি`;
+      prevBtn.disabled = curPage <= 1;
+      nextBtn.disabled = curPage >= totalPages;
+    }
+
     if (visibleApps.length === 0) {
-      listEl.innerHTML = '<div style="text-align:center; color:#64748b; font-size:0.8rem; padding:12px;">এই ফিল্টারে কোনো আবেদন নেই।</div>';
+      listEl.innerHTML = '<div style="text-align:center; color:#64748b; font-size:0.8rem; padding:14px;">এই ফিল্টারে কোনো আবেদন বা কাজের হিস্টোরি নেই।</div>';
       return;
     }
     const stLabels = {
       queued: '⏳ কিউতে',
       in_progress: '✍️ এন্ট্রি চলছে',
       needs_fix: '⚠️ সংশোধন বাকি',
-      submitted: '✅ সাবমিট শেষ',
+      submitted: '✅ শেষ',
       draft: '📝 ড্রাফট'
     };
-    listEl.innerHTML = visibleApps.map((a) => `
-      <div class="oa-queue-item">
-        <div>
-          <div style="font-weight:800; font-size:0.84rem;">${escapeHtml(a.applicantNameBn || 'নাম নেই')} <span class="oa-status-tag st-${escapeHtml(a.queueStatus)}">${stLabels[a.queueStatus] || a.queueStatus}</span></div>
-          <div style="font-size:0.74rem; color:#475569;">ID: <b>${escapeHtml(a.canonicalDocNumber || '-')}</b> • সংগ্রহ: ${escapeHtml(a.collectorName || '-')} • সদস্য: ${toBnDigits(Math.max(1, Number(a.memberCount || 0)))}জন ${a.govFamilyId ? `• Gov ID: <b>${escapeHtml(a.govFamilyId)}</b>` : ''}</div>
-          ${a.fixNote ? `<div style="font-size:0.74rem; color:#b91c1c; font-weight:700;">নোট: ${escapeHtml(a.fixNote)}</div>` : ''}
+
+    const groups = new Map();
+    const startSerial = (Math.max(1, Number(queuePaginationMeta?.page || activeQueuePage || 1)) - 1) * activeQueuePageSize;
+    visibleApps.forEach((a, idx) => {
+      const evTs = getCloneAppEventTimestamp(a);
+      const dt = formatCloneDhakaDateTime(evTs);
+      if (!groups.has(dt.dayKey)) groups.set(dt.dayKey, { dayLabel: dt.dayLabel, items: [] });
+      groups.get(dt.dayKey).items.push({ a, dt, serial: startSerial + idx + 1 });
+    });
+
+    listEl.innerHTML = Array.from(groups.values()).map((grp) => `
+      <div class="oa-queue-date-group">
+        <div class="oa-queue-date-hdr">
+          <span>📅 ${escapeHtml(grp.dayLabel)}</span>
+          <span>${toBnDigits(grp.items.length)}টি কাজ</span>
         </div>
-        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-load-app="${escapeHtml(a.appId)}">✏️ খুলুন</button>
+        ${grp.items.map(({ a, dt, serial }) => {
+          const createdInfo = (a.createdAtMs && a.updatedAtMs && Math.abs(a.updatedAtMs - a.createdAtMs) > 60000)
+            ? ` • তৈরি: ${formatCloneDhakaDateTime(a.createdAtMs).time}`
+            : '';
+          return `
+            <div class="oa-queue-item">
+              <div style="flex:1; min-width:200px;">
+                <div style="font-weight:800; font-size:0.84rem;">
+                  <span style="color:#64748b;">${toBnDigits(serial)}.</span>
+                  ${escapeHtml(a.applicantNameBn || 'নাম নেই')}
+                  <span class="oa-status-tag st-${escapeHtml(a.queueStatus)}">${stLabels[a.queueStatus] || a.queueStatus}</span>
+                </div>
+                <div class="oa-queue-time">📅 ${escapeHtml(dt.fullDate)} • 🕒 ${escapeHtml(dt.time)}${escapeHtml(createdInfo)}</div>
+                <div style="font-size:0.74rem; color:#475569;">ID: <b>${escapeHtml(a.canonicalDocNumber || '-')}</b> • সংগ্রহ: ${escapeHtml(a.collectorName || '-')} • সদস্য: ${toBnDigits(Math.max(1, Number(a.memberCount || 0)))}জন${a.village ? ` • গ্রাম: ${escapeHtml(a.village)}` : ''}${a.govFamilyId ? ` • Gov ID: <b>${escapeHtml(a.govFamilyId)}</b>` : ''}</div>
+                ${a.fixNote ? `<div style="font-size:0.74rem; color:#b91c1c; font-weight:700;">নোট: ${escapeHtml(a.fixNote)}</div>` : ''}
+              </div>
+              <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-load-app="${escapeHtml(a.appId)}">✏️ খুলুন</button>
+            </div>
+          `;
+        }).join('')}
       </div>
     `).join('');
   }
@@ -4725,17 +5558,42 @@
     const mySeq = ++queueLoadSeq;
     try {
       const room = normalizeRoomCode($('oaRoomCode').value || 'FC-101');
-      const { ok, json } = await apiFetchJson(`/api/applications?room=${encodeURIComponent(room)}&limit=150&lite=1`);
+      const qs = new URLSearchParams({
+        room,
+        status: activeQueueFilter || 'all',
+        page: String(Math.max(1, activeQueuePage || 1)),
+        limit: String(activeQueuePageSize || 25)
+      });
+      if (activeQueueDateFilter) qs.set('date', activeQueueDateFilter);
+      if (activeQueueSearch) qs.set('q', activeQueueSearch);
+      const { ok, json } = await apiFetchJson(`/api/applications?${qs.toString()}&lite=1`);
       if (mySeq !== queueLoadSeq) return;
       if (!ok || !json?.success) return;
       queueItemsCache = Array.isArray(json.applications) ? json.applications : [];
+      queueSummaryMeta = json.summary || null;
+      if (json.pagination && typeof json.pagination === 'object') {
+        queuePaginationMeta = json.pagination;
+        activeQueuePage = Number(json.pagination.page || activeQueuePage || 1);
+      } else {
+        queuePaginationMeta = {
+          page: 1,
+          limit: activeQueuePageSize || 25,
+          totalItems: queueItemsCache.length,
+          totalPages: 1,
+          hasPrev: false,
+          hasNext: false
+        };
+      }
       try {
         const hashes = Array.isArray(json?.summary?.docHashes)
           ? json.summary.docHashes
           : queueItemsCache.map(a => a.canonicalDocNumber).filter(Boolean);
         localStorage.setItem(CLONE_DOC_HASHES_KEY, JSON.stringify(hashes));
       } catch (_) {}
-      const activeCount = queueItemsCache.filter((a) => a.queueStatus === 'queued' || a.queueStatus === 'needs_fix' || a.queueStatus === 'in_progress').length;
+      const smCounts = json.summary || null;
+      const activeCount = smCounts
+        ? Number((smCounts.queued || 0) + (smCounts.needs_fix || 0) + (smCounts.in_progress || 0))
+        : queueItemsCache.filter((a) => a.queueStatus === 'queued' || a.queueStatus === 'needs_fix' || a.queueStatus === 'in_progress').length;
       if ($('oaQueueCountBadge')) $('oaQueueCountBadge').textContent = toBnDigits(activeCount);
 
       const myColRaw = ($('oaCollectorName').value || '').trim();
@@ -4791,14 +5649,14 @@
         );
         const qBtn = $('btnQuickLoadFix');
         if (qBtn) qBtn.onclick = () => loadSingleApplication(myFix.appId);
-      } else {
+      } else if (!(activeQueueFilter !== 'all' || activeQueueDateFilter || activeQueueSearch) || Number(smCounts?.needs_fix || 0) === 0) {
         showBanner($('oaNeedsFixBanner'), '');
       }
 
       if ($('oaQueueSummaryPill') && json?.summary) {
         const sm = json.summary;
         const accPart = sm.ocrAnalytics && sm.ocrAnalytics.totalTracked > 0 ? ` • 🎯 OCR: ${toBnDigits(sm.ocrAnalytics.accuracyPct)}%` : '';
-        $('oaQueueSummaryPill').textContent = `কিউ: ${toBnDigits(sm.queued || 0)} • চলমান: ${toBnDigits(sm.in_progress || 0)} • সংশোধন: ${toBnDigits(sm.needs_fix || 0)} • শেষ: ${toBnDigits(sm.submitted || 0)}${accPart}`;
+        $('oaQueueSummaryPill').textContent = `মোট: ${toBnDigits(sm.total || 0)} • কিউ: ${toBnDigits(sm.queued || 0)} • চলমান: ${toBnDigits(sm.in_progress || 0)} • সংশোধন: ${toBnDigits(sm.needs_fix || 0)} • শেষ: ${toBnDigits(sm.submitted || 0)} • ড্রাফট: ${toBnDigits(sm.draft || 0)}${accPart}`;
       }
       renderQueueListFromCache();
     } catch (_) {}
@@ -4943,15 +5801,18 @@
     window.addEventListener('offline', updateNetPill);
 
     $('oaCollectorName').value = localStorage.getItem(STORAGE_KEYS.collector) || 'সজীব';
-    $('oaRoomCode').value = localStorage.getItem(STORAGE_KEYS.room) || 'QXMW8';
+    $('oaRoomCode').value = localStorage.getItem(STORAGE_KEYS.room) || 'FC-101';
     try { localStorage.removeItem(STORAGE_KEYS.collectorToken); } catch (_) {}
     if ($('oaCollectorToken')) $('oaCollectorToken').value = '';
     const syncCollectorToEntry = () => {
       const colName = $('oaCollectorName').value.trim() || 'সজীব';
       localStorage.setItem(STORAGE_KEYS.collector, colName);
+      if (!activeAppId) activeDraftScope = getCloneDraftScope($('oaRoomCode')?.value, colName);
+      updateStartRoomSummary();
       if ($('s11EntryUser') && !$('s11EntryUser').dataset.userEdited) {
         $('s11EntryUser').value = colName;
       }
+      if (typeof renderClonePmtGate === 'function') renderClonePmtGate();
     };
     $('oaCollectorName').addEventListener('input', syncCollectorToEntry);
     $('oaCollectorName').addEventListener('change', () => {
@@ -4959,16 +5820,24 @@
       connectCloneEventStream(true);
       loadQueueList(true);
     });
+    $('oaRoomCode').addEventListener('input', () => {
+      if (!activeAppId) activeDraftScope = getCloneDraftScope($('oaRoomCode').value, $('oaCollectorName')?.value);
+      updateStartRoomSummary();
+      if (typeof renderClonePmtGate === 'function') renderClonePmtGate();
+    });
     $('oaRoomCode').addEventListener('change', () => {
       const cleanRoom = normalizeRoomCode($('oaRoomCode').value || 'FC-101');
       $('oaRoomCode').value = cleanRoom;
       localStorage.setItem(STORAGE_KEYS.room, cleanRoom);
+      if (!activeAppId) activeDraftScope = getCloneDraftScope(cleanRoom, $('oaCollectorName')?.value);
+      updateStartRoomSummary();
       cloneLastMsgTs = 0;
       cloneLastAppsVer = 0;
       cloneLastCollectorsVer = 0;
       cloneBlockedCollectors = [];
       refreshCloneBlockedCollectors().then(() => loadQueueList(true));
       connectCloneEventStream(true);
+      if (typeof renderClonePmtGate === 'function') renderClonePmtGate();
     });
 
     // Device pairing & AI config controls
@@ -5003,13 +5872,11 @@
         const targetCol = ($('oaAssistantInviteName')?.value || '').trim() || $('oaCollectorName').value.trim();
         const pairingRes = await createShortLivedPairingUrl({
           collectorName: targetCol,
-          shareKeys: Boolean($('oaShareApiKeysInLink')?.checked),
           token: ($('oaCollectorToken')?.value || '').trim()
         });
         const link = pairingRes.url;
         const safeQrLink = buildDevicePairingUrl({
           collectorName: targetCol,
-          shareKeys: false,
           token: ''
         });
         if ($('oaInviteQrWrap') && $('oaInviteQrImg') && $('oaInviteUrlPreview')) {
@@ -5027,13 +5894,14 @@
         }
         try {
           if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(link);
-          if ($('oaPairingHint')) {
-            $('oaPairingHint').textContent = pairingRes.isShortLived
-              ? `✅ "${targetCol || 'সহকারী'}"-এর জন্য নিরাপদ পেয়ারিং লিংক তৈরি হয়েছে। বুকমার্কলেটে যুক্ত করতে কোড: ${pairingRes.code}`
-              : (pairingRes.warning || `✅ "${targetCol || 'সহকারী'}"-এর জন্য পেয়ারিং লিংক ও QR তৈরি হয়েছে!`);
-          }
+          const hintMsg = pairingRes.isShortLived
+            ? `✅ "${targetCol || 'সহকারী'}"-এর জন্য নিরাপদ পেয়ারিং লিংক তৈরি হয়েছে (QR শুধু রুম কোড বহন করে; পূর্ণ অ্যাক্সেসের জন্য পেয়ারিং লিংক বা কোড: ${pairingRes.code} দিন)।`
+            : (pairingRes.warning || `✅ "${targetCol || 'সহকারী'}"-এর জন্য পেয়ারিং লিংক ও QR তৈরি হয়েছে!`);
+          if ($('oaPairingHint')) $('oaPairingHint').textContent = hintMsg;
+          showOaToast('🔗 পেয়ারিং লিংক তৈরি ও কপি হয়েছে!', 'ok');
         } catch (_) {
           if ($('oaPairingHint')) $('oaPairingHint').textContent = link;
+          showOaToast('🔗 পেয়ারিং লিংক তৈরি হয়েছে (ম্যানুয়ালি কপি করুন)', 'ok');
         }
       });
     }
@@ -5114,8 +5982,13 @@
         const appGender = $('s1Gender')?.value || 'নারী';
         const appName = $('s2NameBn')?.value.trim() || '';
         const spName = $('s2SpouseBn')?.value.trim() || '';
+        const appReligion = $('s2Religion')?.value || 'ইসলাম';
         let touchedChild = false;
         membersList.forEach((m, idx) => {
+          if (id === 's2Religion' && m && m.religion !== appReligion) {
+            m.religion = appReligion;
+            touchedChild = true;
+          }
           if (idx > 0 && (m.relation === 'পুত্র' || m.relation === 'কন্যা')) {
             if (appGender === 'নারী') {
               if (!m.motherBn && appName) { m.motherBn = appName; touchedChild = true; }
@@ -5140,7 +6013,7 @@
       $('s2ScannedSummary').addEventListener('click', (e) => {
         const btn = e.target.closest('#btnToggleS2Edit');
         if (!btn || !$('s2AutoIdentityWrap')) return;
-        $('s2AutoIdentityWrap').classList.toggle('oa-hidden-auto');
+        $('s2AutoIdentityWrap').classList.toggle('is-collapsed');
         updateS2ScannedSummary();
       });
     }
@@ -5274,7 +6147,8 @@
       $(id).addEventListener('change', updateSection5Totals);
     });
     if ($('s5Mfs')) $('s5Mfs').addEventListener('change', syncStep5MfsToStep6);
-    $('s6AccountType').addEventListener('change', () => {
+    $('s6AccountType').addEventListener('change', (e) => {
+      if (e.isTrusted) $('s6AccountType').dataset.userEdited = 'true';
       const isBank = $('s6AccountType').value === 'ব্যাংক অ্যাকাউন্ট';
       const curBank = $('s6BankName').value.trim();
       if (isBank && (!curBank || ['নগদ', 'বিকাশ', 'রকেট', 'উপায়'].includes(curBank))) {
@@ -5282,6 +6156,7 @@
       } else if (!isBank && (!curBank || curBank === 'সোনালী ব্যাংক')) {
         $('s6BankName').value = ($('s5Mfs').value && !['না', 'নেই', 'প্রযোজ্য নয়'].includes($('s5Mfs').value)) ? $('s5Mfs').value : 'নগদ';
       }
+      updateStep6Labels();
       syncStep5MfsToStep6();
       syncS2MobileDependents();
       updateStep6Badge();
@@ -5303,14 +6178,17 @@
     });
 
     $('btnResetS8Defaults').addEventListener('click', () => {
+      ['s8Rooms', 's8Location', 's8Children', 's8SpouseEdu', 's8LpgKg', 's8Labor', 's8Remittance'].forEach((id) => {
+        if ($(id)?.dataset) delete $(id).dataset.userEdited;
+      });
+      if ($('s8Rooms')) $('s8Rooms').value = '2';
       $('s8Ethnic').value = 'না';
-      $('s8Location').value = 'ইউনিয়ন/পল্লী এলাকায়';
+      setSelectValueNormalized($('s8Location'), 'ইউনিয়ন/পল্লী এলাকায়');
       $('s8Ownership').value = 'নিজস্ব';
-      if ($('s8Children')) { delete $('s8Children').dataset.userEdited; $('s8Children').value = '০'; }
+      if ($('s8Children')) $('s8Children').value = '০';
       if ($('s8HeadEdu')) $('s8HeadEdu').value = 'নিরক্ষর';
-      if ($('s8SpouseEdu')) { delete $('s8SpouseEdu').dataset.userEdited; $('s8SpouseEdu').value = 'নিরক্ষর'; }
+      if ($('s8SpouseEdu')) $('s8SpouseEdu').value = 'নিরক্ষর';
       if ($('s8TotalLand')) $('s8TotalLand').value = '০.৫০ একর বা তার কম';
-    if ($('s8Toilet')) $('s8Toilet').value = 'পিট/গর্ত';
       $('s8Kitchen').value = 'হ্যাঁ';
       $('s8Dining').value = 'না';
       $('s8Roof').value = 'টিন/কাঠ';
@@ -5319,13 +6197,23 @@
       $('s8Toilet').value = 'পিট/গর্ত';
       $('s8Fuel').value = 'খড়/পাতা/তুষ/ভূষি';
       $('s8LpgKg').value = '০ কেজি';
+      if ($('s8LpgFieldWrap')) $('s8LpgFieldWrap').style.display = 'none';
       $('s8Electricity').value = 'জাতীয় গ্রিড';
       $('s8Labor').value = 'কৃষি খাতে শ্রম';
       $('s8Diesel').value = '০ কেজি';
       $('s8SafetyNet').value = 'না';
+      document.querySelectorAll('.s8-floor-cb').forEach((cb) => {
+        cb.checked = normalizeBn(cb.value) === 'মাটি';
+      });
+      const defAssets = new Set(['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'খাট'].map((v) => normalizeBn(v)));
+      document.querySelectorAll('.s8-asset-cb').forEach((cb) => {
+        if (cb.dataset) delete cb.dataset.userEdited;
+        cb.checked = defAssets.has(normalizeBn(cb.value));
+      });
       syncSmartStep8Marital();
       syncSmartStep8Children();
       updateStep8Badge();
+      scheduleDraftSaveAndReadiness();
     });
     if ($('s8Rooms')) {
       $('s8Rooms').addEventListener('input', (e) => { if (e.isTrusted) $('s8Rooms').dataset.userEdited = 'true'; updateStep8Badge(); });
@@ -5353,9 +6241,19 @@
     if ($('s8Remittance')) $('s8Remittance').addEventListener('change', () => { updateStep8Badge(); syncStep10IfAuto(); renderClonePmtGate(); });
     if ($('s8Fuel')) {
       $('s8Fuel').addEventListener('change', () => {
+        const isLpg = normalizeBn($('s8Fuel').value).includes('এলপিজি');
+        if ($('s8LpgFieldWrap')) $('s8LpgFieldWrap').style.display = isLpg ? '' : 'none';
         if ($('s8LpgKg') && $('s8LpgKg').dataset?.userEdited !== 'true') {
-          $('s8LpgKg').value = normalizeBn($('s8Fuel').value).includes('এলপিজি') ? '১২ কেজি' : '০ কেজি';
+          if (isLpg && /^[০0]\s*কেজি/i.test($('s8LpgKg').value.trim())) $('s8LpgKg').value = '১২ কেজি';
+          else if (!isLpg) $('s8LpgKg').value = '০ কেজি';
         }
+        updateStep8Badge();
+        renderClonePmtGate();
+      });
+    }
+    if ($('s8LpgKg')) {
+      $('s8LpgKg').addEventListener('change', (e) => {
+        if (e.isTrusted) $('s8LpgKg').dataset.userEdited = 'true';
         updateStep8Badge();
         renderClonePmtGate();
       });
@@ -5397,14 +6295,7 @@
         renderClonePmtGate();
       });
     }
-    if ($('s8Fuel')) {
-      $('s8Fuel').addEventListener('change', () => {
-        const isLpg = $('s8Fuel').value.includes('এলপিজি');
-        if (isLpg && /^[০0]\s*কেজি/i.test($('s8LpgKg').value.trim())) $('s8LpgKg').value = '১২ কেজি';
-        else if (!isLpg) $('s8LpgKg').value = '০ কেজি';
-        updateStep8Badge();
-      });
-    }
+    // Removed duplicate #s8Fuel change listener (merged above)
     ['s8Toilet', 's8Roof', 's8Wall', 's8Water', 's8TotalLand'].forEach((id) => {
       if (!$(id)) return;
       $(id).addEventListener('input', updateStep8Badge);
@@ -5428,25 +6319,23 @@
     if ($('btnStep2ScanMember')) {
       $('btnStep2ScanMember').addEventListener('click', () => {
         const memCard = document.querySelector('[data-step="9"]');
-        if (memCard) memCard.classList.remove('collapsed');
+        if (memCard && typeof window.__oaActivateStepCard === 'function') {
+          window.__oaActivateStepCard(memCard);
+        } else if (memCard) {
+          memCard.classList.remove('collapsed');
+        }
         $('btnScanMemberCam')?.click();
       });
     }
     if ($('btnStep2AddMember')) {
       $('btnStep2AddMember').addEventListener('click', () => {
         const memCard = document.querySelector('[data-step="9"]');
-        if (memCard) memCard.classList.remove('collapsed');
+        if (memCard && typeof window.__oaActivateStepCard === 'function') {
+          window.__oaActivateStepCard(memCard);
+        } else if (memCard) {
+          memCard.classList.remove('collapsed');
+        }
         $('btnAddMemberManual')?.click();
-        memCard?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-      });
-    }
-    if ($('btnAddSelfMember')) {
-      $('btnAddSelfMember').addEventListener('click', () => {
-        ensureMainApplicantAsMember1();
-        renderMembers();
-        syncMemberCountsToStep5();
-        autoDistribute2500();
-        collectFormPayload();
       });
     }
 
@@ -5474,7 +6363,9 @@
         isStudent: preferSpouse ? 'না' : 'হ্যাঁ',
         healthStatus: 'কর্মক্ষম',
         occupation: preferSpouse ? (nextGender === 'নারী' ? 'গৃহিণী' : 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)') : 'ছাত্র/ছাত্রী',
-        annualIncome: '0', govtJob: 'না', disability: 'না', govCardType: preferSpouse ? '' : 'উপবৃত্তি কার্ড (শিক্ষা)'
+        annualIncome: '0', govtJob: 'না', disability: 'না',
+        safetyNet: preferSpouse ? 'না' : 'হ্যাঁ',
+        govCardType: preferSpouse ? '' : 'উপবৃত্তি কার্ড (শিক্ষা)'
       });
       renderMembers();
       syncMemberCountsToStep5();
@@ -5638,15 +6529,7 @@
       showBanner(statusEl, `✅ ব্যাচ স্ক্যান সম্পন্ন: ${toBnDigits(okCount)}/${toBnDigits(files.length)} জন সদস্য যোগ হয়েছে!`, okCount > 0 ? 'ok' : 'err');
     });
 
-    let oaToastTimer = null;
-    function showOaToast(msg, type = 'info') {
-      const t = $('oaToast');
-      if (!t) return;
-      t.textContent = msg;
-      t.className = `oa-toast show ${type === 'err' ? 'err' : (type === 'ok' ? 'ok' : (type === 'warn' ? 'warn' : ''))}`;
-      clearTimeout(oaToastTimer);
-      oaToastTimer = setTimeout(() => { t.classList.remove('show'); }, 3400);
-    }
+    // showOaToast hoisted to outer IIFE scope
 
     let camTorchEnabled = false;
     function stopLiveOcrCamera() {
@@ -5669,10 +6552,10 @@
       }
     }
 
-    // Step 3 photos: 1:1 square for applicant photo (600x600), 5:2 for signature (600x240), 3:2 for house (600x400), crisp quality <= 190 KB binary
+    // Step 3 photos: 1:1 sharp applicant photo (up to 1000x1000), 5:2 sharp signature (up to 1000x400), 3:2 house (portal max 600x400), all < 200 KB binary
     const photoInputs = {
-      photo: ['inpPhoto', 'photoData', 600, 600, 1, 252 * 1024],
-      signature: ['inpSignature', 'signatureData', 600, 240, 2.5, 220 * 1024],
+      photo: ['inpPhoto', 'photoData', 1000, 1000, 1, 252 * 1024],
+      signature: ['inpSignature', 'signatureData', 1000, 400, 2.5, 220 * 1024],
       house: ['inpHouse', 'houseData', 600, 400, 1.5, 252 * 1024]
     };
     let ocrCamFrameMode = 'id';
@@ -5718,7 +6601,7 @@
       if (!cfg || !file) return false;
       const [, dataKey, w, h, cropAspect, maxChars] = cfg;
       try {
-        activeMedia[dataKey] = await compressImageFile(file, w, h, 0.90, maxChars, { cropAspect, enhanceDoc: false });
+        activeMedia[dataKey] = await compressImageFile(file, w, h, 0.95, maxChars, { cropAspect, enhanceDoc: false });
         updatePhotoPreviews();
         persistDraftSafe(collectFormPayload());
         showOaToast('✅ ছবি ক্রপ ও হাই-রেজ অপ্টিমাইজ হয়েছে!', 'ok');
@@ -6091,12 +6974,46 @@
         const btn = e.target.closest('[data-q-filter]');
         if (!btn) return;
         activeQueueFilter = btn.getAttribute('data-q-filter') || 'all';
+        activeQueuePage = 1;
         $('oaQueueFilters').querySelectorAll('[data-q-filter]').forEach((b) => {
           b.className = `oa-btn ${b === btn ? 'oa-btn-primary' : 'oa-btn-outline'} oa-btn-sm`;
         });
         renderQueueListFromCache();
+        loadQueueList(true);
       });
     }
+    let queueSearchDebounceTimer = null;
+    $('oaQueueSearch')?.addEventListener('input', (e) => {
+      activeQueueSearch = String(e.target.value || '').trim();
+      activeQueuePage = 1;
+      clearTimeout(queueSearchDebounceTimer);
+      queueSearchDebounceTimer = setTimeout(() => {
+        loadQueueList(true);
+      }, 220);
+    });
+    $('oaQueueDateFilter')?.addEventListener('change', (e) => {
+      activeQueueDateFilter = String(e.target.value || '').trim();
+      activeQueuePage = 1;
+      loadQueueList(true);
+    });
+    $('oaQueuePageSize')?.addEventListener('change', (e) => {
+      activeQueuePageSize = Math.min(100, Math.max(10, parseInt(e.target.value || '25', 10) || 25));
+      activeQueuePage = 1;
+      loadQueueList(true);
+    });
+    $('btnQueuePrevPage')?.addEventListener('click', () => {
+      if (activeQueuePage > 1) {
+        activeQueuePage -= 1;
+        loadQueueList(true);
+      }
+    });
+    $('btnQueueNextPage')?.addEventListener('click', () => {
+      const maxP = Math.max(1, Number(queuePaginationMeta?.totalPages || 1));
+      if (activeQueuePage < maxP) {
+        activeQueuePage += 1;
+        loadQueueList(true);
+      }
+    });
 
     // Queue panel & Save actions
     $('btnToggleQueueList').addEventListener('click', () => {
@@ -6123,6 +7040,8 @@
     $('btnFlushOffline').addEventListener('click', flushOfflineOutbox);
 
     // Hydrate from ?edit=<appId> or saved local draft
+    syncStep5MfsToStep6();
+    updateStep6Labels();
     updatePermAddressVisibility();
     updateOutboxBadge();
     updateSection5Totals();

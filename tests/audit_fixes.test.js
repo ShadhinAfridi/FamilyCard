@@ -4312,7 +4312,7 @@ test('Clone App (/online-application-family-card): room-scoped pairing, live tra
   assert.match(htmlSrc, /id="oaDeviceConfigPanel"/);
   assert.match(htmlSrc, /id="btnConnectThisDevice"/);
   assert.match(htmlSrc, /id="oaApiConnectionStatus"/);
-  assert.match(htmlSrc, /id="oaRoomCode" value="QXMW8"/);
+  assert.match(htmlSrc, /id="oaRoomCode" value="FC-101"/);
   assert.match(htmlSrc, /id="btnCopyPairingLink"/);
   assert.match(htmlSrc, /id="btnScanMemberCam"/);
   assert.match(htmlSrc, /id="btnAutoNominee"/);
@@ -5621,7 +5621,7 @@ test('Step 7 education options (খানা প্রধানের শিক�
   // Step 8 0-4 infant, সরকারি চাকরি, student-only & card-type rules
   assert.match(bmSrc, /প্রযোজ্য নয়\(শিশুদের ক্ষেত্রে\)/);
   assert.match(bmSrc, /আংশিক কর্মক্ষম/);
-  assert.match(bmSrc, /isGovJobOcc\s*=\s*isGovEmpYesPre \|\| \/সরকারি/);
+  assert.match(bmSrc, /isGovJobOcc\s*=\s*!\/বেসরকারি\/i\.test\(latestOccPre\)/);
   assert.match(bmSrc, /if \(isStudentOccPre && !isInfant/);
   assert.match(bmSrc, /'কৃষি কার্ড'/);
   assert.match(bmSrc, /'সম্পূর্ণ অক্ষম'/);
@@ -7523,10 +7523,10 @@ test('Shared Reactive Household DAG, 10-Edge Kinship Graph, BDRIS Validation, D1
   assert.equal(hinduRel.confidence, 'high');
   assert.deepEqual(Array.from(dag.expandOptionAliases('religion', 'হিন্দু')), ['হিন্দু', 'সনাতন']);
 
-  // 7. Scenario #10: Policy Disqualifiers (DQ-1 govtJob, DQ-2 land >=0.50, DQ-3 car) & PMT Contradictions (PMT-1 LPG, PMT-2 roof/wall, BLK-5 self nominee)
+  // 7. Scenario #10: Data Consistency & Anti-Rejection Rules (DQ eligibility checks removed per supervisor spec)
   const badGate = dag.validateHouseholdGate({
-    step1: { docType: 'nid', docNumber: '5551234567', gender: 'নারী' },
-    step2: { nameBn: 'শ্রীমতী রানী দাস', religion: 'ইসলাম', maritalStatus: 'বিধবা' },
+    step1: { docType: 'nid', docNumber: '5551234567', gender: 'পুরুষ' },
+    step2: { nameBn: 'শ্রীমতী রানী দাস', religion: 'হিন্দু', maritalStatus: 'বিধবা' },
     step5: { maleCount: 1, femaleCount: 1, transCount: 0, abroadMale: 1 },
     step6: { ownership: 'স্বামী' },
     step7_nominee: { docNumber: '5551234567' },
@@ -7540,19 +7540,32 @@ test('Shared Reactive Household DAG, 10-Edge Kinship Graph, BDRIS Validation, D1
       assets_owned: ['গাড়ী']
     },
     step10_money: { food: 1000, health: 500, income: 500 },
-    members: [{ nameBn: 'সুবল দাস', relation: 'পুত্র', govtJob: 'হ্যাঁ', safetyNet: 'হ্যাঁ', govCardType: '' }]
+    members: [
+      { nameBn: 'সুবল দাস', relation: 'পুত্র', religion: 'ইসলাম', occupation: 'বেসরকারি চাকরি', govtJob: 'হ্যাঁ', safetyNet: 'হ্যাঁ', govCardType: '' },
+      { nameBn: 'রীতা দাস', relation: 'ছেলের বউ', religion: 'হিন্দু', age: 16, maritalStatus: 'অবিবাহিত', isStudent: 'হ্যাঁ', education: 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি' }
+    ]
   });
   assert.equal(badGate.ok, false);
-  assert.ok(badGate.disqualifiers.some((d) => d.id === 'DQ-1'), 'Flags govtJob disqualifier');
-  assert.ok(badGate.disqualifiers.some((d) => d.id === 'DQ-2'), 'Flags >=0.50 acre land disqualifier');
-  assert.ok(badGate.disqualifiers.some((d) => d.id === 'DQ-3'), 'Flags car BRTA disqualifier');
+  assert.equal(badGate.disqualifiers.length, 0, 'Card-eligibility DQ checks removed from supervisor gate');
+  assert.ok(badGate.blockers.some((b) => b.id === 'SUP-GENDER-FEMALE'), 'Flags male primary applicant');
+  assert.ok(badGate.blockers.some((b) => b.id === 'SUP-RELIGION-LOCK'), 'Flags mixed religion in Hindu family');
+  assert.ok(badGate.blockers.some((b) => b.id === 'SUP-DAUGHTER-IN-LAW'), 'Flags unmarried daughter-in-law');
+  assert.ok(badGate.blockers.some((b) => b.id === 'SUP-GOVT-JOB-GUARD'), 'Flags private job with govtJob=হ্যাঁ');
+  assert.ok(badGate.blockers.some((b) => b.id === 'SUP-STUDENT-CHILD'), 'Flags illiterate member with isStudent=হ্যাঁ');
   assert.ok(badGate.blockers.some((b) => b.id === 'BLK-4'), 'Flags != 2500 BDT sum');
   assert.ok(badGate.blockers.some((b) => b.id === 'BLK-5'), 'Flags self-nomination');
   assert.ok(badGate.blockers.some((b) => b.id === 'BLK-6'), 'Flags safetyNet=হ্যাঁ with empty govCardType');
   assert.ok(badGate.pmtWarnings.some((w) => w.id === 'PMT-1'), 'Flags LPG fuel with 0 kg');
   assert.ok(badGate.pmtWarnings.some((w) => w.id === 'PMT-2'), 'Flags concrete roof on mud wall');
   assert.ok(badGate.pmtWarnings.some((w) => w.id === 'PMT-5'), 'Flags abroad > 0 with remittance=না');
-  assert.ok(badGate.pmtWarnings.some((w) => w.id === 'PMT-11'), 'Flags Hindu name with ইসলাম religion');
+
+  const childMarriageGate = dag.validateHouseholdGate({
+    step1: { docType: 'nid', docNumber: '5551234567', gender: 'নারী' },
+    step2: { nameBn: 'আয়েশা বেগম', religion: 'ইসলাম', maritalStatus: 'বিবাহিত' },
+    step10_money: { food: 1200, health: 500, income: 800 },
+    members: [{ nameBn: 'ফাতেমা খাতুন', relation: 'ছেলের বউ', religion: 'ইসলাম', age: 15, maritalStatus: 'বিবাহিত' }]
+  });
+  assert.ok(childMarriageGate.pmtWarnings.some((w) => w.id === 'SUP-CHILD-MARRIAGE'), 'Flags <18 married for confirmation instead of rejecting');
 
   // 8. Codebase wiring verification across Clone App, Bookmarklet & Chrome Extension (D1-D17 + full parity)
   const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
@@ -8501,8 +8514,8 @@ test('Step 3 & Camera Crop Parity: Clone App, Bookmarklet, and Web App enforce 1
   const cloneJs = readRepoFile('public/online-application-family-card/app.js');
   const cloneCss = readRepoFile('public/online-application-family-card/style.css');
   const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
-  assert.match(cloneJs, /photo:\s*\['inpPhoto',\s*'photoData',\s*600,\s*600,\s*1,\s*252 \* 1024\]/);
-  assert.match(cloneJs, /signature:\s*\['inpSignature',\s*'signatureData',\s*600,\s*240,\s*2\.5,\s*220 \* 1024\]/);
+  assert.match(cloneJs, /photo:\s*\['inpPhoto',\s*'photoData',\s*1000,\s*1000,\s*1,\s*252 \* 1024\]/);
+  assert.match(cloneJs, /signature:\s*\['inpSignature',\s*'signatureData',\s*1000,\s*400,\s*2\.5,\s*220 \* 1024\]/);
   assert.match(cloneJs, /house:\s*\['inpHouse',\s*'houseData',\s*600,\s*400,\s*1\.5,\s*252 \* 1024\]/);
   assert.match(cloneJs, /function computeGuideCropRect\(vid, guideEl\)/);
   assert.match(cloneJs, /function applyOaCamGuideMode\(target = camTarget/);
@@ -8644,7 +8657,7 @@ test('Server Errors & Realtime Sync Upgrades: R2 index compaction, peer write de
   assert.match(cloneJs, /currentOpenApp\.queueStatus === 'submitted'/);
   assert.match(bmJs, /connectBmRoomEventStream/);
   assert.match(bmJs, /expectedUpdatedAtMs/);
-  assert.match(bmJs, /callAppsApi\(`\?room=\$\{encodeURIComponent\(targetRoom\)\}&limit=100&lite=1`\)/);
+  assert.match(bmJs, /callAppsApi\(`\?room=\$\{encodeURIComponent\(targetRoom\)\}&limit=(?:100|500)&lite=1`\)/);
 });
 
 test('Reactive Member & Education Domain Rules (Head/Husband Edu+Literacy Sync, Husband Married Lock, BRC 17-Digit+Year Match, Age 0-4 Infant & Current Student Rules)', () => {
@@ -8684,14 +8697,14 @@ test('Reactive Member & Education Domain Rules (Head/Husband Edu+Literacy Sync, 
   const infant2 = dag.applyMemberDomainRules({ relation: 'পুত্র', age: 2 });
   assert.equal(infant2.literacy, 'কোনোটিই পারেন না');
   assert.equal(infant2.education, 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
-  assert.equal(infant2.isStudent, 'হ্যাঁ');
+  assert.equal(infant2.isStudent, 'না');
   assert.equal(infant2.occupation, 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)');
   assert.equal(infant2.healthStatus, 'সম্পূর্ণ অক্ষম');
 
   const infant4 = dag.applyMemberDomainRules({ relation: 'কন্যা', age: 4 });
   assert.equal(infant4.literacy, 'কোনোটিই পারেন না');
   assert.equal(infant4.education, 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
-  assert.equal(infant4.isStudent, 'হ্যাঁ');
+  assert.equal(infant4.isStudent, 'না');
   assert.equal(infant4.occupation, 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)');
   assert.equal(infant4.healthStatus, 'আংশিক কর্মক্ষম');
 
@@ -8728,14 +8741,14 @@ test('Reactive Member & Education Domain Rules (Head/Husband Edu+Literacy Sync, 
   oaSb.smartSyncMemberEntry(cloneAge1, 'age');
   assert.equal(cloneAge1.literacy, 'কোনোটিই পারেন না');
   assert.equal(cloneAge1.education, 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি');
-  assert.equal(cloneAge1.isStudent, 'হ্যাঁ');
+  assert.equal(cloneAge1.isStudent, 'না');
   assert.equal(cloneAge1.occupation, 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)');
   assert.equal(cloneAge1.healthStatus, 'সম্পূর্ণ অক্ষম');
 
   const cloneAge3 = { relation: 'কন্যা', age: '3', literacy: '', education: '', isStudent: 'না', occupation: '' };
   oaSb.smartSyncMemberEntry(cloneAge3, 'age');
   assert.equal(cloneAge3.healthStatus, 'আংশিক কর্মক্ষম');
-  assert.equal(cloneAge3.isStudent, 'হ্যাঁ');
+  assert.equal(cloneAge3.isStudent, 'না');
   assert.equal(cloneAge3.occupation, 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)');
 
   const cloneEduLit = { relation: 'স্ত্রী', age: '28', education: 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', literacy: '' };
@@ -8966,4 +8979,583 @@ test('bookmarklet supports Migrated Application (halnagad-tab-pane & identity bl
   assert.match(bmSrc, /'3':\s*\[[^\]]*'ফ্যামিলি কার্ড তথ্য'/);
   assert.match(bmSrc, /'9':\s*\[[^\]]*'ছবি ও স্বাক্ষর'/);
   assert.match(bmSrc, /scopeFileInputs\[slotIdx\]/);
+});
+
+test('Bookmarklet Hang Fix, DB Full Load & Clone App Paginated Date/Time Work History', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const srvSrc = readRepoFile('server/server.js');
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const cloneCss = readRepoFile('public/online-application-family-card/style.css');
+
+  // 1. Bookmarklet anti-hang / anti-recursion invariants
+  const getTabMatch = bmSrc.match(/function getPortalTabPanel\([\s\S]*?\n  \}/);
+  assert.ok(getTabMatch, 'getPortalTabPanel must exist');
+  assert.ok(!getTabMatch[0].includes('checkPortalDraftAndMemberDbProtections'), 'getPortalTabPanel must NOT recursively invoke checkPortalDraftAndMemberDbProtections');
+
+  const dbProtMatch = bmSrc.match(/async function checkPortalDraftAndMemberDbProtections\([\s\S]*?\n  \}/);
+  assert.ok(dbProtMatch, 'checkPortalDraftAndMemberDbProtections must exist');
+  assert.ok(dbProtMatch[0].includes('isCheckingDbProtections'), 'checkPortalDraftAndMemberDbProtections must have re-entrancy lock');
+  assert.ok(dbProtMatch[0].includes('collectLightweightPortalDocDigits'), 'checkPortalDraftAndMemberDbProtections must use lightweight doc extractor');
+  assert.ok(!dbProtMatch[0].includes('buildMergedBookmarkletPayload'), 'checkPortalDraftAndMemberDbProtections must NOT invoke heavy buildMergedBookmarkletPayload');
+
+  const tqRenderMatch = bmSrc.match(/function renderTopQueueBar\([\s\S]*?\n  function /);
+  assert.ok(tqRenderMatch && tqRenderMatch[0].includes('lastTopQueueSupBadgeCheckMs'), 'renderTopQueueBar must throttle/cache supervisor audit badge');
+  assert.match(bmSrc, /limit=500&lite=1/, 'Bookmarklet loads up to 500 DB applications per room poll');
+  assert.match(bmSrc, /data-tq-filter="draft"/, 'Bookmarklet queue bar exposes draft filter chip');
+  assert.match(bmSrc, /observer\.takeRecords\(\)/, 'runPortalAutomations flushes own DOM mutations via observer.takeRecords()');
+
+  // 2. Worker & Server /api/applications pagination + date/status/search filtering runtime test
+  assert.match(workerSrc, /pagination:\s*\{/);
+  assert.match(srvSrc, /pagination:\s*\{/);
+
+  const seededApps = {};
+  const baseDay1 = Date.UTC(2026, 11, 21, 9, 30, 0);
+  const baseDay2 = Date.UTC(2026, 11, 20, 14, 15, 0);
+  const statuses = ['queued', 'in_progress', 'needs_fix', 'submitted', 'draft'];
+  for (let i = 0; i < 32; i++) {
+    const st = statuses[i % statuses.length];
+    const ts = (i < 18 ? baseDay1 : baseDay2) + (i * 60000);
+    const id = `APP_77000000${String(i).padStart(2, '0')}`;
+    seededApps[id] = {
+      appId: id,
+      app_id: id,
+      canonicalDocNumber: `77000000${String(i).padStart(2, '0')}`,
+      canonical_doc_number: `77000000${String(i).padStart(2, '0')}`,
+      applicantNameBn: `আবেদনকারী ${i + 1}`,
+      queueStatus: st,
+      queue_status: st,
+      collectorName: i % 2 === 0 ? 'সজীব' : 'রহিম',
+      roomCode: 'FC-101',
+      room_code: 'FC-101',
+      createdAtMs: ts - 120000,
+      updatedAtMs: ts,
+      submittedAtMs: st === 'submitted' ? ts : 0,
+      payload: { step1: { docNumber: `77000000${String(i).padStart(2, '0')}` } }
+    };
+  }
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const pagR2 = createMockR2Bucket({ 'indexes/apps_summary.json': { apps: seededApps } });
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', FC_MEDIA: pagR2, ASSETS: { fetch: async () => new Response('ok') } };
+
+  const p1Res = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101&status=all&page=1&limit=10&lite=1'), wEnv, {});
+  const p1 = await p1Res.json();
+  assert.equal(p1.success, true);
+  assert.equal(p1.applications.length, 10);
+  assert.equal(p1.pagination.totalItems, 32);
+  assert.equal(p1.pagination.totalPages, 4);
+  assert.equal(p1.pagination.hasNext, true);
+  assert.equal(p1.pagination.hasPrev, false);
+  assert.equal(p1.summary.total, 32);
+  assert.ok(p1.summary.draft >= 6 && p1.summary.submitted >= 6);
+  assert.deepEqual(p1.summary.availableDates, ['2026-12-21', '2026-12-20']);
+
+  const p4Res = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101&status=all&page=4&limit=10&lite=1'), wEnv, {});
+  const p4 = await p4Res.json();
+  assert.equal(p4.applications.length, 2);
+  assert.equal(p4.pagination.page, 4);
+  assert.equal(p4.pagination.hasNext, false);
+  assert.equal(p4.pagination.hasPrev, true);
+
+  const draftRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101&status=draft&date=2026-12-20&page=1&limit=25'), wEnv, {});
+  const draftJson = await draftRes.json();
+  assert.ok(draftJson.applications.length > 0);
+  assert.ok(draftJson.applications.every((a) => a.queueStatus === 'draft'));
+
+  // 3. Clone App Work History UI & Date/Time Pagination checks
+  for (const [fKey, fLabel] of [
+    ['all', 'সব'],
+    ['queued', '⏳ কিউ'],
+    ['in_progress', '✍️ এন্ট্রি চলছে'],
+    ['needs_fix', '⚠️ সংশোধন'],
+    ['submitted', '✅ শেষ'],
+    ['draft', '📝 ড্রাফট']
+  ]) {
+    assert.ok(cloneHtml.includes(`data-q-filter="${fKey}"`), `Clone App must have ${fKey} filter button`);
+    assert.ok(cloneHtml.includes(fLabel), `Clone App filter must display "${fLabel}"`);
+  }
+  assert.match(cloneHtml, /id="oaQueuePagination"/);
+  assert.match(cloneHtml, /id="btnQueuePrevPage"/);
+  assert.match(cloneHtml, /id="btnQueueNextPage"/);
+  assert.match(cloneHtml, /id="oaQueueDateFilter"/);
+  assert.match(cloneHtml, /id="oaQueueSearch"/);
+  assert.match(cloneJs, /function formatCloneDhakaDateTime\(/);
+  assert.match(cloneJs, /oa-queue-date-group/);
+  assert.match(cloneCss, /\.oa-queue-pagination\s*\{/);
+});
+
+test('Bookmarklet Read-Only Data Lock, Status-Only API Access & Applicant NID Protection', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const srvSrc = readRepoFile('server/server.js');
+
+  // 1. Bookmarklet client locks
+  assert.match(bmSrc, /'x-fc-client':\s*'bookmarklet'/);
+  assert.ok(!bmSrc.includes('function readSupervisorInputsIntoApp') && !bmSrc.includes('readSupervisorInputsIntoApp('), 'Bookmarklet supervisor must NOT edit activeLockedApp.payload');
+  assert.match(bmSrc, /readonly disabled title="লক করা আছে/);
+  assert.match(bmSrc, /id="fc-sup-btn-open-clone"/);
+  assert.match(bmSrc, /id="fc-sup-btn-needs-fix"/);
+  assert.match(bmSrc, /step2DocLocked/);
+  assert.match(bmSrc, /isVerifiedPortal0/);
+  const completeFn = bmSrc.match(/async function completeActiveLockedApp\([\s\S]*?\n  \}/);
+  assert.ok(completeFn && !completeFn[0].includes('payload: bk'), 'completeActiveLockedApp must only send status, not payload edits');
+  const directSubFn = bmSrc.match(/async function syncDirectPortalSubmissionToQueue\([\s\S]*?\n  \}/);
+  assert.ok(directSubFn && !directSubFn[0].includes("action: 'upsert'"), 'syncDirectPortalSubmissionToQueue must NEVER upsert/overwrite DB applications');
+
+  // 2. Worker /api/applications enforces bookmarklet status-only access (rejects upsert/data edits with 403)
+  assert.match(srvSrc, /isBookmarkletClient && !STATUS_ONLY_ACTIONS\.has\(action\)/);
+  const seededApp = {
+    appId: 'APP_19881234567890123',
+    app_id: 'APP_19881234567890123',
+    canonicalDocNumber: '19881234567890123',
+    canonical_doc_number: '19881234567890123',
+    applicantNameBn: 'মোছাঃ আমেনা',
+    queueStatus: 'queued',
+    queue_status: 'queued',
+    roomCode: 'FC-101',
+    room_code: 'FC-101',
+    payload: { step1: { docNumber: '19881234567890123' }, step2: { nameBn: 'মোছাঃ আমেনা' } }
+  };
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const lockR2 = createMockR2Bucket({ 'indexes/apps_summary.json': { apps: { [seededApp.appId]: seededApp } } });
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', FC_MEDIA: lockR2, ASSETS: { fetch: async () => new Response('ok') } };
+
+  // Upsert from bookmarklet must be blocked (403)
+  const upsertRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-fc-client': 'bookmarklet' },
+    body: JSON.stringify({
+      action: 'upsert',
+      source: 'bookmarklet',
+      canonical_doc_number: '9999999999',
+      payload: { step1: { docNumber: '9999999999' } }
+    })
+  }), wEnv, {});
+  assert.equal(upsertRes.status, 403);
+  const upsertJson = await upsertRes.json();
+  assert.equal(upsertJson.readOnly, true);
+
+  // Status-only 'submitted' from bookmarklet succeeds, updates status/govFamilyId ONLY, and ignores tampered payload
+  const subRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-fc-client': 'bookmarklet' },
+    body: JSON.stringify({
+      action: 'submitted',
+      source: 'bookmarklet',
+      appId: seededApp.appId,
+      govFamilyId: '55443322',
+      payload: { step1: { docNumber: '9999999999' }, step2: { nameBn: 'TAMPERED' } }
+    })
+  }), wEnv, {});
+  assert.equal(subRes.status, 200);
+  const subJson = await subRes.json();
+  assert.equal(subJson.application.queueStatus, 'submitted');
+  assert.equal(subJson.application.govFamilyId, '55443322');
+  assert.equal(subJson.application.canonicalDocNumber, '19881234567890123');
+  assert.equal(subJson.application.payload.step1.docNumber, '19881234567890123');
+  assert.equal(subJson.application.payload.step2.nameBn, 'মোছাঃ আমেনা');
+});
+
+test('Bookmarklet API Connectivity (CORS x-fc-client, Auth Headers) & Persistent Browser Key/Data Storage', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const srvSrc = readRepoFile('server/server.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Worker CORS preflight allows x-fc-client & Server proxy forwards x-fc-client
+  assert.match(workerSrc, /'Access-Control-Allow-Headers':[^;\n]*x-fc-client/);
+  assert.match(srvSrc, /'x-fc-client'/);
+
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const optRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101', {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://fc.bhata.gov.bd', 'Access-Control-Request-Headers': 'x-fc-client, x-fc-room, x-device-session' }
+  }), { ASSETS: { fetch: async () => new Response('ok') } }, {});
+  assert.equal(optRes.status, 204);
+  assert.match(optRes.headers.get('Access-Control-Allow-Headers') || '', /x-fc-client/);
+
+  // 2. All bookmarklet /api/cards & /api/ocr-nid calls use fetchBookmarkletApi (no unauthenticated bare fetch)
+  assert.doesNotMatch(bmSrc, /fetch\(`\$\{CARDS_API_BASE\}\?fid=/);
+  assert.doesNotMatch(bmSrc, /fetch\(`\$\{CARDS_API_BASE\}\?nid=/);
+  assert.doesNotMatch(bmSrc, /await fetch\('https:\/\/familycard-10n\.pages\.dev\/api\/ocr-nid'/);
+
+  // 3. Browser persistent storage for keys, tokens, queue cache, locked app & IndexedDB bm_kv/bm_apps
+  assert.match(bmSrc, /const FC_OFFLINE_IDB_VERSION = 2;/);
+  assert.match(bmSrc, /objectStoreNames\.contains\('bm_kv'\)/);
+  assert.match(bmSrc, /objectStoreNames\.contains\('bm_apps'\)/);
+  assert.match(bmSrc, /ROOM_TOKEN_STORAGE_PREFIX = 'fc_bm_room_token_v1:'/);
+  assert.match(bmSrc, /QUEUE_CACHE_STORAGE_PREFIX = 'fc_bm_queue_cache_v1:'/);
+  assert.match(bmSrc, /localStorage\.setItem\(ACTIVE_APP_SESSION_KEY/);
+  assert.match(bmSrc, /id="fc-tq-conn-banner"/);
+  assert.match(bmSrc, /id="fc-bm-server-conn-card"/);
+  assert.match(bmSrc, /async function hydrateBmBrowserStorageOnBoot\(/);
+});
+
+test('Page-Scoped AI Supervisor & Auto-Fixer across Worker, Clone App, and Bookmarklet', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const srvSrc = readRepoFile('server/server.js');
+  const cloneCss = readRepoFile('public/online-application-family-card/style.css');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Worker /api/supervisor-review scopes blockers, warnings, auto_fixes & score to requested step
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', ASSETS: { fetch: async () => new Response('ok') } };
+
+  const multiErrorPayload = {
+    step1: { docType: 'nid', docNumber: '1234567890', dob: '1990-01-01', gender: 'পুরুষ' },
+    step2: { nameBn: '', mobile: '000', religion: 'হিন্দু' },
+    step4: { village: '' },
+    step5: { totalMembers: 9, maleCount: 0, femaleCount: 0, transCount: 0 },
+    step9_members: [{ nameBn: 'পুত্র', religion: 'ইসলাম', occupation: 'বেসরকারি চাকরি', govtJob: 'হ্যাঁ' }],
+    step10_money: { food: 100 }
+  };
+
+  const step1Res = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/supervisor-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({ payload: multiErrorPayload, context: { mode: 'clone', step: 1 } })
+  }), wEnv, {});
+  assert.equal(step1Res.status, 200);
+  const step1Json = await step1Res.json();
+  assert.equal(step1Json.scoped_step, 1);
+  assert.ok(step1Json.blockers.every((b) => b.step === 1), 'Step 1 supervisor must NOT leak blockers from Steps 2..10');
+  assert.ok(step1Json.warnings.every((w) => w.step === 1), 'Step 1 supervisor must NOT leak warnings from Steps 2..10');
+  assert.deepEqual(Object.keys(step1Json.auto_fixes), ['step1'], 'Step 1 auto_fixes must ONLY contain step1');
+  assert.equal(step1Json.auto_fixes.step1.gender, 'নারী');
+
+  // Clean Step 1 should get 100 score even when Steps 2..10 have errors!
+  const cleanStep1Payload = { ...multiErrorPayload, step1: { docType: 'nid', docNumber: '1234567890', dob: '1990-01-01', gender: 'নারী' } };
+  const cleanStep1Res = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/supervisor-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({ payload: cleanStep1Payload, context: { mode: 'clone', step: 1 } })
+  }), wEnv, {});
+  const cleanStep1Json = await cleanStep1Res.json();
+  assert.equal(cleanStep1Json.approval_score, 100);
+  assert.equal(cleanStep1Json.blockers.length, 0);
+
+  // Step 9 audit only returns Step 9 issues and step9_members auto_fixes
+  const step9Res = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/supervisor-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({ payload: multiErrorPayload, context: { mode: 'clone', step: 9 } })
+  }), wEnv, {});
+  const step9Json = await step9Res.json();
+  assert.equal(step9Json.scoped_step, 9);
+  assert.ok(step9Json.blockers.length > 0 && step9Json.blockers.every((b) => b.step === 9));
+  assert.deepEqual(Object.keys(step9Json.auto_fixes), ['step9_members']);
+  assert.match(srvSrc, /scoped_step:\s*targetStep/);
+
+  // 2. Clone App: #oaPmtGateSection visible on every step page, scoped buildCloneSupervisorReview, scoped auto-fixer
+  assert.doesNotMatch(cloneCss, /:not\(\.oa-wizard-last-step\)\s*#oaPmtGateSection/);
+  assert.match(cloneJs, /btnSupScopeCurrent/);
+  assert.match(cloneJs, /btnApplyStepDetFixes/);
+  assert.match(cloneJs, /function scopeCloneAutoFixesToStep\(/);
+  assert.match(cloneJs, /function buildCloneDeterministicAutoFixes\(/);
+  const cloneCtx = createSandbox({
+    normalizeDigits: (v) => String(v || ''),
+    normalizeMobile: (v) => String(v || ''),
+    normalizeRoomCode: (v) => String(v || '').trim().toUpperCase(),
+    computeAgeFromDob: (v) => v === '1990-01-01' ? '36' : '',
+    toBnDigits: (v) => String(v),
+    selfMemberOverrides: {},
+    FC_HOUSEHOLD_DAG: { validateHouseholdGate: () => ({ blockers: [], disqualifiers: [], pmtWarnings: [{ id: 'W8', step: 8, text: 'step 8 warn' }] }) }
+  });
+  vm.runInContext(extractDeclCode(cloneJs, ['buildCloneSupervisorReview', 'CLONE_STEP_FIX_KEYS', 'scopeCloneAutoFixesToStep']), cloneCtx);
+  const badAll = {
+    canonical_doc_number: '1234567890',
+    dob: '1990-01-01',
+    name_bn: '',
+    mobile_number: '000',
+    payload: {
+      step1: { docType: 'nid', docNumber: '1234567890' },
+      step4: { village: '' },
+      step5: { totalMembers: 5, maleCount: 0, femaleCount: 1, transCount: 0 },
+      step9_members: [],
+      step10_money: { food: 100 },
+      step12_consent: { agreed: true }
+    }
+  };
+  const cloneStep1Only = cloneCtx.buildCloneSupervisorReview(badAll, { step: 1 });
+  assert.equal(cloneStep1Only.blockers.length, 0, 'Step 1 must show 0 blockers when only Steps 2/4/5/10 have errors');
+  assert.equal(cloneStep1Only.warnings.length, 0, 'Step 1 must not show Step 8 warnings');
+  const scopedFixes = cloneCtx.scopeCloneAutoFixesToStep({ step1: { gender: 'নারী' }, step5: { totalMembers: 2 }, step10_money: { food: 2500 } }, 1);
+  assert.deepEqual(Array.from(Object.keys(scopedFixes)), ['step1']);
+
+  // 3. Bookmarklet: page selector, active portal tab detection, step-scoped audit & portal-only auto-fix (keeps DB lock intact)
+  assert.match(bmSrc, /id="fc-sup-page-pills"/);
+  assert.match(bmSrc, /id="fc-sup-btn-autofix-portal"/);
+  assert.match(bmSrc, /function getActivePortalStepNumber\(/);
+  assert.match(bmSrc, /function scopeBmAuditToStep\(/);
+  assert.match(bmSrc, /async function applyBmPageAutoFixToPortal\(/);
+  assert.match(bmSrc, /step:\s*targetStep \|\| null/);
+  assert.ok(!bmSrc.includes('readSupervisorInputsIntoApp'), 'Bookmarklet read-only DB lock remains enforced');
+});
+
+test('Clone App Real-User Audit Fixes: DOM IDs, showOaToast scope, Step 5/6/8/11 domain rules, wizard view transitions, draft overwrite 409 & sequence diagram', async () => {
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const cloneCss = readRepoFile('public/online-application-family-card/style.css');
+  const dagJs = readRepoFile('public/online-application-family-card/household_dag.js');
+  const srvJs = readRepoFile('server/server.js');
+  const wrkJs = readRepoFile('cloudflare/worker.js');
+  const archMd = readRepoFile('docs/ARCHITECTURE.md');
+
+  // 1. Zero missing DOM IDs in clone app JS vs HTML, no undefined showToast(), hoisted showOaToast()
+  const htmlIds = new Set([...cloneHtml.matchAll(/\bid=['"]([^'"]+)['"]/g)].map((m) => m[1]));
+  const jsDynIds = new Set([...cloneJs.matchAll(/\bid=['"]([^'"]+)['"]/g)].map((m) => m[1]));
+  const refIds = [...new Set([...cloneJs.matchAll(/(?:\$\(|getElementById\()['"]([^'"]+)['"]\)/g)].map((m) => m[1]))];
+  const missingIds = refIds.filter((id) => !htmlIds.has(id) && !jsDynIds.has(id));
+  assert.deepEqual(missingIds, [], `Clone app JS references missing HTML IDs: ${missingIds.join(', ')}`);
+  assert.doesNotMatch(cloneJs, /\bshowToast\s*\(/, 'Undefined showToast() must not be called');
+  const toastDefIdx = cloneJs.indexOf('function showOaToast(');
+  const initDefIdx = cloneJs.indexOf('function init()');
+  assert.ok(toastDefIdx > 0 && toastDefIdx < initDefIdx, 'showOaToast must be defined at outer IIFE scope before init()');
+
+  // 2. Room code consistency (FC-101) and banner/wizard CSS fixes
+  assert.match(cloneHtml, /id="oaRoomCode"[^>]*value="FC-101"/);
+  assert.match(cloneJs, /localStorage\.getItem\(STORAGE_KEYS\.room\)\s*\|\|\s*'FC-101'/);
+  assert.match(cloneHtml, /id="s5Male"[^>]*value="0"[\s\S]*id="s5Female"[^>]*value="1"[\s\S]*id="s5Total"[^>]*value="1"/);
+  assert.match(cloneCss, /\.oa-wrap\[data-wizard-view="steps"\]\s*\.oa-step-card\.oa-wizard-active:not\(\.collapsed\)\s*\.oa-step-body\s*\{\s*display:\s*flex;/);
+  assert.match(cloneCss, /#s2AutoIdentityWrap\.is-collapsed\s*\{\s*display:\s*none\s*!important;/);
+  assert.match(cloneJs, /window\.__oaActivateStepCard\(document\.querySelector\('\.oa-step-card\[data-step="1"\]'\)\)/);
+  assert.doesNotMatch(cloneJs, /ইউনিয়ন\/পল্লী এলাকায়/);
+  assert.doesNotMatch(cloneJs, /s8Fix\.lpgUsage\s*=\s*'১টি সিলিন্ডার/);
+
+  // 3. Unit execution: infant isStudent, Step 11 ward note, Step 8 LPG fix, duplicate blockers, empty s8Location
+  const dagCtx = createSandbox({});
+  vm.runInContext(dagJs, dagCtx);
+  const elements = new Map();
+  const makeEl = (id, val = '', opts = []) => {
+    const el = {
+      id,
+      value: val,
+      checked: id === 's12Consent' || id === 's4PermSame',
+      dataset: {},
+      style: {},
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      options: opts.map((o) => ({ value: o, textContent: o })),
+      classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => []
+    };
+    if (opts.length) {
+      let _v = opts.includes(val) ? val : '';
+      Object.defineProperty(el, 'value', {
+        get: () => _v,
+        set: (nv) => { _v = opts.includes(String(nv)) ? String(nv) : ''; }
+      });
+    }
+    elements.set(id, el);
+    return el;
+  };
+  makeEl('s1DocType', 'nid', ['nid', 'birth_certificate']);
+  makeEl('s1DocNumber', '8743033825');
+  makeEl('s1Dob', '1990-05-15');
+  makeEl('s1Gender', 'নারী', ['নারী', 'পুরুষ', 'হিজড়া']);
+  makeEl('s2NameBn', 'নুরজাহান বেগম');
+  makeEl('s2NameEn', 'NURJAHAN BEGUM');
+  makeEl('s2FatherBn', 'রহিম');
+  makeEl('s2FatherEn', '');
+  makeEl('s2MotherBn', 'আমেনা');
+  makeEl('s2MotherEn', '');
+  makeEl('s2SpouseBn', '');
+  makeEl('s2SpouseEn', '');
+  makeEl('s2Marital', 'বিবাহিত', ['বিবাহিত', 'অবিবাহিত', 'বিধবা', 'তালাকপ্রাপ্ত', 'পরিত্যক্ত', 'বিপত্নীক']);
+  makeEl('s2Religion', 'ইসলাম', ['ইসলাম', 'হিন্দু', 'বৌদ্ধ', 'খ্রিস্টান', 'অন্যান্য']);
+  makeEl('s2Mobile', '01712345678');
+  makeEl('s2Age', '');
+  makeEl('s4Division', 'ঢাকা');
+  makeEl('s4District', 'রাজবাড়ী');
+  makeEl('s4AreaType', 'উপজেলা');
+  makeEl('s4Upazila', 'পাংশা');
+  makeEl('s4SubLocation', 'ইউনিয়ন');
+  makeEl('s4Union', 'কলিমহর');
+  makeEl('s4Ward', 'ওয়ার্ড নং ০৭');
+  makeEl('s4Postcode', '7721');
+  makeEl('s4Village', 'বসাকুষ্টিয়া');
+  makeEl('s4PermVillage', 'বসাকুষ্টিয়া');
+  makeEl('s4PermPostcode', '7721');
+  makeEl('s4PermSame', '');
+  makeEl('s5Male', '0');
+  makeEl('s5Female', '1');
+  makeEl('s5Trans', '0');
+  makeEl('s5AbroadMale', '0');
+  makeEl('s5AbroadFemale', '0');
+  makeEl('s5AbroadTrans', '0');
+  makeEl('s5Total', '1');
+  makeEl('s5Mfs', 'নগদ', ['নগদ', 'বিকাশ', 'রকেট', 'উপায়', 'না', 'প্রযোজ্য নয়']);
+  makeEl('s5Training', 'না', ['না', 'হ্যাঁ']);
+  makeEl('s6AccountType', 'এমএফএস', ['ব্যাংক অ্যাকাউন্ট', 'এমএফএস']);
+  makeEl('s6Ownership', 'নিজ', ['নিজ', 'স্বামী', 'স্ত্রী']);
+  makeEl('s6BankName', 'নগদ');
+  makeEl('s6Branch', '');
+  makeEl('s6AccountNumber', '01712345678');
+  makeEl('s6Email', '');
+  makeEl('s7NomNameBn', '');
+  makeEl('s7NomNameEn', '');
+  makeEl('s7NomRelation', 'স্বামী', ['স্বামী', 'স্ত্রী']);
+  makeEl('s7NomDocType', 'nid', ['nid', 'birth_certificate']);
+  makeEl('s7NomDoc', '');
+  makeEl('s7NomDob', '');
+  makeEl('s7NomMobile', '');
+  makeEl('s8Ethnic', 'না');
+  makeEl('s8Location', 'ইউনিয়ন/পল্লী এলাকায়', ['ইউনিয়ন/পল্লী এলাকায়', 'পৌরসভা এলাকায়', 'সিটি কর্পোরেশন এলাকায়']);
+  makeEl('s8Ownership', 'নিজস্ব');
+  makeEl('s8Rooms', '2');
+  makeEl('s8Children', '০', ['০', '১', '২', '৩', '৪', '৫+']);
+  makeEl('s8HeadEdu', 'নিরক্ষর', ['নিরক্ষর', 'ক্লাস ১-৫ এর মধ্যে']);
+  makeEl('s8SpouseEdu', 'নিরক্ষর', ['নিরক্ষর', 'স্বামী নেই/ প্রযোজ্য নয়']);
+  makeEl('s8TotalLand', '০.৫০ একর বা তার কম');
+  makeEl('s8Kitchen', 'হ্যাঁ');
+  makeEl('s8Dining', 'না');
+  makeEl('s8Roof', 'টিন/কাঠ');
+  makeEl('s8Wall', 'টিন/কাঠের', ['টিন/কাঠের', 'ইট/সিমেন্ট', 'মাটি/বাঁশ/বেড়া']);
+  makeEl('s8Water', 'টিউবওয়েল');
+  makeEl('s8Toilet', 'পিট/গর্ত');
+  makeEl('s8Fuel', 'এলপিজি গ্যাস', ['খড়/পাতা/তুষ/ভূষি', 'কাঠ', 'এলপিজি গ্যাস', 'বিদ্যুৎ']);
+  makeEl('s8LpgKg', '০ কেজি', ['০ কেজি', '১২ কেজি', '২৪ কেজি', '৩৬ কেজি', '৪৮ কেজি+']);
+  makeEl('s8Electricity', 'জাতীয় গ্রিড');
+  makeEl('s8Remittance', 'না');
+  makeEl('s8Labor', 'কৃষি খাতে শ্রম');
+  makeEl('s8Diesel', '০ কেজি');
+  makeEl('s8SafetyNet', 'না');
+  makeEl('s10Food', '600');
+  makeEl('s10Health', '500');
+  makeEl('s10Edu', '0');
+  makeEl('s10Income', '1200');
+  makeEl('s10Housing', '0');
+  makeEl('s10Clothing', '200');
+  makeEl('s10Debt', '0');
+  makeEl('s10Savings', '0');
+  makeEl('s10Other', '0');
+  makeEl('s11Notes', '');
+  makeEl('s11EntryUser', 'সজীব');
+  makeEl('s11GpsDisplay', '');
+  makeEl('s12Consent', '');
+  makeEl('oaCollectorName', 'সজীব');
+  makeEl('oaRoomCode', 'FC-101');
+  makeEl('oaToast', '');
+  makeEl('oaReadinessText', '');
+  makeEl('oaFooterAppId', '');
+  makeEl('badgeStep1', '');
+  makeEl('badgeStep2', '');
+  makeEl('badgeStep3', '');
+  makeEl('badgeStep4', '');
+  makeEl('badgeStep5', '');
+  makeEl('badgeStep6', '');
+  makeEl('badgeStep7', '');
+  makeEl('badgeStep8', '');
+  makeEl('badgeStep10', '');
+  makeEl('badgeStep11', '');
+
+  const unitCtx = createSandbox({
+    location: { origin: 'http://localhost:3000', hostname: 'localhost', pathname: '/online-application-family-card/', search: '', hash: '' },
+    navigator: { onLine: true },
+    FC_HOUSEHOLD_DAG: dagCtx.FC_HOUSEHOLD_DAG,
+    document: {
+      hidden: false,
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {}
+    }
+  });
+  unitCtx.window = unitCtx;
+  unitCtx.globalThis = unitCtx;
+  const instrumented = cloneJs.replace(
+    /document\.addEventListener\('DOMContentLoaded',\s*init\);\s*\}\)\(\);\s*$/,
+    `window.__UNIT__ = {
+      inferScannedMemberDefaults, buildSmartStep11Note, collectFormPayload,
+      buildCloneSupervisorReview, buildCloneDeterministicAutoFixes, applyCloneSupervisorAutoFixes,
+      syncSmartStep8Children, setMembers: (m) => { membersList = m; }
+    }; })();`
+  );
+  vm.runInContext(instrumented, unitCtx);
+  const U = unitCtx.__UNIT__;
+
+  const infantYr = new Date().getFullYear() - 3;
+  const infMem = U.inferScannedMemberDefaults({
+    name_bn: 'শিশু',
+    dob: `${infantYr}-01-01`,
+    gender: 'পুরুষ',
+    doc_type: 'birth_certificate',
+    doc_number: `${infantYr}0101123456789`
+  }, { gender: 'নারী', maritalStatus: 'বিবাহিত', dob: '1990-05-15', age: '36' });
+  assert.equal(infMem.isStudent, 'না', '0-4 year infant must never be inferred as student');
+
+  const note = U.buildSmartStep11Note();
+  assert.equal(note.includes('ওয়ার্ড ওয়ার্ড'), false, `Duplicate word in Step 11 note: ${note}`);
+
+  U.setMembers([{ relation: 'পুত্র', dob: '2016-01-01', age: '10' }]);
+  U.syncSmartStep8Children();
+  assert.equal(elements.get('s8Children').value, '১');
+  U.setMembers([]);
+  U.syncSmartStep8Children();
+  assert.equal(elements.get('s8Children').value, '০', 's8Children must reset to ০ when dependents are removed');
+
+  elements.get('s5Male').value = '3';
+  elements.get('s10Food').value = '1500';
+  elements.get('s8Location').value = '';
+  const badPayload = U.collectFormPayload();
+  const rev = U.buildCloneSupervisorReview(badPayload);
+  assert.equal(rev.blockers.filter((b) => b.step === 5 && (b.id === 'SUP-MEMBER-TOTAL' || b.id === 'BLK-1')).length, 1);
+  assert.equal(rev.blockers.filter((b) => b.step === 10 && (b.id === 'SUP-MONEY-TOTAL' || b.id === 'BLK-4')).length, 1);
+  assert.ok(rev.blockers.some((b) => b.id === 'SUP-S8-LOCATION' && b.step === 8));
+
+  const detFixes = U.buildCloneDeterministicAutoFixes(badPayload);
+  assert.equal(detFixes.step8_eligibility.lpgUsage, '১২ কেজি');
+  assert.equal(detFixes.step8_eligibility.residenceLocation, 'ইউনিয়ন/পল্লী এলাকায়');
+  assert.doesNotThrow(() => U.applyCloneSupervisorAutoFixes(detFixes));
+  assert.equal(elements.get('s8LpgKg').value, '১২ কেজি');
+  assert.equal(elements.get('s8Location').value, 'ইউনিয়ন/পল্লী এলাকায়');
+
+  // 4. Worker & Server guard against overwriting queued applications with draft
+  const modBody = wrkJs.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const mockR2 = createMockR2Bucket({
+    'indexes/apps_summary.json': {
+      apps: {
+        APP_8743033825: {
+          appId: 'APP_8743033825',
+          canonicalDocNumber: '8743033825',
+          queueStatus: 'queued',
+          roomCode: 'FC-101',
+          collectorName: 'সজীব'
+        }
+      }
+    }
+  });
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', FC_MEDIA: mockR2, ASSETS: { fetch: async () => new Response('ok') } };
+  const draftOverwriteRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({
+      queue_status: 'draft',
+      room_code: 'FC-101',
+      payload: { step1: { docType: 'nid', docNumber: '8743033825', dob: '1990-05-15' } }
+    })
+  }), wEnv, {});
+  assert.equal(draftOverwriteRes.status, 409, 'Draft save must not overwrite an existing queued application');
+  assert.match(srvJs, /existingApp\.queueStatus === 'queued'\s*&&\s*queueStatus === 'draft'/);
+
+  // 5. Updated Clone App sequence diagram in docs/ARCHITECTURE.md
+  assert.match(archMd, /fc_device_session_v1:<room>/);
+  assert.match(archMd, /action=needs_fix/);
+  assert.match(archMd, /offline_outbox/);
 });

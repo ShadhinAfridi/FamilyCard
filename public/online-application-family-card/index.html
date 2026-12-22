@@ -29,7 +29,7 @@
     </div>
   </header>
 
-  <main class="oa-wrap">
+  <main class="oa-wrap" id="oaMainWrap" data-wizard-view="start">
     <!-- Collector Identity & Room Pairing -->
     <section class="oa-card">
       <div class="oa-identity-grid">
@@ -39,7 +39,7 @@
         </div>
         <div class="oa-field">
           <label for="oaRoomCode">🔗 রুম কোড</label>
-          <input type="text" id="oaRoomCode" value="QXMW8" placeholder="QXMW8" maxlength="24">
+          <input type="text" id="oaRoomCode" value="FC-101" placeholder="FC-101" maxlength="24">
         </div>
         <div class="oa-field">
           <label>⚡ দ্রুত অ্যাকশন</label>
@@ -110,25 +110,58 @@
       </div>
     </section>
 
-    <!-- Live Queue & Offline Outbox Panel (Collapsible) -->
+    <!-- Live Queue & Database Work History Panel (Collapsible) -->
     <section id="oaQueuePanel" class="oa-card" style="display:none;">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-        <h3 style="margin:0; font-size:0.95rem;">📡 পাঠানো আবেদন ও সংশোধন তালিকা</h3>
+        <h3 style="margin:0; font-size:0.95rem;">📡 ডাটাবেজ কাজের ইতিহাস ও কিউ</h3>
         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
           <span id="oaQueueSummaryPill" style="font-size:0.74rem; font-weight:700; color:#0f766e;"></span>
           <button type="button" id="btnFlushOffline" class="oa-btn oa-btn-warn oa-btn-sm" style="display:none;">☁️ অফলাইন সিঙ্ক (<span id="oaOfflineCount">0</span>)</button>
           <button type="button" id="btnRefreshQueue" class="oa-btn oa-btn-outline oa-btn-sm">🔄 রিফ্রেশ</button>
         </div>
       </div>
-      <div class="oa-chips" id="oaQueueFilters" style="margin-bottom:8px;">
-        <button type="button" class="oa-btn oa-btn-primary oa-btn-sm" data-q-filter="all">সব</button>
-        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="queued">⏳ কিউ</button>
-        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="in_progress">✍️ এন্ট্রি চলছে</button>
-        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="needs_fix">⚠️ সংশোধন</button>
-        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="submitted">✅ শেষ</button>
-        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="draft">📝 ড্রাফট</button>
+      <div class="oa-queue-controls" style="margin-bottom:8px;">
+        <input type="search" id="oaQueueSearch" placeholder="🔍 নাম, NID, মোবাইল বা সংগ্রহকারী খুঁজুন..." aria-label="কাজের তালিকায় খুঁজুন">
+        <select id="oaQueueDateFilter" aria-label="তারিখ অনুযায়ী ফিল্টার">
+          <option value="">📅 সব তারিখ</option>
+        </select>
+        <select id="oaQueuePageSize" aria-label="প্রতি পৃষ্ঠায় সংখ্যা">
+          <option value="15">১৫টি / পৃষ্ঠা</option>
+          <option value="25" selected>২৫টি / পৃষ্ঠা</option>
+          <option value="50">৫০টি / পৃষ্ঠা</option>
+        </select>
       </div>
-      <div id="oaQueueList" style="display:flex; flex-direction:column; gap:7px; max-height:300px; overflow-y:auto;"></div>
+      <div class="oa-chips" id="oaQueueFilters" style="margin-bottom:8px;">
+        <button type="button" class="oa-btn oa-btn-primary oa-btn-sm" data-q-filter="all">সব <span class="oa-q-tab-cnt" data-q-count="all"></span></button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="queued">⏳ কিউ <span class="oa-q-tab-cnt" data-q-count="queued"></span></button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="in_progress">✍️ এন্ট্রি চলছে <span class="oa-q-tab-cnt" data-q-count="in_progress"></span></button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="needs_fix">⚠️ সংশোধন <span class="oa-q-tab-cnt" data-q-count="needs_fix"></span></button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="submitted">✅ শেষ <span class="oa-q-tab-cnt" data-q-count="submitted"></span></button>
+        <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-q-filter="draft">📝 ড্রাফট <span class="oa-q-tab-cnt" data-q-count="draft"></span></button>
+      </div>
+      <div id="oaQueueList" style="display:flex; flex-direction:column; gap:8px; max-height:460px; overflow-y:auto;"></div>
+      <div id="oaQueuePagination" class="oa-queue-pagination" style="display:none;">
+        <button type="button" id="btnQueuePrevPage" class="oa-btn oa-btn-outline oa-btn-sm">◀ আগের পৃষ্ঠা</button>
+        <span id="oaQueuePageInfo" class="oa-queue-page-info">পৃষ্ঠা ১ / ১</span>
+        <button type="button" id="btnQueueNextPage" class="oa-btn oa-btn-outline oa-btn-sm">পরের পৃষ্ঠা ▶</button>
+      </div>
+    </section>
+
+    <!-- Single-Page Survey Start Screen -->
+    <section id="oaStartPage" class="oa-card oa-wizard-page" style="padding:22px 18px; text-align:center; background:linear-gradient(135deg,#f0fdfa 0%,#eff6ff 100%); border:1.5px solid #99f6e4;">
+      <div style="font-size:2.4rem; line-height:1; margin-bottom:8px;">🪪</div>
+      <h2 style="margin:0 0 6px; font-size:1.25rem; color:#0f172a;">ফ্যামিলি কার্ড অনলাইন জরিপ</h2>
+      <p style="margin:0 auto 14px; max-width:520px; font-size:0.86rem; color:#475569;">
+        একটি ধাপ করে দ্রুত ও নির্ভুলভাবে আবেদন পূরণ করুন। শেষে AI সুপারভাইজার যাচাইয়ের পর আবেদনটি কিউতে জমা হবে।
+      </p>
+      <div id="oaStartRoomSummary" style="display:inline-flex; gap:10px; flex-wrap:wrap; justify-content:center; padding:6px 14px; border-radius:999px; background:#fff; border:1px solid #cbd5e1; font-size:0.78rem; font-weight:700; color:#0f766e; margin-bottom:16px;">
+        রুম: FC-101 • সংগ্রহকারী: প্রস্তুত
+      </div>
+      <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+        <button type="button" id="btnWizardStartNew" class="oa-btn oa-btn-primary" style="padding:11px 22px; font-size:0.95rem;">🚀 নতুন জরিপ শুরু করুন</button>
+        <button type="button" id="btnWizardOpenQueue" class="oa-btn oa-btn-outline">📡 কিউ / ড্রাফট দেখুন</button>
+        <button type="button" id="btnWizardOpenSettings" class="oa-btn oa-btn-outline">⚙️ ডিভাইস সেটিংস</button>
+      </div>
     </section>
 
     <!-- Step Navigation Pills (Matches visible DOM section order: 1 -> 2 -> 2A/Members -> 3 -> 4 -> 5 -> 8) -->
@@ -146,9 +179,9 @@
       <button type="button" class="oa-step-pill oa-hidden-auto" data-jump-step="11">১১. GPS/নোট</button>
     </div>
     <div class="oa-mode-banner" id="oaTwoPersonModeBanner">
-      <span>⚡ সহকারী অটোমেশন মোড: আপনি শুধু <strong>ধাপ ১, ২ (বৈবাহিক ও মোবাইল), ২ক (সদস্য), ৩ (আবেদনকারীর ছবি), ৫ ও ৮ (১১টি)</strong> পূরণ করে কিউতে পাঠান।</span>
+      <span>⚡ সহকারী অটোমেশন মোড: আপনি শুধু <strong>ধাপ ১, ২ (বৈবাহিক ও মোবাইল), ২ক (সদস্য), ৩ (আবেদনকারীর ছবি), ৪ (গ্রাম/ঠিকানা), ৫ ও ৮ (১১টি)</strong> পূরণ করে কিউতে পাঠান।</span>
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-        <span style="color:#0f766e;">🤖 ধাপ ৪, ৬, ৭, ১০ ও ১১ মূল সার্ভারে অটো পূরণ হবে</span>
+        <span style="color:#0f766e;">🤖 ধাপ ৬, ৭, ১০ ও ১১ মূল সার্ভারে অটো পূরণ হবে</span>
         <button type="button" id="btnToggleAllDefaults" class="oa-btn oa-btn-outline oa-btn-sm">🎛️ সব ডিফল্ট দেখুন/বদলান</button>
         <button type="button" id="btnSaveOaDefaults" class="oa-btn oa-btn-primary oa-btn-sm" style="display:none;">💾 ডিফল্ট সেভ</button>
       </div>
@@ -515,7 +548,7 @@
         <div class="oa-row-3">
           <div class="oa-field">
             <label for="s5Male">পুরুষ সদস্য সংখ্যা*</label>
-            <input type="number" id="s5Male" min="0" value="1">
+            <input type="number" id="s5Male" min="0" value="0">
           </div>
           <div class="oa-field">
             <label for="s5Female">নারী সদস্য সংখ্যা*</label>
@@ -543,7 +576,7 @@
         <div class="oa-row-3">
           <div class="oa-field">
             <label for="s5Total">মোট সদস্য (স্বয়ংক্রিয়)</label>
-            <input type="number" id="s5Total" readonly value="2" style="background:#f1f5f9; font-weight:800;">
+            <input type="number" id="s5Total" readonly value="1" style="background:#f1f5f9; font-weight:800;">
           </div>
           <div class="oa-field">
             <label for="s5Mfs">মোবাইল ব্যাংকিং পছন্দ*</label>
@@ -601,11 +634,11 @@
         </div>
         <div class="oa-row-3">
           <div class="oa-field">
-            <label for="s6BankName">ব্যাংকের নাম*</label>
+            <label id="s6BankNameLabel" for="s6BankName">ব্যাংকের নাম*</label>
             <input type="text" id="s6BankName" value="সোনালী ব্যাংক" placeholder="সোনালী ব্যাংক / নগদ / বিকাশ...">
           </div>
           <div class="oa-field">
-            <label for="s6Branch">ব্যাংক শাখার নাম*</label>
+            <label id="s6BranchLabel" for="s6Branch">ব্যাংক শাখার নাম*</label>
             <input type="text" id="s6Branch" value="মাছপাড়া শাখা" placeholder="মাছপাড়া শাখা">
           </div>
           <div class="oa-field">
@@ -815,7 +848,7 @@
               <option value="বিদ্যুৎ">বিদ্যুৎ</option>
             </select>
           </div>
-          <div class="oa-field">
+          <div class="oa-field" id="s8LpgFieldWrap" style="display:none;">
             <label for="s8LpgKg">এলপিজি গ্যাস (কেজি)</label>
             <select id="s8LpgKg">
               <option value="০ কেজি">০ কেজি</option>
@@ -962,6 +995,18 @@
       <strong style="display:block; color:#0f172a; margin-bottom:3px;">🛡️ সুপারভাইজার প্রি-চেক</strong>
       <small style="display:block; color:#64748b; margin-bottom:8px;">নিশ্চিত তথ্যের অসঙ্গতি ঠিক না করা পর্যন্ত কিউতে পাঠানো যাবে না। নীতি-সংক্রান্ত সতর্কতা শুধু যাচাইয়ের সংকেত—চূড়ান্ত সিদ্ধান্ত নয়।</small>
       <div id="oaPmtGateBox"></div>
+    </section>
+
+    <!-- End Page: Submission Confirmation & Start New Application -->
+    <section id="oaSubmissionSuccessPage" class="oa-card oa-wizard-page" style="padding:26px 18px; text-align:center; background:linear-gradient(135deg,#f0fdf4 0%,#ecfeff 100%); border:1.5px solid #86efac;">
+      <div id="oaSuccessIcon" style="font-size:2.8rem; line-height:1; margin-bottom:10px;">✅</div>
+      <h2 id="oaSuccessTitle" style="margin:0 0 8px; font-size:1.25rem; color:#166534;">আবেদন সফলভাবে সম্পন্ন হয়েছে!</h2>
+      <p id="oaSuccessMeta" style="margin:0 auto 16px; max-width:540px; font-size:0.86rem; color:#334155; line-height:1.55;"></p>
+      <div id="oaSuccessWarnBox" style="margin:0 auto 14px; max-width:540px; font-size:0.78rem;"></div>
+      <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+        <button type="button" id="btnWizardNewAfterSubmit" class="oa-btn oa-btn-primary" style="padding:11px 22px; font-size:0.95rem;">➕ নতুন আবেদন শুরু করুন</button>
+        <button type="button" id="btnWizardGoStart" class="oa-btn oa-btn-outline">🏠 স্টার্ট পেজে যান</button>
+      </div>
     </section>
   </main>
 

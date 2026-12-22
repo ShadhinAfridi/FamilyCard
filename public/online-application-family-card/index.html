@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap">
-  <link rel="stylesheet" href="/online-application-family-card/style.css?v=3.1.0">
+  <link rel="stylesheet" href="/online-application-family-card/style.css?v=3.2.0">
 </head>
 <body>
   <header class="oa-topbar">
@@ -54,6 +54,7 @@
       <div id="oaDupWarning" class="oa-alert err" style="margin-top:10px;"></div>
       <div id="oaSaveStatusBanner" class="oa-alert ok" style="margin-top:10px;"></div>
       <div id="oaApiConnectionStatus" class="oa-alert warn" role="status" aria-live="polite" style="display:none; margin-top:10px;"></div>
+      <div id="oaAppUpdateBanner" class="oa-alert warn" role="status" aria-live="polite" style="display:none; margin-top:10px;"></div>
     </section>
 
     <!-- Device Pairing & AI Key Config Panel (for other phones/tablets) -->
@@ -93,6 +94,13 @@
         <div class="oa-field" style="justify-content:flex-end; color:#475569; font-size:0.75rem;">
           AI কী এই সাইটের ব্রাউজারে সেভ থাকে; রুম টোকেন সেভ হয় না। AI কী বা সার্ভার টোকেন পেয়ারিং লিংকে পাঠানো হয় না।
         </div>
+      </div>
+      <div style="margin-top:8px; padding:8px 10px; background:#fff; border:1px solid #cbd5e1; border-radius:9px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <label style="display:flex; align-items:center; gap:7px; font-size:0.78rem; font-weight:700; color:#0f172a; cursor:pointer; margin:0;">
+          <input type="checkbox" id="oaAutoDraftCloudToggle" checked>
+          <span>☁️ অটো-ড্রাফট ক্লাউড সিঙ্ক চালু (টাইপ করার সাথে সাথে ড্রাফট সার্ভারে সেভ হবে)</span>
+        </label>
+        <button type="button" id="btnClearAllLocalDrafts" class="oa-btn oa-btn-outline oa-btn-sm" style="color:#b91c1c; border-color:#fca5a5;">🗑️ ডিভাইসের সব লোকাল ড্রাফট মুছুন</button>
       </div>
       <div class="oa-chips" style="margin-top:8px;">
         <button type="button" id="btnConnectThisDevice" class="oa-btn oa-btn-primary oa-btn-sm">🔐 এই ডিভাইস সংযোগ করুন</button>
@@ -152,11 +160,12 @@
       <div style="font-size:2.4rem; line-height:1; margin-bottom:8px;">🪪</div>
       <h2 style="margin:0 0 6px; font-size:1.25rem; color:#0f172a;">ফ্যামিলি কার্ড অনলাইন জরিপ</h2>
       <p style="margin:0 auto 14px; max-width:520px; font-size:0.86rem; color:#475569;">
-        একটি ধাপ করে দ্রুত ও নির্ভুলভাবে আবেদন পূরণ করুন। শেষে AI সুপারভাইজার যাচাইয়ের পর আবেদনটি কিউতে জমা হবে।
+        একটি ধাপ করে দ্রুত ও নির্ভুলভাবে আবেদন পূরণ করুন। তথ্য যাচাই ও পূরণের পর আবেদনটি কিউতে জমা দিন।
       </p>
-      <div id="oaStartRoomSummary" style="display:inline-flex; gap:10px; flex-wrap:wrap; justify-content:center; padding:6px 14px; border-radius:999px; background:#fff; border:1px solid #cbd5e1; font-size:0.78rem; font-weight:700; color:#0f766e; margin-bottom:16px;">
+      <div id="oaStartRoomSummary" style="display:inline-flex; gap:10px; flex-wrap:wrap; justify-content:center; padding:6px 14px; border-radius:999px; background:#fff; border:1px solid #cbd5e1; font-size:0.78rem; font-weight:700; color:#0f766e; margin-bottom:14px;">
         রুম: FC-101 • সংগ্রহকারী: প্রস্তুত
       </div>
+      <div id="oaStartDraftCard" class="oa-start-draft-card" style="display:none;" aria-live="polite"></div>
       <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
         <button type="button" id="btnWizardStartNew" class="oa-btn oa-btn-primary" style="padding:11px 22px; font-size:0.95rem;">🚀 নতুন জরিপ শুরু করুন</button>
         <button type="button" id="btnWizardOpenQueue" class="oa-btn oa-btn-outline">📡 কিউ / ড্রাফট দেখুন</button>
@@ -167,7 +176,7 @@
     <!-- Step Navigation Pills (Matches visible DOM section order: 1 -> 2 -> 2A/Members -> 3 -> 4 -> 5 -> 8) -->
     <div class="oa-step-pills" id="oaStepPills" role="tablist" aria-label="আবেদনের ধাপসমূহ">
       <button type="button" class="oa-step-pill active" data-jump-step="1">১. যাচাই/NID</button>
-      <button type="button" class="oa-step-pill" data-jump-step="2">২. বৈবাহিক ও মোবাইল</button>
+      <button type="button" class="oa-step-pill" data-jump-step="2">২. বৈবাহিক, মোবাইল ও MFS</button>
       <button type="button" class="oa-step-pill" data-jump-step="9">২ক. সদস্য তালিকা</button>
       <button type="button" class="oa-step-pill" data-jump-step="3">৩. ছবি</button>
       <button type="button" class="oa-step-pill" data-jump-step="4">৪. ঠিকানা</button>
@@ -245,14 +254,14 @@
     <!-- STEP 2: Applicant personal info (OCR-prefilled and operator-editable) -->
     <section class="oa-step-card" data-step="2">
       <div class="oa-step-hdr">
-        <h2>২. আবেদনকারীর ব্যক্তিগত তথ্য (বৈবাহিক অবস্থা ও মোবাইল)</h2>
+        <h2>২. আবেদনকারীর ব্যক্তিগত তথ্য (বৈবাহিক অবস্থা, মোবাইল ও MFS)</h2>
         <span class="oa-step-badge" id="badgeStep2">বাকি</span>
       </div>
       <div class="oa-step-body">
         <div class="oa-scanned-summary empty" id="s2ScannedSummary">
           <span>🪪 ধাপ ১ থেকে NID/BRC স্ক্যান করলে আবেদনকারীর নাম, পিতা-মাতা ও বয়স এখানে অটো দেখাবে।</span>
         </div>
-        <div class="oa-row">
+        <div class="oa-row-3">
           <div class="oa-field">
             <label for="s2Marital">বৈবাহিক অবস্থা*</label>
             <select id="s2Marital">
@@ -267,6 +276,17 @@
           <div class="oa-field">
             <label for="s2Mobile">আবেদনকারীর মোবাইল নম্বর*</label>
             <input type="tel" id="s2Mobile" placeholder="01XXXXXXXXX" maxlength="14" inputmode="tel">
+          </div>
+          <div class="oa-field">
+            <label for="s5Mfs">মোবাইল ব্যাংকিং পছন্দ*</label>
+            <select id="s5Mfs">
+              <option value="নগদ">নগদ</option>
+              <option value="বিকাশ">বিকাশ</option>
+              <option value="রকেট">রকেট</option>
+              <option value="উপায়">উপায়</option>
+              <option value="না">না</option>
+              <option value="প্রযোজ্য নয়">প্রযোজ্য নয়</option>
+            </select>
           </div>
         </div>
         <div id="s2AutoIdentityWrap">
@@ -538,10 +558,10 @@
       </div>
     </section>
 
-    <!-- STEP 5: Household & MFS -->
+    <!-- STEP 5: Household Details -->
     <section class="oa-step-card" data-step="5">
       <div class="oa-step-hdr">
-        <h2>৫. ফ্যামিলি কার্ড বিস্তারিত (সদস্য সংখ্যা ও MFS)</h2>
+        <h2>৫. ফ্যামিলি কার্ড বিস্তারিত (সদস্য সংখ্যা)</h2>
         <span class="oa-step-badge" id="badgeStep5">১ জন</span>
       </div>
       <div class="oa-step-body">
@@ -573,21 +593,10 @@
             <input type="number" id="s5AbroadTrans" min="0" value="0">
           </div>
         </div>
-        <div class="oa-row-3">
+        <div class="oa-row">
           <div class="oa-field">
             <label for="s5Total">মোট সদস্য (স্বয়ংক্রিয়)</label>
             <input type="number" id="s5Total" readonly value="1" style="background:#f1f5f9; font-weight:800;">
-          </div>
-          <div class="oa-field">
-            <label for="s5Mfs">মোবাইল ব্যাংকিং পছন্দ*</label>
-            <select id="s5Mfs">
-              <option value="নগদ">নগদ</option>
-              <option value="বিকাশ">বিকাশ</option>
-              <option value="রকেট">রকেট</option>
-              <option value="উপায়">উপায়</option>
-              <option value="না">না</option>
-              <option value="প্রযোজ্য নয়">প্রযোজ্য নয়</option>
-            </select>
           </div>
           <div class="oa-field">
             <label for="s5Training">সমাজসেবা প্রশিক্ষণ/আর্থিক সুবিধা গ্রহণ?*</label>
@@ -990,13 +999,6 @@
       </div>
     </section>
 
-    <!-- Always-visible pre-submit supervisor review -->
-    <section id="oaPmtGateSection" class="oa-card" style="padding:10px 12px;">
-      <strong style="display:block; color:#0f172a; margin-bottom:3px;">🛡️ সুপারভাইজার প্রি-চেক</strong>
-      <small style="display:block; color:#64748b; margin-bottom:8px;">নিশ্চিত তথ্যের অসঙ্গতি ঠিক না করা পর্যন্ত কিউতে পাঠানো যাবে না। নীতি-সংক্রান্ত সতর্কতা শুধু যাচাইয়ের সংকেত—চূড়ান্ত সিদ্ধান্ত নয়।</small>
-      <div id="oaPmtGateBox"></div>
-    </section>
-
     <!-- End Page: Submission Confirmation & Start New Application -->
     <section id="oaSubmissionSuccessPage" class="oa-card oa-wizard-page" style="padding:26px 18px; text-align:center; background:linear-gradient(135deg,#f0fdf4 0%,#ecfeff 100%); border:1.5px solid #86efac;">
       <div id="oaSuccessIcon" style="font-size:2.8rem; line-height:1; margin-bottom:10px;">✅</div>
@@ -1053,6 +1055,7 @@
         প্রস্তুতি: <span id="oaReadinessText" style="color:#0f766e;">০%</span> • <span id="oaFooterAppId">নতুন আবেদন</span>
       </div>
       <div class="oa-chips" style="display:flex; gap:8px;">
+        <button type="button" id="btnDeleteActiveDraft" class="oa-btn oa-btn-outline oa-btn-danger-outline oa-footer-del-btn" style="display:none;" title="বর্তমান ড্রাফট মুছুন" aria-label="বর্তমান ড্রাফট মুছুন">🗑️</button>
         <button type="button" id="btnSaveDraft" class="oa-btn oa-btn-outline">💾 ড্রাফট সেভ</button>
         <button type="button" id="btnSendToQueue" class="oa-btn oa-btn-primary">🚀 বুকমার্কলেটে পাঠান</button>
       </div>
@@ -1061,15 +1064,19 @@
 
   <dialog id="oaNewFormDialog" class="oa-confirm-dialog" aria-labelledby="oaNewFormDialogTitle">
     <h2 id="oaNewFormDialogTitle">বর্তমান জরিপে তথ্য আছে</h2>
-    <p>নতুন আবেদন শুরু করার আগে বর্তমান তথ্য সংরক্ষণ বা বাতিল করুন। বাতিল করলে এই ডিভাইসের স্থানীয় ড্রাফট মুছে যাবে; সার্ভারে আগে থেকে থাকা আবেদন মুছবে না।</p>
+    <p>নতুন আবেদন শুরু করার আগে বর্তমান তথ্য সংরক্ষণ বা বাতিল করুন।</p>
+    <label id="oaDiscardServerDraftWrap" style="display:none; align-items:center; gap:8px; margin:0 0 12px; padding:8px 10px; border-radius:9px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:0.8rem; font-weight:700; cursor:pointer;">
+      <input type="checkbox" id="chkDeleteServerDraftToo" checked>
+      <span>ক্লাউড/সার্ভার থেকেও এই ড্রাফট স্থায়ীভাবে মুছে ফেলুন</span>
+    </label>
     <div class="oa-confirm-actions">
       <button type="button" id="btnSaveAndNewForm" class="oa-btn oa-btn-primary">💾 ড্রাফট সেভ করে নতুন ফর্ম</button>
-      <button type="button" id="btnDiscardAndNewForm" class="oa-btn oa-btn-warn">🗑️ ড্রাফট বাতিল করে নতুন ফর্ম</button>
+      <button type="button" id="btnDiscardAndNewForm" class="oa-btn oa-btn-warn">🗑️ ড্রাফট মুছে নতুন ফর্ম</button>
       <button type="button" id="btnCancelNewForm" class="oa-btn oa-btn-outline">চালিয়ে যান</button>
     </div>
   </dialog>
 
   <script src="/online-application-family-card/household_dag.js?v=2.0.0"></script>
-  <script src="/online-application-family-card/app.js?v=3.0.0"></script>
+  <script src="/online-application-family-card/app.js?v=3.2.0"></script>
 </body>
 </html>

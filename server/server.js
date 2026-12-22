@@ -4609,10 +4609,18 @@ async function handleApplicationsWriteRoute(req, res) {
       return res.status(400).json({ success: false, error: 'কিউতে পাঠাতে সঠিক ১০ বা ১৭ ডিজিটের NID / জন্ম নিবন্ধন নম্বর দিন।' });
     }
 
-    const appId = makeApplicationId(canonicalDoc, raw.appId || raw.app_id);
+    const rawAppId = String(raw.appId || raw.app_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+    const appId = makeApplicationId(canonicalDoc, rawAppId);
+    const replacesDraftRaw = String(raw.replaces_draft_id || raw.replacesDraftId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+    const replacesDraftId = replacesDraftRaw || ((rawAppId && rawAppId !== appId && /^(oa_|DRAFT_)/.test(rawAppId)) ? rawAppId : '');
     const store = loadServerStore();
     const curRawStored = store.apps?.[appId] || null;
     let existingApp = curRawStored ? normalizeStoredSurveyApplication(curRawStored, appId) : null;
+    const prevReplacedRaw = (replacesDraftId && replacesDraftId !== appId && /^(oa_|DRAFT_)/.test(replacesDraftId))
+      ? (store.apps?.[replacesDraftId] || null)
+      : null;
+    const prevReplacedApp = prevReplacedRaw ? normalizeStoredSurveyApplication(prevReplacedRaw, replacesDraftId) : null;
+    const shouldDeleteReplacedDraft = Boolean(prevReplacedApp && prevReplacedApp.queueStatus === 'draft');
     if (raw.checkDuplicateOnly) return res.json({ success: true, exists: Boolean(existingApp), application: existingApp });
     if (existingApp && existingApp.queueStatus === 'submitted' && !raw.forceOverwrite) {
       if (raw.source === 'bookmarklet' && (raw.govFamilyId || raw.gov_family_id)) {
@@ -4672,6 +4680,16 @@ async function handleApplicationsWriteRoute(req, res) {
     const mediaErrors = [];
     const uploadedMediaFlags = [];
     const omittedMediaFields = [];
+    if (shouldDeleteReplacedDraft && store.appMedia?.[replacesDraftId] && !(media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData))) {
+      const prevM = store.appMedia[replacesDraftId];
+      store.appMedia[appId] = { ...prevM, app_id: appId, updated_at_ms: now };
+      mediaSavedOk = true;
+      if (prevM.photo_data || prevM.photoData) existingFlagsSet.add('photo');
+      if (prevM.signature_data || prevM.signatureData) existingFlagsSet.add('signature');
+      if (prevM.house_data || prevM.houseData) existingFlagsSet.add('house');
+      if (prevM.nid_front_data || prevM.nidFrontData) existingFlagsSet.add('nid_ref');
+      if (prevM.nid_back_data || prevM.nidBackData) existingFlagsSet.add('nid_back');
+    }
     if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
       const MEDIA_BUDGET_BYTES = 900000;
       const PER_FIELD_CAP_BYTES = {
@@ -4781,6 +4799,10 @@ async function handleApplicationsWriteRoute(req, res) {
     if (utf8ByteLength(serializedPayload) > 430000) {
       return res.status(413).json({ success: false, error: `আবেদনের পেলোড সাইজ (${Math.round(utf8ByteLength(serializedPayload) / 1024)} KB) অনুমোদিত সীমার চেয়ে বড় — ছবির ডাটা আলাদাভাবে পাঠান।` });
     }
+    if (shouldDeleteReplacedDraft && replacesDraftId) {
+      delete store.apps[replacesDraftId];
+      if (store.appMedia) delete store.appMedia[replacesDraftId];
+    }
     store.apps[appId] = appRecord;
     if (!saveServerStore()) {
       return res.status(502).json({ success: false, error: 'ডাটাবেসে সেভ ব্যর্থ' });
@@ -4858,6 +4880,73 @@ async function handleApplicationsWriteRoute(req, res) {
 
 app.post('/api/applications', handleApplicationsWriteRoute);
 app.patch('/api/applications', handleApplicationsWriteRoute);
+app.delete('/api/applications', async (req, res) => {
+  try {
+    const raw = (req.body && typeof req.body === 'object') ? req.body : {};
+    const targetId = String(
+      req.query?.id
+      || req.query?.appId
+      || raw.id
+      || raw.appId
+      || raw.app_id
+      || ''
+    ).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+    if (!targetId) {
+      return res.status(400).json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' });
+    }
+    const store = loadServerStore();
+    const existingRaw = store.apps?.[targetId] || null;
+    if (!existingRaw) {
+      return res.status(404).json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' });
+    }
+    const existing = normalizeStoredSurveyApplication(existingRaw, targetId);
+    const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
+    const isAdmin = Boolean(adminToken && String(req.headers['x-admin-token'] || '').trim() === adminToken);
+    const reqRoomRaw = String(req.headers['x-fc-room'] || req.query?.room || raw.room || '').trim();
+    const reqRoom = reqRoomRaw ? normalizeRoomCode(reqRoomRaw) : '';
+    if (!isAdmin && reqRoom && existing.roomCode !== reqRoom) {
+      return res.status(404).json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' });
+    }
+    const actorName = String(req.query?.collector_name || req.query?.collectorName || raw.collector_name || raw.collectorName || '').trim();
+    if (actorName && existing.roomCode) {
+      const blocked = await getRoomBlockedCollectors(existing.roomCode);
+      if (blocked.some((b) => b.toLowerCase() === actorName.toLowerCase())) {
+        return res.status(403).json({ success: false, error: `সহকারী "${actorName}"-এর এক্সেস স্থগিত করা হয়েছে।` });
+      }
+    }
+    const forceDelete = (req.query?.force === '1' || raw.force === true) && isAdmin;
+    if (existing.queueStatus !== 'draft' && !forceDelete) {
+      return res.status(409).json({
+        success: false,
+        status: existing.queueStatus,
+        error: 'শুধুমাত্র ড্রাফট আবেদন মুছে ফেলা যাবে (কিউ বা সাবমিট হওয়া আবেদন নয়)।'
+      });
+    }
+    delete store.apps[targetId];
+    if (store.appMedia) delete store.appMedia[targetId];
+    if (!saveServerStore()) {
+      return res.status(502).json({ success: false, error: 'লোকার স্টোরে ড্রাফট মুছতে ব্যর্থ।' });
+    }
+    const now = Date.now();
+    if (existing.roomCode) io.to(existing.roomCode).emit('applications-updated', { appId: targetId, queueStatus: 'deleted' });
+    emitServerRoomSyncSignal(
+      existing.roomCode || 'FC-101',
+      'application_status',
+      `🗑️ ড্রাফট মুছে ফেলা হয়েছে: ${existing.applicantNameBn || existing.canonicalDocNumber || targetId}`,
+      {
+        appId: targetId,
+        canonicalDocNumber: existing.canonicalDocNumber || '',
+        queueStatus: 'deleted',
+        deleted: true,
+        updatedAtMs: now
+      },
+      { senderName: actorName || existing.collectorName || 'ফিল্ড সহকারী', senderClient: 'clone_app', senderId: 'clone_draft_delete' }
+    ).catch(() => {});
+    return res.json({ success: true, deletedId: targetId, roomCode: existing.roomCode });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
 
 app.get('/api/collectors', async (req, res) => {
   try {
@@ -5021,6 +5110,7 @@ app.get('/api/info', (req, res) => {
   res.json({
     status: 'online',
     storage: 'local-json',
+    cloneAppVersion: '3.2.0',
     primaryOrigin: 'https://familycard-10n.pages.dev',
     port: PORT,
     localIps: getLocalIpAddresses(),

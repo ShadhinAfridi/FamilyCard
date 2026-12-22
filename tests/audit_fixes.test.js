@@ -2767,7 +2767,7 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
   assert.equal(normalizedApplicant.name_bn, 'মোছাঃ নুরজাহান নেছা');
   assert.equal(normalizedApplicant.religion, 'হিন্দু');
 
-  const bmApplyCode = extractDeclCode(bmSrc, ['applyActiveAppForVisibleTabs']);
+  const bmApplyCode = extractDeclCode(bmSrc, ['normalizeDigits', 'normalizeBn', 'pickNonEmptyServerStr', 'resolveEffectiveStep4Config', 'resolveEffectiveStep6Config', 'applyActiveAppForVisibleTabs']);
   const villageInput = {};
   const postCodeInput = {};
   const selfCard = {
@@ -2779,8 +2779,8 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
   const tab6 = { querySelector: () => null };
   const addressWrites = [];
   const selfMemberWrites = [];
-  let savedAddressReadCount = 0;
   const bmApplySandbox = createSandbox({
+    SAJIB_PORTAL_ADDRESS_DEFAULTS: { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' },
     activeLockedApp: mediaJson.application,
     isApplyingActiveStep: false,
     activeStepDoneFlags: {},
@@ -2792,10 +2792,11 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
       querySelectorAll: (selector) => selector.includes('fm-member-card') ? [selfCard] : [],
       createElement: () => ({}),
     },
-    getSavedAddressConfig: () => { savedAddressReadCount++; return { village: 'OTHER VILLAGE', postcode: '0000' }; },
+    getSavedAddressConfig: () => ({ village: 'OTHER VILLAGE', postcode: '0000' }),
     syncCollectionAddressDropdowns: async () => {},
     getSection4AddressElements: () => ({ villageInput, postCodeInput }),
     normalizeDigits: (value) => String(value || '').replace(/\D/g, ''),
+    normalizeBn: (value) => String(value || '').trim(),
     setReactiveValue: (input, value) => { addressWrites.push([input, value]); },
     syncPermanentAddressFromCollection: async () => {},
     fillMemberCard: async (_card, data) => { selfMemberWrites.push(data); },
@@ -2805,7 +2806,7 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
   });
   vm.runInContext(bmApplyCode, bmApplySandbox);
   await bmApplySandbox.applyActiveAppForVisibleTabs(true);
-  assert.equal(savedAddressReadCount, 0, 'customized clone village must override bookmarklet address defaults');
+  assert.ok(!addressWrites.some(([input, value]) => input === villageInput && value === 'OTHER VILLAGE'), 'server village must NEVER be replaced by bookmarklet fallback village');
   assert.ok(addressWrites.some(([input, value]) => input === villageInput && value === 'কৃষ্ণপুর, বাড়ি ১২, রোড ৩'));
   assert.equal(selfMemberWrites.length, 1, 'self-member edits must fill even when no dependents are queued');
   assert.equal(selfMemberWrites[0].annual_income, '123456');
@@ -3494,7 +3495,7 @@ test('Step 5 (ফ্যামিলি কার্ড অনুযায়ী ব
   assert.equal(sandbox.resolveMfsCandidates('না')[0], 'না');
 
   // applyActiveAppForVisibleTabs tab="3" MUST forward abroadTrans in overrides
-  assert.match(bmSrc, /abroadTrans:\s*p\.step5\.abroadTrans\s*\?\?\s*0/);
+  assert.match(bmSrc, /addOv\('abroadTrans',\s*p\.step5\.abroadTrans\)/);
 
   // Clone form index.html and app.js MUST include Step 5 abroadTrans (#s5AbroadTrans) and 'না' MFS option
   assert.match(htmlSrc, /id="s5AbroadTrans"/);
@@ -3595,7 +3596,7 @@ test('Step 6 (ব্যাংক/এমএফএস তথ্য / tab="4"): det
   assert.equal(status.allValid, true);
 
   // When MFS radio is absent on portal, applyActiveAppForVisibleTabs must still fill bank branch
-  assert.match(bmSrc, /const shouldUseBank = p\.step6\.isBankAccount \|\| !elems\?\.hasMfsRadio/);
+  assert.match(bmSrc, /const effectiveUseBank = Boolean\(eff6\.isBankAccount && \(elems\?\.hasMfsRadio \|\| Boolean\(elems\?\.branchSelect\)\)\)/);
 
   // Clone form index.html and app.js default s6AccountType to 'ব্যাংক অ্যাকাউন্ট'
   assert.match(htmlSrc, /<select id="s6AccountType">\s*<option value="ব্যাংক অ্যাকাউন্ট">/);
@@ -3842,7 +3843,7 @@ test('Step 9 (অর্থ ব্যবহার / tab="10"): detects 9 money fi
   assert.equal(Object.values(distHeavy).reduce((a, b) => a + b, 0), 2500);
 
   // Verify queue sync respects user edit unless forced, and clone UI has balance button
-  assert.match(bmSrc, /applyMoneyDistribution\(s9Elems\.fields, balancedDist, false, \{[\s\S]*forceOverwrite: forceRefill,[\s\S]*silent: !forceRefill/);
+  assert.match(bmSrc, /applyMoneyDistribution\(s9Elems\.fields, balancedDist, false, \{[\s\S]*forceOverwrite: forceRefill \|\| hasValidAppMoney,[\s\S]*silent: !forceRefill/);
   assert.match(appSrc, /function balanceStep10To2500\(/);
   assert.match(htmlSrc, /id="btnBalanceStep10"/);
 });
@@ -4905,24 +4906,15 @@ test('Clone App village list supports persistent selection, add/remove, and a lo
   assert.equal(storage.get('fc_default_village'), 'বসাকুষ্টিয়া');
 });
 
-test('Clone App supervisor pre-check blocks definite data conflicts and requires review for advisory flags', () => {
+test('Clone App essential field validation checks definite conflicts cleanly without AI supervisor gate', () => {
   const src = readRepoFile('public/online-application-family-card/app.js');
-  const code = extractDeclCode(src, ['buildCloneSupervisorReview']);
-  const gateWarnings = [{ id: 'POLICY-TEST', step: 8, text: 'policy needs supervisor review' }];
+  const code = extractDeclCode(src, ['validateCloneFormEssentials']);
   const ctx = createSandbox({
     normalizeDigits: (value) => String(value || ''),
     normalizeMobile: (value) => String(value || ''),
     normalizeRoomCode: (value) => String(value || '').trim().toUpperCase(),
     computeAgeFromDob: (value) => value === '1984-05-06' ? '42' : '',
-    toBnDigits: (value) => String(value),
-    selfMemberOverrides: {},
-    FC_HOUSEHOLD_DAG: {
-      validateHouseholdGate: () => ({
-        blockers: [],
-        disqualifiers: [{ id: 'DQ-TEST', text: 'eligibility needs confirmation' }],
-        pmtWarnings: gateWarnings
-      })
-    }
+    toBnDigits: (value) => String(value)
   });
   vm.runInContext(code, ctx);
 
@@ -4940,17 +4932,16 @@ test('Clone App supervisor pre-check blocks definite data conflicts and requires
       step12_consent: { agreed: true }
     }
   };
-  const validReview = ctx.buildCloneSupervisorReview(valid);
+  const validReview = ctx.validateCloneFormEssentials(valid);
   assert.equal(validReview.blockers.length, 0);
-  assert.equal(validReview.warnings.length, 2, 'policy and consistency flags should remain advisory');
 
   ctx.activeAppOriginalMeta = { canonicalDocNumber: '1234567890' };
   const changedApplicant = { ...valid, canonical_doc_number: '1234567899' };
-  assert.ok(ctx.buildCloneSupervisorReview(changedApplicant).blockers.some((item) => item.id === 'SUP-IDENTITY-REPLACEMENT'));
+  assert.ok(ctx.validateCloneFormEssentials(changedApplicant).blockers.some((item) => item.id === 'SUP-IDENTITY-REPLACEMENT'));
   ctx.activeAppOriginalMeta = null;
   ctx.activeDraftScope = { roomCode: 'FC-101', collectorName: 'Collector A' };
   const changedScope = { ...valid, room_code: 'FC-102', collector_name: 'Collector A' };
-  assert.ok(ctx.buildCloneSupervisorReview(changedScope).blockers.some((item) => item.id === 'SUP-DRAFT-SCOPE'));
+  assert.ok(ctx.validateCloneFormEssentials(changedScope).blockers.some((item) => item.id === 'SUP-DRAFT-SCOPE'));
   ctx.activeDraftScope = null;
 
   const invalid = JSON.parse(JSON.stringify(valid));
@@ -4959,21 +4950,19 @@ test('Clone App supervisor pre-check blocks definite data conflicts and requires
   invalid.payload.step4.village = '';
   invalid.payload.step5.totalMembers = 3;
   invalid.payload.step5.maleCount = 1.5;
-  invalid.payload.step10_money.food = 2300.5;
   invalid.payload.step9_members[0].docNum = '1234567890';
   invalid.payload.step9_members[0].docType = 'birth_certificate';
   invalid.payload.step7_nominee = { docNumber: '123' };
   invalid.payload.step12_consent.agreed = false;
-  const invalidReview = ctx.buildCloneSupervisorReview(invalid);
+  const invalidReview = ctx.validateCloneFormEssentials(invalid);
   const blockerIds = new Set(invalidReview.blockers.map((item) => item.id));
-  for (const id of ['SUP-IDENTITY', 'SUP-MOBILE', 'SUP-VILLAGE', 'SUP-MEMBER-COUNT', 'SUP-MEMBER-TOTAL', 'SUP-MEMBER-GENDER', 'SUP-MONEY-VALUE', 'SUP-MONEY-TOTAL', 'SUP-DUPLICATE-ID-1', 'SUP-MEMBER-DOC-1', 'SUP-NOMINEE-DOC', 'SUP-CONSENT']) {
-    assert.ok(blockerIds.has(id), `expected supervisor blocker ${id}`);
+  for (const id of ['SUP-IDENTITY', 'SUP-MOBILE', 'SUP-VILLAGE', 'SUP-MEMBER-COUNT', 'SUP-MEMBER-TOTAL', 'SUP-MEMBER-GENDER', 'SUP-DUPLICATE-ID-1', 'SUP-MEMBER-DOC-1', 'SUP-NOMINEE-DOC', 'SUP-CONSENT']) {
+    assert.ok(blockerIds.has(id), `expected essential validation blocker ${id}`);
   }
 
   const submitCode = extractDeclCode(src, ['submitApplication']);
-  assert.match(submitCode, /const review = buildCloneSupervisorReview\(body\)/);
-  assert.match(submitCode, /renderClonePmtGate\(body\)/);
-  assert.match(submitCode, /review\.warnings\.length && !supervisorWarningsAcknowledged/);
+  assert.match(submitCode, /const review = validateCloneFormEssentials\(body\)/);
+  assert.doesNotMatch(submitCode, /renderClonePmtGate|supervisorWarningsAcknowledged/);
   assert.doesNotMatch(submitCode, /autoDistribute2500\(\)/, 'submission must not silently rebalance household declarations');
   assert.match(submitCode, /protectedBlockers/, 'loaded applications must retain applicant and room identity on draft saves too');
   assert.match(submitCode, /endCloneSurveyTimer\(body/, 'the timer ends only after server/outbox queue acceptance');
@@ -7571,13 +7560,13 @@ test('Shared Reactive Household DAG, 10-Edge Kinship Graph, BDRIS Validation, D1
   const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
   assert.match(cloneHtml, /<select id="s8LpgKg">/);
   assert.match(cloneHtml, /<select id="s8Diesel">/);
-  assert.match(cloneHtml, /id="oaPmtGateBox"/);
+  assert.ok(!cloneHtml.includes('id="oaPmtGateSection"'), 'Supervisor gate must live on Bookmarklet, not Clone Site');
   assert.match(cloneHtml, /household_dag\.js/);
 
   const cloneJs = readRepoFile('public/online-application-family-card/app.js');
   assert.match(cloneJs, /data-self-field="occupation"/);
   assert.match(cloneJs, /data-m-field="occupation"/);
-  assert.match(cloneJs, /function renderClonePmtGate\(/);
+  assert.doesNotMatch(cloneJs, /\/api\/supervisor-review/, 'Clone App must not call AI supervisor');
 
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
   assert.match(bmSrc, /FC_HOUSEHOLD_DAG_START/);
@@ -7672,11 +7661,12 @@ test('Wave 1-3 UI/UX Redesign invariants (Clone Site, Bookmarklet Installer, Mai
   assert.ok(camBoxMatch[0].includes('id="btnSnapCam"'), 'Clone Site #btnSnapCam must live inside #oaCamBox thumb footer');
   assert.ok(!cloneHtml.includes('id="oaStep9CamActionBar"'), 'Clone Site must remove mispositioned duplicate #oaStep9CamActionBar');
   assert.match(cloneCss, /\.oa-field\s+input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\)/, 'Clone Site CSS must not stretch checkboxes to 100% width');
-  assert.ok(cloneHtml.includes('id="oaPmtGateSection"'), 'Clone Site PMT gate must live in always-visible #oaPmtGateSection');
-  assert.ok(cloneHtml.includes('id="oaPmtGateBox"'), 'Clone Site must preserve #oaPmtGateBox ID');
-  const step11Idx = cloneHtml.indexOf('id="step11"');
-  const pmtSecIdx = cloneHtml.indexOf('id="oaPmtGateSection"');
-  assert.ok(pmtSecIdx > step11Idx, 'Clone Site #oaPmtGateSection must be outside hidden Step 11');
+  assert.ok(!cloneHtml.includes('id="oaPmtGateSection"'), 'Clone Site must not render AI supervisor gate section');
+  assert.ok(!cloneHtml.includes('id="oaPmtGateBox"'), 'Clone Site must not render #oaPmtGateBox');
+  const mobIdx = cloneHtml.indexOf('id="s2Mobile"');
+  const mfsIdx = cloneHtml.indexOf('id="s5Mfs"');
+  const step5Idx = cloneHtml.indexOf('data-step="5"');
+  assert.ok(mobIdx > 0 && mfsIdx > mobIdx && mfsIdx < step5Idx, 'Clone Site MFS selector (#s5Mfs) must appear right after Applicant Mobile (#s2Mobile) in Step 2');
   const pillOrder = [...cloneHtml.matchAll(/class="oa-step-pill(?:\s+active)?"\s+data-jump-step="(\d+)"/g)].map(m => m[1]);
   assert.deepEqual(pillOrder, ['1', '2', '9', '3', '4', '5', '8'], 'Clone Site visible step pills must match actual DOM step order');
   assert.match(cloneJs, /oa-cam-open/, 'Clone Site JS must toggle body.oa-cam-open scroll lock');
@@ -7715,7 +7705,7 @@ test('Wave 1-3 UI/UX Redesign invariants (Clone Site, Bookmarklet Installer, Mai
   assert.ok(!bmSrc.includes("localStorage.removeItem('fc_dock_collapsed')"), 'Bookmarklet must NOT wipe fc_dock_collapsed on boot');
   assert.match(bmSrc, /#fc-bm-dock\s*\{[\s\S]*?z-index:\s*190;/, 'Bookmarklet non-modal dock must sit at z-index 190 below Vuetify/Swal dialogs');
   assert.match(bmSrc, /\.fc-bm-overlay\s*\{[\s\S]*?z-index:\s*10050;/, 'Bookmarklet modals must sit at z-index 10050');
-  assert.match(bmSrc, /\.fc-bm-toast\s*\{[\s\S]*?z-index:\s*10070;[\s\S]*?pointer-events:\s*none;/, 'Bookmarklet toast must sit at 10070 with pointer-events: none');
+  assert.match(bmSrc, /\.fc-bm-toast\s*\{[\s\S]*?z-index:\s*2147483647;[\s\S]*?pointer-events:\s*none;/, 'Bookmarklet toast must sit above all modals at 2147483647 with pointer-events: none');
   assert.match(bmSrc, /appearance:\s*auto\s*!important/, 'Bookmarklet must restore native <select> arrows against Vuetify reset');
   assert.match(bmSrc, /'fc-bm-house-modal'/, 'Bookmarklet isBmUiModalVisible must include fc-bm-house-modal');
   assert.match(bmSrc, /'fc-bm-nidref-lightbox'/, 'Bookmarklet isBmUiModalVisible must include fc-bm-nidref-lightbox');
@@ -9200,6 +9190,7 @@ test('Bookmarklet API Connectivity (CORS x-fc-client, Auth Headers) & Persistent
 test('Page-Scoped AI Supervisor & Auto-Fixer across Worker, Clone App, and Bookmarklet', async () => {
   const workerSrc = readRepoFile('cloudflare/worker.js');
   const srvSrc = readRepoFile('server/server.js');
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
   const cloneCss = readRepoFile('public/online-application-family-card/style.css');
   const cloneJs = readRepoFile('public/online-application-family-card/app.js');
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
@@ -9255,49 +9246,20 @@ test('Page-Scoped AI Supervisor & Auto-Fixer across Worker, Clone App, and Bookm
   assert.deepEqual(Object.keys(step9Json.auto_fixes), ['step9_members']);
   assert.match(srvSrc, /scoped_step:\s*targetStep/);
 
-  // 2. Clone App: #oaPmtGateSection visible on every step page, scoped buildCloneSupervisorReview, scoped auto-fixer
-  assert.doesNotMatch(cloneCss, /:not\(\.oa-wizard-last-step\)\s*#oaPmtGateSection/);
-  assert.match(cloneJs, /btnSupScopeCurrent/);
-  assert.match(cloneJs, /btnApplyStepDetFixes/);
-  assert.match(cloneJs, /function scopeCloneAutoFixesToStep\(/);
-  assert.match(cloneJs, /function buildCloneDeterministicAutoFixes\(/);
-  const cloneCtx = createSandbox({
-    normalizeDigits: (v) => String(v || ''),
-    normalizeMobile: (v) => String(v || ''),
-    normalizeRoomCode: (v) => String(v || '').trim().toUpperCase(),
-    computeAgeFromDob: (v) => v === '1990-01-01' ? '36' : '',
-    toBnDigits: (v) => String(v),
-    selfMemberOverrides: {},
-    FC_HOUSEHOLD_DAG: { validateHouseholdGate: () => ({ blockers: [], disqualifiers: [], pmtWarnings: [{ id: 'W8', step: 8, text: 'step 8 warn' }] }) }
-  });
-  vm.runInContext(extractDeclCode(cloneJs, ['buildCloneSupervisorReview', 'CLONE_STEP_FIX_KEYS', 'scopeCloneAutoFixesToStep']), cloneCtx);
-  const badAll = {
-    canonical_doc_number: '1234567890',
-    dob: '1990-01-01',
-    name_bn: '',
-    mobile_number: '000',
-    payload: {
-      step1: { docType: 'nid', docNumber: '1234567890' },
-      step4: { village: '' },
-      step5: { totalMembers: 5, maleCount: 0, femaleCount: 1, transCount: 0 },
-      step9_members: [],
-      step10_money: { food: 100 },
-      step12_consent: { agreed: true }
-    }
-  };
-  const cloneStep1Only = cloneCtx.buildCloneSupervisorReview(badAll, { step: 1 });
-  assert.equal(cloneStep1Only.blockers.length, 0, 'Step 1 must show 0 blockers when only Steps 2/4/5/10 have errors');
-  assert.equal(cloneStep1Only.warnings.length, 0, 'Step 1 must not show Step 8 warnings');
-  const scopedFixes = cloneCtx.scopeCloneAutoFixesToStep({ step1: { gender: 'নারী' }, step5: { totalMembers: 2 }, step10_money: { food: 2500 } }, 1);
-  assert.deepEqual(Array.from(Object.keys(scopedFixes)), ['step1']);
+  // 2. Clone App: supervisor UI & AI removed from Clone App; MFS moved after mobile; essential validation retained
+  assert.ok(!cloneHtml.includes('id="oaPmtGateSection"'));
+  assert.doesNotMatch(cloneJs, /function renderClonePmtGate\(/);
+  assert.doesNotMatch(cloneJs, /\/api\/supervisor-review/);
+  assert.match(cloneJs, /function validateCloneFormEssentials\(/);
 
-  // 3. Bookmarklet: page selector, active portal tab detection, step-scoped audit & portal-only auto-fix (keeps DB lock intact)
+  // 3. Bookmarklet: page selector, active portal tab detection, step-scoped AI supervisor & portal-only auto-fix (keeps DB lock intact)
   assert.match(bmSrc, /id="fc-sup-page-pills"/);
   assert.match(bmSrc, /id="fc-sup-btn-autofix-portal"/);
   assert.match(bmSrc, /function getActivePortalStepNumber\(/);
   assert.match(bmSrc, /function scopeBmAuditToStep\(/);
   assert.match(bmSrc, /async function applyBmPageAutoFixToPortal\(/);
   assert.match(bmSrc, /step:\s*targetStep \|\| null/);
+  assert.match(bmSrc, /🤖 AI সুপারভাইজার:/);
   assert.ok(!bmSrc.includes('readSupervisorInputsIntoApp'), 'Bookmarklet read-only DB lock remains enforced');
 });
 
@@ -9465,6 +9427,7 @@ test('Clone App Real-User Audit Fixes: DOM IDs, showOaToast scope, Step 5/6/8/11
   const unitCtx = createSandbox({
     location: { origin: 'http://localhost:3000', hostname: 'localhost', pathname: '/online-application-family-card/', search: '', hash: '' },
     navigator: { onLine: true },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     FC_HOUSEHOLD_DAG: dagCtx.FC_HOUSEHOLD_DAG,
     document: {
       hidden: false,
@@ -9481,8 +9444,10 @@ test('Clone App Real-User Audit Fixes: DOM IDs, showOaToast scope, Step 5/6/8/11
     /document\.addEventListener\('DOMContentLoaded',\s*init\);\s*\}\)\(\);\s*$/,
     `window.__UNIT__ = {
       inferScannedMemberDefaults, buildSmartStep11Note, collectFormPayload,
-      buildCloneSupervisorReview, buildCloneDeterministicAutoFixes, applyCloneSupervisorAutoFixes,
-      syncSmartStep8Children, setMembers: (m) => { membersList = m; }
+      validateCloneFormEssentials,
+      syncSmartStep8Children, applyApplicationToForm,
+      setMembers: (m) => { membersList = m; },
+      setQueueState: (f, items = []) => { activeQueueFilter = f; queueItemsCache = items; }
     }; })();`
   );
   vm.runInContext(instrumented, unitCtx);
@@ -9509,20 +9474,16 @@ test('Clone App Real-User Audit Fixes: DOM IDs, showOaToast scope, Step 5/6/8/11
   assert.equal(elements.get('s8Children').value, '০', 's8Children must reset to ০ when dependents are removed');
 
   elements.get('s5Male').value = '3';
-  elements.get('s10Food').value = '1500';
-  elements.get('s8Location').value = '';
   const badPayload = U.collectFormPayload();
-  const rev = U.buildCloneSupervisorReview(badPayload);
-  assert.equal(rev.blockers.filter((b) => b.step === 5 && (b.id === 'SUP-MEMBER-TOTAL' || b.id === 'BLK-1')).length, 1);
-  assert.equal(rev.blockers.filter((b) => b.step === 10 && (b.id === 'SUP-MONEY-TOTAL' || b.id === 'BLK-4')).length, 1);
-  assert.ok(rev.blockers.some((b) => b.id === 'SUP-S8-LOCATION' && b.step === 8));
+  const rev = U.validateCloneFormEssentials(badPayload);
+  assert.equal(rev.blockers.filter((b) => b.step === 5 && b.id === 'SUP-MEMBER-GENDER').length, 1);
 
-  const detFixes = U.buildCloneDeterministicAutoFixes(badPayload);
-  assert.equal(detFixes.step8_eligibility.lpgUsage, '১২ কেজি');
-  assert.equal(detFixes.step8_eligibility.residenceLocation, 'ইউনিয়ন/পল্লী এলাকায়');
-  assert.doesNotThrow(() => U.applyCloneSupervisorAutoFixes(detFixes));
-  assert.equal(elements.get('s8LpgKg').value, '১২ কেজি');
-  assert.equal(elements.get('s8Location').value, 'ইউনিয়ন/পল্লী এলাকায়');
+  U.setQueueState('queued', [{ appId: 'APP_OTHER', queueStatus: 'queued' }]);
+  assert.doesNotThrow(() => U.applyApplicationToForm({
+    appId: 'APP_Q1',
+    queueStatus: 'queued',
+    payload: { step1: { docType: 'nid', docNumber: '1463045953', dob: '1992-01-01', gender: 'নারী' } }
+  }, null), 'Opening queued app with queued filter active must not throw smCounts ReferenceError');
 
   // 4. Worker & Server guard against overwriting queued applications with draft
   const modBody = wrkJs.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
@@ -9558,4 +9519,254 @@ test('Clone App Real-User Audit Fixes: DOM IDs, showOaToast scope, Step 5/6/8/11
   assert.match(archMd, /fc_device_session_v1:<room>/);
   assert.match(archMd, /action=needs_fix/);
   assert.match(archMd, /offline_outbox/);
+});
+
+test('Bookmarklet Real-User Audit Fixes: modal panes, scope/TDZ safety, z-index/HUD spacing, submit guard, and loader parity', () => {
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+  const bmHtml = readRepoFile('bookmarklet/index.html');
+  const bmCss = readRepoFile('bookmarklet/style.css');
+  const loaderJs = readRepoFile('bookmarklet/loader.min.js');
+
+  // 1. Modal tabs & panes match 1:1 with balanced divs inside modal.innerHTML
+  const modalMatch = bmJs.match(/modal\.innerHTML\s*=\s*`([\s\S]*?)`;\s*document\.body\.appendChild\(modal\);/);
+  assert.ok(modalMatch, 'Main bookmarklet modal HTML template must be appended to document.body');
+  const tabs = [...modalMatch[1].matchAll(/data-bm-tab="([^"]+)"/g)].map((m) => m[1]);
+  const panes = [...modalMatch[1].matchAll(/data-bm-pane="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tabs, ['scan', 'supervisor', 'step2', 'trace', 'ai']);
+  assert.deepEqual(panes, ['scan', 'supervisor', 'step2', 'trace', 'ai']);
+  const cleanHtml = modalMatch[1].replace(/\$\{[^}]*\}/g, '');
+  assert.equal((cleanHtml.match(/<div\b/gi) || []).length, (cleanHtml.match(/<\/div>/gi) || []).length, 'modal.innerHTML divs must be balanced');
+
+  // 2. Shared helpers, outer-scope room connect/pair functions, and TDZ-safe async promises
+  assert.ok(bmJs.indexOf('async function connectBmWithRoomToken(') < bmJs.indexOf('ensureChatModal()'), 'connectBmWithRoomToken must be in outer scope before AI tab handlers');
+  assert.ok(bmJs.indexOf('async function promptAndRedeemPairingCode(') < bmJs.indexOf('ensureChatModal()'), 'promptAndRedeemPairingCode must be in outer scope before AI tab handlers');
+  const sec8AndPreloadCode = extractDeclCode(bmJs, ['openPreloadedMembersModal', 'handleSection8Members']);
+  assert.doesNotMatch(sec8AndPreloadCode, /\busedCards\.has\b/, 'usedCards typo must not remain in handleSection8Members or openPreloadedMembersModal');
+  assert.doesNotMatch(bmJs, /\bsetModalTarget\b/, 'dead setModalTarget call must be replaced with setScanTarget');
+  assert.doesNotMatch(bmJs, /\bsimpleBnToEnUpper\b/, 'dead simpleBnToEnUpper check must use transliterateBnToEn');
+  for (const name of ['runPromise', 'runSec6', 'runSec7', 'runSec8']) {
+    assert.match(bmJs, new RegExp(`let\\s+${name}\\s*=\\s*null;\\s*${name}\\s*=\\s*\\(async`), `${name} must be declared before async IIFE invocation to prevent TDZ`);
+  }
+
+  // 3. UI spacing, z-index, toast duration, polling visibility & copy fixes
+  assert.match(bmJs, /\.fc-bm-toast\s*\{[^}]*z-index:\s*2147483647;/, 'Toast z-index must render above all fullscreen modals');
+  assert.match(bmJs, /#fc-section3-hud\s*\{[^}]*bottom:\s*186px;/, 'Section 3 HUD must clear the expanded floating dock');
+  assert.doesNotMatch(bmJs, /ফায়ারবেস ব্যাকআপ/, 'Dock toast must not contain stale Firebase label');
+  assert.match(bmJs, /function showToast\(msg,\s*durationMs\s*=\s*4000\)/, 'showToast must honor durationMs');
+  assert.match(bmJs, /openAssistantModalForTab\(\{\s*initialTab:\s*'supervisor'\s*\}\)/);
+  assert.match(bmJs, /openAssistantModalForTab\(\{\s*initialTab:\s*'ai'\s*\}\)/);
+
+  // 4. Unit test mergeScopedAutoFixes & clickPortalFinalSubmit (excludes draft/cancel buttons)
+  const bmUnitCode = extractDeclCode(bmJs, ['mergeScopedAutoFixes', 'clickPortalFinalSubmit']);
+  const bmCtx = createSandbox();
+  vm.runInContext(bmUnitCode, bmCtx, { filename: 'bookmarklet_units.js' });
+  const merged = bmCtx.mergeScopedAutoFixes(
+    { step8_eligibility: { childrenCount: '১', headAge: '৩০-৪৫' } },
+    { step8_eligibility: { rooms: '2' } }
+  );
+  assert.equal(merged.step8_eligibility.childrenCount, '১');
+  assert.equal(merged.step8_eligibility.rooms, '2');
+
+  let clickedLabel = '';
+  const mockPanel = {
+    querySelectorAll: () => [
+      { disabled: false, getAttribute: () => null, textContent: 'চূড়ান্ত সাবমিট', click: () => { clickedLabel = 'চূড়ান্ত সাবমিট'; } },
+      { disabled: false, getAttribute: () => null, textContent: 'খসড়া সংরক্ষণ', click: () => { clickedLabel = 'খসড়া সংরক্ষণ'; } }
+    ]
+  };
+  assert.equal(bmCtx.clickPortalFinalSubmit(mockPanel), true);
+  assert.equal(clickedLabel, 'চূড়ান্ত সাবমিট');
+
+  // 5. Bookmarklet hub HTML/CSS & loader hardening
+  assert.match(bmHtml, /৫-ট্যাব/);
+  assert.doesNotMatch(bmHtml, /৪-ট্যাব/);
+  assert.match(bmCss, /@media\s*\(max-width:\s*600px\),\s*\(pointer:\s*coarse\)\s*\{\s*\.drag-bar\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(loaderJs, /try\{c=localStorage\.getItem\(k\)\}catch\(e\)\{\}/, 'loader.min.js must wrap localStorage.getItem in try/catch');
+});
+
+test('Auto-Draft Sync, Draft Deletion, Pre-NID Migration & Clone App Updates', async () => {
+  const wrkJs = readRepoFile('cloudflare/worker.js');
+  const srvJs = readRepoFile('server/server.js');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+
+  // 1. Version parity & UI hooks
+  assert.match(cloneJs, /const\s+CLONE_APP_VERSION\s*=\s*'3\.2\.0'/);
+  assert.match(cloneHtml, /\/online-application-family-card\/app\.js\?v=3\.2\.0/);
+  assert.match(cloneHtml, /\/online-application-family-card\/style\.css\?v=3\.2\.0/);
+  assert.match(wrkJs, /cloneAppVersion:\s*'3\.2\.0'/);
+  assert.match(srvJs, /cloneAppVersion:\s*'3\.2\.0'/);
+  assert.match(cloneHtml, /id="oaStartDraftCard"/);
+  assert.match(cloneHtml, /id="btnDeleteActiveDraft"/);
+  assert.match(cloneHtml, /id="oaAutoDraftCloudToggle"/);
+  assert.match(cloneHtml, /id="btnClearAllLocalDrafts"/);
+  assert.match(cloneHtml, /id="oaAppUpdateBanner"/);
+  assert.match(cloneJs, /scheduleCloudAutoDraftSync\(3000\)/);
+  assert.match(cloneJs, /async\s+function\s+deleteApplicationDraft\(/);
+  assert.match(cloneJs, /data-delete-app=/);
+
+  // 2. Worker pre-NID draft -> NID draft migration + DELETE /api/applications guards & cleanup
+  const modBody = wrkJs.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const mockR2 = createMockR2Bucket({});
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', FC_MEDIA: mockR2, ASSETS: { fetch: async () => new Response('ok') } };
+
+  // Create pre-NID auto-draft with media
+  const resDraft1 = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({
+      app_id: 'oa_temp_draft_1',
+      queue_status: 'draft',
+      room_code: 'FC-101',
+      collector_name: 'সজীব',
+      name_bn: 'রোকেয়া বেগম',
+      media: { photoData: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' },
+      payload: { step2: { nameBn: 'রোকেয়া বেগম' } }
+    })
+  }), wEnv, {});
+  assert.equal(resDraft1.status, 200);
+  const jsonDraft1 = await resDraft1.json();
+  assert.equal(jsonDraft1.application.appId, 'oa_temp_draft_1');
+
+  // Migrate to NID-backed draft using replaces_draft_id (without resending media)
+  const resDraft2 = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({
+      app_id: 'APP_1990123456',
+      replaces_draft_id: 'oa_temp_draft_1',
+      queue_status: 'draft',
+      room_code: 'FC-101',
+      collector_name: 'সজীব',
+      payload: {
+        step1: { docType: 'nid', docNumber: '1990123456', dob: '1990-05-15' },
+        step2: { nameBn: 'রোকেয়া বেগম' }
+      }
+    })
+  }), wEnv, {});
+  assert.equal(resDraft2.status, 200);
+  const idxAfterMigrate = JSON.parse(await (await mockR2.get('indexes/apps_summary.json')).text());
+  assert.equal(Boolean(idxAfterMigrate.apps.oa_temp_draft_1), false, 'Pre-NID draft must be deleted on NID transition');
+  assert.equal(Boolean(idxAfterMigrate.apps.APP_1990123456), true);
+  assert.equal(Boolean(await mockR2.get('apps/media/oa_temp_draft_1.json')), false, 'Old draft media must be removed');
+  assert.equal(Boolean(await mockR2.get('apps/media/APP_1990123456.json')), true, 'Old draft media must migrate to new appId');
+
+  // Seed a queued application to verify non-draft DELETE protection
+  await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({
+      queue_status: 'queued',
+      room_code: 'FC-101',
+      payload: { step1: { docType: 'nid', docNumber: '2222333344', dob: '1991-01-01' }, step2: { nameBn: 'করিম' } }
+    })
+  }), wEnv, {});
+
+  const delQueuedRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?id=APP_2222333344&room=FC-101', {
+    method: 'DELETE',
+    headers: { 'x-fc-room': 'FC-101' }
+  }), wEnv, {});
+  assert.equal(delQueuedRes.status, 409, 'DELETE must refuse non-draft applications unless admin force');
+
+  // Cross-room DELETE must return 404
+  const delOtherRoomRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?id=APP_1990123456&room=FC-999', {
+    method: 'DELETE',
+    headers: { 'x-fc-room': 'FC-999' }
+  }), wEnv, {});
+  assert.equal(delOtherRoomRes.status, 404, 'Cross-room draft DELETE must return 404');
+
+  // Valid draft DELETE clears index, doc, and media
+  const delDraftRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?id=APP_1990123456&room=FC-101&collector_name=%E0%A6%B8%E0%A6%9C%E0%A7%80%E0%A6%AC', {
+    method: 'DELETE',
+    headers: { 'x-fc-room': 'FC-101' }
+  }), wEnv, {});
+  assert.equal(delDraftRes.status, 200);
+  const delDraftJson = await delDraftRes.json();
+  assert.equal(delDraftJson.deletedId, 'APP_1990123456');
+  const idxAfterDelete = JSON.parse(await (await mockR2.get('indexes/apps_summary.json')).text());
+  assert.equal(Boolean(idxAfterDelete.apps.APP_1990123456), false);
+  assert.equal(Boolean(await mockR2.get('apps/docs/APP_1990123456.json')), false);
+  assert.equal(Boolean(await mockR2.get('apps/media/APP_1990123456.json')), false);
+
+  // Express server parity checks
+  assert.match(srvJs, /app\.delete\('\/api\/applications'/);
+  assert.match(srvJs, /replaces_draft_id/);
+});
+
+test('Bookmarklet Server-First Locked App Hydration (village/MFS/bank/step8 preserved before auto-fill), Bookmarklet-only AI Supervisor & Clone MFS after Mobile', () => {
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+
+  // 1. Server-first locked app resolvers even when _manualOnlyMode === true and _customizedSteps === []
+  const code = extractDeclCode(bmJs, [
+    'normalizeDigits',
+    'normalizeBn',
+    'pickNonEmptyServerStr',
+    'hydrateLockedAppServerFields',
+    'resolveEffectiveStep4Config',
+    'resolveEffectiveStep6Config'
+  ]);
+  const ctx = createSandbox({
+    SAJIB_PORTAL_ADDRESS_DEFAULTS: {
+      division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা',
+      subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া'
+    },
+    getDefaultBankBranch: () => 'মাছপাড়া শাখা',
+    getSavedAddressConfig: () => ({
+      division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা',
+      subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া',
+      permSameDefault: true
+    }),
+    getSavedStep6Defaults: () => ({
+      accountType: 'ব্যাংক অ্যাকাউন্ট', ownership: 'নিজ', bankName: 'সোনালী ব্যাংক', branchText: 'মাছপাড়া শাখা', mfsProvider: 'নগদ', email: ''
+    })
+  });
+  vm.runInContext(code, ctx);
+
+  // Server application with village from top-level/step4 & _manualOnlyMode: true + empty _customizedSteps
+  const lockedServerApp = ctx.hydrateLockedAppServerFields({
+    appId: 'APP_1122334455',
+    village: 'দক্ষিণ খোর্দবসা',
+    collectorName: 'আফ্রিদি',
+    payload: {
+      _manualOnlyMode: true,
+      _customizedSteps: [],
+      step2: { mobile: '01755443322', religion: 'হিন্দু' },
+      step4: { village: 'দক্ষিণ খোর্দবসা', division: 'ঢাকা', district: 'রাজবাড়ী', postcode: '7721', permSame: true },
+      step5: { mfsAccount: 'বিকাশ', totalMembers: 4 },
+      step6: { accountType: 'এমএফএস', accountNumber: '01755443322' }
+    }
+  });
+  const effS4 = ctx.resolveEffectiveStep4Config(lockedServerApp);
+  assert.equal(effS4.village, 'দক্ষিণ খোর্দবসা', 'Bookmarklet must load server village even when _customizedSteps lacks step4');
+  assert.equal(effS4.union, 'কলিমহর', 'Missing Step 4 fields on server still auto-fill from Bookmarklet defaults');
+
+  const effS6 = ctx.resolveEffectiveStep6Config(lockedServerApp.payload);
+  assert.equal(effS6.accountType, 'এমএফএস');
+  assert.equal(effS6.isBankAccount, false);
+  assert.equal(effS6.mfsProvider, 'বিকাশ', 'Step 6 MFS falls back cleanly to server Step 5 mfsAccount');
+  assert.equal(effS6.accountNumber, '01755443322');
+
+  // Verify Bookmarklet preserves server Step 8 + runs fillMissingOnly for remaining empty fields
+  assert.doesNotMatch(bmJs, /useBookmarkletS4/);
+  assert.doesNotMatch(bmJs, /useBmS6/);
+  assert.doesNotMatch(bmJs, /useBmS8/);
+  assert.match(bmJs, /window\.__fcActiveLockedApp\s*=\s*activeLockedApp/);
+  assert.match(bmJs, /if\s*\(!m\.religion\s*&&\s*!p\.step2\?\.religion\)/);
+
+  // 2. AI Supervisor exclusively on Bookmarklet, removed from Clone App
+  assert.ok(!cloneHtml.includes('oaPmtGateSection'));
+  assert.doesNotMatch(cloneJs, /oaPmtGate|\/api\/supervisor-review|supervisorWarnings/);
+  assert.match(bmJs, /\/api\/supervisor-review/);
+  assert.match(bmJs, /fc-bm-supervisor-pane/);
+
+  // 3. MFS selector (#s5Mfs) placed directly after Applicant Mobile (#s2Mobile) in Clone App Step 2
+  const s2BlockMatch = cloneHtml.match(/<section class="oa-step-card" data-step="2">([\s\S]*?)<\/section>/);
+  assert.ok(s2BlockMatch, 'Clone App must have Step 2 section');
+  const s2Html = s2BlockMatch[1];
+  assert.ok(s2Html.includes('id="s2Mobile"') && s2Html.includes('id="s5Mfs"'), '#s5Mfs must live inside Step 2');
+  assert.ok(s2Html.indexOf('id="s2Mobile"') < s2Html.indexOf('id="s5Mfs"'), '#s5Mfs must come right after #s2Mobile');
 });

@@ -3035,7 +3035,7 @@ export default {
       const suppliedAdmin = String(request.headers.get('x-admin-token') || '').trim();
       let supplied = String(request.headers.get('x-device-session') || request.headers.get('x-collector-token') || '').trim();
       let authBody = {};
-      if (!supplied && ['POST', 'PATCH'].includes(request.method)) {
+      if (!supplied && ['POST', 'PATCH', 'DELETE'].includes(request.method)) {
         try {
           authBody = await request.clone().json();
         } catch (_) {}
@@ -4458,6 +4458,99 @@ ${JSON.stringify(sourceOnly)}`;
           return Response.json({ success: false, error: err.message }, { status: 500, headers: CARD_HEADERS });
         }
       }
+      if (request.method === 'DELETE') {
+        try {
+          const raw = await request.json().catch(() => ({}));
+          const targetId = String(
+            url.searchParams.get('id')
+            || url.searchParams.get('appId')
+            || raw.id
+            || raw.appId
+            || raw.app_id
+            || ''
+          ).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+          if (!targetId) {
+            return Response.json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' }, { status: 400, headers: APP_HEADERS });
+          }
+
+          const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          let existingRaw = idxBefore?.apps?.[targetId] || null;
+          if (!existingRaw) {
+            existingRaw = await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
+          }
+          if (!existingRaw) {
+            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+          }
+          const existing = parseSurveyApplicationDoc(existingRaw);
+          if (!authIsAdmin && existing.roomCode !== authRoom) {
+            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+          }
+
+          const actorName = String(
+            url.searchParams.get('collector_name')
+            || url.searchParams.get('collectorName')
+            || raw.collector_name
+            || raw.collectorName
+            || ''
+          ).trim();
+          if (actorName) {
+            const blocked = await getRoomBlockedCollectors(existing.roomCode || authRoom);
+            if (blocked.some((b) => b.toLowerCase() === actorName.toLowerCase())) {
+              return Response.json({ success: false, error: `সহকারী "${actorName}"-এর এক্সেস স্থগিত করা হয়েছে।` }, { status: 403, headers: APP_HEADERS });
+            }
+          }
+
+          const forceDelete = (url.searchParams.get('force') === '1' || raw.force === true) && authIsAdmin;
+          if (existing.queueStatus !== 'draft' && !forceDelete) {
+            return Response.json({
+              success: false,
+              status: existing.queueStatus,
+              error: 'শুধুমাত্র ড্রাফট আবেদন মুছে ফেলা যাবে (কিউ বা সাবমিট হওয়া আবেদন নয়)।'
+            }, { status: 409, headers: APP_HEADERS });
+          }
+
+          const now = Date.now();
+          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+            const appsMap = { ...(idx?.apps || {}) };
+            delete appsMap[targetId];
+            return { data: { apps: appsMap }, result: { ok: true } };
+          });
+          const bucket = getMediaBucket(env);
+          if (bucket && typeof bucket.delete === 'function') {
+            await Promise.allSettled([
+              bucket.delete(`apps/docs/${targetId}.json`),
+              bucket.delete(`apps/media/${targetId}.json`)
+            ]);
+          }
+          await emitWorkerRoomSyncSignal(
+            env,
+            existing.roomCode || 'FC-101',
+            'application_status',
+            `🗑️ ড্রাফট মুছে ফেলা হয়েছে: ${existing.applicantNameBn || existing.canonicalDocNumber || targetId}`,
+            {
+              appId: targetId,
+              canonicalDocNumber: existing.canonicalDocNumber || '',
+              queueStatus: 'deleted',
+              deleted: true,
+              updatedAtMs: now
+            },
+            {
+              senderName: actorName || existing.collectorName || 'ফিল্ড সহকারী',
+              senderClient: 'clone_app',
+              senderId: 'clone_draft_delete'
+            }
+          ).catch(() => {});
+
+          return Response.json({
+            success: true,
+            deletedId: targetId,
+            roomCode: existing.roomCode || authRoom
+          }, { headers: APP_HEADERS });
+        } catch (err) {
+          return Response.json({ success: false, error: err?.message || 'ড্রাফট মুছতে সমস্যা হয়েছে।' }, { status: 400, headers: APP_HEADERS });
+        }
+      }
+
       if (request.method === 'POST' || request.method === 'PATCH') {
         try {
           const body = await request.json().catch(() => ({}));
@@ -4655,6 +4748,99 @@ ${JSON.stringify(sourceOnly)}`;
           return Response.json({ success: false, error: err.message, houses: [], cards: [] }, { status: 500, headers: HOUSE_HEADERS });
         }
       }
+      if (request.method === 'DELETE') {
+        try {
+          const raw = await request.json().catch(() => ({}));
+          const targetId = String(
+            url.searchParams.get('id')
+            || url.searchParams.get('appId')
+            || raw.id
+            || raw.appId
+            || raw.app_id
+            || ''
+          ).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+          if (!targetId) {
+            return Response.json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' }, { status: 400, headers: APP_HEADERS });
+          }
+
+          const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          let existingRaw = idxBefore?.apps?.[targetId] || null;
+          if (!existingRaw) {
+            existingRaw = await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
+          }
+          if (!existingRaw) {
+            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+          }
+          const existing = parseSurveyApplicationDoc(existingRaw);
+          if (!authIsAdmin && existing.roomCode !== authRoom) {
+            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+          }
+
+          const actorName = String(
+            url.searchParams.get('collector_name')
+            || url.searchParams.get('collectorName')
+            || raw.collector_name
+            || raw.collectorName
+            || ''
+          ).trim();
+          if (actorName) {
+            const blocked = await getRoomBlockedCollectors(existing.roomCode || authRoom);
+            if (blocked.some((b) => b.toLowerCase() === actorName.toLowerCase())) {
+              return Response.json({ success: false, error: `সহকারী "${actorName}"-এর এক্সেস স্থগিত করা হয়েছে।` }, { status: 403, headers: APP_HEADERS });
+            }
+          }
+
+          const forceDelete = (url.searchParams.get('force') === '1' || raw.force === true) && authIsAdmin;
+          if (existing.queueStatus !== 'draft' && !forceDelete) {
+            return Response.json({
+              success: false,
+              status: existing.queueStatus,
+              error: 'শুধুমাত্র ড্রাফট আবেদন মুছে ফেলা যাবে (কিউ বা সাবমিট হওয়া আবেদন নয়)।'
+            }, { status: 409, headers: APP_HEADERS });
+          }
+
+          const now = Date.now();
+          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+            const appsMap = { ...(idx?.apps || {}) };
+            delete appsMap[targetId];
+            return { data: { apps: appsMap }, result: { ok: true } };
+          });
+          const bucket = getMediaBucket(env);
+          if (bucket && typeof bucket.delete === 'function') {
+            await Promise.allSettled([
+              bucket.delete(`apps/docs/${targetId}.json`),
+              bucket.delete(`apps/media/${targetId}.json`)
+            ]);
+          }
+          await emitWorkerRoomSyncSignal(
+            env,
+            existing.roomCode || 'FC-101',
+            'application_status',
+            `🗑️ ড্রাফট মুছে ফেলা হয়েছে: ${existing.applicantNameBn || existing.canonicalDocNumber || targetId}`,
+            {
+              appId: targetId,
+              canonicalDocNumber: existing.canonicalDocNumber || '',
+              queueStatus: 'deleted',
+              deleted: true,
+              updatedAtMs: now
+            },
+            {
+              senderName: actorName || existing.collectorName || 'ফিল্ড সহকারী',
+              senderClient: 'clone_app',
+              senderId: 'clone_draft_delete'
+            }
+          ).catch(() => {});
+
+          return Response.json({
+            success: true,
+            deletedId: targetId,
+            roomCode: existing.roomCode || authRoom
+          }, { headers: APP_HEADERS });
+        } catch (err) {
+          return Response.json({ success: false, error: err?.message || 'ড্রাফট মুছতে সমস্যা হয়েছে।' }, { status: 400, headers: APP_HEADERS });
+        }
+      }
+
       if (request.method === 'POST' || request.method === 'PATCH') {
         try {
           const body = await request.json().catch(() => ({}));
@@ -5145,6 +5331,99 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
 
+      if (request.method === 'DELETE') {
+        try {
+          const raw = await request.json().catch(() => ({}));
+          const targetId = String(
+            url.searchParams.get('id')
+            || url.searchParams.get('appId')
+            || raw.id
+            || raw.appId
+            || raw.app_id
+            || ''
+          ).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+          if (!targetId) {
+            return Response.json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' }, { status: 400, headers: APP_HEADERS });
+          }
+
+          const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          let existingRaw = idxBefore?.apps?.[targetId] || null;
+          if (!existingRaw) {
+            existingRaw = await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
+          }
+          if (!existingRaw) {
+            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+          }
+          const existing = parseSurveyApplicationDoc(existingRaw);
+          if (!authIsAdmin && existing.roomCode !== authRoom) {
+            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+          }
+
+          const actorName = String(
+            url.searchParams.get('collector_name')
+            || url.searchParams.get('collectorName')
+            || raw.collector_name
+            || raw.collectorName
+            || ''
+          ).trim();
+          if (actorName) {
+            const blocked = await getRoomBlockedCollectors(existing.roomCode || authRoom);
+            if (blocked.some((b) => b.toLowerCase() === actorName.toLowerCase())) {
+              return Response.json({ success: false, error: `সহকারী "${actorName}"-এর এক্সেস স্থগিত করা হয়েছে।` }, { status: 403, headers: APP_HEADERS });
+            }
+          }
+
+          const forceDelete = (url.searchParams.get('force') === '1' || raw.force === true) && authIsAdmin;
+          if (existing.queueStatus !== 'draft' && !forceDelete) {
+            return Response.json({
+              success: false,
+              status: existing.queueStatus,
+              error: 'শুধুমাত্র ড্রাফট আবেদন মুছে ফেলা যাবে (কিউ বা সাবমিট হওয়া আবেদন নয়)।'
+            }, { status: 409, headers: APP_HEADERS });
+          }
+
+          const now = Date.now();
+          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+            const appsMap = { ...(idx?.apps || {}) };
+            delete appsMap[targetId];
+            return { data: { apps: appsMap }, result: { ok: true } };
+          });
+          const bucket = getMediaBucket(env);
+          if (bucket && typeof bucket.delete === 'function') {
+            await Promise.allSettled([
+              bucket.delete(`apps/docs/${targetId}.json`),
+              bucket.delete(`apps/media/${targetId}.json`)
+            ]);
+          }
+          await emitWorkerRoomSyncSignal(
+            env,
+            existing.roomCode || 'FC-101',
+            'application_status',
+            `🗑️ ড্রাফট মুছে ফেলা হয়েছে: ${existing.applicantNameBn || existing.canonicalDocNumber || targetId}`,
+            {
+              appId: targetId,
+              canonicalDocNumber: existing.canonicalDocNumber || '',
+              queueStatus: 'deleted',
+              deleted: true,
+              updatedAtMs: now
+            },
+            {
+              senderName: actorName || existing.collectorName || 'ফিল্ড সহকারী',
+              senderClient: 'clone_app',
+              senderId: 'clone_draft_delete'
+            }
+          ).catch(() => {});
+
+          return Response.json({
+            success: true,
+            deletedId: targetId,
+            roomCode: existing.roomCode || authRoom
+          }, { headers: APP_HEADERS });
+        } catch (err) {
+          return Response.json({ success: false, error: err?.message || 'ড্রাফট মুছতে সমস্যা হয়েছে।' }, { status: 400, headers: APP_HEADERS });
+        }
+      }
+
       if (request.method === 'POST' || request.method === 'PATCH') {
         try {
           const raw = await request.json();
@@ -5325,11 +5604,28 @@ ${JSON.stringify(sourceOnly)}`;
             }, { status: 400, headers: APP_HEADERS });
           }
 
-          const appId = makeApplicationId(canonicalDoc, raw.appId || raw.app_id);
+          const rawAppId = String(raw.appId || raw.app_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+          const appId = makeApplicationId(canonicalDoc, rawAppId);
+          const replacesDraftRaw = String(raw.replaces_draft_id || raw.replacesDraftId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+          const replacesDraftId = replacesDraftRaw || ((rawAppId && rawAppId !== appId && /^(oa_|DRAFT_)/.test(rawAppId)) ? rawAppId : '');
           const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
           const existingApp = idxBefore?.apps?.[appId] ? parseSurveyApplicationDoc(idxBefore.apps[appId]) : null;
           if (existingApp && !authIsAdmin && existingApp.roomCode !== authRoom) {
             return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
+          }
+          let migratedPrevMedia = null;
+          let shouldDeleteReplacedDraft = false;
+          if (
+            replacesDraftId
+            && replacesDraftId !== appId
+            && /^(oa_|DRAFT_)/.test(replacesDraftId)
+            && idxBefore?.apps?.[replacesDraftId]
+          ) {
+            const prevDraft = parseSurveyApplicationDoc(idxBefore.apps[replacesDraftId]);
+            if (prevDraft.queueStatus === 'draft' && (authIsAdmin || prevDraft.roomCode === authRoom)) {
+              shouldDeleteReplacedDraft = true;
+              migratedPrevMedia = await r2ReadJson(env, `apps/media/${replacesDraftId}.json`, null).catch(() => null);
+            }
           }
 
           if (raw.checkDuplicateOnly) {
@@ -5405,6 +5701,17 @@ ${JSON.stringify(sourceOnly)}`;
           const mediaErrors = [];
           const uploadedMediaFlags = [];
           const omittedMediaFields = [];
+          if (migratedPrevMedia && !(media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData))) {
+            const migratedOk = await r2PutJson(env, `apps/media/${appId}.json`, { ...migratedPrevMedia, appId, updatedAtMs: now }).catch(() => false);
+            if (migratedOk) {
+              mediaSavedOk = true;
+              if (migratedPrevMedia.photoData || migratedPrevMedia.photo_data) existingFlagsSet.add('photo');
+              if (migratedPrevMedia.signatureData || migratedPrevMedia.signature_data) existingFlagsSet.add('signature');
+              if (migratedPrevMedia.houseData || migratedPrevMedia.house_data) existingFlagsSet.add('house');
+              if (migratedPrevMedia.nidFrontData || migratedPrevMedia.nid_front_data) existingFlagsSet.add('nid_ref');
+              if (migratedPrevMedia.nidBackData || migratedPrevMedia.nid_back_data) existingFlagsSet.add('nid_back');
+            }
+          }
           if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
             const MEDIA_BUDGET_BYTES = 900000;
             const PER_FIELD_CAP_BYTES = {
@@ -5535,9 +5842,19 @@ ${JSON.stringify(sourceOnly)}`;
           await r2PutJson(env, `apps/docs/${appId}.json`, savedParsed);
           await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
             const appsMap = { ...(idx?.apps || {}) };
+            if (shouldDeleteReplacedDraft && replacesDraftId) delete appsMap[replacesDraftId];
             appsMap[appId] = savedParsed;
             return { data: { apps: appsMap }, result: { ok: true } };
           });
+          if (shouldDeleteReplacedDraft && replacesDraftId) {
+            const bucket = getMediaBucket(env);
+            if (bucket && typeof bucket.delete === 'function') {
+              await Promise.allSettled([
+                bucket.delete(`apps/docs/${replacesDraftId}.json`),
+                bucket.delete(`apps/media/${replacesDraftId}.json`)
+              ]);
+            }
+          }
 
           const validLat = savedParsed.lat !== null && Number.isFinite(Number(savedParsed.lat)) && Number(savedParsed.lat) >= -90 && Number(savedParsed.lat) <= 90;
           const validLng = savedParsed.lng !== null && Number.isFinite(Number(savedParsed.lng)) && Number(savedParsed.lng) >= -180 && Number(savedParsed.lng) <= 180;
@@ -5793,6 +6110,7 @@ ${JSON.stringify(sourceOnly)}`;
         edge: 'cloudflare-worker',
         hosting: 'cloudflare-pages',
         storage: 'cloudflare-r2',
+        cloneAppVersion: '3.2.0',
         primaryOrigin: PRIMARY_ORIGIN,
         hasEnvApiKey: Boolean(env.GEMINI_API_KEY),
         hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY),

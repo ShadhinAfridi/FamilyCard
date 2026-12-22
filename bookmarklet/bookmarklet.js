@@ -3089,7 +3089,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       border: 1px solid #cbd5e1; background: #fff; border-radius: 7px; padding: 7px 8px; font-size: 12px; cursor: pointer;
     }
     .fc-bm-toast {
-      position: fixed; top: 12px; left: 50%; right: auto; transform: translateX(-50%); z-index: 10070;
+      position: fixed; top: 12px; left: 50%; right: auto; transform: translateX(-50%); z-index: 2147483647;
       background: linear-gradient(135deg, #0b1e3b, #0f766e); color: #fff; pointer-events: none;
       border: 1px solid rgba(45, 212, 191, 0.45); text-align: center;
       padding: 10px 16px; border-radius: 12px; box-shadow: 0 10px 28px rgba(2, 6, 23, 0.34);
@@ -3316,7 +3316,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
     /* --- Section 3 Media Tracer & Guardian HUD --- */
     #fc-section3-hud {
-      position: fixed; bottom: 132px; right: 12px; z-index: 190;
+      position: fixed; bottom: 186px; right: 12px; z-index: 190;
       width: 300px; background: #ffffff; border-radius: 15px;
       box-shadow: 0 12px 34px rgba(11, 30, 59, 0.22); border: 1.5px solid var(--fc-royal);
       font-family: "Hind Siliguri", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -3575,7 +3575,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     try {
       showToast('⏳ ধাপ ১-১১ ক্লাউড ব্যাকআপ নেওয়া হচ্ছে...');
       const ok = await triggerSmartCloudBackup('dock_button', true);
-      showToast(ok ? '☁️ ধাপ ১-১১ ফায়ারবেস ব্যাকআপ সম্পন্ন!' : '⚠️ ব্যাকআপ করার মতো তথ্য পাওয়া যায়নি বা অফলাইনে কিউ হয়েছে।');
+      showToast(ok ? '☁️ ধাপ ১-১১ ক্লাউড ব্যাকআপ সম্পন্ন!' : '⚠️ ব্যাকআপ করার মতো তথ্য পাওয়া যায়নি বা অফলাইনে কিউ হয়েছে।');
     } finally {
       isDockBackupRunning = false;
       backupDockBtn.style.pointerEvents = '';
@@ -4090,6 +4090,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
           </div>
         </div>
 
+        <!-- PANE 4: SERVER CONNECTION, AI STRATEGY & LOGS -->
+        <div class="fc-bm-pane" data-bm-pane="ai">
           <div class="fc-bm-section-card" style="background:linear-gradient(135deg,#ecfeff,#f0fdfa); border-color:#2dd4bf;" id="fc-bm-server-conn-card">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
               <b style="font-size:12px; color:#0f766e;">🌐 সার্ভার সংযোগ ও ব্রাউজার স্টোরেজ</b>
@@ -5300,8 +5302,10 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       : ((typeof savedVillageList !== 'undefined' && Array.isArray(savedVillageList) && savedVillageList.length) ? savedVillageList.slice() : ['বসাকুষ্টিয়া']);
     let activeS4 = null;
     try {
-      const locked = window.__fcActiveLockedApp || null;
-      if (locked?.payload?.step4 && locked?.payload?._manualOnlyMode !== true) activeS4 = locked.payload.step4;
+      const locked = (typeof activeLockedApp !== 'undefined' && activeLockedApp) || window.__fcActiveLockedApp || null;
+      if (locked) {
+        activeS4 = resolveEffectiveStep4Config(locked, savedCfg);
+      }
     } catch (_) {}
     const postcode = activeS4?.postcode || savedCfg.postcode;
     const village = activeS4?.village || savedCfg.village;
@@ -5639,6 +5643,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   function openAssistantModalForTab(opts = {}) {
     const o = (opts && typeof opts === 'object' && !opts.nodeType && typeof opts.preventDefault !== 'function') ? opts : {};
+    const requestedTab = (typeof o.initialTab === 'string' && o.initialTab) ? o.initialTab : 'scan';
     try {
       if (dock && dock.isConnected === false && document.body) document.body.appendChild(dock);
       if (modal && modal.isConnected === false && document.body) document.body.appendChild(modal);
@@ -5659,7 +5664,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       } else if (o.targetType === 'applicant') {
         bmBurstModeActive = false;
         setScanTarget('applicant', null, 1);
-      } else {
+      } else if (requestedTab === 'scan') {
         const tab6 = document.querySelector('[data-family-card-tab="6"]');
         const isTab6Active = Boolean(tab6 && isPanelActiveVisible(tab6));
         const mainStored = typeof isMainApplicantScannedAndStored === 'function' ? isMainApplicantScannedAndStored() : false;
@@ -5691,10 +5696,11 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         elBatchCnt.textContent = toBnDigits(getPreloadedFamilyMembers().length);
       }
       if (typeof refreshBmOfflineCacheUi === 'function') refreshBmOfflineCacheUi();
+      if (typeof updateBmQuickChips === 'function') updateBmQuickChips();
     } catch (err) {
       console.warn('[FC-BM] Modal preparation fallback:', err);
     }
-    try { switchBmTab('scan'); } catch (_) {}
+    try { switchBmTab(requestedTab); } catch (_) {}
     if (modal) modal.style.display = 'flex';
     if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
   }
@@ -5797,6 +5803,110 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   [selectAiProvider, selectDefaultKey, selectGeminiModel, selectDeepSeekModel].forEach(el => {
     if (el) el.addEventListener('change', persistAiSettingsOnly);
   });
+  async function promptAndRedeemPairingCode() {
+    const code = String(window.prompt('ক্লোন অ্যাপের পেয়ারিং বার্তায় দেখানো ১২ অক্ষরের কোড লিখুন:') || '')
+      .trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!code) return false;
+    try {
+      const response = await fetch(`${PAIRING_API_BASE}?code=${encodeURIComponent(code)}`, { cache: 'no-store' });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.success || !result.sessionToken) {
+        throw new Error(result?.error || 'পেয়ারিং কোড অবৈধ বা মেয়াদ শেষ।');
+      }
+      const pairedRoom = normalizeRoomCode(result.room || 'FC-101');
+      saveBookmarkletDeviceSession(pairedRoom, {
+        token: result.sessionToken,
+        room: pairedRoom,
+        expiresAtMs: Number(result.expiresAtMs || 0)
+      });
+      roomCode = pairedRoom;
+      localStorage.setItem('fc_room_code', pairedRoom);
+      const chatRoomEl = document.getElementById('fc-bm-room-input');
+      if (chatRoomEl) chatRoomEl.value = pairedRoom;
+      const aiRoomEl = document.getElementById('fc-bm-ai-room');
+      if (aiRoomEl) aiRoomEl.value = pairedRoom;
+      if (typeof showToast === 'function') showToast(`✅ ${pairedRoom} রুমে এই ব্রাউজারে সেশন ৮ ঘণ্টার জন্য সংরক্ষিত হয়েছে`);
+      connectBmRoomEventStream(true);
+      fetchRoomMessages(true);
+      fetchTopQueueApplications(true);
+      return true;
+    } catch (error) {
+      if (typeof showToast === 'function') showToast(error?.message || 'পেয়ারিং ব্যর্থ হয়েছে');
+      return false;
+    }
+  }
+
+  async function connectBmWithRoomToken(roomInput, tokenInputVal, statusEl) {
+    const room = normalizeRoomCode(roomInput || roomCode || 'FC-101');
+    const token = String(tokenInputVal || '').trim();
+    if (!token) {
+      if (statusEl) {
+        statusEl.style.color = '#92400e';
+        statusEl.textContent = `🔒 রুম ${room}: অ্যাক্সেস টোকেন দিন।`;
+      }
+      return false;
+    }
+    try {
+      const devNameInp = document.getElementById('fc-bm-device-name');
+      const devName = (devNameInp?.value || myDeviceName || '').trim() || 'ট্যাব-বুকমার্কলেট';
+      const createResponse = await fetch(PAIRING_API_BASE, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-fc-room': room,
+          'x-collector-token': token
+        },
+        body: JSON.stringify({ room, collectorName: devName }),
+        cache: 'no-store'
+      });
+      const createResult = await createResponse.json().catch(() => null);
+      if (!createResponse.ok || !createResult?.success || !createResult.code) {
+        throw new Error(createResult?.error || `HTTP ${createResponse.status}`);
+      }
+      const pairResponse = await fetch(`${PAIRING_API_BASE}?code=${encodeURIComponent(createResult.code)}`, {
+        headers: { 'x-fc-room': room },
+        cache: 'no-store'
+      });
+      const pairResult = await pairResponse.json().catch(() => null);
+      const pairedRoom = normalizeRoomCode(pairResult?.room || '');
+      const expiresAtMs = Number(pairResult?.expiresAtMs || 0);
+      if (!pairResponse.ok || !pairResult?.success || !pairResult.sessionToken || pairedRoom !== room || expiresAtMs <= Date.now()) {
+        throw new Error(pairResult?.error || `HTTP ${pairResponse.status}`);
+      }
+      saveRoomTokenToBrowser(pairedRoom, token);
+      saveBookmarkletDeviceSession(pairedRoom, {
+        token: pairResult.sessionToken,
+        room: pairedRoom,
+        expiresAtMs
+      });
+      roomCode = pairedRoom;
+      const chatRoomEl = document.getElementById('fc-bm-room-input');
+      if (chatRoomEl) chatRoomEl.value = pairedRoom;
+      const aiRoomEl = document.getElementById('fc-bm-ai-room');
+      if (aiRoomEl) aiRoomEl.value = pairedRoom;
+      const aiTokEl = document.getElementById('fc-bm-ai-room-token');
+      if (aiTokEl) aiTokEl.value = token;
+      localStorage.setItem('fc_room_code', pairedRoom);
+      myDeviceName = devName;
+      localStorage.setItem('fc_device_name', myDeviceName);
+      if (statusEl) {
+        statusEl.style.color = '#047857';
+        statusEl.textContent = `✅ ${pairedRoom} রুমে সংযুক্ত ও টোকেন ব্রাউজারে সেভ হয়েছে।`;
+      }
+      showToast(`✅ ${pairedRoom} রুমে সংযুক্ত ও সকল কী ব্রাউজারে সংরক্ষিত হয়েছে`);
+      connectBmRoomEventStream(true);
+      fetchRoomMessages(true);
+      fetchTopQueueApplications(true);
+      return true;
+    } catch (error) {
+      if (statusEl) {
+        statusEl.style.color = '#991b1b';
+        statusEl.textContent = `❌ ${room} রুমে সংযোগ ব্যর্থ: ${String(error?.message || error)}`;
+      }
+      return false;
+    }
+  }
+
   const aiRoomInp = document.getElementById('fc-bm-ai-room');
   const aiTokenInp = document.getElementById('fc-bm-ai-room-token');
   const aiConnBtn = document.getElementById('fc-bm-ai-connect-btn');
@@ -9510,19 +9620,11 @@ ${JSON.stringify(sourceOnly)}`;
         const saved = typeof savePreloadedFamilyMembers === 'function' ? savePreloadedFamilyMembers(draftList) : draftList;
         mModal.style.display = 'none';
         syncBmModalBodyLock();
-        const extraCards = depCards.filter((dc) => !usedCards.has(dc));
-        let extraWarnEl = tab6.querySelector('#fc-s6-extra-cards-warn');
-        if (extraCards.length > 0) {
-          if (!extraWarnEl) {
-            extraWarnEl = document.createElement('div');
-            extraWarnEl.id = 'fc-s6-extra-cards-warn';
-            extraWarnEl.style.cssText = 'background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;border-radius:10px;padding:9px 12px;margin:8px 0;font-weight:800;font-size:12.5px;';
-            const wrap6 = tab6.querySelector('.v-expansion-panel-content__wrap') || tab6;
-            wrap6.insertBefore(extraWarnEl, wrap6.firstChild);
-          }
-          extraWarnEl.textContent = `⚠️ সতর্কতা: পোর্টালে অতিরিক্ত ${toBnDigits(extraCards.length)}টি সদস্য কার্ড আছে যা এই আবেদনের তালিকায় নেই — অপ্রয়োজনীয় কার্ড মুছে ফেলুন!`;
-        } else if (extraWarnEl) {
-          extraWarnEl.remove();
+        const tab6El = document.querySelector('[data-family-card-tab="6"]');
+        if (tab6El && typeof syncPortalExtraMemberCardsWarning === 'function') {
+          const isSelfCard = (c, idx = -1) => Boolean(c && (idx === 0 || c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
+          const liveDepCards = Array.from(tab6El.querySelectorAll('.fm-member-card')).filter((c, i) => !isSelfCard(c, i));
+          syncPortalExtraMemberCardsWarning(tab6El, Math.max(0, liveDepCards.length - saved.length));
         }
         if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
         showToast(`✅ ${toBnDigits(saved.length)} জন সদস্য (২+) সংরক্ষিত ও ধাপ ২/৫/৭/৮-এ সিঙ্ক হয়েছে!`);
@@ -12179,6 +12281,23 @@ ${JSON.stringify(sourceOnly)}`;
     });
   }
 
+  function syncPortalExtraMemberCardsWarning(tab6El, extraCount = 0) {
+    if (!tab6El) return;
+    let extraWarnEl = tab6El.querySelector('#fc-s6-extra-cards-warn');
+    if (extraCount > 0) {
+      if (!extraWarnEl) {
+        extraWarnEl = document.createElement('div');
+        extraWarnEl.id = 'fc-s6-extra-cards-warn';
+        extraWarnEl.style.cssText = 'background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;border-radius:10px;padding:9px 12px;margin:8px 0;font-weight:800;font-size:12.5px;';
+        const wrap6 = tab6El.querySelector('.v-expansion-panel-content__wrap') || tab6El;
+        wrap6.insertBefore(extraWarnEl, wrap6.firstChild);
+      }
+      extraWarnEl.textContent = `⚠️ সতর্কতা: পোর্টালে অতিরিক্ত ${toBnDigits(extraCount)}টি সদস্য কার্ড আছে যা এই আবেদনের তালিকায় নেই — অপ্রয়োজনীয় কার্ড মুছে ফেলুন!`;
+    } else if (extraWarnEl) {
+      extraWarnEl.remove();
+    }
+  }
+
   async function handleSection8Members(opts = {}) {
     const force = Boolean(opts && opts.force);
     const tab6 = document.querySelector('[data-family-card-tab="6"]') ||
@@ -12200,13 +12319,18 @@ ${JSON.stringify(sourceOnly)}`;
     if (cards.length === 0) return sec8Data;
 
     isFillingSection8 = true;
-    const runSec8 = (async () => {
+    let runSec8 = null;
+    runSec8 = (async () => {
       let filled = 0;
+      let depCards = [];
+      const usedDepCards = new Set();
+      let ranPreloadedSync = false;
       try {
         const preList = (!activeLockedApp && typeof getPreloadedFamilyMembers === 'function')
           ? getPreloadedFamilyMembers()
           : [];
         if (preList.length > 0) {
+          ranPreloadedSync = true;
           const isSelfCardFn = (c, idx = -1) => Boolean(c && (idx === 0 || c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
           const primaryNid = typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '';
           // Ignore Member 1 in preloaded data: Card 1 auto-loads directly from Main Applicant data
@@ -12215,7 +12339,7 @@ ${JSON.stringify(sourceOnly)}`;
           const selfCard = curCards.find(isSelfCardFn) || null;
           const hasSelf = Boolean(selfCard);
           const toFillDeps = depPre;
-          let depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
+          depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
           if (depCards.length < toFillDeps.length && typeof triggerPortalAddMember === 'function') {
             const deficit = toFillDeps.length - depCards.length;
             const targetTotal = curCards.length + deficit;
@@ -12231,7 +12355,6 @@ ${JSON.stringify(sourceOnly)}`;
             }
             depCards = hasSelf ? curCards.filter((c) => !isSelfCardFn(c)) : curCards;
           }
-          const usedDepCards = new Set();
           const matchedMap = new Map();
           for (let i = 0; i < toFillDeps.length; i++) {
             const pm = toFillDeps[i];
@@ -12307,23 +12430,13 @@ ${JSON.stringify(sourceOnly)}`;
       } finally {
         lastSec8FillTs = Date.now();
         isFillingSection8 = false;
-        if (activeSec8Promise === runSec8) activeSec8Promise = null;
+        if (runSec8 && activeSec8Promise === runSec8) activeSec8Promise = null;
       }
       const updated = trackSection8Data();
       if (filled > 0) {
-        const extraCards = depCards.filter((dc) => !usedCards.has(dc));
-        let extraWarnEl = tab6.querySelector('#fc-s6-extra-cards-warn');
-        if (extraCards.length > 0) {
-          if (!extraWarnEl) {
-            extraWarnEl = document.createElement('div');
-            extraWarnEl.id = 'fc-s6-extra-cards-warn';
-            extraWarnEl.style.cssText = 'background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;border-radius:10px;padding:9px 12px;margin:8px 0;font-weight:800;font-size:12.5px;';
-            const wrap6 = tab6.querySelector('.v-expansion-panel-content__wrap') || tab6;
-            wrap6.insertBefore(extraWarnEl, wrap6.firstChild);
-          }
-          extraWarnEl.textContent = `⚠️ সতর্কতা: পোর্টালে অতিরিক্ত ${toBnDigits(extraCards.length)}টি সদস্য কার্ড আছে যা এই আবেদনের তালিকায় নেই — অপ্রয়োজনীয় কার্ড মুছে ফেলুন!`;
-        } else if (extraWarnEl) {
-          extraWarnEl.remove();
+        if (ranPreloadedSync && typeof syncPortalExtraMemberCardsWarning === 'function') {
+          const extraCards = depCards.filter((dc) => !usedDepCards.has(dc));
+          syncPortalExtraMemberCardsWarning(tab6, extraCards.length);
         }
         if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
         if (typeof handleSection9MoneyUsage === 'function') handleSection9MoneyUsage(false);
@@ -12596,7 +12709,11 @@ ${JSON.stringify(sourceOnly)}`;
         input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
       } catch (_) {}
       try {
-        input.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+        if (typeof FocusEvent === 'function') {
+          input.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+        } else {
+          input.dispatchEvent(new Event('blur', { bubbles: true }));
+        }
       } catch (_) {
         input.dispatchEvent(new Event('blur', { bubbles: true }));
       }
@@ -15373,18 +15490,20 @@ ${JSON.stringify(sourceOnly)}`;
     if (!postCodeInput && !villageInput && !els.colColsByKey?.union) return;
 
     const savedCfg = getSavedAddressConfig();
-    const activeS4 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step4) ? activeLockedApp.payload.step4 : null;
-    const postcode = normalizeDigits(String(activeS4?.postcode || savedCfg.postcode)).replace(/[^0-9]/g, '') || savedCfg.postcode;
-    const village = activeS4?.village || savedCfg.village;
-    const permSameActive = (typeof activeS4?.permSame === 'boolean') ? activeS4.permSame : savedCfg.permSameDefault;
+    const lockedRef = typeof activeLockedApp !== 'undefined' ? activeLockedApp : null;
+    const mergedS4 = lockedRef ? resolveEffectiveStep4Config(lockedRef, savedCfg) : null;
+    const activeS4 = (lockedRef?.payload?.step4 && typeof lockedRef.payload.step4 === 'object') ? lockedRef.payload.step4 : null;
+    const postcode = normalizeDigits(String(mergedS4?.postcode || savedCfg.postcode)).replace(/[^0-9]/g, '') || savedCfg.postcode;
+    const village = String(mergedS4?.village || savedCfg.village || '').trim();
+    const permSameActive = (typeof mergedS4?.permSame === 'boolean') ? mergedS4.permSame : savedCfg.permSameDefault;
     const addrDropdownData = {
-      division: activeS4?.division || savedCfg.division || 'ঢাকা',
-      district: activeS4?.district || savedCfg.district || 'রাজবাড়ী',
-      areaType: activeS4?.areaType || savedCfg.areaType || 'উপজেলা',
-      upazila: activeS4?.upazila || savedCfg.upazila || 'পাংশা',
-      subLocation: activeS4?.subLocation || savedCfg.subLocation || 'ইউনিয়ন',
-      union: activeS4?.union || savedCfg.union || 'কলিমহর',
-      ward: activeS4?.ward || savedCfg.ward || 'ওয়ার্ড নং ০৭'
+      division: mergedS4?.division || savedCfg.division || 'ঢাকা',
+      district: mergedS4?.district || savedCfg.district || 'রাজবাড়ী',
+      areaType: mergedS4?.areaType || savedCfg.areaType || 'উপজেলা',
+      upazila: mergedS4?.upazila || savedCfg.upazila || 'পাংশা',
+      subLocation: mergedS4?.subLocation || savedCfg.subLocation || 'ইউনিয়ন',
+      union: mergedS4?.union || savedCfg.union || 'কলিমহর',
+      ward: mergedS4?.ward || savedCfg.ward || 'ওয়ার্ড নং ০৭'
     };
 
     if (postCodeInput) {
@@ -15465,7 +15584,7 @@ ${JSON.stringify(sourceOnly)}`;
     }
     const curDropTries = tab2 ? Number(tab2.dataset.fcS4DropTries || 0) : 0;
 
-    if (!isSyncingSection4Dropdowns && (force || (hasMissingColSelect && curDropTries < 3)) && (!activeLockedApp || Boolean(activeS4))) {
+    if (!isSyncingSection4Dropdowns && (force || (hasMissingColSelect && curDropTries < 3))) {
       if (tab2) tab2.dataset.fcS4DropTries = String(force ? 1 : curDropTries + 1);
       isSyncingSection4Dropdowns = true;
       try {
@@ -16006,11 +16125,30 @@ ${JSON.stringify(sourceOnly)}`;
   async function autoFillSection5Defaults(opts = {}) {
     const force = Boolean(opts && opts.force);
     const fillMissingOnly = Boolean(opts && opts.fillMissingOnly);
-    const overrides = (opts && opts.overrides) || {};
     const { panel, isVisible, cols, values } = getSection5Elements(false);
     if (!panel || !isVisible) return { panel: null, filled: 0 };
 
     const cfg = getSavedSection5Config();
+    const rawOverrides = (opts && opts.overrides) ? { ...opts.overrides } : {};
+    if (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step5 && typeof activeLockedApp.payload.step5 === 'object') {
+      const srv5 = activeLockedApp.payload.step5;
+      const pushIfPresent = (ovKey, srvVal) => {
+        if (rawOverrides[ovKey] === undefined && srvVal !== undefined && srvVal !== null && String(srvVal).trim() !== '') {
+          rawOverrides[ovKey] = srvVal;
+        }
+      };
+      if (!opts.syncFromMembers) {
+        pushIfPresent('male', srv5.maleCount);
+        pushIfPresent('female', srv5.femaleCount);
+        pushIfPresent('trans', srv5.transCount);
+        pushIfPresent('abroadMale', srv5.abroadMale);
+        pushIfPresent('abroadFemale', srv5.abroadFemale);
+        pushIfPresent('abroadTrans', srv5.abroadTrans);
+      }
+      pushIfPresent('mfs', srv5.mfsAccount);
+      pushIfPresent('training', srv5.socialTraining);
+    }
+    const overrides = rawOverrides;
     const hasExplicitOverrides = Boolean(opts.syncFromMembers || Object.keys(overrides).length > 0);
     if (!force && !cfg.autoFill && !hasExplicitOverrides) {
       return { panel, filled: 0 };
@@ -16086,7 +16224,8 @@ ${JSON.stringify(sourceOnly)}`;
 
     isFillingSection5 = true;
     let filled = 0;
-    const runPromise = (async () => {
+    let runPromise = null;
+    runPromise = (async () => {
       try {
         for (const item of queue) {
           const ok = (typeof tryInstantVuetifySelect === 'function' && tryInstantVuetifySelect(item.col, item.candidates, { tagAttr: 'fcS5DefaultApplied' }))
@@ -16097,7 +16236,7 @@ ${JSON.stringify(sourceOnly)}`;
       } finally {
         lastSec5FillTs = Date.now();
         isFillingSection5 = false;
-        if (activeSec5Promise === runPromise) activeSec5Promise = null;
+        if (runPromise && activeSec5Promise === runPromise) activeSec5Promise = null;
       }
     })();
     activeSec5Promise = runPromise;
@@ -17473,12 +17612,13 @@ ${JSON.stringify(sourceOnly)}`;
     if (!elems || !elems.panel || !isPanelActiveVisible(elems.panel)) return null;
 
     const s6Def = getSavedStep6Defaults();
+    const mergedS6 = resolveEffectiveStep6Config(typeof activeLockedApp !== 'undefined' ? activeLockedApp?.payload : {}, s6Def);
     const activeS6 = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload?.step6) ? activeLockedApp.payload.step6 : null;
-    const currentAccountType = activeS6?.accountType || s6Def.accountType || 'ব্যাংক অ্যাকাউন্ট';
-    const currentOwnership = resolveSmartStep6Ownership(activeS6?.ownership || s6Def.ownership || 'নিজ');
-    const currentBankName = activeS6?.bankName || s6Def.bankName || 'সোনালী ব্যাংক';
-    const currentMfsProvider = activeS6?.mfsProvider || s6Def.mfsProvider || 'নগদ';
-    const currentBranch = activeS6?.branchText || s6Def.branchText || getDefaultBankBranch();
+    const currentAccountType = mergedS6.accountType || 'ব্যাংক অ্যাকাউন্ট';
+    const currentOwnership = resolveSmartStep6Ownership(mergedS6.ownership || 'নিজ');
+    const currentBankName = mergedS6.bankName || 'সোনালী ব্যাংক';
+    const currentMfsProvider = mergedS6.mfsProvider || 'নগদ';
+    const currentBranch = mergedS6.branchText || getDefaultBankBranch();
 
     injectSection6Toolbar(elems.panel, currentOwnership, currentBranch);
 
@@ -17512,7 +17652,8 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (!force && Date.now() - lastSec6FillTs < 240) { return updateSection6Status(); }
     isFillingSection6 = true;
-    const runSec6 = (async () => {
+    let runSec6 = null;
+    runSec6 = (async () => {
       try {
         if (elems.accountTypeGroup && force) {
           const wantMfs = /এমএফএস|mfs/i.test(currentAccountType);
@@ -17584,7 +17725,7 @@ ${JSON.stringify(sourceOnly)}`;
       } finally {
         lastSec6FillTs = Date.now();
         isFillingSection6 = false;
-        if (activeSec6Promise === runSec6) activeSec6Promise = null;
+        if (runSec6 && activeSec6Promise === runSec6) activeSec6Promise = null;
       }
     })();
     activeSec6Promise = runSec6;
@@ -18613,7 +18754,8 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     isFillingSection7 = true;
-    const runSec7 = (async () => {
+    let runSec7 = null;
+    runSec7 = (async () => {
       try {
         let gridToggled = 0;
         for (const col of cols) {
@@ -18756,7 +18898,7 @@ ${JSON.stringify(sourceOnly)}`;
       } finally {
         lastSec7FillTs = Date.now();
         isFillingSection7 = false;
-        if (activeSec7Promise === runSec7) activeSec7Promise = null;
+        if (runSec7 && activeSec7Promise === runSec7) activeSec7Promise = null;
       }
     })();
     activeSec7Promise = runSec7;
@@ -19852,15 +19994,22 @@ ${JSON.stringify(sourceOnly)}`;
 
     const now = new Date();
     const todayStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+    const hasLocked = Boolean(typeof activeLockedApp !== 'undefined' && activeLockedApp);
+    const serverGps = activePayload?.step11_notes?.gps
+      || (activeLockedApp?.lat && activeLockedApp?.lng ? { lat: activeLockedApp.lat, lng: activeLockedApp.lng, plusCode: activeLockedApp.plusCode || encodePlusCode(activeLockedApp.lat, activeLockedApp.lng) } : null);
+    const effectiveGps = (hasLocked && serverGps && serverGps.lat != null && serverGps.lng != null)
+      ? serverGps
+      : (isFreshPortalGps(lastCapturedHouseGps, 3600000) ? lastCapturedHouseGps : serverGps);
+    const serverEntryName = String(activePayload?.step11_notes?.entryUser || activeLockedApp?.collectorName || '').trim();
     return {
-      name: saved.name || activePayload?.step11_notes?.entryUser || activeLockedApp?.collectorName || portalUser || '',
+      name: (hasLocked && serverEntryName) ? serverEntryName : (saved.name || serverEntryName || portalUser || ''),
       designation: saved.designation || sidebarRole || 'ইনুমারেটর',
       mobile: saved.mobile || '',
       email: saved.email || '',
       office: saved.office || '',
       date: todayStr,
-      notes: activePayload?.step11_notes?.notes || buildSmartPortalSummaryNote(gpsObj),
-      gps: gpsObj
+      notes: activePayload?.step11_notes?.notes || buildSmartPortalSummaryNote(effectiveGps),
+      gps: effectiveGps
     };
   }
 
@@ -21140,106 +21289,6 @@ ${JSON.stringify(sourceOnly)}`;
     `;
     document.body.appendChild(cm);
 
-    async function promptAndRedeemPairingCode() {
-      const code = String(window.prompt('ক্লোন অ্যাপের পেয়ারিং বার্তায় দেখানো ১২ অক্ষরের কোড লিখুন:') || '')
-        .trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (!code) return false;
-      try {
-        const response = await fetch(`${PAIRING_API_BASE}?code=${encodeURIComponent(code)}`, { cache: 'no-store' });
-        const result = await response.json().catch(() => null);
-        if (!response.ok || !result?.success || !result.sessionToken) {
-          throw new Error(result?.error || 'পেয়ারিং কোড অবৈধ বা মেয়াদ শেষ।');
-        }
-        const pairedRoom = normalizeRoomCode(result.room || 'FC-101');
-        saveBookmarkletDeviceSession(pairedRoom, {
-          token: result.sessionToken,
-          room: pairedRoom,
-          expiresAtMs: Number(result.expiresAtMs || 0)
-        });
-        roomCode = pairedRoom;
-        localStorage.setItem('fc_room_code', pairedRoom);
-        if (inpRoom) inpRoom.value = pairedRoom;
-        const aiRoomEl = document.getElementById('fc-bm-ai-room');
-        if (aiRoomEl) aiRoomEl.value = pairedRoom;
-        if (typeof showToast === 'function') showToast(`✅ ${pairedRoom} রুমে এই ব্রাউজারে সেশন ৮ ঘণ্টার জন্য সংরক্ষিত হয়েছে`);
-        connectBmRoomEventStream(true);
-        fetchRoomMessages(true);
-        fetchTopQueueApplications(true);
-        return true;
-      } catch (error) {
-        if (typeof showToast === 'function') showToast(error?.message || 'পেয়ারিং ব্যর্থ হয়েছে');
-        return false;
-      }
-    }
-
-    async function connectBmWithRoomToken(roomInput, tokenInputVal, statusEl) {
-      const room = normalizeRoomCode(roomInput || roomCode || 'FC-101');
-      const token = String(tokenInputVal || '').trim();
-      if (!token) {
-        if (statusEl) {
-          statusEl.style.color = '#92400e';
-          statusEl.textContent = `🔒 রুম ${room}: অ্যাক্সেস টোকেন দিন।`;
-        }
-        return false;
-      }
-      try {
-        const createResponse = await fetch(PAIRING_API_BASE, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-fc-room': room,
-            'x-collector-token': token
-          },
-          body: JSON.stringify({ room, collectorName: (inpName?.value || myDeviceName || '').trim() }),
-          cache: 'no-store'
-        });
-        const createResult = await createResponse.json().catch(() => null);
-        if (!createResponse.ok || !createResult?.success || !createResult.code) {
-          throw new Error(createResult?.error || `HTTP ${createResponse.status}`);
-        }
-        const pairResponse = await fetch(`${PAIRING_API_BASE}?code=${encodeURIComponent(createResult.code)}`, {
-          headers: { 'x-fc-room': room },
-          cache: 'no-store'
-        });
-        const pairResult = await pairResponse.json().catch(() => null);
-        const pairedRoom = normalizeRoomCode(pairResult?.room || '');
-        const expiresAtMs = Number(pairResult?.expiresAtMs || 0);
-        if (!pairResponse.ok || !pairResult?.success || !pairResult.sessionToken || pairedRoom !== room || expiresAtMs <= Date.now()) {
-          throw new Error(pairResult?.error || `HTTP ${pairResponse.status}`);
-        }
-        saveRoomTokenToBrowser(pairedRoom, token);
-        saveBookmarkletDeviceSession(pairedRoom, {
-          token: pairResult.sessionToken,
-          room: pairedRoom,
-          expiresAtMs
-        });
-        roomCode = pairedRoom;
-        if (inpRoom) inpRoom.value = pairedRoom;
-        const aiRoomEl = document.getElementById('fc-bm-ai-room');
-        if (aiRoomEl) aiRoomEl.value = pairedRoom;
-        const aiTokEl = document.getElementById('fc-bm-ai-room-token');
-        if (aiTokEl) aiTokEl.value = token;
-        localStorage.setItem('fc_room_code', pairedRoom);
-        myDeviceName = (inpName?.value || myDeviceName || '').trim() || 'ট্যাব-বুকমার্কলেট';
-        localStorage.setItem('fc_device_name', myDeviceName);
-        if (statusEl) {
-          statusEl.style.color = '#047857';
-          statusEl.textContent = `✅ ${pairedRoom} রুমে সংযুক্ত ও টোকেন ব্রাউজারে সেভ হয়েছে।`;
-        }
-        showToast(`✅ ${pairedRoom} রুমে সংযুক্ত ও সকল কী ব্রাউজারে সংরক্ষিত হয়েছে`);
-        connectBmRoomEventStream(true);
-        fetchRoomMessages(true);
-        fetchTopQueueApplications(true);
-        return true;
-      } catch (error) {
-        if (statusEl) {
-          statusEl.style.color = '#991b1b';
-          statusEl.textContent = `❌ ${room} রুমে সংযোগ ব্যর্থ: ${String(error?.message || error)}`;
-        }
-        return false;
-      }
-    }
-
     cm.querySelector('#fc-bm-chat-close').onclick = () => { cm.style.display = 'none'; syncBmModalBodyLock(); };
     cm.querySelector('#fc-bm-chat-pair').onclick = () => promptAndRedeemPairingCode();
     cm.querySelector('#fc-bm-room-token-connect').onclick = async (event) => {
@@ -21959,10 +22008,13 @@ ${JSON.stringify(sourceOnly)}`;
     fetchRoomMessages(true);
   }, 600);
   setInterval(() => {
+    if (document.hidden) return;
     const cm = document.getElementById('fc-bm-chat-modal');
     if (cm && cm.style.display === 'flex') fetchRoomMessages(false);
   }, 2500);
   setInterval(() => {
+    if (document.hidden) return;
+    if (bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 12000) return;
     const cm = document.getElementById('fc-bm-chat-modal');
     if (!cm || cm.style.display !== 'flex') fetchRoomMessages(false);
   }, 6000);
@@ -22482,14 +22534,13 @@ ${JSON.stringify(sourceOnly)}`;
       window.__fcLastObservedFid = '';
       window.__fcSec5SeededFid = '';
     }
-    if (typeof activeScanTarget !== 'undefined') {
-      activeScanTarget = { type: 'applicant', index: null, cardEl: null };
+    if (typeof setScanTarget === 'function') {
+      try { setScanTarget('applicant', null, 1); } catch (_) {}
+    } else if (typeof activeScanTarget !== 'undefined') {
+      activeScanTarget = { type: 'applicant', card: null, index: 1 };
     }
     if (typeof bmBurstModeActive !== 'undefined') {
       bmBurstModeActive = false;
-    }
-    if (typeof setModalTarget === 'function') {
-      try { setModalTarget('applicant', null, null); } catch (_) {}
     }
     lastSyncedMediaHash = '';
     lastHudMediaHash = '';
@@ -22912,11 +22963,103 @@ ${JSON.stringify(sourceOnly)}`;
     } catch (_) {}
   }
 
+  function pickNonEmptyServerStr(val, fallback = '') {
+    const s = val === undefined || val === null ? '' : String(val).trim();
+    return s || (fallback === undefined || fallback === null ? '' : String(fallback).trim());
+  }
+
+  function hydrateLockedAppServerFields(appObj) {
+    if (!appObj || typeof appObj !== 'object') return appObj;
+    const p = (appObj.payload && typeof appObj.payload === 'object') ? { ...appObj.payload } : {};
+    const s1 = { ...(p.step1 || {}) };
+    const s2 = { ...(p.step2 || {}) };
+    const s4 = { ...(p.step4 || {}) };
+    const s11 = { ...(p.step11_notes || {}) };
+    if (!s1.docType && appObj.docType) s1.docType = appObj.docType;
+    if (!s1.docNumber && appObj.canonicalDocNumber) s1.docNumber = appObj.canonicalDocNumber;
+    if (!s1.dob && appObj.dob) s1.dob = appObj.dob;
+    if (!s2.nameBn && appObj.applicantNameBn) s2.nameBn = appObj.applicantNameBn;
+    if (!s2.nameEn && appObj.applicantNameEn) s2.nameEn = appObj.applicantNameEn;
+    if (!s2.mobile && appObj.mobileNumber) s2.mobile = appObj.mobileNumber;
+    if (!s4.village && appObj.village) s4.village = appObj.village;
+    if (!s11.entryUser && appObj.collectorName) s11.entryUser = appObj.collectorName;
+    if (!s11.gps && appObj.lat != null && appObj.lng != null) {
+      s11.gps = { lat: Number(appObj.lat), lng: Number(appObj.lng), plusCode: appObj.plusCode || '' };
+    }
+    p.step1 = s1;
+    p.step2 = s2;
+    p.step4 = s4;
+    p.step11_notes = s11;
+    appObj.payload = p;
+    return appObj;
+  }
+
+  function resolveEffectiveStep4Config(lockedApp = activeLockedApp, savedS4Cfg = getSavedAddressConfig()) {
+    const sajibAddr = (typeof SAJIB_PORTAL_ADDRESS_DEFAULTS !== 'undefined' && SAJIB_PORTAL_ADDRESS_DEFAULTS)
+      ? SAJIB_PORTAL_ADDRESS_DEFAULTS
+      : { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' };
+    const fb = savedS4Cfg || {};
+    const srvS4 = (lockedApp?.payload && typeof lockedApp.payload.step4 === 'object') ? lockedApp.payload.step4 : {};
+    const srvVillage = pickNonEmptyServerStr(srvS4.village || lockedApp?.village || '', '');
+    const pickAddr = (key) => pickNonEmptyServerStr(srvS4[key], pickNonEmptyServerStr(fb[key], sajibAddr[key] || ''));
+    const postcodeRaw = pickNonEmptyServerStr(srvS4.postcode, pickNonEmptyServerStr(fb.postcode, sajibAddr.postcode || '7721'));
+    const postcode = normalizeDigits(postcodeRaw).replace(/[^0-9]/g, '') || fb.postcode || sajibAddr.postcode || '7721';
+    const permSame = (typeof srvS4.permSame === 'boolean') ? srvS4.permSame : (fb.permSameDefault !== false);
+    const col = {
+      division: pickAddr('division'),
+      district: pickAddr('district'),
+      areaType: pickAddr('areaType'),
+      upazila: pickAddr('upazila'),
+      subLocation: pickAddr('subLocation'),
+      union: pickAddr('union'),
+      ward: pickAddr('ward'),
+      postcode,
+      village: srvVillage || pickNonEmptyServerStr(fb.village, sajibAddr.village || 'বসাকুষ্টিয়া'),
+      permSame
+    };
+    return {
+      ...col,
+      permDivision: pickNonEmptyServerStr(srvS4.permDivision, col.division),
+      permDistrict: pickNonEmptyServerStr(srvS4.permDistrict, col.district),
+      permAreaType: pickNonEmptyServerStr(srvS4.permAreaType, col.areaType),
+      permUpazila: pickNonEmptyServerStr(srvS4.permUpazila, col.upazila),
+      permSubLocation: pickNonEmptyServerStr(srvS4.permSubLocation, col.subLocation),
+      permUnion: pickNonEmptyServerStr(srvS4.permUnion, col.union),
+      permWard: pickNonEmptyServerStr(srvS4.permWard, col.ward),
+      permPostcode: normalizeDigits(pickNonEmptyServerStr(srvS4.permPostcode, col.postcode)).replace(/[^0-9]/g, '') || col.postcode,
+      permVillage: pickNonEmptyServerStr(srvS4.permVillage, col.village)
+    };
+  }
+
+  function resolveEffectiveStep6Config(p = {}, s6Def = getSavedStep6Defaults()) {
+    const srv6 = (p && typeof p.step6 === 'object') ? p.step6 : {};
+    const fb = s6Def || {};
+    const s5MfsRaw = String(p?.step5?.mfsAccount || '').trim();
+    const s5HasValidMfs = Boolean(s5MfsRaw && !/^(না|নেই|প্রযোজ্য নয়)$/i.test(normalizeBn(s5MfsRaw)));
+    const accountType = pickNonEmptyServerStr(srv6.accountType, fb.accountType || 'ব্যাংক অ্যাকাউন্ট');
+    const isBankAccount = typeof srv6.isBankAccount === 'boolean' && srv6.accountType
+      ? srv6.isBankAccount
+      : !/এমএফএস|mfs/i.test(accountType);
+    const mfsFromStep6 = !isBankAccount ? pickNonEmptyServerStr(srv6.mfsProvider || srv6.bankName, '') : '';
+    const mfsProvider = mfsFromStep6 || (s5HasValidMfs ? s5MfsRaw : '') || pickNonEmptyServerStr(fb.mfsProvider, 'নগদ');
+    return {
+      accountType,
+      isBankAccount,
+      ownership: pickNonEmptyServerStr(srv6.ownership, fb.ownership || 'নিজ'),
+      bankName: pickNonEmptyServerStr(srv6.bankName, fb.bankName || 'সোনালী ব্যাংক'),
+      branchText: pickNonEmptyServerStr(srv6.branchText, fb.branchText || (typeof getDefaultBankBranch === 'function' ? getDefaultBankBranch() : '')),
+      mfsProvider,
+      accountNumber: pickNonEmptyServerStr(srv6.accountNumber, !isBankAccount ? (p?.step2?.mobile || '') : ''),
+      email: pickNonEmptyServerStr(srv6.email, fb.email || '')
+    };
+  }
+
   function saveActiveLockedApp(appObj) {
-    activeLockedApp = appObj || null;
+    activeLockedApp = appObj ? hydrateLockedAppServerFields(appObj) : null;
+    try { window.__fcActiveLockedApp = activeLockedApp; } catch (_) {}
     try {
-      if (appObj) {
-        const ser = JSON.stringify(appObj);
+      if (activeLockedApp) {
+        const ser = JSON.stringify(activeLockedApp);
         sessionStorage.setItem(ACTIVE_APP_SESSION_KEY, ser);
         localStorage.setItem(ACTIVE_APP_SESSION_KEY, ser);
       } else {
@@ -23227,9 +23370,7 @@ ${JSON.stringify(sourceOnly)}`;
       tgl.setAttribute('aria-expanded', topQueueCollapsed ? 'false' : 'true');
     });
     bar.querySelector('#fc-tq-btn-supervisor')?.addEventListener('click', () => {
-      modal.style.display = 'flex';
-      if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
-      if (typeof switchBmTab === 'function') switchBmTab('supervisor');
+      openAssistantModalForTab({ initialTab: 'supervisor' });
     });
     bar.querySelector('#fc-tq-refresh').addEventListener('click', () => fetchTopQueueApplications(true));
     bar.querySelector('#fc-tq-collector').addEventListener('change', (e) => {
@@ -23416,9 +23557,7 @@ ${JSON.stringify(sourceOnly)}`;
           </div>
         `;
         connBanner.querySelector('#fc-tq-open-conn')?.addEventListener('click', () => {
-          modal.style.display = 'flex';
-          if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
-          if (typeof switchBmTab === 'function') switchBmTab('ai');
+          openAssistantModalForTab({ initialTab: 'ai' });
           setTimeout(() => document.getElementById('fc-bm-ai-room-token')?.focus(), 120);
         });
         connBanner.querySelector('#fc-tq-retry-conn')?.addEventListener('click', () => fetchTopQueueApplications(true));
@@ -24410,11 +24549,18 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function applyActiveAppNominee(tab8, nom, opts = {}) {
     if (!tab8) return false;
-    let resolvedNom = nom;
-    if (!resolvedNom || (!resolvedNom.nameBn && !resolvedNom.docNumber && !resolvedNom.mobile)) {
-      resolvedNom = resolveSmartNomineeFromPayload(opts.payload || activeLockedApp?.payload || {});
-    }
-    if (!resolvedNom || (!resolvedNom.nameBn && !resolvedNom.docNumber && !resolvedNom.mobile)) return false;
+    const baseNom = (nom && typeof nom === 'object') ? nom : {};
+    const smartNom = resolveSmartNomineeFromPayload(opts.payload || activeLockedApp?.payload || {}) || {};
+    const resolvedNom = {
+      nameBn: pickNonEmptyServerStr(baseNom.nameBn, smartNom.nameBn || ''),
+      nameEn: pickNonEmptyServerStr(baseNom.nameEn, smartNom.nameEn || ''),
+      relation: pickNonEmptyServerStr(baseNom.relation, smartNom.relation || ''),
+      docType: pickNonEmptyServerStr(baseNom.docType, smartNom.docType || 'nid'),
+      docNumber: pickNonEmptyServerStr(baseNom.docNumber, smartNom.docNumber || ''),
+      dob: pickNonEmptyServerStr(baseNom.dob, smartNom.dob || ''),
+      mobile: pickNonEmptyServerStr(baseNom.mobile, smartNom.mobile || '')
+    };
+    if (!resolvedNom.nameBn && !resolvedNom.docNumber && !resolvedNom.mobile) return false;
     const force = Boolean(opts.force);
     const digits = normalizeDigits(resolvedNom.docNumber || '').replace(/[^0-9]/g, '');
     if (digits && tab8.querySelector('[role="radiogroup"]')) {
@@ -24558,34 +24704,41 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
 
-      // Tab 2 (Step 4: Address — respect Bookmarklet defaults when Clone App is in manual-only mode without explicit Step 4 edit)
+      // Tab 2 (Step 4: Address — ALWAYS load server-provided fields like village FIRST; auto-fill ONLY missing fields)
       const tab2 = document.querySelector('[data-family-card-tab="2"]');
-      if (tab2 && isPanelActiveVisible(tab2) && p.step4 && (forceRefill || !activeStepDoneFlags[`${appId}_tab2`])) {
-        const useBookmarkletS4 = isManualOnlyMode && !customizedSteps.has('step4');
-        const savedS4Cfg = useBookmarkletS4 ? getSavedAddressConfig() : null;
-        const sajibAddr = (typeof SAJIB_PORTAL_ADDRESS_DEFAULTS !== 'undefined' && SAJIB_PORTAL_ADDRESS_DEFAULTS)
-          ? SAJIB_PORTAL_ADDRESS_DEFAULTS
-          : { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' };
-        const baseS4 = savedS4Cfg || p.step4;
+      if (tab2 && isPanelActiveVisible(tab2) && (p.step4 || activeLockedApp.village) && (forceRefill || !activeStepDoneFlags[`${appId}_tab2`])) {
+        const savedS4Cfg = getSavedAddressConfig();
+        const effS4 = resolveEffectiveStep4Config(activeLockedApp, savedS4Cfg);
         const colAddrData = {
-          division: baseS4.division || sajibAddr.division,
-          district: baseS4.district || sajibAddr.district,
-          areaType: baseS4.areaType || sajibAddr.areaType,
-          upazila: baseS4.upazila || sajibAddr.upazila,
-          subLocation: baseS4.subLocation || sajibAddr.subLocation,
-          union: baseS4.union || sajibAddr.union,
-          ward: baseS4.ward || sajibAddr.ward
+          division: effS4.division,
+          district: effS4.district,
+          areaType: effS4.areaType,
+          upazila: effS4.upazila,
+          subLocation: effS4.subLocation,
+          union: effS4.union,
+          ward: effS4.ward
         };
         if (typeof syncCollectionAddressDropdowns === 'function') {
           await syncCollectionAddressDropdowns(tab2, colAddrData, 1500);
         }
         const els = getSection4AddressElements(false);
-        const colPost = normalizeDigits(String(baseS4.postcode || sajibAddr.postcode)).replace(/[^0-9]/g, '');
-        const colVil = baseS4.village || sajibAddr.village;
-        if (els.postCodeInput && colPost) setReactiveValue(els.postCodeInput, colPost, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
-        if (els.villageInput && colVil) setReactiveValue(els.villageInput, colVil, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
-        const wantSame = useBookmarkletS4 ? (savedS4Cfg.permSameDefault !== false) : (p.step4.permSame !== false);
-        if (wantSame) {
+        const colPost = effS4.postcode;
+        const colVil = effS4.village;
+        const serverHasVillage = Boolean(String(p.step4?.village || activeLockedApp.village || '').trim());
+        const serverHasPostcode = Boolean(String(p.step4?.postcode || '').trim());
+        if (els.postCodeInput && colPost) {
+          setReactiveValue(els.postCodeInput, colPost, {
+            ignoreUserGuard: forceRefill,
+            respectNonEmpty: !(forceRefill || (serverHasPostcode && els.postCodeInput.dataset?.fcS4UserEdited !== 'true'))
+          });
+        }
+        if (els.villageInput && colVil) {
+          setReactiveValue(els.villageInput, colVil, {
+            ignoreUserGuard: forceRefill,
+            respectNonEmpty: !(forceRefill || (serverHasVillage && els.villageInput.dataset?.fcS4UserEdited !== 'true'))
+          });
+        }
+        if (effS4.permSame) {
           await syncPermanentAddressFromCollection(tab2, { postcode: colPost, village: colVil, step4: colAddrData, force: true });
         } else if (els.permSameCheckbox) {
           if (typeof setS4CheckboxState === 'function') {
@@ -24599,77 +24752,78 @@ ${JSON.stringify(sourceOnly)}`;
           }
           await new Promise((r) => setTimeout(r, 100));
           const elsPerm = getSection4AddressElements(false);
-          const pPost = normalizeDigits(String(p.step4.permPostcode || '')).replace(/[^0-9]/g, '');
+          const pPost = effS4.permPostcode;
           if (elsPerm.permPostInput && pPost && !elsPerm.permPostInput.disabled && !elsPerm.permPostInput.readOnly) {
-            setReactiveValue(elsPerm.permPostInput, pPost, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+            setReactiveValue(elsPerm.permPostInput, pPost, { ignoreUserGuard: forceRefill, respectNonEmpty: false });
           }
-          if (elsPerm.permVillageInput && p.step4.permVillage && !elsPerm.permVillageInput.disabled && !elsPerm.permVillageInput.readOnly) {
-            setReactiveValue(elsPerm.permVillageInput, p.step4.permVillage, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill });
+          if (elsPerm.permVillageInput && effS4.permVillage && !elsPerm.permVillageInput.disabled && !elsPerm.permVillageInput.readOnly) {
+            setReactiveValue(elsPerm.permVillageInput, effS4.permVillage, { ignoreUserGuard: forceRefill, respectNonEmpty: false });
           }
           if (typeof syncAddressDropdownMap === 'function') {
             await syncAddressDropdownMap(tab2, 'perm', {
-              division: p.step4.permDivision,
-              district: p.step4.permDistrict,
-              areaType: p.step4.permAreaType,
-              upazila: p.step4.permUpazila,
-              subLocation: p.step4.permSubLocation,
-              union: p.step4.permUnion,
-              ward: p.step4.permWard
+              division: effS4.permDivision,
+              district: effS4.permDistrict,
+              areaType: effS4.permAreaType,
+              upazila: effS4.permUpazila,
+              subLocation: effS4.permSubLocation,
+              union: effS4.permUnion,
+              ward: effS4.permWard
             }, { mirrorCollection: false, explicitUserAction: true, waitForOptionsMs: 2200 });
           }
         }
         activeStepDoneFlags[`${appId}_tab2`] = true;
       }
 
-      // Tab 3 (Step 5: Household & MFS)
+      // Tab 3 (Step 5: Household & MFS — pass only server-defined values so missing ones auto-fill)
       const tab3 = document.querySelector('[data-family-card-tab="3"]');
       if (tab3 && isPanelActiveVisible(tab3) && p.step5 && (forceRefill || !activeStepDoneFlags[`${appId}_tab3`])) {
+        const s5Ov = {};
+        const addOv = (k, val) => {
+          if (val !== undefined && val !== null && String(val).trim() !== '') s5Ov[k] = val;
+        };
+        addOv('male', p.step5.maleCount);
+        addOv('female', p.step5.femaleCount);
+        addOv('trans', p.step5.transCount);
+        addOv('abroadMale', p.step5.abroadMale);
+        addOv('abroadFemale', p.step5.abroadFemale);
+        addOv('abroadTrans', p.step5.abroadTrans);
+        addOv('mfs', p.step5.mfsAccount);
+        addOv('training', p.step5.socialTraining);
         await autoFillSection5Defaults({
           force: true,
-          overrides: {
-            male: p.step5.maleCount,
-            female: p.step5.femaleCount,
-            trans: p.step5.transCount,
-            abroadMale: p.step5.abroadMale,
-            abroadFemale: p.step5.abroadFemale,
-            abroadTrans: p.step5.abroadTrans ?? 0,
-            mfs: p.step5.mfsAccount,
-            training: p.step5.socialTraining
-          }
+          fillMissingOnly: true,
+          overrides: s5Ov
         });
         activeStepDoneFlags[`${appId}_tab3`] = true;
       }
 
-      // Tab 4 (Step 6: Bank / MFS Account)
+      // Tab 4 (Step 6: Bank / MFS Account — server fields ALWAYS win per-field; auto-fill only missing ones)
       const tab4 = document.querySelector('[data-family-card-tab="4"]');
-      if (tab4 && isPanelActiveVisible(tab4) && p.step6 && (forceRefill || !activeStepDoneFlags[`${appId}_tab4`])) {
+      if (tab4 && isPanelActiveVisible(tab4) && (p.step6 || p.step5?.mfsAccount) && (forceRefill || !activeStepDoneFlags[`${appId}_tab4`])) {
         const s6Def = getSavedStep6Defaults();
-        const useBmS6 = isManualOnlyMode && !customizedSteps.has('step6');
-        const effAccountType = useBmS6 ? s6Def.accountType : p.step6.accountType;
-        const effIsBank = useBmS6 ? !/এমএফএস|mfs/i.test(s6Def.accountType) : p.step6.isBankAccount;
+        const eff6 = resolveEffectiveStep6Config(p, s6Def);
         const accRadioGroup = tab4.querySelector('#account_type');
         let elems = getSection6BankElements();
-        const shouldUseBank = p.step6.isBankAccount || !elems?.hasMfsRadio || Boolean(elems?.branchSelect && !elems?.hasMfsRadio);
-        const effectiveUseBank = useBmS6 ? effIsBank : shouldUseBank;
-        if (accRadioGroup && (effAccountType || effectiveUseBank)) {
+        const effectiveUseBank = Boolean(eff6.isBankAccount && (elems?.hasMfsRadio || Boolean(elems?.branchSelect)));
+        if (accRadioGroup) {
           const targetKeywords = effectiveUseBank ? ['ব্যাংক একাউন্ট', 'ব্যাংক অ্যাকাউন্ট', 'ব্যাংক'] : ['এমএফএস', 'মোবাইল ব্যাংকিং', 'MFS'];
           await selectVuetifyRadio(accRadioGroup, targetKeywords, { force: true });
           await new Promise((r) => setTimeout(r, 80));
           elems = getSection6BankElements();
         }
-        const ownVal = resolveSmartStep6Ownership((useBmS6 ? s6Def.ownership : p.step6.ownership) || localStorage.getItem('fc_default_account_ownership') || 'নিজ');
+        const ownVal = resolveSmartStep6Ownership(eff6.ownership || localStorage.getItem('fc_default_account_ownership') || 'নিজ');
         if (elems?.ownershipSelect && ownVal && (forceRefill || elems.ownershipSelect.dataset?.fcS6UserEdited !== 'true')) {
           await selectVuetifyDropdown(elems.ownershipSelect, ownVal, { fieldLabel: 'অ্যাকাউন্টের মালিকানা' });
         }
         if (effectiveUseBank) {
           let bankJustChanged = false;
-          const targetBankName = useBmS6 ? s6Def.bankName : p.step6.bankName;
+          const targetBankName = eff6.bankName;
           if (elems?.bankNameSelect && !elems.bankNameDisabled && targetBankName) {
             const prevBank = normalizeBn(elems.bankNameSelect.querySelector('.v-select__selection')?.textContent || '');
             await selectVuetifyDropdown(elems.bankNameSelect, targetBankName, { fieldLabel: 'ব্যাংকের নাম', waitForOptionsMs: 2000 });
             bankJustChanged = prevBank !== normalizeBn(targetBankName);
           }
-          const targetBranch = (useBmS6 ? s6Def.branchText : p.step6.branchText) || getDefaultBankBranch();
+          const targetBranch = eff6.branchText || getDefaultBankBranch();
           if (elems?.branchSelect && targetBranch && (forceRefill || elems.branchSelect.dataset?.fcS6UserEdited !== 'true')) {
             if (bankJustChanged) await new Promise((r) => setTimeout(r, 80));
             let branchOk = await selectVuetifyAutocomplete(elems.branchSelect, targetBranch);
@@ -24679,131 +24833,130 @@ ${JSON.stringify(sourceOnly)}`;
             }
           }
         } else {
-          const mfsProvider = (useBmS6 ? s6Def.mfsProvider : (p.step6.mfsProvider || p.step6.bankName)) || p.step5?.mfsAccount || '';
+          const mfsProvider = eff6.mfsProvider || '';
           if (mfsProvider) {
-            await selectDropdown(['এমএফএস', 'মোবাইল ব্যাংকিং', 'প্রোভাইডার', 'মাধ্যম', 'সেবা'], mfsProvider, tab4, { respectNonEmpty: !forceRefill });
+            await selectDropdown(['এমএফএস', 'মোবাইল ব্যাংকিং', 'প্রোভাইডার', 'মাধ্যম', 'সেবা'], mfsProvider, tab4, { respectNonEmpty: false, ignoreUserGuard: true });
           }
         }
         const entries4 = collectTabFieldEntries(tab4);
-        const resolvedAccNum = p.step6.accountNumber || (!effectiveUseBank ? (p.step2?.mobile || '') : '');
+        const resolvedAccNum = eff6.accountNumber || (!effectiveUseBank ? (p.step2?.mobile || '') : '');
         if (resolvedAccNum) {
           const accInp = elems?.accountNumberInput || findEntryByKeywords(entries4, ['হিসাব নম্বর', 'অ্যাকাউন্ট নম্বর', 'একাউন্ট নম্বর', 'মোবাইল নম্বর', 'নম্বর'])?.input;
-          if (accInp) setReactiveValue(accInp, resolvedAccNum, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill, noFocus: true });
+          if (accInp) setReactiveValue(accInp, resolvedAccNum, { ignoreUserGuard: forceRefill, respectNonEmpty: !(forceRefill || p.step6?.accountNumber), noFocus: true });
         }
-        if (p.step6.email !== undefined) {
+        if (eff6.email) {
           const emailInp = elems?.emailInput || findEntryByKeywords(entries4, ['ইমেইল', 'email'])?.input;
-          if (emailInp && p.step6.email) setReactiveValue(emailInp, p.step6.email, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill, noFocus: true });
+          if (emailInp) setReactiveValue(emailInp, eff6.email, { ignoreUserGuard: forceRefill, respectNonEmpty: !forceRefill, noFocus: true });
         }
         if (elems?.panel) {
           updateSection6Status();
-          injectSection6Toolbar(elems.panel, ownVal, (useBmS6 ? s6Def.branchText : p.step6.branchText) || getDefaultBankBranch());
+          injectSection6Toolbar(elems.panel, ownVal, eff6.branchText || getDefaultBankBranch());
         }
         activeStepDoneFlags[`${appId}_tab4`] = true;
       }
 
-      // Tab 8 (Step 7: Nominee — uses p.step7_nominee or auto-derives from Step 9 members / Step 2)
+      // Tab 8 (Step 7: Nominee — uses p.step7_nominee first and fills missing fields from Step 9/Step 2)
       const tab8 = document.querySelector('[data-family-card-tab="8"]');
       if (tab8 && isPanelActiveVisible(tab8) && (p.step7_nominee || (Array.isArray(p.step9_members) && p.step9_members.length > 0) || p.step2?.spouseBn) && (forceRefill || !activeStepDoneFlags[`${appId}_tab8`])) {
         await applyActiveAppNominee(tab8, p.step7_nominee, { force: forceRefill });
         activeStepDoneFlags[`${appId}_tab8`] = true;
       }
 
-      // Tab 5 (Step 7/8: Eligibility Questions & Multi-Checkboxes)
+      // Tab 5 (Step 7/8: Eligibility — apply ALL server-supplied fields first, then fill only remaining empty fields via Bookmarklet defaults)
       const tab5 = document.querySelector('[data-family-card-tab="5"]');
-      if (tab5 && isPanelActiveVisible(tab5) && p.step8_eligibility && (forceRefill || !activeStepDoneFlags[`${appId}_tab5`])) {
-        const useBmS8 = isManualOnlyMode && !customizedSteps.has('step8_eligibility');
-        if (useBmS8 && typeof handleSection7Eligibility === 'function') {
-          await handleSection7Eligibility(forceRefill);
-          activeStepDoneFlags[`${appId}_tab5`] = true;
-        } else {
-          const s8 = p.step8_eligibility;
-          // Fix D3: step9_members holds Member 2+ dependents only -> add 1 for Main Applicant!
-          const memberTotal = p.step5?.totalMembers || (Array.isArray(p.step9_members) ? (1 + p.step9_members.length) : 1);
-          const minorCnt = countMinorMembers(p.step9_members || []);
-          const smartChildStr = (minorCnt !== null && (!s8.children_count || s8.children_count === '০'))
-            ? (minorCnt >= 5 ? '৫+' : toBnDigits(minorCnt))
-            : s8.children_count;
-          const smartSpouseEdu = (s8.spouse_education === 'নিরক্ষর' && /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(normalizeBn(p.step2?.maritalStatus || '')))
-            ? 'স্বামী নেই/ প্রযোজ্য নয়'
-            : s8.spouse_education;
-          const smartMemberCountVal = memberTotal > 0 ? toBnDigits(memberTotal) : '';
-          // Fix D2: Compute head_age_band from Step 1 DOB
-          const headAgeNum = computeExactAgeFromDob(p.step1?.dob || '', p.step2?.age || '');
-          const headAgeBandVal = (headAgeNum !== null && typeof resolveHeadAgeBand === 'function')
+      if (tab5 && isPanelActiveVisible(tab5) && (forceRefill || !activeStepDoneFlags[`${appId}_tab5`])) {
+        const s8 = p.step8_eligibility || {};
+        const memberTotal = p.step5?.totalMembers || (Array.isArray(p.step9_members) ? (1 + p.step9_members.length) : 1);
+        const minorCnt = countMinorMembers(p.step9_members || []);
+        const smartChildStr = pickNonEmptyServerStr(
+          s8.children_count || s8.childrenCount,
+          (minorCnt !== null ? (minorCnt >= 5 ? '৫+' : toBnDigits(minorCnt)) : '')
+        );
+        const smartSpouseEdu = ((s8.spouse_education || s8.spouseEducation) === 'নিরক্ষর' && /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(normalizeBn(p.step2?.maritalStatus || '')))
+          ? 'স্বামী নেই/ প্রযোজ্য নয়'
+          : (s8.spouse_education || s8.spouseEducation || '');
+        const smartMemberCountVal = memberTotal > 0 ? toBnDigits(memberTotal) : '';
+        const headAgeNum = computeExactAgeFromDob(p.step1?.dob || '', p.step2?.age || '');
+        const headAgeBandVal = pickNonEmptyServerStr(
+          s8.head_age || s8.headAge,
+          (headAgeNum !== null && typeof resolveHeadAgeBand === 'function')
             ? (resolveHeadAgeBand(headAgeNum)[0] || '')
-            : '';
-          const mapPairs = [
-            [['ক্ষুদ্র নৃগোষ্ঠী'], s8.ethnic_minority],
-            [['বাসস্থানটি'], s8.residence_location],
-            [['মালিকানা ধরণ', 'মালিকানা'], s8.land_ownership],
-            [['খানার সদস্য সংখ্যা'], smartMemberCountVal],
-            [['খানার শিশু সংখ্যা', 'শিশু সংখ্যা'], smartChildStr],
-            [['খানার প্রধানের বয়স', 'খানার প্রধানের বয়স', 'খানা প্রধানের বয়স'], headAgeBandVal],
-            [['খানা প্রধানের শিক্ষা'], s8.head_education],
-            [['স্বামীর শিক্ষা'], smartSpouseEdu],
-            [['পৃথক রান্নাঘর'], s8.separate_kitchen],
-            [['পৃথক খাবার ঘর'], s8.separate_dining],
-            [['ছাদ'], s8.roof_material],
-            [['দেয়াল', 'দেওয়াল'], s8.wall_material],
-            [['পানির উৎস'], s8.water_source],
-            [['জ্বালানির প্রধান উপকরণ'], s8.cooking_fuel],
-            [['এলপিজি গ্যাস ব্যবহারের'], s8.lpg_usage],
-            [['পায়খানা', 'পায়খানা', 'টয়লেট'], s8.toilet_type],
-            [['বিদ্যুৎ লাইনের উৎস'], s8.electricity_source],
-            [['মোট জমির পরিমাণ'], s8.total_land],
-            [['বিদেশে অবস্থানরত'], s8.foreign_remittance],
-            [['শ্রমিক হিসেবে'], s8.labor_sector],
-            [['ডিজেল ব্যবহার'], s8.diesel_usage],
-            [['সরকারি চাকরি', 'চাকরি'], s8.govt_job],
-            [['প্রশিক্ষণ'], s8.social_training],
-            [['অন্য কোনো ভাতা', 'অন্য ভাতা'], s8.safety_net],
-            [['মোট রুম/কক্ষ সংখ্যা', 'রুম/কক্ষ সংখ্যা', 'কক্ষ সংখ্যা'], s8.rooms_val ? toBnDigits(s8.rooms_val) : '']
-          ];
-          const step8ValAliases = {
-            'হ্যাঁ': ['হ্যা', 'হ্যাঁ'],
-            'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই': ['নিরক্ষর', 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'],
-            'নিরক্ষর': ['নিরক্ষর', 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'],
-            'প্রাথমিক': ['ক্লাস ১-৫ এর মধ্যে', 'ক্লাস ১-৫ শ্রেণি পর্যন্ত', 'প্রাথমিক'],
-            'মাধ্যমিক': ['ক্লাস ৬-১২ এর মধ্যে', 'ক্লাস ৬-১২ শ্রেণি পর্যন্ত', 'মাধ্যমিক'],
-            'উচ্চ মাধ্যমিক': ['ক্লাস ৬-১২ এর মধ্যে', 'ক্লাস ৬-১২ শ্রেণি পর্যন্ত', 'উচ্চ মাধ্যমিক'],
-            'ছাত্র/ছাত্রী': ['ক্লাস ৬-১২ এর মধ্যে', 'ক্লাস ৬-১২ শ্রেণি পর্যন্ত', 'ক্লাস ১-৫ এর মধ্যে'],
-            'স্নাতক': ['ক্লাস ১৩ এর উপরে', 'ক্লাস ১৩ শ্রেণির বেশি', 'স্নাতক'],
-            'প্রযোজ্য নয়': ['স্বামী নেই/ প্রযোজ্য নয়', 'প্রযোজ্য নয়'],
-            'স্বামী নেই/ প্রযোজ্য নয়': ['স্বামী নেই/ প্রযোজ্য নয়', 'প্রযোজ্য নয়'],
-            'কাঁচা/অস্বাস্থ্যকর': ['কাঁচা/অস্বাস্থ্যকর', 'পিট/গর্ত'],
-            'ভূমিহীন (০.০০ একর)': ['ভূমিহীন (০.০০ একর)', '০.৫০ একর বা তার কম'],
-            'টিউবওয়েল': ['টিউবওয়েল', 'টিউবওয়েল'],
-            'জাতীয় গ্রিড': ['জাতীয় গ্রিড', 'জাতীয় গ্রিড'],
-            'খড়/পাতা/তুষ/ভূষি': ['খড়/পাতা/তুষ/ভূষি', 'খড়/পাতা/তুষ/ভূষি'],
-            'ইউনিয়ন/পল্লী এলাকায়': ['ইউনিয়ন/পল্লী এলাকায়', 'ইউনিয়ন/পল্লী এলাকায়']
-          };
-          const entries5 = collectTabFieldEntries(tab5);
-          for (const [kws, val] of mapPairs) {
-            if (!val) continue;
-            const baseCands = step8ValAliases[val] || [val];
-            const cands = (kws[0] === 'খানার সদস্য সংখ্যা' && memberTotal >= 10 && !baseCands.includes('১০+'))
-              ? [...baseCands, '১০+']
-              : baseCands;
-            let ok = false;
-            for (const cand of cands) {
-              ok = await selectDropdown(kws, cand, tab5, { respectNonEmpty: false, ignoreUserGuard: forceRefill });
-              if (ok) break;
-            }
-            if (!ok && kws[0] === 'মোট রুম/কক্ষ সংখ্যা') {
-              const roomEntry = findEntryByKeywords(entries5, kws);
-              if (roomEntry?.input) setReactiveValue(roomEntry.input, normalizeDigits(String(val)), { ignoreUserGuard: forceRefill, noFocus: true });
-            }
+            : ''
+        );
+        const mapPairs = [
+          [['ক্ষুদ্র নৃগোষ্ঠী'], s8.ethnic_minority || s8.ethnicMinority],
+          [['বাসস্থানটি'], s8.residence_location || s8.residenceLocation],
+          [['মালিকানা ধরণ', 'মালিকানা'], s8.land_ownership || s8.landOwnership],
+          [['খানার সদস্য সংখ্যা'], smartMemberCountVal],
+          [['খানার শিশু সংখ্যা', 'শিশু সংখ্যা'], smartChildStr],
+          [['খানার প্রধানের বয়স', 'খানার প্রধানের বয়স', 'খানা প্রধানের বয়স'], headAgeBandVal],
+          [['খানা প্রধানের শিক্ষা'], s8.head_education || s8.headEducation],
+          [['স্বামীর শিক্ষা'], smartSpouseEdu],
+          [['পৃথক রান্নাঘর'], s8.separate_kitchen || s8.separateKitchen],
+          [['পৃথক খাবার ঘর'], s8.separate_dining || s8.separateDining],
+          [['ছাদ'], s8.roof_material || s8.roofMaterial],
+          [['দেয়াল', 'দেওয়াল'], s8.wall_material || s8.wallMaterial],
+          [['পানির উৎস'], s8.water_source || s8.waterSource],
+          [['জ্বালানির প্রধান উপকরণ'], s8.cooking_fuel || s8.cookingFuel],
+          [['এলপিজি গ্যাস ব্যবহারের'], s8.lpg_usage || s8.lpgUsage],
+          [['পায়খানা', 'পায়খানা', 'টয়লেট'], s8.toilet_type || s8.toiletType],
+          [['বিদ্যুৎ লাইনের উৎস'], s8.electricity_source || s8.electricitySource],
+          [['মোট জমির পরিমাণ'], s8.total_land || s8.totalLand],
+          [['বিদেশে অবস্থানরত'], s8.foreign_remittance || s8.foreignRemittance],
+          [['শ্রমিক হিসেবে'], s8.labor_sector || s8.laborSector],
+          [['ডিজেল ব্যবহার'], s8.diesel_usage || s8.dieselUsage],
+          [['সরকারি চাকরি', 'চাকরি'], s8.govt_job || s8.govtJob],
+          [['প্রশিক্ষণ'], s8.social_training || s8.socialTraining || p.step5?.socialTraining],
+          [['অন্য কোনো ভাতা', 'অন্য ভাতা'], s8.safety_net || s8.safetyNet],
+          [['মোট রুম/কক্ষ সংখ্যা', 'রুম/কক্ষ সংখ্যা', 'কক্ষ সংখ্যা'], (s8.rooms_val ?? s8.rooms) ? toBnDigits(s8.rooms_val ?? s8.rooms) : '']
+        ];
+        const step8ValAliases = {
+          'হ্যাঁ': ['হ্যা', 'হ্যাঁ'],
+          'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই': ['নিরক্ষর', 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'],
+          'নিরক্ষর': ['নিরক্ষর', 'কোনো প্রাতিষ্ঠানিক শিক্ষা নেই'],
+          'প্রাথমিক': ['ক্লাস ১-৫ এর মধ্যে', 'ক্লাস ১-৫ শ্রেণি পর্যন্ত', 'প্রাথমিক'],
+          'মাধ্যমিক': ['ক্লাস ৬-১২ এর মধ্যে', 'ক্লাস ৬-১২ শ্রেণি পর্যন্ত', 'মাধ্যমিক'],
+          'উচ্চ মাধ্যমিক': ['ক্লাস ৬-১২ এর মধ্যে', 'ক্লাস ৬-১২ শ্রেণি পর্যন্ত', 'উচ্চ মাধ্যমিক'],
+          'ছাত্র/ছাত্রী': ['ক্লাস ৬-১২ এর মধ্যে', 'ক্লাস ৬-১২ শ্রেণি পর্যন্ত', 'ক্লাস ১-৫ এর মধ্যে'],
+          'স্নাতক': ['ক্লাস ১৩ এর উপরে', 'ক্লাস ১৩ শ্রেণির বেশি', 'স্নাতক'],
+          'প্রযোজ্য নয়': ['স্বামী নেই/ প্রযোজ্য নয়', 'প্রযোজ্য নয়'],
+          'স্বামী নেই/ প্রযোজ্য নয়': ['স্বামী নেই/ প্রযোজ্য নয়', 'প্রযোজ্য নয়'],
+          'কাঁচা/অস্বাস্থ্যকর': ['কাঁচা/অস্বাস্থ্যকর', 'পিট/গর্ত'],
+          'ভূমিহীন (০.০০ একর)': ['ভূমিহীন (০.০০ একর)', '০.৫০ একর বা তার কম'],
+          'টিউবওয়েল': ['টিউবওয়েল', 'টিউবওয়েল'],
+          'জাতীয় গ্রিড': ['জাতীয় গ্রিড', 'জাতীয় গ্রিড'],
+          'খড়/পাতা/তুষ/ভূষি': ['খড়/পাতা/তুষ/ভূষি', 'খড়/পাতা/তুষ/ভূষি'],
+          'ইউনিয়ন/পল্লী এলাকায়': ['ইউনিয়ন/পল্লী এলাকায়', 'ইউনিয়ন/পল্লী এলাকায়']
+        };
+        const entries5 = collectTabFieldEntries(tab5);
+        for (const [kws, val] of mapPairs) {
+          if (val === undefined || val === null || String(val).trim() === '') continue;
+          const baseCands = step8ValAliases[val] || [val];
+          const cands = (kws[0] === 'খানার সদস্য সংখ্যা' && memberTotal >= 10 && !baseCands.includes('১০+'))
+            ? [...baseCands, '১০+']
+            : baseCands;
+          let ok = false;
+          for (const cand of cands) {
+            ok = await selectDropdown(kws, cand, tab5, { respectNonEmpty: false, ignoreUserGuard: forceRefill });
+            if (ok) break;
           }
-          if (Array.isArray(s8.floor_materials) && s8.floor_materials.length > 0) {
-            await setPortalMultiCheckboxes(tab5, ['মেঝে বা ফ্লোর', 'ফ্লোর'], s8.floor_materials, forceRefill);
+          if (!ok && kws[0] === 'মোট রুম/কক্ষ সংখ্যা') {
+            const roomEntry = findEntryByKeywords(entries5, kws);
+            if (roomEntry?.input) setReactiveValue(roomEntry.input, normalizeDigits(String(val)), { ignoreUserGuard: forceRefill, respectNonEmpty: false, noFocus: true });
           }
-          if (Array.isArray(s8.assets_owned) && s8.assets_owned.length > 0) {
-            await setPortalMultiCheckboxes(tab5, ['পরিসম্পদ'], s8.assets_owned, forceRefill);
-          }
-          injectSection7Toolbar(tab5, trackSection5Data());
-          updateSummaryBadge(true);
-          activeStepDoneFlags[`${appId}_tab5`] = true;
         }
+        if (Array.isArray(s8.floor_materials) && s8.floor_materials.length > 0) {
+          await setPortalMultiCheckboxes(tab5, ['মেঝে বা ফ্লোর', 'ফ্লোর'], s8.floor_materials, true);
+        }
+        if (Array.isArray(s8.assets_owned) && s8.assets_owned.length > 0) {
+          await setPortalMultiCheckboxes(tab5, ['পরিসম্পদ'], s8.assets_owned, true);
+        }
+        if (typeof handleSection7Eligibility === 'function') {
+          await handleSection7Eligibility(false);
+        }
+        injectSection7Toolbar(tab5, trackSection5Data());
+        updateSummaryBadge(true);
+        activeStepDoneFlags[`${appId}_tab5`] = true;
       }
 
       // Tab 6 (Step 8/9: Family Members — ignore Member 1 preloaded entry; portal auto-loads Card 1 from Main Applicant)
@@ -24921,7 +25074,7 @@ ${JSON.stringify(sourceOnly)}`;
               gov_card_type: m.govCardType || '',
               social_training: m.socialTraining || ''
             };
-            if (!m.religion && (!p.step2?.religion || isManualOnlyMode)) {
+            if (!m.religion && !p.step2?.religion) {
               memberCardData.religion = getSavedMemberDefaults().religion || 'ইসলাম';
             }
             await fillMemberCard(card, memberCardData);
@@ -24929,37 +25082,26 @@ ${JSON.stringify(sourceOnly)}`;
           }
         }
         const extraCards = depCards.filter((dc) => !usedCards.has(dc));
-        let extraWarnEl = tab6.querySelector('#fc-s6-extra-cards-warn');
-        if (extraCards.length > 0) {
-          if (!extraWarnEl) {
-            extraWarnEl = document.createElement('div');
-            extraWarnEl.id = 'fc-s6-extra-cards-warn';
-            extraWarnEl.style.cssText = 'background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;border-radius:10px;padding:9px 12px;margin:8px 0;font-weight:800;font-size:12.5px;';
-            const wrap6 = tab6.querySelector('.v-expansion-panel-content__wrap') || tab6;
-            wrap6.insertBefore(extraWarnEl, wrap6.firstChild);
-          }
-          extraWarnEl.textContent = `⚠️ সতর্কতা: পোর্টালে অতিরিক্ত ${toBnDigits(extraCards.length)}টি সদস্য কার্ড আছে যা এই আবেদনের তালিকায় নেই — অপ্রয়োজনীয় কার্ড মুছে ফেলুন!`;
-        } else if (extraWarnEl) {
-          extraWarnEl.remove();
-        }
+        if (typeof syncPortalExtraMemberCardsWarning === 'function') syncPortalExtraMemberCardsWarning(tab6, extraCards.length);
         if (typeof handleSection5AndCrossMatch === 'function') handleSection5AndCrossMatch();
         if (typeof handleSection7Eligibility === 'function') await handleSection7Eligibility(false);
         activeStepDoneFlags[`${appId}_tab6`] = true;
       }
 
-      // Tab 10 (Step 10: 2500 BDT Money Distribution — respect local saved custom dist unless step10_money explicitly customized)
+      // Tab 10 (Step 10: 2500 BDT Money Distribution — server data wins first if valid 2500; auto-fill only if missing)
       const tab10 = document.querySelector('[data-family-card-tab="10"]');
       if (tab10 && isPanelActiveVisible(tab10) && (forceRefill || !activeStepDoneFlags[`${appId}_tab10`])) {
         const s9Elems = typeof getSection9MoneyElements === 'function' ? getSection9MoneyElements() : null;
         if (s9Elems && typeof applyMoneyDistribution === 'function') {
-          const useBmS10 = isManualOnlyMode && !customizedSteps.has('step10_money');
-          const savedMoneyDist = useBmS10 ? safeJsonParse(localStorage.getItem('fc_custom_money_dist'), null) : null;
+          const srvMoneySum = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other']
+            .reduce((acc, k) => acc + (Number(p.step10_money?.[k] || 0) || 0), 0);
+          const hasValidAppMoney = Boolean(p.step10_money && srvMoneySum === 2500);
+          const savedMoneyDist = !hasValidAppMoney ? safeJsonParse(localStorage.getItem('fc_custom_money_dist'), null) : null;
           const hasSavedMoney = savedMoneyDist && Number(savedMoneyDist.total) === 2500;
-          const hasValidAppMoney = !useBmS10 && p.step10_money && Number(p.step10_money.total) === 2500;
-          const rawDist = hasSavedMoney
-            ? savedMoneyDist
-            : (hasValidAppMoney
-              ? p.step10_money
+          const rawDist = hasValidAppMoney
+            ? p.step10_money
+            : (hasSavedMoney
+              ? savedMoneyDist
               : (typeof computeAIDemandDistribution === 'function' && typeof scrapeFamilyConditionsForAI === 'function'
                 ? computeAIDemandDistribution(scrapeFamilyConditionsForAI())
                 : p.step10_money || {}));
@@ -24967,7 +25109,7 @@ ${JSON.stringify(sourceOnly)}`;
             ? balanceMoneyDistributionTo2500(rawDist)
             : rawDist;
           applyMoneyDistribution(s9Elems.fields, balancedDist, false, {
-            forceOverwrite: forceRefill,
+            forceOverwrite: forceRefill || hasValidAppMoney,
             silent: !forceRefill
           });
           activeStepDoneFlags[`${appId}_tab10`] = true;
@@ -25104,8 +25246,8 @@ ${JSON.stringify(sourceOnly)}`;
         blockers.push({ id: 'SUP-SCRIPT-PURITY', step: 2, text: `ধাপ ২: ${label} (ইংরেজি)-তে বাংলা/অকার্যকর লেখা রয়েছে: "${enV}"` });
         score -= 8;
       }
-      if (bnV && enV && hasBn(bnV) && hasEn(enV) && typeof simpleBnToEnUpper === 'function' && typeof isSamePersonName === 'function') {
-        const expectedEn = simpleBnToEnUpper(bnV);
+      if (bnV && enV && hasBn(bnV) && hasEn(enV) && typeof transliterateBnToEn === 'function' && typeof isSamePersonName === 'function') {
+        const expectedEn = transliterateBnToEn(bnV);
         if (expectedEn && expectedEn.length >= 3 && !isSamePersonName(expectedEn, enV)) {
           warnings.push({ id: 'SUP-TRANSLIT-MISMATCH', step: 2, text: `ধাপ ২: ${label}-এর বাংলা ("${bnV}") ও ইংরেজি ("${enV}") বানানে অমিল/ক্রস-স্ক্যান লিক থাকতে পারে।` });
           score -= 5;
@@ -25447,6 +25589,18 @@ ${JSON.stringify(sourceOnly)}`;
     return 1;
   }
 
+  function mergeScopedAutoFixes(baseObj = {}, additionObj = {}) {
+    const out = { ...(baseObj || {}) };
+    for (const [k, v] of Object.entries(additionObj || {})) {
+      if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+        out[k] = { ...out[k], ...v };
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
   function scopeBmAutoFixes(autoFixes = {}, targetStep = null) {
     if (!autoFixes || typeof autoFixes !== 'object') return {};
     if (!targetStep) return { ...autoFixes };
@@ -25597,7 +25751,7 @@ ${JSON.stringify(sourceOnly)}`;
         : '🛡️ পূর্ণ আবেদন (ধাপ ১–১১) সুপারভাইজার অডিট (🔒 রিড-অনলি)';
     }
     if (btnAuditEl) {
-      btnAuditEl.textContent = targetStep ? `🔍 ধাপ ${toBnDigits(targetStep)} স্ক্যান (রিড-অনলি)` : '🔍 পূর্ণ স্ক্যান (ধাপ ১–১১)';
+      btnAuditEl.textContent = targetStep ? `🤖 ধাপ ${toBnDigits(targetStep)} AI স্ক্যান (রিড-অনলি)` : '🤖 পূর্ণ AI স্ক্যান (ধাপ ১–১১)';
     }
 
     const p = buildMergedBookmarkletPayload();
@@ -25618,7 +25772,7 @@ ${JSON.stringify(sourceOnly)}`;
         if (w?.reason_bn && !mergedWarnings.some((x) => x.text === w.reason_bn)) mergedWarnings.push({ step: wStep, confirm_required: w.confirm_required, text: w.reason_bn });
       }
       if (effectiveAiResults.auto_fixes) {
-        Object.assign(mergedFixes, scopeBmAutoFixes(effectiveAiResults.auto_fixes, targetStep));
+        Object.assign(mergedFixes, mergeScopedAutoFixes(mergedFixes, scopeBmAutoFixes(effectiveAiResults.auto_fixes, targetStep)));
       }
     }
     const aiCompatibleForStep = effectiveAiResults && (!targetStep || Number(effectiveAiResults.scoped_step) === targetStep);
@@ -25689,6 +25843,19 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     const parts = [];
+    if (effectiveAiResults) {
+      const riskLvl = String(effectiveAiResults.risk_level || (mergedBlockers.length ? 'critical' : (finalScore < 85 ? 'medium' : 'low'))).toUpperCase();
+      const sumBg = mergedBlockers.length ? '#fef2f2' : (finalScore >= 85 ? '#f0fdf4' : '#fffbeb');
+      const sumBrd = mergedBlockers.length ? '#fca5a5' : (finalScore >= 85 ? '#86efac' : '#fde047');
+      const sumFg = mergedBlockers.length ? '#991b1b' : (finalScore >= 85 ? '#166534' : '#854d0e');
+      parts.push(`<div style="background:${sumBg}; border:1px solid ${sumBrd}; color:${sumFg}; padding:6px 8px; border-radius:7px; margin-bottom:5px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+          <b>🤖 AI সুপারভাইজার: ${toBnDigits(finalScore)}/১০০ (${escapeHtml(riskLvl)})</b>
+          ${effectiveAiResults.model_used ? `<span style="font-size:10px; opacity:0.8;">${escapeHtml(effectiveAiResults.model_used)}</span>` : ''}
+        </div>
+        ${effectiveAiResults.summary_bn ? `<div style="margin-top:3px;">${escapeHtml(effectiveAiResults.summary_bn)}</div>` : ''}
+      </div>`);
+    }
     if (effectiveAiResults?.detected_wall_material && (!targetStep || targetStep === 3 || targetStep === 8)) {
       parts.push(`<div style="background:#eff6ff; border:1px solid #93c5fd; color:#1e40af; padding:5px 8px; border-radius:6px; margin-bottom:5px;">🏠 ঘরের ছবি Vision AI: <b>${escapeHtml(effectiveAiResults.detected_wall_material)}</b></div>`);
     }
@@ -25857,7 +26024,7 @@ ${JSON.stringify(sourceOnly)}`;
           showToast(targetStep ? `✅ ধাপ ${toBnDigits(targetStep)}-এর সুপারভাইজার অডিট সম্পন্ন হয়েছে!` : '✅ সুপারভাইজার পূর্ণ রিড-অনলি স্ক্যান সম্পন্ন হয়েছে!');
         } finally {
           btnAudit.disabled = false;
-          btnAudit.textContent = targetStep ? `🔍 ধাপ ${toBnDigits(targetStep)} স্ক্যান (রিড-অনলি)` : '🔍 পূর্ণ স্ক্যান (ধাপ ১–১১)';
+          btnAudit.textContent = targetStep ? `🤖 ধাপ ${toBnDigits(targetStep)} AI স্ক্যান (রিড-অনলি)` : '🤖 পূর্ণ AI স্ক্যান (ধাপ ১–১১)';
         }
       };
     }
@@ -25944,6 +26111,7 @@ ${JSON.stringify(sourceOnly)}`;
               context: {
                 mode: 'autopilot',
                 step: targetStep || null,
+                aiProvider: typeof savedAiProvider !== 'undefined' ? savedAiProvider : 'economy',
                 houseImage: (!targetStep || targetStep === 3 || targetStep === 8) ? (activeLockedMedia?.houseData || '') : ''
               }
             }),
@@ -26015,11 +26183,25 @@ ${JSON.stringify(sourceOnly)}`;
     const btns = Array.from(panel.querySelectorAll('button, [role="button"]')).filter((b) => {
       if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
       const t = String(b.textContent || '').trim();
-      return /সাবমিট|আবেদন জমা|জমা দিন|সংরক্ষণ|Submit/i.test(t);
+      return /সাবমিট|আবেদন জমা|জমা দিন|সংরক্ষণ|Submit/i.test(t) && !/খসড়া|ড্রাফট|বাতিল|পূর্ববর্তী|Previous|Back|Cancel/i.test(t);
     });
     if (!btns.length) return false;
     btns[btns.length - 1].click();
     return true;
+  }
+
+  function schedulePostSubmitCompletionCheck(appId, reason) {
+    let attempt = 0;
+    const check = () => {
+      attempt++;
+      if (!activeLockedApp || activeLockedApp.appId !== appId) return;
+      if (scrapeFamilyId()) {
+        completeActiveLockedApp(reason);
+        return;
+      }
+      if (attempt < 5) setTimeout(check, 1200);
+    };
+    setTimeout(check, 1800);
   }
 
   function showBmPreSubmitConfirmModal(sup, panel11, appId) {
@@ -26058,11 +26240,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
       const clicked = clickPortalFinalSubmit(panel11);
       if (clicked) {
-        setTimeout(() => {
-          if (activeLockedApp && activeLockedApp.appId === appId && scrapeFamilyId()) {
-            completeActiveLockedApp(bypassed ? 'autopilot_bypass_submit' : 'autopilot_collector_confirmed');
-          }
-        }, 2200);
+        schedulePostSubmitCompletionCheck(appId, bypassed ? 'autopilot_bypass_submit' : 'autopilot_collector_confirmed');
       } else {
         showToast('⚠️ সাবমিট বাটন পাওয়া যায়নি — অনুগ্রহ করে নিজেই সাবমিট দিন।');
       }
@@ -26215,11 +26393,7 @@ ${JSON.stringify(sourceOnly)}`;
             setAutoPilotActiveState(false);
             renderTopQueueBar();
             if (clicked) {
-              setTimeout(() => {
-                if (activeLockedApp && activeLockedApp.appId === appId && scrapeFamilyId()) {
-                  completeActiveLockedApp('autopilot_auto_submit');
-                }
-              }, 2200);
+              schedulePostSubmitCompletionCheck(appId, 'autopilot_auto_submit');
             } else {
               showToast(`🛑 সাবমিট বাটন পাওয়া যায়নি${scoreTxt} — অনুগ্রহ করে নিজেই সাবমিট দিন।`);
             }
@@ -26300,12 +26474,7 @@ ${JSON.stringify(sourceOnly)}`;
           renderTopQueueBar();
           if (typeof applyActiveAppForVisibleTabs === 'function') await applyActiveAppForVisibleTabs(true);
           if (openSupervisor) {
-            const mEl = document.getElementById('fc-bm-modal');
-            if (mEl) {
-              mEl.style.display = 'flex';
-              if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
-              if (typeof switchBmTab === 'function') switchBmTab('supervisor');
-            }
+            openAssistantModalForTab({ initialTab: 'supervisor' });
           }
           showToast(`✅ সার্ভার থেকে "${fullApp.applicantNameBn || fullApp.canonicalDocNumber}" লোড হয়েছে!`);
         };
@@ -27039,14 +27208,17 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }, 4000);
 
-  function showToast(msg) {
+  let _fcToastTimer = null;
+  function showToast(msg, durationMs = 4000) {
+    clearTimeout(_fcToastTimer);
     const existing = document.querySelector('.fc-bm-toast');
     if (existing) existing.remove();
     const t = document.createElement('div');
     t.className = 'fc-bm-toast';
     t.textContent = msg;
     document.body.appendChild(t);
-    setTimeout(() => { t.remove(); }, 4000);
+    const waitMs = Math.max(1500, Number(durationMs) || 4000);
+    _fcToastTimer = setTimeout(() => { if (t.isConnected) t.remove(); }, waitMs);
   }
 
   showToast('🚀 Family Card সহকারী (v2.0.0) প্রস্তুত! স্টেপ ১-৯ অটো-ফিল, রুম মেসেজ বা সারসংক্ষেপ চাপুন।');

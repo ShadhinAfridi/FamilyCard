@@ -54,14 +54,19 @@ async function build() {
     throw minResult.error;
   }
 
-  // 1. Pure minified JS (for remote <script src> and fetch() loader on mobile Chrome)
+  // 1. Pure minified JS (compact UTF-8 for remote <script src> and mobile loader)
   const rawMinCode = minResult.code;
 
-  // 2. Full inline bookmarklet (for desktop drag & drop)
-  const bookmarkletCode = 'javascript:' + encodeURI(rawMinCode).replace(/#/g, '%23');
+  // 2. Full inline bookmarklet (ascii_only pass prevents %E0%A6%... UTF-8 URI inflation on desktop drag & drop)
+  const asciiUriMin = await Terser.minify(rawMinCode, {
+    compress: false,
+    mangle: false,
+    format: { ascii_only: true, comments: false }
+  });
+  const bookmarkletCode = 'javascript:' + encodeURI((asciiUriMin && asciiUriMin.code) || rawMinCode).replace(/#/g, '%23');
 
-  // 3. Tiny 1-line Mobile Chrome Loader Bookmarklet (Hardened: Cloudflare Pages primary + retry + HTML rejection + offline localStorage fallback)
-  const mobileLoaderCode = "javascript:!function(){if(window.__fcOpenModal)return void window.__fcOpenModal();var k='fc_app_v19',u='https://familycard-10n.pages.dev/bookmarklet/app.min.js',c=null;try{c=localStorage.getItem(k)}catch(e){}var f=function(url,ms){var ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},ms):0;return fetch(url+'?t='+Date.now(),ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'}).then(function(r){clearTimeout(tm);if(!r.ok)throw 0;return r.text()}).then(function(t){if(!t||t.length<=999||/^\\s*</.test(t))throw 0;return t}).catch(function(e){clearTimeout(tm);throw e})};f(u,6000).catch(function(){return f(u,4500)}).then(function(t){try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t)}catch(e){}(0,eval)(t)}).catch(function(){if(c&&c.length>999&&!/^\\s*</.test(c))try{(0,eval)(c);return}catch(e){}var s=document.createElement('script');s.src=u+'?t='+Date.now();(document.head||document.documentElement).appendChild(s)})}();";
+  // 3. Tiny 1-line Mobile Chrome Loader Bookmarklet (Hardened: in-flight lock + visual toast + Cache API / localStorage fallback)
+  const mobileLoaderCode = "javascript:!function(){if(window.__fcOpenModal)return void window.__fcOpenModal();if(window.__fcBmL)return;window.__fcBmL=1;var k='fc_app_v19',u='https://familycard-10n.pages.dev/bookmarklet/app.min.js',c=null,d=document,b=d.body||d.documentElement,ld=d.createElement('div');try{c=localStorage.getItem(k)}catch(e){}ld.textContent='⏳ Family Card সহকারী লোড হচ্ছে...';ld.style.cssText='position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#0f172a;color:#fff;padding:8px 14px;border-radius:999px;font:700 12px/1.3 sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.35)';if(b)try{b.appendChild(ld)}catch(e){}var cl=function(){window.__fcBmL=0;try{if(ld&&ld.parentNode)ld.parentNode.removeChild(ld)}catch(e){}},f=function(url,ms){var ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},ms):0;return fetch(url+'?t='+Date.now(),ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'}).then(function(r){clearTimeout(tm);if(!r.ok)throw 0;return r.text()}).then(function(t){if(!t||t.length<=999||/^\\s*</.test(t))throw 0;return t}).catch(function(e){clearTimeout(tm);throw e})},sv=function(t){try{if(window.caches)caches.open('fc_bm_v19').then(function(ch){ch.put(u,new Response(t,{headers:{'Content-Type':'application/javascript'}}))}).catch(function(){})}catch(e){}try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t)}catch(e){}};f(u,6000).catch(function(){return f(u,4500)}).then(function(t){cl();sv(t);(0,eval)(t)}).catch(function(){if(c&&c.length>999&&!/^\\s*</.test(c)){cl();try{(0,eval)(c);return}catch(e){}}var rn=function(){cl();var s=d.createElement('script');s.src=u+'?t='+Date.now();(d.head||b).appendChild(s)};try{if(window.caches){caches.open('fc_bm_v19').then(function(ch){return ch.match(u)}).then(function(r){return r?r.text():Promise.reject(0)}).then(function(t){cl();(0,eval)(t)}).catch(rn)}else rn()}catch(e){rn()}})}();";
 
   // 4. Tampermonkey / Violentmonkey Userscript for automatic execution on mobile & desktop
   const userScriptHeader = `// ==UserScript==

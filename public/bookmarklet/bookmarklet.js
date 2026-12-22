@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  if (window.__familyCardAssistantLoaded) {
+  if (window.__familyCardAssistantLoaded === true) {
     if (typeof window.__fcOpenModal === 'function') {
       window.__fcOpenModal();
       return;
@@ -18,7 +18,12 @@
       return;
     }
   }
-  window.__familyCardAssistantLoaded = true;
+  window.__familyCardAssistantLoaded = 'loading';
+  setTimeout(() => {
+    if (window.__familyCardAssistantLoaded === 'loading') {
+      window.__familyCardAssistantLoaded = false;
+    }
+  }, 0);
 
   console.log('[FamilyCard Assistant v2.0.0] Initializing on target portal...');
 
@@ -2090,9 +2095,9 @@
   if (!localStorage.getItem('fc_model_default_v2')) {
     const prevGem = localStorage.getItem('fc_gemini_model');
     if (!prevGem || prevGem === 'gemini-3.1-flash-lite') {
-      localStorage.setItem('fc_gemini_model', DEFAULT_GEMINI_MODEL);
+      safeSetLocalStorage('fc_gemini_model', DEFAULT_GEMINI_MODEL);
     }
-    localStorage.setItem('fc_model_default_v2', '1');
+    safeSetLocalStorage('fc_model_default_v2', '1');
   }
 
   let lastExtractedData = null;
@@ -2914,11 +2919,11 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     #fc-bm-summary-btn.warn { background: linear-gradient(135deg, #b45309, #92400e); }
     #fc-bm-summary-btn.ready { background: linear-gradient(135deg, #15803d, #166534); }
     @media (max-width: 520px) {
-      #fc-bm-dock { bottom: 72px; right: 8px; gap: 5px; padding: 5px; border-radius: 20px; }
+      #fc-bm-dock { bottom: 72px; right: 8px; gap: 6px; padding: 6px; border-radius: 22px; }
       #fc-bm-fab, #fc-bm-chat-btn, #fc-bm-summary-btn, #fc-bm-house-dock-btn, #fc-bm-backup-dock-btn, #fc-bm-turbo-btn, #fc-bm-timer-btn {
-        min-height: 38px; padding: 6px 10px; font-size: 11.5px;
+        min-height: 42px; padding: 7px 11px; font-size: 11.5px;
       }
-      #fc-bm-dock-toggle { width: 38px; height: 38px; font-size: 14px; }
+      #fc-bm-dock-toggle { width: 42px; height: 42px; font-size: 14px; }
     }
     .fc-chat-feed {
       background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 10px;
@@ -8186,22 +8191,42 @@ ${JSON.stringify(sourceOnly)}`;
   function safeSetLocalStorage(key, val) {
     try {
       localStorage.setItem(key, val);
+      return true;
     } catch (e) {
       try {
+        for (const staleLoader of ['fc_app_v15', 'fc_app_v16', 'fc_app_v17', 'fc_app_v18']) {
+          if (staleLoader !== key) localStorage.removeItem(staleLoader);
+        }
         const backupKeys = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && (k.startsWith('fc_step_backup_') || k.startsWith('fc_nid_backup_'))) backupKeys.push(k);
+        const queueKeys = [];
+        if (typeof localStorage.key === 'function') {
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k || k === key) continue;
+            if (k.startsWith('fc_step_backup_') || k.startsWith('fc_nid_backup_')) backupKeys.push(k);
+            else if (k.startsWith('fc_queue_cache_')) queueKeys.push(k);
+          }
         }
-        localStorage.removeItem('fc_app_v18');
-        localStorage.removeItem('fc_app_v15');
         if (backupKeys.length > 0) {
-          backupKeys.slice(0, Math.max(2, Math.ceil(backupKeys.length / 2))).forEach(k => {
-            if (k !== key) localStorage.removeItem(k);
-          });
+          backupKeys.slice(0, Math.max(2, Math.ceil(backupKeys.length / 2))).forEach((k) => localStorage.removeItem(k));
         }
+        if (queueKeys.length > 0) {
+          queueKeys.forEach((k) => localStorage.removeItem(k));
+        }
+        try {
+          if (key !== 'fc_scan_history') localStorage.removeItem('fc_scan_history');
+        } catch (_) {}
         localStorage.setItem(key, val);
-      } catch (_) {}
+        return true;
+      } catch (_) {
+        try {
+          if (key !== 'fc_app_v19') localStorage.removeItem('fc_app_v19');
+          localStorage.setItem(key, val);
+          return true;
+        } catch (__) {
+          return false;
+        }
+      }
     }
   }
 
@@ -18989,7 +19014,8 @@ ${JSON.stringify(sourceOnly)}`;
   function balanceMoneyDistributionTo2500(rawDist = {}) {
     const dist = {};
     for (const key of MONEY_BUCKET_KEYS) {
-      const n = Number(rawDist[key] ?? 0);
+      const cleaned = normalizeDigits(String(rawDist[key] ?? 0)).replace(/[^0-9.\-]/g, '');
+      const n = Number(cleaned || 0);
       dist[key] = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
     }
     const sum = MONEY_BUCKET_KEYS.reduce((acc, k) => acc + dist[k], 0);
@@ -21138,11 +21164,11 @@ ${JSON.stringify(sourceOnly)}`;
   const myClientId = (() => {
     const saved = String(localStorage.getItem('fc_client_id') || '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 24);
     if (saved && saved.startsWith('bm_')) {
-      if (saved !== localStorage.getItem('fc_client_id')) localStorage.setItem('fc_client_id', saved);
+      if (saved !== localStorage.getItem('fc_client_id')) safeSetLocalStorage('fc_client_id', saved);
       return saved;
     }
     const id = 'bm_' + Math.random().toString(36).replace(/[^a-z0-9]/g, '').slice(0, 8).padEnd(6, '0');
-    localStorage.setItem('fc_client_id', id);
+    safeSetLocalStorage('fc_client_id', id);
     return id;
   })();
   let roomCode = normalizeRoomCode(localStorage.getItem('fc_room_code') || 'FC-101');
@@ -22954,13 +22980,16 @@ ${JSON.stringify(sourceOnly)}`;
     try {
       const cleanRoom = normalizeRoomCode(targetRoom || 'FC-101');
       const rKey = `${QUEUE_CACHE_STORAGE_PREFIX}${cleanRoom}`;
-      localStorage.setItem(rKey, JSON.stringify({
+      const payloadStr = JSON.stringify({
         room: cleanRoom,
         applications: Array.isArray(appsList) ? appsList.slice(0, 500) : [],
         summary: summaryObj || null,
         cachedAtMs: Date.now()
-      }));
-    } catch (_) {}
+      });
+      return typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(rKey, payloadStr) : (localStorage.setItem(rKey, payloadStr), true);
+    } catch (_) {
+      return false;
+    }
   }
 
   function pickNonEmptyServerStr(val, fallback = '') {
@@ -23060,10 +23089,11 @@ ${JSON.stringify(sourceOnly)}`;
     try {
       if (activeLockedApp) {
         const ser = JSON.stringify(activeLockedApp);
-        sessionStorage.setItem(ACTIVE_APP_SESSION_KEY, ser);
-        localStorage.setItem(ACTIVE_APP_SESSION_KEY, ser);
+        try { sessionStorage.setItem(ACTIVE_APP_SESSION_KEY, ser); } catch (_) {}
+        if (typeof safeSetLocalStorage === 'function') safeSetLocalStorage(ACTIVE_APP_SESSION_KEY, ser);
+        else localStorage.setItem(ACTIVE_APP_SESSION_KEY, ser);
       } else {
-        sessionStorage.removeItem(ACTIVE_APP_SESSION_KEY);
+        try { sessionStorage.removeItem(ACTIVE_APP_SESSION_KEY); } catch (_) {}
         localStorage.removeItem(ACTIVE_APP_SESSION_KEY);
       }
     } catch (_) {}
@@ -23100,7 +23130,7 @@ ${JSON.stringify(sourceOnly)}`;
       ov.id = 'fc-bm-nidref-lightbox';
       ov.setAttribute('role', 'dialog');
       ov.setAttribute('aria-modal', 'true');
-      ov.style.cssText = 'position:fixed; inset:0; width:100%; height:100dvh; z-index:10060; background:rgba(15,23,42,0.88); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px; box-sizing:border-box;';
+      ov.style.cssText = 'position:fixed; inset:0; width:100%; height:100dvh; z-index:2147483645; background:rgba(15,23,42,0.88); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px; box-sizing:border-box;';
       ov.innerHTML = '<div style="max-width:92%; max-height:86dvh; background:#fff; border-radius:12px; padding:10px; box-shadow:0 20px 50px rgba(0,0,0,0.5); text-align:center;"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:12px;"><strong id="fc-bm-nidref-title" style="color:#0f172a; font-size:13px;"></strong><button type="button" id="fc-bm-nidref-close" style="border:none; background:#b91c1c; color:#fff; border-radius:8px; min-height:38px; padding:6px 12px; font-weight:700; cursor:pointer;">✕ বন্ধ</button></div><img id="fc-bm-nidref-img" style="max-width:86vw; max-height:72dvh; object-fit:contain; border-radius:6px; border:1px solid #cbd5e1;"></div>';
       document.body.appendChild(ov);
       ov.addEventListener('click', (e) => { if (e.target === ov) { ov.style.display = 'none'; syncBmModalBodyLock(); } });
@@ -23141,8 +23171,8 @@ ${JSON.stringify(sourceOnly)}`;
       const arr = safeJsonParse(localStorage.getItem(PENDING_SUBMITTED_APPS_KEY), []);
       const next = (Array.isArray(arr) ? arr : []).filter((x) => x && x.appId !== item.appId);
       next.push({ ...item, ts: item.ts || Date.now(), syncState: 'pending', attempts: Number(item.attempts || 0) });
-      localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, JSON.stringify(next.slice(-30)));
-      return true;
+      const ser = JSON.stringify(next.slice(-30));
+      return typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(PENDING_SUBMITTED_APPS_KEY, ser) : (localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, ser), true);
     } catch (error) {
       console.warn('[FamilyCard] Could not persist pending submission status:', error);
       return false;
@@ -23186,7 +23216,9 @@ ${JSON.stringify(sourceOnly)}`;
           lastError: String(r?.json?.error || (status ? `HTTP ${status}` : 'নেটওয়ার্ক ত্রুটি')).slice(0, 180)
         });
       }
-      localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, JSON.stringify(remaining));
+      const remStr = JSON.stringify(remaining);
+      if (typeof safeSetLocalStorage === 'function') safeSetLocalStorage(PENDING_SUBMITTED_APPS_KEY, remStr);
+      else localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, remStr);
     } catch (error) {
       console.warn('[FamilyCard] Submission status sync failed:', error);
     } finally {
@@ -23200,10 +23232,9 @@ ${JSON.stringify(sourceOnly)}`;
     if (!item) return;
     item.syncState = 'pending';
     item.lastError = '';
-    try {
-      localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, JSON.stringify(pending));
-    } catch (error) {
-      console.warn('[FamilyCard] Could not persist submission retry request:', error);
+    const pendStr = JSON.stringify(pending);
+    const savedRetry = typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(PENDING_SUBMITTED_APPS_KEY, pendStr) : (() => { try { localStorage.setItem(PENDING_SUBMITTED_APPS_KEY, pendStr); return true; } catch (_) { return false; } })();
+    if (!savedRetry) {
       showToast('❌ সার্ভার স্ট্যাটাস পুনরায় সিঙ্ক করার অনুরোধ সংরক্ষণ করা যায়নি।');
       return;
     }
@@ -23290,8 +23321,11 @@ ${JSON.stringify(sourceOnly)}`;
       .fc-tq-chip.done { opacity: 0.74; border-color: #86efac; }
       .fc-tq-btn {
         border: 1px solid rgba(255,255,255,0.24); background: rgba(255,255,255,0.12);
-        color: #fff; border-radius: 8px; padding: 4px 9px; min-height: 30px; font-size: 11px; font-weight: 700; cursor: pointer;
+        color: #fff; border-radius: 8px; padding: 5px 10px; min-height: 36px; font-size: 11px; font-weight: 700; cursor: pointer;
         transition: background 0.14s ease, transform 0.14s ease;
+      }
+      @media (max-width: 520px) {
+        .fc-tq-btn { min-height: 40px; padding: 6px 10px; }
       }
       .fc-tq-btn:hover { background: rgba(255,255,255,0.22); transform: translateY(-1px); }
       .fc-tq-btn.primary { background: #0f766e !important; border-color: #2dd4bf !important; color: #fff !important; }
@@ -24457,24 +24491,31 @@ ${JSON.stringify(sourceOnly)}`;
     box.id = 'fc-s3-active-media-bar';
     box.dataset.appId = curAppId;
     box.style.cssText = 'margin-bottom:10px; padding:9px 11px; border-radius:10px; background:#eff6ff; border:1.5px solid #60a5fa; font-size:11.5px;';
+    const isSafeMediaSrc = (val) => {
+      const s = String(val || '').trim();
+      return /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s) || /^https:\/\/[^\s"'<>]+$/i.test(s);
+    };
     const slots = [
       ['photoData', 'আবেদনকারীর ছবি', 'applicant_photo.jpg'],
       ['signatureData', 'স্বাক্ষর', 'signature.jpg'],
       ['houseData', 'বাড়ির ছবি', 'house.jpg']
-    ].filter(([k]) => Boolean(activeLockedMedia[k]));
+    ].filter(([k]) => isSafeMediaSrc(activeLockedMedia[k]));
     box.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
         <b style="color:#1e3a8a;">📸 ${escapeHtml(activeLockedApp?.collectorName || 'সংগ্রহকারী')}-এর তোলা ছবি (${toBnDigits(slots.length)}টি) <small style="font-weight:500;">(JPG · ≤২০০ KB · বাড়ি ≤৬০০×৪০০)</small></b>
         <button type="button" id="fc-s3-auto-attach-btn" class="fc-s2-btn" style="background:#0284c7;">⚡ ফর্মে অটো-বসাও</button>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        ${slots.map(([k, lbl, fname]) => `
+        ${slots.map(([k, lbl, fname]) => {
+          const safeUrl = escapeHtml(String(activeLockedMedia[k] || '').trim());
+          return `
           <div style="background:#fff; border:1px solid #cbd5e1; border-radius:8px; padding:5px; text-align:center; width:96px;">
-            <img src="${activeLockedMedia[k]}" style="width:82px; height:64px; object-fit:cover; border-radius:5px; display:block; margin:0 auto 4px;">
+            <img src="${safeUrl}" style="width:82px; height:64px; object-fit:cover; border-radius:5px; display:block; margin:0 auto 4px;">
             <div style="font-size:10px; font-weight:700; color:#334155;">${lbl}</div>
-            <a href="${activeLockedMedia[k]}" download="${fname}" style="font-size:10px; color:#0284c7; font-weight:700;">⬇️ সেভ</a>
+            <a href="${safeUrl}" download="${escapeHtml(fname)}" style="font-size:10px; color:#0284c7; font-weight:700;">⬇️ সেভ</a>
           </div>
-        `).join('')}
+        `;
+        }).join('')}
       </div>
     `;
     wrap.insertBefore(box, wrap.firstChild || null);
@@ -27392,5 +27433,6 @@ ${JSON.stringify(sourceOnly)}`;
     _fcToastTimer = setTimeout(() => { if (t.isConnected) t.remove(); }, waitMs);
   }
 
+  window.__familyCardAssistantLoaded = true;
   showToast('🚀 Family Card সহকারী (v2.0.0) প্রস্তুত! স্টেপ ১-৯ অটো-ফিল, রুম মেসেজ বা সারসংক্ষেপ চাপুন।');
 })();

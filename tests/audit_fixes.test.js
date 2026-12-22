@@ -9859,3 +9859,34 @@ test('Bookmarklet Auto-Pilot & AI-Powered Supervisor Audit Fixes: Step 8 parity,
   assert.match(bmSrc, /hasSelfEducationOrReligion/);
   assert.match(bmSrc, /const bmSupervisorReviewCache = new Map\(/);
 });
+
+test('Full Bookmarklet Audit Fixes: QuotaExceeded boot survival, self-healing boot lock, Bangla money balancing, XSS media guard, loader lock & ascii_only build', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const buildSrc = readRepoFile('scripts/build_bookmarklet.js');
+  const loaderJs = readRepoFile('bookmarklet/loader.min.js');
+  const bmHtml = readRepoFile('bookmarklet/index.html');
+  const bmMinBytes = fs.statSync(path.join(ROOT, 'bookmarklet', 'bookmarklet.min.js')).size;
+  const bmSrcBytes = fs.statSync(path.join(ROOT, 'bookmarklet', 'bookmarklet.js')).size;
+
+  // 1. Self-healing boot lock & safeSetLocalStorage QuotaExceeded survival
+  assert.match(bmSrc, /window\.__familyCardAssistantLoaded\s*=\s*'loading'/);
+  assert.match(bmSrc, /if\s*\(window\.__familyCardAssistantLoaded\s*===\s*'loading'\)\s*\{\s*window\.__familyCardAssistantLoaded\s*=\s*false;/);
+  assert.match(bmSrc, /safeSetLocalStorage\('fc_gemini_model'/);
+  assert.match(bmSrc, /function safeSetLocalStorage\(key,\s*val\)[\s\S]*return true;[\s\S]*fc_queue_cache_/);
+  assert.match(bmSrc, /safeSetLocalStorage\(rKey,\s*payloadStr\)/);
+  assert.match(bmSrc, /safeSetLocalStorage\(PENDING_SUBMITTED_APPS_KEY,\s*ser\)/);
+
+  // 2. Bangla digit support in balanceMoneyDistributionTo2500 & media URL XSS guard & z-index / touch targets
+  assert.match(bmSrc, /function balanceMoneyDistributionTo2500[\s\S]*normalizeDigits\(String\(rawDist\[key\]/);
+  assert.match(bmSrc, /isSafeMediaSrc/);
+  assert.match(bmSrc, /fc-bm-nidref-lightbox[\s\S]{0,260}z-index:\s*2147483645/);
+  assert.match(bmSrc, /#fc-bm-dock-toggle\s*\{\s*width:\s*42px;\s*height:\s*42px;/);
+  assert.match(bmSrc, /\.fc-tq-btn\s*\{\s*min-height:\s*40px;/);
+
+  // 3. Build optimization (ascii_only keeps bookmarklet.min.js <= raw source) & loader concurrency lock + Cache API
+  assert.match(buildSrc, /ascii_only:\s*true/);
+  assert.ok(bmMinBytes <= bmSrcBytes, `bookmarklet.min.js (${bmMinBytes}) must not exceed source (${bmSrcBytes}) once ascii_only is enabled`);
+  assert.match(loaderJs, /__fcBmL=1/);
+  assert.match(loaderJs, /caches\.open/);
+  assert.ok(bmHtml.includes('__fcBmL=1'), 'bookmarklet/index.html loaders must keep in-flight lock');
+});

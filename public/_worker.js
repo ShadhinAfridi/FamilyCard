@@ -2555,6 +2555,9 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
   const male = Number(s5.maleCount || 0);
   const female = Number(s5.femaleCount || 0);
   const trans = Number(s5.transCount || 0);
+  const normalizedAbroadTrans = (s5.abroadTrans !== undefined && s5.abroadTrans !== null && String(s5.abroadTrans).trim() !== '' && String(s5.abroadTrans).trim() !== 'না')
+    ? s5.abroadTrans
+    : '0';
   if (declaredTotal !== expectedTotal || (male + female + trans) !== expectedTotal) {
     const fixedMale = [s1, ...s9].filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
     const fixedTrans = [s1, ...s9].filter((m) => String(m?.gender || '').includes('তৃতীয়')).length;
@@ -2565,7 +2568,7 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
       maleCount: fixedMale,
       femaleCount: fixedFemale,
       transCount: fixedTrans,
-      abroadTrans: s5.abroadTrans || 'না'
+      abroadTrans: normalizedAbroadTrans
     };
     blockers.push({
       step: 5,
@@ -2575,8 +2578,8 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
       fix_hint_bn: `মোট ${expectedTotal} জন (পুরুষ ${fixedMale}, নারী ${fixedFemale}) সেট করুন।`
     });
     score -= 15;
-  } else if (!s5.abroadTrans) {
-    autoFixes.step5 = { ...(s5 || {}), abroadTrans: 'না' };
+  } else if (s5.abroadTrans === undefined || s5.abroadTrans === null || String(s5.abroadTrans).trim() === '' || String(s5.abroadTrans).trim() === 'না') {
+    autoFixes.step5 = { ...(s5 || {}), abroadTrans: '0' };
   }
 
   // 3. Money Usage Exact 2500 BDT (99.4% of 463 real applications sum to exactly 2500)
@@ -2712,25 +2715,49 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     autoFixes.step9_members = memberFixes;
   }
 
-  // 5g. Step 5 abroad subset & Step 8 physical/logical consistency
+  // 5g. Step 5 abroad subset & Step 8 physical/logical consistency (supports camelCase + snake_case)
+  const pickS8 = (...keys) => {
+    for (const k of keys) {
+      if (s8 && s8[k] !== undefined && s8[k] !== null && String(s8[k]).trim() !== '') return s8[k];
+    }
+    return '';
+  };
   if (Number(s5.abroadMale || 0) > Number(s5.maleCount || 0) || Number(s5.abroadFemale || 0) > Number(s5.femaleCount || 0) || Number(s5.abroadTrans || 0) > Number(s5.transCount || 0)) {
     blockers.push({ step: 5, field: 'abroad', _pts: 12, reason_bn: 'বিদেশে থাকা সদস্য সংখ্যা মোট সদস্যের চেয়ে বেশি হতে পারে না।', fix_hint_bn: 'বিদেশে থাকা সদস্য সংখ্যা ঠিক করুন।' });
     score -= 12;
   }
-  const roof = String(s8.roofMaterial || '');
-  const wall = String(s8.wallMaterial || '');
+  const childUnder18Count = s9.reduce((acc, m) => {
+    const mYr = m?.dob ? normalizeSupervisorDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
+    const ageVal = mYr ? (currentYear - Number(mYr[1])) : (Number.isFinite(Number(m?.age)) && String(m?.age ?? '').trim() !== '' ? Number(m.age) : null);
+    return acc + (ageVal !== null && ageVal < 18 ? 1 : 0);
+  }, 0);
+  const s8ChildRaw = pickS8('childrenCount', 'children_count');
+  const s8ChildDigits = normalizeSupervisorDigits(s8ChildRaw).replace(/[^0-9]/g, '');
+  if (s8ChildDigits && Number(s8ChildDigits) !== childUnder18Count && !(childUnder18Count >= 5 && String(s8ChildRaw).includes('৫+'))) {
+    autoFixes.step8_eligibility = {
+      ...(autoFixes.step8_eligibility || {}),
+      childrenCount: childUnder18Count >= 5 ? '৫+' : String(childUnder18Count),
+      children_count: childUnder18Count >= 5 ? '৫+' : String(childUnder18Count)
+    };
+    warnings.push({ step: 8, field: 'childrenCount', _pts: 6, reason_bn: `ধাপ ৮: খানার শিশু সংখ্যা (${s8ChildRaw}) ও ধাপ ৯-এর ১৮ বছরের কম সদস্য (${childUnder18Count} জন) মিলছে না।` });
+    score -= 6;
+  }
+  const roof = String(pickS8('roofMaterial', 'roof_material'));
+  const wall = String(pickS8('wallMaterial', 'wall_material'));
   if (/পাকা|ছাদ/.test(roof) && /মাটি|বাঁশ/.test(wall)) {
     warnings.push({ step: 8, field: 'wallMaterial', _pts: 6, reason_bn: 'ছাদ পাকা/কংক্রিট অথচ ঘরের দেয়াল মাটি/বাঁশ দেওয়া — ঘরের ছবি অনুযায়ী দেয়াল যাচাই করুন।' });
     score -= 6;
   }
-  const fuel = String(s8.cookingFuel || '');
-  const lpgAmt = normalizeSupervisorDigits(s8.lpgUsage || '').replace(/[^0-9]/g, '');
+  const fuel = String(pickS8('cookingFuel', 'cooking_fuel'));
+  const lpgAmt = normalizeSupervisorDigits(pickS8('lpgUsage', 'lpg_usage')).replace(/[^0-9]/g, '');
   if (fuel.includes('এলপিজি') && (!lpgAmt || Number(lpgAmt) === 0)) {
     warnings.push({ step: 8, field: 'lpgUsage', _pts: 5, reason_bn: 'রান্নার জ্বালানি এলপিজি গ্যাস কিন্তু গ্যাসের পরিমাণ ০ কেজি দেওয়া।' });
     score -= 5;
   }
-  if (s8.rooms !== undefined && Number(s8.rooms || 0) < 1) {
-    autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), rooms: 1 };
+  const s8RoomsRaw = pickS8('rooms', 'roomsVal', 'rooms_val');
+  const s8RoomsDigits = s8RoomsRaw !== '' ? normalizeSupervisorDigits(s8RoomsRaw).replace(/[^0-9]/g, '') : '';
+  if (s8RoomsDigits !== '' && Number(s8RoomsDigits) < 1) {
+    autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), rooms: '1', rooms_val: '1' };
     warnings.push({ step: 8, field: 'rooms', _pts: 5, reason_bn: 'খানায় মোট রুম/কক্ষ সংখ্যা কমপক্ষে ১ হতে হবে।' });
     score -= 5;
   }
@@ -2789,10 +2816,14 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
   };
 }
 
-async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = null) {
-  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
-  const deepseekKey = String(env.DEEPSEEK_API_KEY || '').trim();
+async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = null, context = {}) {
+  const geminiKey = String(context?.geminiApiKey || env.GEMINI_API_KEY || '').trim();
+  const deepseekKey = String(context?.deepseekApiKey || env.DEEPSEEK_API_KEY || '').trim();
   if (!geminiKey && !deepseekKey) return null;
+
+  const prefProvider = String(context?.aiProvider || 'economy').toLowerCase();
+  const prefGemModel = normalizeModelId(context?.geminiModel || DEFAULT_GEMINI_MODEL);
+  const prefDsModel = /deepseek-chat/i.test(String(context?.deepseekModel || '')) ? 'deepseek-chat' : 'deepseek-flash';
 
   const compact = {
     applicant: {
@@ -2855,101 +2886,132 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
     return JSON.parse(match[0]);
   };
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7500);
-  try {
-    if (geminiKey) {
-      for (const model of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
-        try {
-          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
-            method: 'POST',
-            signal: controller.signal,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemPrompt }] },
-              contents: [{ role: 'user', parts: [{ text: userMsg }] }],
-              generationConfig: { maxOutputTokens: 450, responseMimeType: 'application/json' }
-            })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-            const parsed = parseAiJson(txt);
-            if (parsed && typeof parsed === 'object') {
-              return { ...parsed, model_used: model };
-            }
+  const tryDeepSeek = async () => {
+    if (!deepseekKey) return null;
+    const dsBase = (env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
+    const dsModels = prefDsModel === 'deepseek-chat'
+      ? ['deepseek-chat', 'deepseek-flash']
+      : ['deepseek-flash', 'deepseek-chat'];
+    for (const model of dsModels) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const res = await fetch(`${dsBase}/chat/completions`, {
+          method: 'POST',
+          signal: ctrl.signal,
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${deepseekKey}` },
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            max_tokens: 450,
+            thinking: { type: 'disabled' },
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userMsg }
+            ]
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const txt = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.message?.reasoning_content || '';
+          const parsed = parseAiJson(txt);
+          if (parsed && typeof parsed === 'object') {
+            return { ...parsed, model_used: model };
           }
-        } catch (_) {}
-      }
-    }
-    if (deepseekKey) {
-      const dsBase = (env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
-      const res = await fetch(`${dsBase}/chat/completions`, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${deepseekKey}` },
-        body: JSON.stringify({
-          model: 'deepseek-chat',
-          temperature: 0.1,
-          max_tokens: 450,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userMsg }
-          ]
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const txt = data?.choices?.[0]?.message?.content || '';
-        const parsed = parseAiJson(txt);
-        if (parsed && typeof parsed === 'object') {
-          return { ...parsed, model_used: 'deepseek-chat' };
         }
+      } catch (_) {
+      } finally {
+        clearTimeout(t);
       }
     }
-  } catch (_) {
-  } finally {
-    clearTimeout(timer);
-  }
-  return null;
-}
+    return null;
+  };
 
-async function scanHouseWallWithVision(houseImageDataUrl, currentWall = '', env = {}) {
-  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
-  const m = String(houseImageDataUrl || '').match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
-  if (!geminiKey || !m) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
-  try {
-    for (const model of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
+  const tryGemini = async () => {
+    if (!geminiKey) return null;
+    const gemModels = Array.from(new Set([
+      prefGemModel === 'deepseek-flash' ? DEFAULT_GEMINI_MODEL : prefGemModel,
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash'
+    ])).filter(Boolean);
+    for (const model of gemModels) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4500);
       try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
           method: 'POST',
-          signal: controller.signal,
+          signal: ctrl.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            contents: [{
-              role: 'user',
-              parts: [
-                { text: 'Inspect this house photo and identify the main exterior WALL material. Reply ONLY with valid JSON: { "wall_material": "ইট/সিমেন্ট" | "টিন/কাঠ" | "মাটি/বাঁশ/ছন", "confidence": "high" | "medium" | "low" }' },
-                { inline_data: { mime_type: m[1], data: m[2] } }
-              ]
-            }],
-            generationConfig: { maxOutputTokens: 120, responseMimeType: 'application/json' }
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: [{ text: userMsg }] }],
+            generationConfig: { maxOutputTokens: 450, responseMimeType: 'application/json' }
           })
         });
-        if (!res.ok) continue;
-        const data = await res.json();
-        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const parsed = JSON.parse(txt.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim().match(/\{[\s\S]*\}/)?.[0] || '{}');
-        if (parsed.wall_material) {
-          return { detected_wall_material: parsed.wall_material, confidence: parsed.confidence || 'medium', current_wall: currentWall };
+        if (res.ok) {
+          const data = await res.json();
+          const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const parsed = parseAiJson(txt);
+          if (parsed && typeof parsed === 'object') {
+            return { ...parsed, model_used: model };
+          }
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        clearTimeout(t);
+      }
     }
-  } catch (_) {
-  } finally {
-    clearTimeout(timer);
+    return null;
+  };
+
+  const geminiFirst = prefProvider === 'gemini' || prefProvider === 'gemini_lite';
+  if (geminiFirst) {
+    return (await tryGemini()) || (await tryDeepSeek());
+  }
+  if (prefProvider === 'deepseek') {
+    return (await tryDeepSeek()) || (await tryGemini());
+  }
+  // Default 'economy' / 'auto': DeepSeek Flash first if available, else Gemini Flash-Lite
+  return (await tryDeepSeek()) || (await tryGemini());
+}
+
+async function scanHouseWallWithVision(houseImageDataUrl, currentWall = '', env = {}, context = {}) {
+  const geminiKey = String(context?.geminiApiKey || env.GEMINI_API_KEY || '').trim();
+  const rawImg = String(houseImageDataUrl || '');
+  if (!geminiKey || rawImg.length > 2500000) return null;
+  const m = rawImg.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!m) return null;
+  for (const model of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{
+            role: 'user',
+            parts: [
+              { text: 'Inspect this house photo and identify the main exterior WALL material. Reply ONLY with valid JSON: { "wall_material": "ইট/সিমেন্ট" | "টিন/কাঠ" | "মাটি/বাঁশ/ছন", "confidence": "high" | "medium" | "low" }' },
+              { inline_data: { mime_type: m[1], data: m[2] } }
+            ]
+          }],
+          generationConfig: { maxOutputTokens: 120, responseMimeType: 'application/json' }
+        })
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const parsed = JSON.parse(txt.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim().match(/\{[\s\S]*\}/)?.[0] || '{}');
+      if (parsed.wall_material) {
+        return { detected_wall_material: parsed.wall_material, confidence: parsed.confidence || 'medium', current_wall: currentWall };
+      }
+    } catch (_) {
+    } finally {
+      clearTimeout(timer);
+    }
   }
   return null;
 }
@@ -2958,18 +3020,23 @@ async function handleSupervisorReview(payload, context = {}, env = {}) {
   const targetStep = parseSupervisorTargetStep(context);
   const det = runDeterministicSupervisorAudit(payload, context);
   const houseImage = (!targetStep || targetStep === 3 || targetStep === 8) ? (context?.houseImage || context?.house_image || '') : '';
+  const currentWall = String(payload?.step8_eligibility?.wallMaterial || payload?.step8_eligibility?.wall_material || '');
   const [ai, wallVision] = await Promise.all([
-    callSupervisorAiModel(payload, det, env, targetStep),
-    houseImage ? scanHouseWallWithVision(houseImage, payload?.step8_eligibility?.wallMaterial || '', env) : Promise.resolve(null)
+    callSupervisorAiModel(payload, det, env, targetStep, context),
+    houseImage ? scanHouseWallWithVision(houseImage, currentWall, env, context) : Promise.resolve(null)
   ]);
   const mergedWarnings = [...det.warnings];
   const mergedAutoFixes = scopeSupervisorAutoFixes(det.auto_fixes || {}, targetStep);
   if (wallVision && wallVision.detected_wall_material && (!targetStep || targetStep === 8 || targetStep === 3)) {
-    const curWall = String(payload?.step8_eligibility?.wallMaterial || '').trim();
+    const curWall = currentWall.trim();
     const detWall = String(wallVision.detected_wall_material).trim();
     if (!curWall || (curWall !== detWall && !curWall.includes(detWall.split('/')[0]))) {
       if (!targetStep || targetStep === 8) {
-        mergedAutoFixes.step8_eligibility = { ...(mergedAutoFixes.step8_eligibility || {}), wallMaterial: detWall };
+        mergedAutoFixes.step8_eligibility = {
+          ...(mergedAutoFixes.step8_eligibility || {}),
+          wallMaterial: detWall,
+          wall_material: detWall
+        };
       }
       mergedWarnings.unshift({
         step: targetStep === 3 ? 3 : 8,
@@ -2987,9 +3054,10 @@ async function handleSupervisorReview(payload, context = {}, env = {}) {
       }
     }
   }
-  const finalScore = (ai && Number.isFinite(Number(ai.approval_score)))
+  const blended = (ai && Number.isFinite(Number(ai.approval_score)))
     ? Math.round((det.approval_score * 0.65) + (Math.max(0, Math.min(100, Number(ai.approval_score))) * 0.35))
     : det.approval_score;
+  const finalScore = det.blockers.length > 0 ? Math.min(det.approval_score, blended) : blended;
   const finalRisk = det.blockers.length > 0
     ? 'critical'
     : (finalScore < 60 ? 'high' : (finalScore < 85 ? 'medium' : 'low'));

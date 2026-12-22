@@ -2822,15 +2822,18 @@ app.post('/api/supervisor-review', async (req, res) => {
       score -= 10;
     }
     const expectedTotal = 1 + s9.length;
+    const normAbroadTrans = (s5.abroadTrans !== undefined && s5.abroadTrans !== null && String(s5.abroadTrans).trim() !== '' && String(s5.abroadTrans).trim() !== 'না')
+      ? s5.abroadTrans
+      : '0';
     if (Number(s5.totalMembers || 0) !== expectedTotal || (Number(s5.maleCount || 0) + Number(s5.femaleCount || 0) + Number(s5.transCount || 0)) !== expectedTotal) {
       const fixedMale = [s1, ...s9].filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
       const fixedTrans = [s1, ...s9].filter((m) => String(m?.gender || '').includes('তৃতীয়')).length;
       const fixedFemale = Math.max(0, expectedTotal - fixedMale - fixedTrans);
-      autoFixes.step5 = { ...(s5 || {}), totalMembers: expectedTotal, maleCount: fixedMale, femaleCount: fixedFemale, transCount: fixedTrans, abroadTrans: s5.abroadTrans || 'না' };
+      autoFixes.step5 = { ...(s5 || {}), totalMembers: expectedTotal, maleCount: fixedMale, femaleCount: fixedFemale, transCount: fixedTrans, abroadTrans: normAbroadTrans };
       blockers.push({ step: 5, field: 'totalMembers', reason_bn: `খানার মোট সদস্য (${Number(s5.totalMembers || 0)}) ও তালিকাভুক্ত সদস্য (${expectedTotal}) মিলছে না।`, fix_hint_bn: `মোট ${expectedTotal} জন সেট করুন।` });
       score -= 15;
-    } else if (!s5.abroadTrans) {
-      autoFixes.step5 = { ...(s5 || {}), abroadTrans: 'না' };
+    } else if (s5.abroadTrans === undefined || s5.abroadTrans === null || String(s5.abroadTrans).trim() === '' || String(s5.abroadTrans).trim() === 'না') {
+      autoFixes.step5 = { ...(s5 || {}), abroadTrans: '0' };
     }
     const moneySum = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other'].reduce((acc, k) => acc + (Number(s10[k] || 0) || 0), 0);
     if (moneySum !== 2500) {
@@ -2932,12 +2935,45 @@ app.post('/api/supervisor-review', async (req, res) => {
       blockers.push({ step: 5, field: 'abroad', reason_bn: 'বিদেশে থাকা সদস্য সংখ্যা মোট সদস্যের চেয়ে বেশি হতে পারে না।' });
       score -= 12;
     }
-    if (/পাকা|ছাদ/.test(String(s8.roofMaterial || '')) && /মাটি|বাঁশ/.test(String(s8.wallMaterial || ''))) {
+    const pickS8 = (...keys) => {
+      for (const k of keys) {
+        if (s8 && s8[k] !== undefined && s8[k] !== null && String(s8[k]).trim() !== '') return s8[k];
+      }
+      return '';
+    };
+    const childUnder18Count = s9.reduce((acc, m) => {
+      const mYr = m?.dob ? normDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
+      const ageVal = mYr ? (currentYear - Number(mYr[1])) : (Number.isFinite(Number(m?.age)) && String(m?.age ?? '').trim() !== '' ? Number(m.age) : null);
+      return acc + (ageVal !== null && ageVal < 18 ? 1 : 0);
+    }, 0);
+    const s8ChildRaw = pickS8('childrenCount', 'children_count');
+    const s8ChildDigits = normDigits(s8ChildRaw).replace(/[^0-9]/g, '');
+    if (s8ChildDigits && Number(s8ChildDigits) !== childUnder18Count && !(childUnder18Count >= 5 && String(s8ChildRaw).includes('৫+'))) {
+      autoFixes.step8_eligibility = {
+        ...(autoFixes.step8_eligibility || {}),
+        childrenCount: childUnder18Count >= 5 ? '৫+' : String(childUnder18Count),
+        children_count: childUnder18Count >= 5 ? '৫+' : String(childUnder18Count)
+      };
+      warnings.push({ step: 8, field: 'childrenCount', reason_bn: `ধাপ ৮: খানার শিশু সংখ্যা (${s8ChildRaw}) ও ধাপ ৯-এর ১৮ বছরের কম সদস্য (${childUnder18Count} জন) মিলছে না।` });
+      score -= 6;
+    }
+    const roof = String(pickS8('roofMaterial', 'roof_material'));
+    const wall = String(pickS8('wallMaterial', 'wall_material'));
+    if (/পাকা|ছাদ/.test(roof) && /মাটি|বাঁশ/.test(wall)) {
       warnings.push({ step: 8, field: 'wallMaterial', reason_bn: 'ছাদ পাকা/কংক্রিট অথচ ঘরের দেয়াল মাটি/বাঁশ দেওয়া।' });
       score -= 6;
     }
-    if (String(s8.cookingFuel || '').includes('এলপিজি') && (!normDigits(s8.lpgUsage || '').replace(/[^0-9]/g, '') || Number(normDigits(s8.lpgUsage || '').replace(/[^0-9]/g, '')) === 0)) {
+    const fuel = String(pickS8('cookingFuel', 'cooking_fuel'));
+    const lpgAmt = normDigits(pickS8('lpgUsage', 'lpg_usage')).replace(/[^0-9]/g, '');
+    if (fuel.includes('এলপিজি') && (!lpgAmt || Number(lpgAmt) === 0)) {
       warnings.push({ step: 8, field: 'lpgUsage', reason_bn: 'রান্নার জ্বালানি এলপিজি গ্যাস কিন্তু গ্যাসের পরিমাণ ০ কেজি দেওয়া।' });
+      score -= 5;
+    }
+    const s8RoomsRaw = pickS8('rooms', 'roomsVal', 'rooms_val');
+    const s8RoomsDigits = s8RoomsRaw !== '' ? normDigits(s8RoomsRaw).replace(/[^0-9]/g, '') : '';
+    if (s8RoomsDigits !== '' && Number(s8RoomsDigits) < 1) {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), rooms: '1', rooms_val: '1' };
+      warnings.push({ step: 8, field: 'rooms', reason_bn: 'খানায় মোট রুম/কক্ষ সংখ্যা কমপক্ষে ১ হতে হবে।' });
       score -= 5;
     }
     if (!String(s7.nameBn || '').trim() && s9.length > 0) {
@@ -2983,21 +3019,144 @@ app.post('/api/supervisor-review', async (req, res) => {
     const scopedScore = targetStep
       ? Math.max(0, Math.min(100, 100 - (scopedBlockers.length * 18) - (scopedWarnings.length * 5)))
       : Math.max(0, Math.min(100, score));
-    const clampedScore = scopedScore;
+
+    const geminiKey = String(context?.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    const deepseekKey = String(context?.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '').trim();
+    const houseImage = (!targetStep || targetStep === 3 || targetStep === 8) ? String(context?.houseImage || context?.house_image || '') : '';
+    let aiResult = null;
+    let wallVision = null;
+    const parseSrvAiJson = (rawText) => {
+      const cleaned = String(rawText || '').replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+      const match = cleaned.match(/\{[\s\S]*\}/);
+      return match ? JSON.parse(match[0]) : null;
+    };
+    const [aiOut, visionOut] = await Promise.all([
+      (async () => {
+        if (!geminiKey && !deepseekKey) return null;
+        const prefProvider = String(context?.aiProvider || 'economy').toLowerCase();
+        const prefDsModel = /deepseek-chat/i.test(String(context?.deepseekModel || '')) ? 'deepseek-chat' : 'deepseek-flash';
+        const stepLabels = { 1: 'প্রাথমিক যাচাইকরণ', 2: 'ব্যক্তিগত তথ্য', 3: 'ছবি ও স্বাক্ষর', 4: 'ঠিকানা', 5: 'সদস্য সংখ্যা', 6: 'ব্যাংক/এমএফএস', 7: 'নমিনী', 8: 'যোগ্যতা ও বাড়ির তথ্য', 9: 'সদস্য তালিকা', 10: 'অর্থ ব্যবহার', 11: 'এন্ট্রি ও সম্মতি' };
+        const scopeInstr = targetStep ? `STRICT PAGE SCOPE: Supervise ONLY Step ${targetStep} (${stepLabels[targetStep] || ''}).` : '';
+        const sysP = [
+          'You are an expert Bangladesh DSS Family Card Data Consistency Supervisor AI.',
+          'Catch DATA ERRORS and INCONSISTENCIES only (never judge poverty eligibility).',
+          ...(scopeInstr ? [scopeInstr] : []),
+          'Return ONLY valid JSON: { "approval_score": number(0-100), "risk_level": "low"|"medium"|"high"|"critical", "summary_bn": "short Bangla summary", "extra_warnings": [{"step": number, "reason_bn": "..."}] }'
+        ].join('\n');
+        const usrM = JSON.stringify({ step: targetStep, applicant: s1, personal: { marital: s2.maritalStatus, religion: s2.religion }, counts: s5, eligibility: s8, memberCount: s9.length, money: s10 });
+        const runDs = async () => {
+          if (!deepseekKey) return null;
+          const dsBase = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
+          for (const model of (prefDsModel === 'deepseek-chat' ? ['deepseek-chat', 'deepseek-flash'] : ['deepseek-flash', 'deepseek-chat'])) {
+            const c = new AbortController();
+            const tm = setTimeout(() => c.abort(), 4500);
+            try {
+              const r = await fetch(`${dsBase}/chat/completions`, {
+                method: 'POST', signal: c.signal,
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${deepseekKey}` },
+                body: JSON.stringify({ model, temperature: 0.1, max_tokens: 450, thinking: { type: 'disabled' }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: sysP }, { role: 'user', content: usrM }] })
+              });
+              if (r.ok) {
+                const d = await r.json();
+                const parsed = parseSrvAiJson(d?.choices?.[0]?.message?.content || d?.choices?.[0]?.message?.reasoning_content || '');
+                if (parsed && typeof parsed === 'object') return { ...parsed, model_used: model };
+              }
+            } catch (_) {
+            } finally { clearTimeout(tm); }
+          }
+          return null;
+        };
+        const runGem = async () => {
+          if (!geminiKey) return null;
+          for (const model of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
+            const c = new AbortController();
+            const tm = setTimeout(() => c.abort(), 4500);
+            try {
+              const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+                method: 'POST', signal: c.signal, headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ systemInstruction: { parts: [{ text: sysP }] }, contents: [{ role: 'user', parts: [{ text: usrM }] }], generationConfig: { maxOutputTokens: 450, responseMimeType: 'application/json' } })
+              });
+              if (r.ok) {
+                const d = await r.json();
+                const parsed = parseSrvAiJson(d?.candidates?.[0]?.content?.parts?.[0]?.text || '');
+                if (parsed && typeof parsed === 'object') return { ...parsed, model_used: model };
+              }
+            } catch (_) {
+            } finally { clearTimeout(tm); }
+          }
+          return null;
+        };
+        return (prefProvider === 'gemini' || prefProvider === 'gemini_lite')
+          ? ((await runGem()) || (await runDs()))
+          : ((await runDs()) || (await runGem()));
+      })(),
+      (async () => {
+        if (!geminiKey || !houseImage || houseImage.length > 2500000) return null;
+        const m = houseImage.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
+        if (!m) return null;
+        for (const model of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
+          const c = new AbortController();
+          const tm = setTimeout(() => c.abort(), 5000);
+          try {
+            const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+              method: 'POST', signal: c.signal, headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: 'Inspect this house photo and identify exterior WALL material. Reply ONLY JSON: {"wall_material":"ইট/সিমেন্ট"|"টিন/কাঠ"|"মাটি/বাঁশ/ছন","confidence":"high"|"medium"|"low"}' }, { inline_data: { mime_type: m[1], data: m[2] } }] }],
+                generationConfig: { maxOutputTokens: 120, responseMimeType: 'application/json' }
+              })
+            });
+            if (!r.ok) continue;
+            const d = await r.json();
+            const parsed = parseSrvAiJson(d?.candidates?.[0]?.content?.parts?.[0]?.text || '');
+            if (parsed?.wall_material) return { detected_wall_material: parsed.wall_material, confidence: parsed.confidence || 'medium' };
+          } catch (_) {
+          } finally { clearTimeout(tm); }
+        }
+        return null;
+      })()
+    ]);
+    aiResult = aiOut;
+    wallVision = visionOut;
+    const finalWarnings = [...scopedWarnings];
+    const finalAutoFixes = { ...scopedAutoFixes };
+    if (wallVision?.detected_wall_material && (!targetStep || targetStep === 8 || targetStep === 3)) {
+      const curW = wall.trim();
+      const detW = String(wallVision.detected_wall_material).trim();
+      if (!curW || (curW !== detW && !curW.includes(detW.split('/')[0]))) {
+        if (!targetStep || targetStep === 8) {
+          finalAutoFixes.step8_eligibility = { ...(finalAutoFixes.step8_eligibility || {}), wallMaterial: detW, wall_material: detW };
+        }
+        finalWarnings.unshift({ step: targetStep === 3 ? 3 : 8, field: 'wallMaterial', reason_bn: `ঘরের ছবি স্ক্যান করে দেয়াল "${detW}" পাওয়া গেছে (ফর্মে "${curW || 'খালি'}") — অটো-ফিক্স দিয়ে আপডেট করুন।` });
+      }
+    }
+    if (aiResult && Array.isArray(aiResult.extra_warnings)) {
+      for (const w of aiResult.extra_warnings.slice(0, 4)) {
+        const wStep = Number(w?.step) || targetStep || 8;
+        if (targetStep && wStep !== targetStep) continue;
+        if (w?.reason_bn && !finalWarnings.some((x) => x.reason_bn === w.reason_bn)) {
+          finalWarnings.push({ step: wStep, field: 'ai_review', reason_bn: String(w.reason_bn) });
+        }
+      }
+    }
+    const blended = (aiResult && Number.isFinite(Number(aiResult.approval_score)))
+      ? Math.round((scopedScore * 0.65) + (Math.max(0, Math.min(100, Number(aiResult.approval_score))) * 0.35))
+      : scopedScore;
+    const clampedScore = scopedBlockers.length > 0 ? Math.min(scopedScore, blended) : blended;
     const risk_level = scopedBlockers.length > 0 ? 'critical' : (clampedScore < 60 ? 'high' : (clampedScore < 85 ? 'medium' : 'low'));
     const stepPrefix = targetStep ? `ধাপ ${targetStep}: ` : '';
     res.json({
       success: true,
       approval_score: clampedScore,
       risk_level,
-      summary_bn: scopedBlockers.length
+      summary_bn: (aiResult && aiResult.summary_bn) || (scopedBlockers.length
         ? `${stepPrefix}${scopedBlockers.length}টি জরুরি ত্রুটি সংশোধন করলে ${targetStep ? 'এই ধাপ' : 'আবেদনটি সাবমিটের জন্য'} প্রস্তুত হবে।`
-        : (scopedWarnings.length ? `${stepPrefix}ব্লকার নেই, তবে নীতিমালা-সংক্রান্ত সতর্কতা যাচাই করুন।` : `${targetStep ? `ধাপ ${targetStep}-এর সব তথ্য সামঞ্জস্যপূর্ণ ও প্রস্তুত।` : 'আবেদনটি নীতিমালা ও ৪৬৩টি সফল আবেদনের মানদণ্ড অনুযায়ী প্রস্তুত।'}`),
+        : (finalWarnings.length ? `${stepPrefix}ব্লকার নেই, তবে সতর্কতাগুলো যাচাই করুন।` : `${targetStep ? `ধাপ ${targetStep}-এর সব তথ্য সামঞ্জস্যপূর্ণ ও প্রস্তুত।` : 'ধাপ ১–১১ অনুযায়ী সব তথ্য সামঞ্জস্যপূর্ণ ও প্রস্তুত।'}`)),
       blockers: scopedBlockers,
-      warnings: scopedWarnings,
-      auto_fixes: scopedAutoFixes,
+      warnings: finalWarnings,
+      auto_fixes: finalAutoFixes,
+      detected_wall_material: wallVision?.detected_wall_material || null,
       scoped_step: targetStep,
-      model_used: 'deterministic-policy-v2',
+      model_used: (aiResult && aiResult.model_used) || 'deterministic-consistency-v3',
       context_mode: context?.mode || 'default'
     });
   } catch (err) {

@@ -9770,3 +9770,92 @@ test('Bookmarklet Server-First Locked App Hydration (village/MFS/bank/step8 pres
   assert.ok(s2Html.includes('id="s2Mobile"') && s2Html.includes('id="s5Mfs"'), '#s5Mfs must live inside Step 2');
   assert.ok(s2Html.indexOf('id="s2Mobile"') < s2Html.indexOf('id="s5Mfs"'), '#s5Mfs must come right after #s2Mobile');
 });
+
+test('Bookmarklet Auto-Pilot & AI-Powered Supervisor Audit Fixes: Step 8 parity, deepseek routing, mutex/submit guards & image bounds', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const srvSrc = readRepoFile('server/server.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Worker AI Supervisor: snake_case Step 8, numeric abroadTrans '0', DeepSeek-first routing in deepseek/economy, blocker score cap, per-call AbortController
+  const fetchCalls = [];
+  const wMod = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({
+    Response,
+    Request,
+    Headers,
+    AbortController,
+    fetch: async (url, init = {}) => {
+      const bodyObj = init?.body ? JSON.parse(init.body) : null;
+      fetchCalls.push({ url: String(url), model: bodyObj?.model || null });
+      if (String(url).includes('api.deepseek.com')) {
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                approval_score: 100,
+                risk_level: 'low',
+                summary_bn: 'AI ডিপসিক অডিট সম্পন্ন।',
+                extra_warnings: [{ step: 2, reason_bn: 'মোবাইল যাচাই করুন' }]
+              })
+            }
+          }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 500 });
+    }
+  });
+  vm.runInContext(wMod, wCtx, { filename: 'cloudflare/worker.js' });
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', ASSETS: { fetch: async () => new Response('ok') } };
+
+  const snakePayload = {
+    step1: { docType: 'nid', docNumber: '1234', dob: '1990-01-01', gender: 'নারী' }, // blocker -25
+    step2: { nameBn: 'আমিনা', mobile: '01711223344', religion: 'ইসলাম' },
+    step4: { village: 'রামপুর' },
+    step5: { totalMembers: 1, maleCount: 0, femaleCount: 1, transCount: 0 },
+    step6: { accountType: 'এমএফএস', accountNumber: '01711223344' },
+    step8_eligibility: {
+      roof_material: 'পাকা ছাদ',
+      wall_material: 'মাটি/বাঁশ',
+      cooking_fuel: 'এলপিজি',
+      lpg_usage: '0',
+      children_count: '2',
+      rooms_val: '0'
+    },
+    step10_money: { food: 1500, health: 500, income: 500 }
+  };
+  const supRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/supervisor-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({
+      payload: snakePayload,
+      context: { mode: 'autopilot', aiProvider: 'deepseek', deepseekApiKey: 'sk-test-ds', step: null }
+    })
+  }), wEnv, {});
+  assert.equal(supRes.status, 200);
+  const supJson = await supRes.json();
+  assert.equal(supJson.auto_fixes?.step5?.abroadTrans, '0', 'abroadTrans auto-fix must be numeric "0" rather than "না"');
+  assert.equal(supJson.auto_fixes?.step8_eligibility?.rooms_val, '1', 'Worker must inspect snake_case rooms_val');
+  assert.ok(supJson.warnings.some((w) => w.field === 'wallMaterial'), 'Worker must detect roof_material/wall_material mismatch');
+  assert.ok(supJson.warnings.some((w) => w.field === 'lpgUsage'), 'Worker must detect lpg_usage mismatch');
+  assert.ok(supJson.warnings.some((w) => w.field === 'childrenCount'), 'Worker must detect children_count mismatch');
+  assert.equal(fetchCalls.length, 1);
+  assert.ok(fetchCalls[0].url.includes('api.deepseek.com') && fetchCalls[0].model === 'deepseek-flash', 'deepseek provider must prioritize deepseek-flash first without wasting Gemini call');
+  assert.ok(supJson.approval_score <= 55, `Blocker must prevent AI score=100 inflation (got ${supJson.approval_score})`);
+  assert.equal(supJson.risk_level, 'critical');
+
+  // 2. Express server /api/supervisor-review parity checks
+  const srvSlice = srvSrc.slice(srvSrc.indexOf("app.post('/api/supervisor-review'"));
+  assert.match(srvSlice, /rooms_val/);
+  assert.match(srvSlice, /abroadTrans:\s*'0'/);
+  assert.match(srvSlice, /deepseek-flash/);
+  assert.match(srvSlice, /wall_material/);
+
+  // 3. Bookmarklet Auto-Pilot & AI Supervisor structural + runtime invariants
+  assert.match(bmSrc, /function parseBmStepNum\(/);
+  assert.match(bmSrc, /async function downscaleHouseImageForSupervisor\(/);
+  assert.match(bmSrc, /async function waitForApplyingStepIdle\(/);
+  assert.match(bmSrc, /function hasVisiblePortalErrorModalOrAlert\(/);
+  assert.match(bmSrc, /!deferredLaterAppIds\.has\(a\.appId\)/);
+  assert.match(bmSrc, /hasSelfEducationOrReligion/);
+  assert.match(bmSrc, /const bmSupervisorReviewCache = new Map\(/);
+});

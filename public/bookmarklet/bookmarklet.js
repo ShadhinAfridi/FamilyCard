@@ -24020,7 +24020,7 @@ ${JSON.stringify(sourceOnly)}`;
       renderTopQueueBar();
       const tab0ForAuto = document.querySelector('[data-family-card-tab="0"]');
       if (continuousAutoPilot && !activeLockedApp && !isSelectingApp && tab0ForAuto && isPanelActiveVisible(tab0ForAuto) && isStep0BlankForNewSurvey() && !scrapeFamilyId()) {
-        const nextQueued = topQueueApps.find((a) => a.queueStatus === 'queued');
+        const nextQueued = topQueueApps.find((a) => a && a.queueStatus === 'queued' && !deferredLaterAppIds.has(a.appId));
         if (nextQueued) {
           if (typeof setAutoPilotActiveState === 'function') setAutoPilotActiveState(true);
           else autoPilotActive = true;
@@ -24963,7 +24963,8 @@ ${JSON.stringify(sourceOnly)}`;
       const tab6 = document.querySelector('[data-family-card-tab="6"]');
       const appMembers = Array.isArray(p.step9_members) ? p.step9_members : [];
       const hasSelfMemberPayload = p.selfMember && typeof p.selfMember === 'object' && Object.keys(p.selfMember).length > 0;
-      if (tab6 && isPanelActiveVisible(tab6) && (appMembers.length > 0 || hasSelfMemberPayload) && (forceRefill || !activeStepDoneFlags[`${appId}_tab6`])) {
+      const hasSelfEducationOrReligion = Boolean(p.step2?.religion || p.step8_eligibility?.head_education || p.step8_eligibility?.headEducation);
+      if (tab6 && isPanelActiveVisible(tab6) && (appMembers.length > 0 || hasSelfMemberPayload || hasSelfEducationOrReligion) && (forceRefill || !activeStepDoneFlags[`${appId}_tab6`])) {
         const isSelfPortalCard = (c, idx = -1) => Boolean(
           c && (idx === 0 || c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ')))
         );
@@ -25303,7 +25304,10 @@ ${JSON.stringify(sourceOnly)}`;
       const fixedM = [s1, ...s9].filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
       const fixedT = [s1, ...s9].filter((m) => String(m?.gender || '').includes('হিজ') || String(m?.gender || '').includes('তৃতীয়')).length;
       const fixedF = Math.max(0, expTotal - fixedM - fixedT);
-      autoFixes.step5 = { ...(s5 || {}), totalMembers: expTotal, maleCount: fixedM, femaleCount: fixedF, transCount: fixedT, abroadTrans: s5.abroadTrans || 0 };
+      const normAT = (s5.abroadTrans !== undefined && s5.abroadTrans !== null && String(s5.abroadTrans).trim() !== '' && String(s5.abroadTrans).trim() !== 'না')
+        ? s5.abroadTrans
+        : 0;
+      autoFixes.step5 = { ...(s5 || {}), totalMembers: expTotal, maleCount: fixedM, femaleCount: fixedF, transCount: fixedT, abroadTrans: normAT };
       blockers.push({ id: 'SUP-MEMBER-TOTAL', step: 5, text: `ধাপ ৫: মোট সদস্য (${mCnt + fCnt + tCnt}) ও সদস্য তালিকা (${expTotal} জন) মিলছে না।` });
       score -= 15;
     }
@@ -25601,10 +25605,17 @@ ${JSON.stringify(sourceOnly)}`;
     return out;
   }
 
+  function parseBmStepNum(targetStep = null) {
+    if (targetStep === null || targetStep === undefined || targetStep === '' || targetStep === 'all' || targetStep === 'current') return null;
+    const n = Number(targetStep);
+    return (Number.isInteger(n) && n >= 1 && n <= 11) ? n : null;
+  }
+
   function scopeBmAutoFixes(autoFixes = {}, targetStep = null) {
     if (!autoFixes || typeof autoFixes !== 'object') return {};
-    if (!targetStep) return { ...autoFixes };
-    const allowed = BM_SUP_STEP_FIX_KEYS[Number(targetStep)] || [];
+    const stepNum = parseBmStepNum(targetStep);
+    if (!stepNum) return { ...autoFixes };
+    const allowed = BM_SUP_STEP_FIX_KEYS[stepNum] || [];
     const out = {};
     for (const k of allowed) {
       if (autoFixes[k] !== undefined) out[k] = autoFixes[k];
@@ -25613,8 +25624,8 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function scopeBmAuditToStep(auditResult, targetStep = null) {
-    if (!auditResult || !targetStep) return auditResult;
-    const stepNum = Number(targetStep);
+    const stepNum = parseBmStepNum(targetStep);
+    if (!auditResult || !stepNum) return auditResult;
     const blockers = (auditResult.blockers || []).filter((b) => Number(b?.step) === stepNum);
     const warnings = (auditResult.warnings || []).filter((w) => Number(w?.step) === stepNum);
     const autoFixes = scopeBmAutoFixes(auditResult.auto_fixes || {}, stepNum);
@@ -25630,8 +25641,8 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   async function applyBmPageAutoFixToPortal(targetStep, scopedFixes = {}) {
-    if (!targetStep || !scopedFixes || !Object.keys(scopedFixes).length) return 0;
-    const stepNum = Number(targetStep);
+    const stepNum = parseBmStepNum(targetStep);
+    if (!stepNum || !scopedFixes || !Object.keys(scopedFixes).length) return 0;
     const tabAttr = BM_STEP_TO_PORTAL_TAB[stepNum];
     if (tabAttr && typeof jumpToPortalSection === 'function') {
       const targetPanel = document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
@@ -25649,17 +25660,65 @@ ${JSON.stringify(sourceOnly)}`;
         fixedCount++;
       }
     }
+    if (stepNum === 2 && scopedFixes.step2) {
+      const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
+      const f2 = scopedFixes.step2;
+      if (tab1) {
+        const entries1 = collectTabFieldEntries(tab1);
+        if (f2.mobile) {
+          const mobE = findEntryByKeywords(entries1, FC_FIELD_SPECS.mobile);
+          if (mobE?.input) { setReactiveValue(mobE.input, normalizeDigits(f2.mobile), { ignoreUserGuard: true, noFocus: true }); fixedCount++; }
+        }
+        if (f2.spouseBn) {
+          const spE = findEntryByKeywords(entries1, FC_FIELD_SPECS.spouseBn);
+          if (spE?.input) { setReactiveValue(spE.input, f2.spouseBn, { ignoreUserGuard: true, noFocus: true }); fixedCount++; }
+        }
+        if (f2.religion && typeof selectDropdown === 'function') {
+          await selectDropdown(FC_FIELD_SPECS.religion, f2.religion, tab1, { respectNonEmpty: false, ignoreUserGuard: true });
+          fixedCount++;
+        }
+      }
+    }
+    if (stepNum === 4 && scopedFixes.step4) {
+      const tab2 = document.querySelector('[data-family-card-tab="2"]');
+      const f4 = scopedFixes.step4;
+      if (tab2 && typeof getSection4AddressElements === 'function') {
+        const els4 = getSection4AddressElements(false);
+        if (f4.postcode && els4?.postCodeInput) { setReactiveValue(els4.postCodeInput, normalizeDigits(f4.postcode), { ignoreUserGuard: true, noFocus: true }); fixedCount++; }
+        if (f4.village && els4?.villageInput) { setReactiveValue(els4.villageInput, f4.village, { ignoreUserGuard: true, noFocus: true }); fixedCount++; }
+      }
+    }
     if (stepNum === 5 && scopedFixes.step5 && typeof autoFillSection5Defaults === 'function') {
+      const rawAT = scopedFixes.step5.abroadTrans;
       await autoFillSection5Defaults({
         force: true,
         overrides: {
           male: scopedFixes.step5.maleCount,
           female: scopedFixes.step5.femaleCount,
           trans: scopedFixes.step5.transCount,
-          abroadTrans: scopedFixes.step5.abroadTrans
+          abroadTrans: (rawAT === undefined || rawAT === null || rawAT === '' || rawAT === 'না') ? '0' : rawAT
         }
       });
       fixedCount++;
+    }
+    if (stepNum === 6 && scopedFixes.step6) {
+      const tab4 = document.querySelector('[data-family-card-tab="4"]');
+      const f6 = scopedFixes.step6;
+      if (tab4) {
+        const entries4 = collectTabFieldEntries(tab4);
+        if (f6.accountNumber) {
+          const accE = findEntryByKeywords(entries4, ['হিসাব নম্বর', 'অ্যাকাউন্ট নম্বর', 'একাউন্ট নম্বর', 'মোবাইল নম্বর', 'নম্বর']);
+          if (accE?.input) { setReactiveValue(accE.input, normalizeDigits(f6.accountNumber), { ignoreUserGuard: true, noFocus: true }); fixedCount++; }
+        }
+        if (f6.bankName && typeof selectDropdown === 'function') {
+          await selectDropdown(['ব্যাংক', 'এমএফএস', 'প্রোভাইডার'], f6.bankName, tab4, { respectNonEmpty: false, ignoreUserGuard: true });
+          fixedCount++;
+        }
+      }
+    }
+    if (stepNum === 7 && scopedFixes.step7_nominee && typeof applyActiveAppNominee === 'function') {
+      const tab8 = document.querySelector('[data-family-card-tab="8"]');
+      if (tab8 && await applyActiveAppNominee(tab8, scopedFixes.step7_nominee, { force: true })) fixedCount++;
     }
     if (stepNum === 8 && scopedFixes.step8_eligibility) {
       const tab5 = document.querySelector('[data-family-card-tab="5"]');
@@ -25667,7 +25726,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (tab5) {
         const wallVal = f8.wallMaterial || f8.wall_material;
         const childVal = f8.childrenCount || f8.children_count;
-        const roomsVal = f8.rooms || f8.rooms_val;
+        const roomsVal = f8.rooms || f8.roomsVal || f8.rooms_val;
         if (wallVal && typeof selectDropdown === 'function') { await selectDropdown(['দেয়াল', 'দেওয়াল'], wallVal, tab5, { respectNonEmpty: false, ignoreUserGuard: true }); fixedCount++; }
         if (childVal && typeof selectDropdown === 'function') { await selectDropdown(['খানার শিশু সংখ্যা', 'শিশু সংখ্যা'], childVal, tab5, { respectNonEmpty: false, ignoreUserGuard: true }); fixedCount++; }
         if (roomsVal !== undefined && typeof findEntryByKeywords === 'function') {
@@ -25680,10 +25739,23 @@ ${JSON.stringify(sourceOnly)}`;
     if (stepNum === 9 && Array.isArray(scopedFixes.step9_members) && typeof fillMemberCard === 'function') {
       const allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
       const depCards = allCards.filter((c, i) => !(i === 0 || c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
+      const matchedCards = new Set();
       for (let idx = 0; idx < scopedFixes.step9_members.length; idx++) {
         const mf = scopedFixes.step9_members[idx];
-        const card = depCards[idx];
-        if (!mf || !card) continue;
+        if (!mf) continue;
+        const mfDoc = normalizeDigits(mf.docNum || mf.docNumber || '').replace(/[^0-9]/g, '');
+        const mfDob = mf.dob ? standardizeDate(mf.dob) : '';
+        let card = depCards.find((dc) => {
+          if (matchedCards.has(dc) || typeof scrapeMemberCardSummary !== 'function') return false;
+          const s = scrapeMemberCardSummary(dc, 1) || {};
+          const sDoc = normalizeDigits(s.docNum || '').replace(/[^0-9]/g, '');
+          if (mfDoc && sDoc && typeof docVariantsOverlap === 'function' && docVariantsOverlap(mfDoc, mfDob, sDoc, s.dob)) return true;
+          if (mf.nameBn && s.nameBn && mfDob && s.dob && mfDob === standardizeDate(s.dob) && typeof isSamePersonName === 'function' && isSamePersonName(mf.nameBn, s.nameBn)) return true;
+          return false;
+        });
+        if (!card && depCards[idx] && !matchedCards.has(depCards[idx])) card = depCards[idx];
+        if (!card) continue;
+        matchedCards.add(card);
         await fillMemberCard(card, {
           gender: mf.gender || '',
           marital_status: mf.maritalStatus || '',
@@ -25705,13 +25777,12 @@ ${JSON.stringify(sourceOnly)}`;
         fixedCount++;
       }
     }
-    if (stepNum === 11 && scopedFixes.step11?.consentAgreed) {
+    if (stepNum === 11) {
       const tab11 = document.querySelector('[data-family-card-tab="11"]');
       if (tab11) {
         tab11.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-          if (!cb.checked && !cb.disabled) { cb.click(); cb.dispatchEvent(new Event('change', { bubbles: true })); }
+          if (!cb.checked && !cb.disabled) { cb.click(); cb.dispatchEvent(new Event('change', { bubbles: true })); fixedCount++; }
         });
-        fixedCount++;
       }
     }
     return fixedCount;
@@ -26019,7 +26090,7 @@ ${JSON.stringify(sourceOnly)}`;
         btnAudit.textContent = targetStep ? `⏳ ধাপ ${toBnDigits(targetStep)} অডিট চলছে...` : '⏳ পূর্ণ অডিট চলছে...';
         try {
           if (typeof checkPortalDraftAndMemberDbProtections === 'function') await checkPortalDraftAndMemberDbProtections(true);
-          const aiSup = await runBookmarkletAiSupervisorCheck(targetStep);
+          const aiSup = await runBookmarkletAiSupervisorCheck(targetStep, { forceRefresh: true });
           renderBmSupervisorTab(aiSup);
           showToast(targetStep ? `✅ ধাপ ${toBnDigits(targetStep)}-এর সুপারভাইজার অডিট সম্পন্ন হয়েছে!` : '✅ সুপারভাইজার পূর্ণ রিড-অনলি স্ক্যান সম্পন্ন হয়েছে!');
         } finally {
@@ -26090,17 +26161,55 @@ ${JSON.stringify(sourceOnly)}`;
     return { required: false, solved: true, type: '' };
   }
 
-  async function runBookmarkletAiSupervisorCheck(targetStep = null) {
+  const bmSupervisorReviewCache = new Map();
+  async function downscaleHouseImageForSupervisor(dataUrl, maxDim = 512, maxBytes = 85 * 1024) {
+    const raw = String(dataUrl || '');
+    if (!raw || !/^data:image\//i.test(raw)) return '';
+    if (raw.length <= maxBytes * 1.37) return raw;
+    if (typeof fitDataUrlForPortalSlot === 'function') {
+      try {
+        return await fitDataUrlForPortalSlot(raw, maxDim, maxDim, maxBytes);
+      } catch (_) {}
+    }
+    return raw.length <= 180000 ? raw : '';
+  }
+
+  async function runBookmarkletAiSupervisorCheck(rawTargetStep = null, opts = {}) {
+    let targetStep = parseBmStepNum(rawTargetStep);
     const mergedPayload = buildMergedBookmarkletPayload();
     const rawAudit = runBookmarkletFullHumanAudit(mergedPayload);
     const localAudit = targetStep ? scopeBmAuditToStep(rawAudit, targetStep) : rawAudit;
+    const forceRefresh = Boolean(opts && opts.forceRefresh);
+    const needsHouseVision = (!targetStep || targetStep === 3 || targetStep === 8) && Boolean(activeLockedMedia?.houseData);
+    const cacheSig = JSON.stringify([
+      activeLockedApp?.appId || 'local',
+      activeLockedApp?.updatedAtMs || 0,
+      targetStep || 'all',
+      typeof savedAiProvider !== 'undefined' ? savedAiProvider : 'economy',
+      typeof savedGeminiModel !== 'undefined' ? savedGeminiModel : '',
+      typeof savedDeepSeekModel !== 'undefined' ? savedDeepSeekModel : '',
+      needsHouseVision ? String(activeLockedMedia.houseData).length : 0,
+      localAudit.approval_score,
+      localAudit.blockers.length,
+      localAudit.warnings.length
+    ]);
+    if (!forceRefresh && bmSupervisorReviewCache.has(cacheSig)) {
+      const cached = bmSupervisorReviewCache.get(cacheSig);
+      if (cached && (Date.now() - cached.ts) < 45000) {
+        lastSupervisorReview = cached.data;
+        return cached.data;
+      }
+    }
     try {
+      const compressedHouseImg = needsHouseVision
+        ? await downscaleHouseImageForSupervisor(activeLockedMedia.houseData, 512, 85 * 1024)
+        : '';
       const bases = (typeof APPS_API_BASES !== 'undefined' && Array.isArray(APPS_API_BASES))
         ? APPS_API_BASES.map((u) => String(u).replace(/\/api\/applications$/, '/api/supervisor-review'))
         : ['https://familycard-10n.pages.dev/api/supervisor-review'];
       for (const base of bases) {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const tm = ctrl ? setTimeout(() => ctrl.abort(), 9500) : null;
+        const tm = ctrl ? setTimeout(() => ctrl.abort(), 11000) : null;
         try {
           const res = await fetch(base, {
             method: 'POST',
@@ -26112,7 +26221,11 @@ ${JSON.stringify(sourceOnly)}`;
                 mode: 'autopilot',
                 step: targetStep || null,
                 aiProvider: typeof savedAiProvider !== 'undefined' ? savedAiProvider : 'economy',
-                houseImage: (!targetStep || targetStep === 3 || targetStep === 8) ? (activeLockedMedia?.houseData || '') : ''
+                geminiModel: typeof savedGeminiModel !== 'undefined' ? savedGeminiModel : '',
+                deepseekModel: typeof savedDeepSeekModel !== 'undefined' ? savedDeepSeekModel : '',
+                geminiApiKey: typeof savedApiKey !== 'undefined' ? savedApiKey : '',
+                deepseekApiKey: typeof savedDeepSeekKey !== 'undefined' ? savedDeepSeekKey : '',
+                houseImage: compressedHouseImg
               }
             }),
             ...(ctrl ? { signal: ctrl.signal } : {})
@@ -26125,12 +26238,12 @@ ${JSON.stringify(sourceOnly)}`;
             const combinedAutoFixes = { ...scopeBmAutoFixes(localAudit.auto_fixes || {}, targetStep), ...srvAutoFixes };
             const combinedBlockers = [...localAudit.blockers.map((b) => ({ step: b.step, reason_bn: b.text }))];
             for (const b of (json.blockers || [])) {
-              if (targetStep && Number(b?.step) !== Number(targetStep)) continue;
+              if (targetStep && Number(b?.step) !== targetStep) continue;
               if (b?.reason_bn && !combinedBlockers.some((x) => x.reason_bn === b.reason_bn)) combinedBlockers.push(b);
             }
             const combinedWarnings = [...localAudit.warnings.map((w) => ({ step: w.step, confirm_required: w.confirm_required, reason_bn: w.text }))];
             for (const w of (json.warnings || [])) {
-              if (targetStep && Number(w?.step) !== Number(targetStep)) continue;
+              if (targetStep && Number(w?.step) !== targetStep) continue;
               if (w?.reason_bn && !combinedWarnings.some((x) => x.reason_bn === w.reason_bn)) combinedWarnings.push(w);
             }
             const merged = {
@@ -26142,6 +26255,11 @@ ${JSON.stringify(sourceOnly)}`;
               auto_fixes: combinedAutoFixes
             };
             lastSupervisorReview = merged;
+            bmSupervisorReviewCache.set(cacheSig, { ts: Date.now(), data: merged });
+            if (bmSupervisorReviewCache.size > 20) {
+              const firstKey = bmSupervisorReviewCache.keys().next().value;
+              bmSupervisorReviewCache.delete(firstKey);
+            }
             // Read-only mode: do not mutate activeLockedApp.payload or applicant NID/data from Bookmarklet
             return merged;
           }
@@ -26190,16 +26308,39 @@ ${JSON.stringify(sourceOnly)}`;
     return true;
   }
 
-  function schedulePostSubmitCompletionCheck(appId, reason) {
+  function hasVisiblePortalErrorModalOrAlert(panel = null) {
+    if (document.querySelector('.swal2-error, .swal2-icon-error, .v-alert.error, .v-alert--border .error--text')) {
+      const dlg = document.querySelector('.swal2-popup, .v-dialog--active');
+      if (!dlg || dlg.style?.display !== 'none') return true;
+    }
+    if (panel && panel.querySelector('.v-input--has-state.error--text, .v-messages.error--text .v-messages__message')) {
+      return true;
+    }
+    return false;
+  }
+
+  function schedulePostSubmitCompletionCheck(appId, reason, opts = {}) {
+    const preSubmitFid = String(opts?.preSubmitFid ?? (scrapeFamilyId() || '')).trim();
+    const prePath = String(window.location?.pathname || '');
     let attempt = 0;
     const check = () => {
       attempt++;
       if (!activeLockedApp || activeLockedApp.appId !== appId) return;
-      if (scrapeFamilyId()) {
+      const panel11 = document.querySelector('[data-family-card-tab="11"]');
+      if (hasVisiblePortalErrorModalOrAlert(panel11)) {
+        showToast('⚠️ পোর্টালে সাবমিট ত্রুটি/ভ্যালিডেশন আটকে গেছে — অনুগ্রহ করে দেখে পুনরায় সাবমিট করুন।', 6000);
+        return;
+      }
+      const hasSuccessUi = Boolean(document.querySelector('.swal2-success, .swal2-icon-success'));
+      const leftAddRoute = Boolean(prePath && window.location?.pathname && window.location.pathname !== prePath);
+      const panel11Dismissed = Boolean(panel11 && !isPanelActiveVisible(panel11));
+      const newFid = scrapeFamilyId() || '';
+      const newFidCreated = Boolean(!preSubmitFid && newFid);
+      if (hasSuccessUi || leftAddRoute || panel11Dismissed || newFidCreated) {
         completeActiveLockedApp(reason);
         return;
       }
-      if (attempt < 5) setTimeout(check, 1200);
+      if (attempt < 6) setTimeout(check, 1200);
     };
     setTimeout(check, 1800);
   }
@@ -26238,9 +26379,10 @@ ${JSON.stringify(sourceOnly)}`;
         localStorage.setItem('fc_autopilot_auto_submit', '1');
         renderTopQueueBar();
       }
+      const clickPreFid = scrapeFamilyId() || '';
       const clicked = clickPortalFinalSubmit(panel11);
       if (clicked) {
-        schedulePostSubmitCompletionCheck(appId, bypassed ? 'autopilot_bypass_submit' : 'autopilot_collector_confirmed');
+        schedulePostSubmitCompletionCheck(appId, bypassed ? 'autopilot_bypass_submit' : 'autopilot_collector_confirmed', { preSubmitFid: clickPreFid });
       } else {
         showToast('⚠️ সাবমিট বাটন পাওয়া যায়নি — অনুগ্রহ করে নিজেই সাবমিট দিন।');
       }
@@ -26253,6 +26395,14 @@ ${JSON.stringify(sourceOnly)}`;
   let isRunningAutoPilot = false;
   let turnstileResumeTimer = null;
   let keyboardResumeTimer = null;
+  async function waitForApplyingStepIdle(maxWaitMs = 2500) {
+    const start = Date.now();
+    while (isApplyingActiveStep && (Date.now() - start) < maxWaitMs) {
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    return !isApplyingActiveStep;
+  }
+
   async function runGuidedAutoPilot() {
     if (!activeLockedApp || isRunningAutoPilot || !autoPilotActive) return;
     if (!verifyPortalMatchesActiveApp()) {
@@ -26280,6 +26430,7 @@ ${JSON.stringify(sourceOnly)}`;
     }
     const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"], .halnagad-tab-pane');
     if (tab0 && isPanelActiveVisible(tab0)) {
+      await waitForApplyingStepIdle(2200);
       await applyActiveAppForVisibleTabs(true);
       const consentBoxes = tab0.querySelectorAll('input[type="checkbox"]');
       consentBoxes.forEach((cb) => {
@@ -26340,27 +26491,26 @@ ${JSON.stringify(sourceOnly)}`;
           if (isPanelActiveVisible(pnl)) return;
         }
       };
+      const waitTab9MediaReady = async (panel9, maxChecks = 8) => {
+        if (!panel9 || typeof inspectSection3Media !== 'function') return true;
+        for (let w = 0; w < maxChecks; w++) {
+          const st = inspectSection3Media(panel9);
+          const busy = ['photo', 'signature', 'house'].some((k) => st?.[k]?.status === 'uploading');
+          if (!busy) return true;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        return false;
+      };
       const tabOrder = ['1', '9', '2', '3', '4', '8', '5', '6', '10', '7', '11'];
       const appId = activeLockedApp.appId;
-      let pendingMediaWait = false;
       for (const tabAttr of tabOrder) {
         if (!autoPilotActive || !activeLockedApp || activeLockedApp.appId !== appId) break;
         if (typeof isUserActivelyInteracting === 'function' && isUserActivelyInteracting()) {
-          // Wait briefly for keyboard/dropdown interaction to settle instead of aborting
           for (let kw = 0; kw < 20 && isUserActivelyInteracting(); kw++) {
             await new Promise(r => setTimeout(r, 400));
           }
         }
         if (tabAttr === '11') {
-          if (pendingMediaWait && typeof inspectSection3Media === 'function') {
-            const panel9 = document.querySelector('[data-family-card-tab="9"]');
-            for (let w = 0; panel9 && w < 8; w++) {
-              const st = inspectSection3Media(panel9);
-              const busy = ['photo', 'signature', 'house'].some(k => st?.[k]?.status === 'uploading');
-              if (!busy) break;
-              await new Promise(r => setTimeout(r, 450));
-            }
-          }
           showToast('🤖 AI সুপারভাইজার ও ঘরের ছবি চূড়ান্ত যাচাই করছে...');
           const sup = await runBookmarkletAiSupervisorCheck();
           const panel11 = document.querySelector('[data-family-card-tab="11"]');
@@ -26369,6 +26519,7 @@ ${JSON.stringify(sourceOnly)}`;
               jumpToPortalSection('11', { skipScroll: true, silent: true });
               await waitPanelVisible(panel11, 280);
             }
+            await waitForApplyingStepIdle(2500);
             await applyActiveAppForVisibleTabs(true);
             panel11.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
               if (!cb.checked && !cb.disabled) {
@@ -26389,11 +26540,12 @@ ${JSON.stringify(sourceOnly)}`;
           if (autoPilotAutoSubmit && (!finalChallenge.required || finalChallenge.solved)) {
             showToast(`⚡ AI সুপারভাইজার পাস${scoreTxt} — অটো-সাবমিট হচ্ছে...`);
             await new Promise(r => setTimeout(r, 350));
+            const preFid = scrapeFamilyId() || '';
             const clicked = clickPortalFinalSubmit(panel11);
             setAutoPilotActiveState(false);
             renderTopQueueBar();
             if (clicked) {
-              schedulePostSubmitCompletionCheck(appId, 'autopilot_auto_submit');
+              schedulePostSubmitCompletionCheck(appId, 'autopilot_auto_submit', { preSubmitFid: preFid });
             } else {
               showToast(`🛑 সাবমিট বাটন পাওয়া যায়নি${scoreTxt} — অনুগ্রহ করে নিজেই সাবমিট দিন।`);
             }
@@ -26416,13 +26568,32 @@ ${JSON.stringify(sourceOnly)}`;
         }
         if (!autoPilotActive || !activeLockedApp || activeLockedApp.appId !== appId) break;
         if (isPanelActiveVisible(panel)) {
+          const idleOk = await waitForApplyingStepIdle(2500);
+          if (!idleOk) {
+            setAutoPilotActiveState(false);
+            renderTopQueueBar();
+            showToast('⏳ বর্তমান ধাপের অটো-ফিল এখনো চলছে — শেষ হলে পুনরায় অটো-পাইলট চালু করুন।', 5000);
+            break;
+          }
           await applyActiveAppForVisibleTabs(true);
           if (tabAttr === '9') {
-            pendingMediaWait = true;
+            await waitTab9MediaReady(panel, 8);
           }
-          await new Promise(r => setTimeout(r, 90));
+          const settleMs = ['2', '4', '6'].includes(tabAttr) ? 220 : 110;
+          await new Promise(r => setTimeout(r, settleMs));
           clickPortalStepNext(panel);
-          await new Promise(r => setTimeout(r, 90));
+          // Give Vuetify/Vue a moment to transition tabs or show validation errors
+          for (let waitNext = 0; waitNext < 5; waitNext++) {
+            await new Promise(r => setTimeout(r, 90));
+            if (!isPanelActiveVisible(panel)) break;
+          }
+          if (isPanelActiveVisible(panel) && hasVisiblePortalErrorModalOrAlert(panel)) {
+            setAutoPilotActiveState(false);
+            renderTopQueueBar();
+            const stepNo = (typeof BM_PORTAL_TAB_TO_STEP !== 'undefined' && BM_PORTAL_TAB_TO_STEP[tabAttr]) || tabAttr;
+            showToast(`⚠️ ধাপ ${toBnDigits(stepNo)}-এ পোর্টাল ভ্যালিডেশন আটকেছে — অনুগ্রহ করে ঠিক করে পুনরায় চালু করুন।`, 6500);
+            break;
+          }
         }
       }
     } finally {

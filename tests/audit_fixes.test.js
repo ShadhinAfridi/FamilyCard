@@ -10329,3 +10329,273 @@ test('Bookmarklet Anti-Freeze Fixes: non-blocking image fitting, MutationObserve
   assert.match(bmJs, /let _lastSavedQueueCacheSig = '';/);
   assert.match(bmJs, /const segLen = view\.getUint16\(offset, false\);\s*if \(segLen < 2\) break;/);
 });
+
+test('Bangladeshi 20-Option Automatic Kinship Tracker: দেবর/ননদ, ভাই/বোন, জামাতা, দাদা/দাদী, নাতিন, শ্বশুর/শ্বাশুড়ি, অন্যান্য আত্মীয় & order-independent reconciliation', () => {
+  const dagSrc = readRepoFile('shared/household_dag.js');
+  const dagCtx = createSandbox({ window: {}, module: { exports: {} } });
+  vm.runInContext(dagSrc, dagCtx, { filename: 'shared/household_dag.js' });
+  const dag = dagCtx.window.FC_HOUSEHOLD_DAG;
+
+  // 1. Exact 20 portal dropdown options match live DOM
+  assert.deepEqual([...dag.PORTAL_RELATION_OPTIONS], [
+    'পিতা', 'মাতা', 'স্বামী', 'পুত্র', 'কন্যা',
+    'দাদা', 'দাদী', 'ভাই', 'বোন',
+    'শ্বশুর', 'শ্বাশুড়ি', 'দেবর', 'ননদ',
+    'ছেলের বউ', 'নাতি', 'নাতিন', 'জামাতা',
+    'বেতনভুক্ত গৃহকর্মী', 'অন্যান্য আত্মীয়', 'অনাত্মীয়'
+  ]);
+
+  const applicant = {
+    nameBn: 'মোছাঃ আমেনা বেগম',
+    nameEn: 'MST. AMENA BEGUM',
+    gender: 'নারী',
+    maritalStatus: 'বিবাহিত',
+    dob: '10/03/1982',
+    fatherBn: 'মোঃ কাদের শেখ',
+    motherBn: 'মোছাঃ সখিনা বেগম',
+    spouseBn: 'মোঃ জসিম উদ্দিন'
+  };
+  const husband = { nameBn: 'মোঃ জসিম উদ্দিন', gender: 'পুরুষ', dob: '01/01/1976', fatherBn: 'মোঃ রহিম উদ্দিন', motherBn: 'মোছাঃ সালেহা খাতুন', relation: 'স্বামী' };
+  const fil = { nameBn: 'মোঃ রহিম উদ্দিন', gender: 'পুরুষ', dob: '01/01/1950', fatherBn: 'মোঃ হাজী ইসমাইল উদ্দিন', motherBn: 'মোছাঃ জহুরা খাতুন', relation: 'শ্বশুর' };
+  const mil = { nameBn: 'মোছাঃ সালেহা খাতুন', gender: 'নারী', dob: '01/01/1954', relation: 'শ্বাশুড়ি' };
+  const son = { nameBn: 'মোঃ রাকিব হাসান', gender: 'পুরুষ', dob: '15/06/2000', fatherBn: 'মোঃ জসিম উদ্দিন', motherBn: 'মোছাঃ আমেনা বেগম', relation: 'পুত্র' };
+  const daughter = { nameBn: 'মোছাঃ মিথিলা আক্তার', gender: 'নারী', dob: '12/08/2003', fatherBn: 'মোঃ জসিম উদ্দিন', motherBn: 'মোছাঃ আমেনা বেগম', relation: 'কন্যা' };
+  const debor = { nameBn: 'মোঃ করিম উদ্দিন', gender: 'পুরুষ', dob: '05/05/1984', fatherBn: 'মোঃ রহিম উদ্দিন', motherBn: 'মোছাঃ সালেহা খাতুন' };
+  const nonod = { nameBn: 'মোছাঃ রুবিনা খাতুন', gender: 'নারী', dob: '03/04/1987', fatherBn: 'মোঃ রহিম উদ্দিন', motherBn: 'মোছাঃ সালেহা খাতুন' };
+  const appBrother = { nameBn: 'মোঃ সাইফুল শেখ', gender: 'পুরুষ', dob: '02/05/1985', fatherBn: 'মোঃ কাদের শেখ', motherBn: 'মোছাঃ সখিনা বেগম' };
+  const appSister = { nameBn: 'মোছাঃ নাজমা আক্তার', gender: 'নারী', dob: '08/09/1989', fatherBn: 'মোঃ কাদের শেখ' }; // single-parent match!
+  const sonInLaw = { nameBn: 'মোঃ আরমান হোসেন', gender: 'পুরুষ', dob: '01/02/1998', spouseBn: 'মোছাঃ মিথিলা আক্তার' };
+  const grandDaughter = { nameBn: 'আয়েশা মনি', gender: 'নারী', dob: '04/07/2023', fatherBn: 'মোঃ আরমান হোসেন', motherBn: 'মোছাঃ মিথিলা আক্তার' };
+  const grandpa = { nameBn: 'মোঃ হাজী ইসমাইল উদ্দিন', gender: 'পুরুষ', dob: '01/01/1926' };
+  const grandma = { nameBn: 'মোছাঃ জহুরা খাতুন', gender: 'নারী', dob: '01/01/1930' };
+  const deborWife = { nameBn: 'মোছাঃ সালমা খাতুন', gender: 'নারী', dob: '09/10/1989', spouseBn: 'মোঃ করিম উদ্দিন' };
+  const nephew = { nameBn: 'মাহিন উদ্দিন', gender: 'পুরুষ', dob: '01/01/2014', fatherBn: 'মোঃ করিম উদ্দিন' };
+  const maid = { nameBn: 'মোছাঃ জরিনা খাতুন', gender: 'নারী', dob: '01/01/1990', occupation: 'গৃহকর্মী' };
+
+  const baseFamily = [husband, fil, mil, son, daughter];
+  // Husband's parents match -> দেবর (brother) / ননদ (sister)
+  assert.equal(dag.inferKinshipRelationGraph(debor, applicant, baseFamily), 'দেবর');
+  assert.equal(dag.inferKinshipRelationGraph(nonod, applicant, baseFamily), 'ননদ');
+  // Single-parent match against শ্বশুর even if husband card lacks motherBn
+  assert.equal(dag.inferKinshipRelationGraph({ nameBn: 'মোঃ নাসির উদ্দিন', gender: 'পুরুষ', dob: '01/01/1986', fatherBn: 'মোঃ রহিম উদ্দিন' }, applicant, [fil]), 'দেবর');
+  // Applicant's parents match -> ভাই / বোন (both parents and single-parent)
+  assert.equal(dag.inferKinshipRelationGraph(appBrother, applicant, baseFamily), 'ভাই');
+  assert.equal(dag.inferKinshipRelationGraph(appSister, applicant, baseFamily), 'বোন');
+  // Son-in-law -> জামাতা, Granddaughter -> নাতিন (exact portal spelling!)
+  assert.equal(dag.inferKinshipRelationGraph(sonInLaw, applicant, baseFamily), 'জামাতা');
+  assert.equal(dag.inferKinshipRelationGraph(grandDaughter, applicant, [...baseFamily, { ...sonInLaw, relation: 'জামাতা' }]), 'নাতিন');
+  // Grandparents -> দাদা / দাদী
+  assert.equal(dag.inferKinshipRelationGraph(grandpa, applicant, baseFamily), 'দাদা');
+  assert.equal(dag.inferKinshipRelationGraph(grandma, applicant, baseFamily), 'দাদী');
+  // Extended relatives (জা / ভাতিজা) -> অন্যান্য আত্মীয়, Domestic worker -> বেতনভুক্ত গৃহকর্মী
+  assert.equal(dag.inferKinshipRelationGraph(deborWife, applicant, [...baseFamily, { ...debor, relation: 'দেবর' }]), 'অন্যান্য আত্মীয়');
+  assert.equal(dag.inferKinshipRelationGraph(nephew, applicant, [...baseFamily, { ...debor, relation: 'দেবর' }]), 'অন্যান্য আত্মীয়');
+  assert.equal(dag.inferKinshipRelationGraph(maid, applicant, baseFamily), 'বেতনভুক্ত গৃহকর্মী');
+  // Canonicalizer maps ভাশুর->দেবর, নাতনি->নাতিন, জামাই->জামাতা, শাশুড়ি->শ্বাশুড়ি
+  assert.equal(dag.canonicalizePortalRelation('ভাশুর'), 'দেবর');
+  assert.equal(dag.canonicalizePortalRelation('নাতনি'), 'নাতিন');
+  assert.equal(dag.canonicalizePortalRelation('জামাই'), 'জামাতা');
+  assert.equal(dag.canonicalizePortalRelation('শাশুড়ি'), 'শ্বাশুড়ি');
+  // Order-independent reconciliation: দেবর scanned BEFORE স্বামী gets automatically upgraded once স্বামী arrives
+  const reverseScan = [
+    { ...debor, relation: 'অন্যান্য আত্মীয়' },
+    { ...nonod, relation: 'কন্যা' },
+    { ...husband, relation: 'স্বামী' }
+  ];
+  const fixed = dag.reconcileHouseholdRelations(reverseScan, applicant);
+  assert.ok(fixed.includes(0) && fixed.includes(1));
+  assert.equal(reverseScan[0].relation, 'দেবর');
+  assert.equal(reverseScan[1].relation, 'ননদ');
+});
+
+test('Live Portal Auto-Pilot & Per-Page AI Supervisor: outer card tab="0" exclusion, footer Next/Submit, confirm dialog, #family-card-success & lossless Step 3 media', async () => {
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. getPortalTabPanel('0') ignores outer .family-card-form-card[data-family-card-tab="0"] and getActivePortalStepNumber returns Steps 2-11 accurately
+  const makeClassList = (classes = []) => ({
+    contains: (c) => classes.includes(c),
+  });
+  const outerCard = {
+    classList: makeClassList(['family-card-form-card', 'v-card']),
+    style: { display: '' },
+    hidden: false,
+    isConnected: true,
+    querySelector: (s) => (s === '[data-family-card-tab]' ? {} : null),
+  };
+  const innerTab0Hidden = {
+    classList: makeClassList(['v-expansion-panel']),
+    style: { display: 'none' },
+    hidden: false,
+    isConnected: true,
+    getAttribute: (a) => (a === 'data-family-card-tab' ? '0' : null),
+    querySelector: () => null,
+  };
+  const innerTab9Visible = {
+    classList: makeClassList(['v-expansion-panel']),
+    style: { display: '' },
+    hidden: false,
+    isConnected: true,
+    getAttribute: (a) => (a === 'data-family-card-tab' ? '9' : null),
+    querySelector: () => null,
+  };
+  const innerTab11Visible = {
+    classList: makeClassList(['v-expansion-panel']),
+    style: { display: '' },
+    hidden: false,
+    isConnected: true,
+    getAttribute: (a) => (a === 'data-family-card-tab' ? '11' : null),
+    querySelector: () => null,
+  };
+  let activeInnerMap = { '0': [outerCard, innerTab0Hidden], '9': [innerTab9Visible] };
+  const tabSandbox = createSandbox({
+    document: {
+      querySelectorAll: (sel) => {
+        const m = sel.match(/data-family-card-tab="([^"]+)"/);
+        return m ? (activeInnerMap[m[1]] || []) : [];
+      },
+      querySelector: () => null,
+    },
+    normalizeBn: (s) => String(s || '').trim(),
+  });
+  vm.runInContext(
+    extractDeclCode(bmJs, [
+      'isPanelActiveVisible',
+      'getPortalTabPanel',
+      'BM_PORTAL_TAB_TO_STEP',
+      'getActivePortalTabAttr',
+      'getActivePortalStepNumber',
+    ]),
+    tabSandbox
+  );
+  assert.strictEqual(tabSandbox.getPortalTabPanel('0'), innerTab0Hidden, 'Must return inner tab 0 panel, not outer .family-card-form-card');
+  assert.equal(tabSandbox.getActivePortalTabAttr(), '9', 'Must detect visible Step 3 (tab 9) even when outer card has data-family-card-tab="0"');
+  assert.equal(tabSandbox.getActivePortalStepNumber(), 3);
+
+  activeInnerMap = { '0': [outerCard, innerTab0Hidden], '11': [innerTab11Visible] };
+  assert.equal(tabSandbox.getActivePortalTabAttr(), '11');
+  assert.equal(tabSandbox.getActivePortalStepNumber(), 11);
+
+  // 2. detectPortalSuccessPage & scrapeFamilyId extract Gov Family ID from #family-card-success (.fc-success-id-box)
+  const newSurveyAnchor = {
+    getAttribute: (a) => (a === 'href' ? '/online-application-family-card' : null),
+    textContent: 'নতুন শুমারি তৈরি করুন',
+    closest: () => null,
+    clicked: false,
+    click() { this.clicked = true; },
+  };
+  const successRoot = {
+    hidden: false,
+    style: { display: '' },
+    closest: () => null,
+    textContent: 'ফ্যামিলি কার্ড শুমারি সফলভাবে জমা হয়েছে পরিবার আইডি ৬৪৭৫৮৮১৮৮০',
+    querySelector: (sel) => {
+      if (sel === '.fc-success-id-box') {
+        return {
+          textContent: 'পরিবার আইডি ৬৪৭৫৮৮১৮৮০',
+          querySelector: () => ({ textContent: '৬৪৭৫৮৮১৮৮০' }),
+        };
+      }
+      return null;
+    },
+    querySelectorAll: (sel) => (sel === 'a, button' ? [newSurveyAnchor] : []),
+  };
+  const succSandbox = createSandbox({
+    document: {
+      getElementById: (id) => (id === 'family-card-success' ? successRoot : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    normalizeBn: (s) => String(s || '').trim(),
+    normalizeDigits: (s) => String(s || '').replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)),
+  });
+  vm.runInContext(
+    'let _cachedFidNode = null; let _cachedFidText = ""; let _cachedFidVal = null; let _cachedFidTs = 0; let lastKnownPortalFamilyId = "";\n'
+    + extractDeclCode(bmJs, ['detectPortalSuccessPage', 'scrapeFamilyId']),
+    succSandbox
+  );
+  const succInfo = succSandbox.detectPortalSuccessPage();
+  assert.ok(succInfo, 'Must detect #family-card-success');
+  assert.equal(succInfo.govFamilyId, '6475881880');
+  assert.strictEqual(succInfo.newSurveyLink, newSurveyAnchor);
+  assert.equal(succSandbox.scrapeFamilyId(true), '6475881880');
+
+  // 3. clickPortalStepNext, clickPortalFinalSubmit, and clickPortalSubmitConfirmDialog target live portal buttons
+  let verifyClicked = false;
+  let footerNextClicked = false;
+  let footerSubmitClicked = false;
+  let confirmDialogClicked = false;
+  let cancelDialogClicked = false;
+  const mkBtn = (text, classes, onClick) => ({
+    textContent: text,
+    disabled: false,
+    hidden: false,
+    style: {},
+    classList: makeClassList(classes),
+    getAttribute: () => null,
+    closest: () => null,
+    click: onClick,
+  });
+  const verifyBtn = mkBtn('জাতীয় পরিচয়পত্র যাচাই করুন', ['verify-btn', 'v-btn'], () => { verifyClicked = true; });
+  const footerNextBtn = mkBtn('পরবর্তী ধাপ', ['family-card-form-footer__btn--next', 'primary'], () => { footerNextClicked = true; });
+  const footerSubmitBtn = mkBtn('সাবমিট করুন', ['family-card-form-footer__btn--submit', 'primary'], () => { footerSubmitClicked = true; });
+  const cancelBtn = mkBtn('বাতিল করুন', ['v-btn'], () => { cancelDialogClicked = true; });
+  const confirmBtn = mkBtn('নিশ্চিত করুন', ['v-btn', 'primary'], () => { confirmDialogClicked = true; });
+  const activeConfirmDialog = {
+    style: { display: '' },
+    textContent: 'ফর্ম জমা দেওয়ার নিশ্চিতকরণ আপনি কি নিশ্চিত যে আপনি এই ফর্মটি জমা দিতে চান? বাতিল করুন নিশ্চিত করুন',
+    closest: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [cancelBtn, confirmBtn],
+  };
+  const btnSandbox = createSandbox({
+    document: {
+      querySelector: (sel) => {
+        if (sel.includes('.verify-btn')) return verifyBtn;
+        if (sel === '.family-card-form-footer__btn--next') return footerNextBtn;
+        if (sel === '.family-card-form-footer__btn--submit') return footerSubmitBtn;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel.includes('.v-dialog--active') ? [activeConfirmDialog] : []),
+    },
+    normalizeBn: (s) => String(s || '').trim(),
+  });
+  vm.runInContext(
+    extractDeclCode(bmJs, ['isPortalButtonClickable', 'clickPortalStepNext', 'clickPortalFinalSubmit', 'clickPortalSubmitConfirmDialog']),
+    btnSandbox
+  );
+  assert.equal(btnSandbox.clickPortalStepNext({ getAttribute: () => '0', querySelector: () => verifyBtn }), true);
+  assert.equal(verifyClicked, true, 'Step 0 must click .verify-btn');
+  assert.equal(btnSandbox.clickPortalStepNext({ getAttribute: () => '1', querySelector: () => null }), true);
+  assert.equal(footerNextClicked, true, 'Steps 2-10 must click outer .family-card-form-footer__btn--next');
+  assert.equal(btnSandbox.clickPortalFinalSubmit({ getAttribute: () => '11', querySelector: () => null }), true);
+  assert.equal(footerSubmitClicked, true, 'Step 11 must click outer .family-card-form-footer__btn--submit');
+  assert.equal(await btnSandbox.clickPortalSubmitConfirmDialog(0), true);
+  assert.equal(confirmDialogClicked, true, 'Must click নিশ্চিত করুন inside confirmation dialog');
+  assert.equal(cancelDialogClicked, false, 'Must NEVER click বাতিল করুন');
+
+  // 4. fitDataUrlForPortalSlot with preserveQuality: true returns compliant server JPEG/PNG verbatim with ZERO re-encoding
+  let canvasCreated = false;
+  const losslessSandbox = createSandbox({
+    document: { createElement: () => { canvasCreated = true; return {}; } },
+  });
+  vm.runInContext(extractDeclCode(bmJs, ['fitDataUrlForPortalSlot']), losslessSandbox);
+  const rawServerJpeg = `data:image/jpeg;base64,${'ABCD'.repeat(500)}`;
+  const rawServerPng = `data:image/png;base64,${'WXYZ'.repeat(500)}`;
+  assert.equal(await losslessSandbox.fitDataUrlForPortalSlot(rawServerJpeg, 2000, 2000, 198 * 1024, { preserveQuality: true }), rawServerJpeg);
+  assert.equal(await losslessSandbox.fitDataUrlForPortalSlot(rawServerPng, 2000, 2000, 198 * 1024, { preserveQuality: true }), rawServerPng);
+  assert.equal(canvasCreated, false, 'Compliant server media must bypass canvas completely (zero quality loss)');
+
+  // 5. Safety: Turnstile detection supports .captcha--turnstile / .manual-captcha and NEVER auto-clicks CAPTCHA widgets
+  const turnSandbox = createSandbox({ document: { querySelector: () => null } });
+  vm.runInContext(extractDeclCode(bmJs, ['detectHumanVerificationChallenge']), turnSandbox);
+  const liveTurnstilePanel = {
+    querySelector: (sel) => {
+      if (sel.includes('verified') || sel.includes('checked')) return null;
+      if (sel.includes('.captcha--turnstile') || sel.includes('.manual-captcha')) return { classList: makeClassList(['manual-captcha']) };
+      if (sel.includes('cf-turnstile-response')) return { value: '' };
+      return null;
+    },
+  };
+  assert.deepEqual({ ...turnSandbox.detectHumanVerificationChallenge(liveTurnstilePanel) }, { required: true, solved: false, type: 'cloudflare' });
+  assert.doesNotMatch(bmJs, /(?:captcha-checkbox|manual-captcha)[^;\n]*\.click\(/, 'Must NEVER auto-click CAPTCHA/Turnstile checkboxes');
+});

@@ -226,6 +226,43 @@
     return { religion: 'ইসলাম', confidence: 'default', aliases: ['ইসলাম'] };
   }
 
+  // Exact 20 portal dropdown options for "খানাপ্রধানের সাথে সম্পর্ক*"
+  const PORTAL_RELATION_OPTIONS = [
+    'পিতা', 'মাতা', 'স্বামী', 'পুত্র', 'কন্যা',
+    'দাদা', 'দাদী', 'ভাই', 'বোন',
+    'শ্বশুর', 'শ্বাশুড়ি', 'দেবর', 'ননদ',
+    'ছেলের বউ', 'নাতি', 'নাতিন', 'জামাতা',
+    'বেতনভুক্ত গৃহকর্মী', 'অন্যান্য আত্মীয়', 'অনাত্মীয়'
+  ];
+
+  function canonicalizePortalRelation(rawRel = '') {
+    const n = _dagNormalizeBn(rawRel || '');
+    if (!n) return '';
+    if (n === 'নিজ' || n === 'নিজে') return 'নিজে';
+    if (n === 'পিতা' || n === 'বাবা' || n === 'আব্বা') return 'পিতা';
+    if (n === 'মাতা' || n === 'মা' || n === 'আম্মা') return 'মাতা';
+    if (n === 'স্বামী') return 'স্বামী';
+    if (n === 'স্ত্রী') return 'স্ত্রী';
+    if (n === 'পুত্র' || n === 'ছেলে') return 'পুত্র';
+    if (n === 'কন্যা' || n === 'মেয়ে' || n === 'মেয়ে') return 'কন্যা';
+    if (n === 'দাদা' || n === 'দাদু') return 'দাদা';
+    if (n === 'দাদী' || n === 'দাদি') return 'দাদী';
+    if (n === 'ভাই' || n === 'বড় ভাই' || n === 'ছোট ভাই' || n === 'বড় ভাই') return 'ভাই';
+    if (n === 'বোন' || n === 'বড় বোন' || n === 'ছোট বোন' || n === 'বড় বোন') return 'বোন';
+    if (n === 'শ্বশুর' || n === 'শশুর') return 'শ্বশুর';
+    if (n === 'শ্বাশুড়ি' || n === 'শ্বাশুড়ি' || n === 'শাশুড়ি' || n === 'শাশুড়ি' || n === 'শাশুড়ী' || n === 'শ্বাশুড়ী') return 'শ্বাশুড়ি';
+    if (n === 'দেবর' || n === 'ভাশুর' || n === 'ভাসুর' || n === 'ভাসূর') return 'দেবর';
+    if (n === 'ননদ' || n === 'ননদিনী' || n === 'ননাস') return 'ননদ';
+    if (n === 'ছেলের বউ' || n === 'ছেলের বৌ' || n === 'পুত্রবধূ' || n === 'পুত্রবধু' || n === 'বউমা' || n === 'বৌমা') return 'ছেলের বউ';
+    if (n === 'নাতি' || n === 'নাতী') return 'নাতি';
+    if (n === 'নাতিন' || n === 'নাতনি' || n === 'নাতনী') return 'নাতিন';
+    if (n === 'জামাতা' || n === 'জামাই' || n === 'মেয়ের জামাই' || n === 'মেয়ের জামাই') return 'জামাতা';
+    if (/গৃহকর্মী|গৃহপরিচারিকা|বুয়া|বুয়া|কাজের লোক|কাজের মেয়ে|কাজের মেয়ে|maid|domestic/.test(n)) return 'বেতনভুক্ত গৃহকর্মী';
+    if (n === 'অনাত্মীয়' || n === 'অনাত্মীয়' || n === 'ভাড়াটিয়া' || n === 'ভাড়াটিয়া') return 'অনাত্মীয়';
+    if (/ভাবি|ভাবী|^জা$|ভাতিজা|ভাতিজি|ভাতিজী|ভাগিনা|ভাগিনি|ভাগ্নে|ভাগ্নি|নানা|নানী|নানি|চাচা|চাচী|চাচি|ফুফু|ফুফা|মামা|মামী|মামি|খালা|খালু|দুলাভাই|নন্দাই|শ্যালক|শ্যালিকা|আত্মীয়|আত্মীয়|অন্যান্য/.test(n)) return 'অন্যান্য আত্মীয়';
+    return rawRel;
+  }
+
   function expandOptionAliases(kind, rawVal) {
     const n = _dagNormalizeBn(rawVal || '');
     if (!n) return [];
@@ -235,12 +272,23 @@
       return [rawVal];
     }
     if (kind === 'relation') {
-      if (n === 'ছেলে' || n === 'পুত্র') return ['পুত্র', 'ছেলে'];
-      if (n === 'মেয়ে' || n === 'কন্যা') return ['কন্যা', 'মেয়ে', 'মেয়ে'];
-      if (n === 'ছেলের বউ' || n === 'পুত্রবধূ' || n === 'বউমা') return ['ছেলের বউ', 'পুত্রবধূ', 'বউমা'];
-      if (n === 'শ্বাশুড়ি' || n === 'শাশুড়ি' || n === 'শাশুড়ী' || n === 'শ্বাশুড়ী') return ['শ্বাশুড়ি', 'শাশুড়ি', 'শ্বাশুড়ি', 'শাশুড়ি'];
-      if (n === 'শ্বশুর' || n === 'শশুর') return ['শ্বশুর', 'শশুর'];
-      if (n === 'নিজে' || n === 'নিজ') return ['নিজ', 'নিজে'];
+      const canon = canonicalizePortalRelation(rawVal);
+      if (canon === 'পুত্র') return ['পুত্র', 'ছেলে'];
+      if (canon === 'কন্যা') return ['কন্যা', 'মেয়ে', 'মেয়ে'];
+      if (canon === 'ছেলের বউ') return ['ছেলের বউ', 'পুত্রবধূ', 'বউমা'];
+      if (canon === 'শ্বাশুড়ি') return ['শ্বাশুড়ি', 'শ্বাশুড়ি', 'শাশুড়ি', 'শাশুড়ি'];
+      if (canon === 'শ্বশুর') return ['শ্বশুর', 'শশুর'];
+      if (canon === 'দেবর') return ['দেবর', 'ভাশুর', 'ভাসুর'];
+      if (canon === 'ননদ') return ['ননদ', 'ননদিনী'];
+      if (canon === 'নাতি') return ['নাতি', 'নাতী'];
+      if (canon === 'নাতিন') return ['নাতিন', 'নাতনি', 'নাতনী'];
+      if (canon === 'জামাতা') return ['জামাতা', 'জামাই'];
+      if (canon === 'দাদা') return ['দাদা', 'দাদু'];
+      if (canon === 'দাদী') return ['দাদী', 'দাদি'];
+      if (canon === 'বেতনভুক্ত গৃহকর্মী') return ['বেতনভুক্ত গৃহকর্মী', 'গৃহকর্মী'];
+      if (canon === 'অন্যান্য আত্মীয়') return ['অন্যান্য আত্মীয়', 'অন্যান্য আত্মীয়', 'অন্যান্য'];
+      if (canon === 'অনাত্মীয়') return ['অনাত্মীয়', 'অনাত্মীয়'];
+      if (canon === 'নিজে') return ['নিজ', 'নিজে'];
       return [rawVal];
     }
     if (kind === 'occupation') {
@@ -267,117 +315,287 @@
     return [rawVal];
   }
 
-  // --- 3. 10-Edge Deterministic NID/BRC Kinship Graph ---
+  // --- 3. 15-Edge Deterministic Bangladeshi NID/BRC Kinship Graph (All 20 Portal Options) ---
+  function _dagParentsMatch(mParents, refParents, memAge = null, refAge = null) {
+    const hasMF = Boolean(mParents.fBn || mParents.fEn);
+    const hasMM = Boolean(mParents.mBn || mParents.mEn);
+    const hasRF = Boolean(refParents.fBn || refParents.fEn);
+    const hasRM = Boolean(refParents.mBn || refParents.mEn);
+    const fMatch = hasMF && hasRF && _dagIsSamePersonName(mParents.fBn, refParents.fBn, mParents.fEn, refParents.fEn);
+    const mMatch = hasMM && hasRM && _dagIsSamePersonName(mParents.mBn, refParents.mBn, mParents.mEn, refParents.mEn);
+    const fConflict = hasMF && hasRF && !fMatch;
+    const mConflict = hasMM && hasRM && !mMatch;
+
+    // 1. Both father and mother match
+    if (fMatch && mMatch) return true;
+    // 2. Single-parent match when the other parent is missing on either side
+    if ((fMatch && !mConflict) || (mMatch && !fConflict)) return true;
+    // 3. Same-father half-sibling or minor mother OCR mismatch within same generation (<= 22 yrs apart)
+    if (fMatch && mConflict && memAge !== null && refAge !== null && Math.abs(memAge - refAge) <= 22) return true;
+    return false;
+  }
+
+  function _dagExtractPersonNames(obj = {}) {
+    return {
+      nBn: obj?.name_bn || obj?.nameBn || '',
+      nEn: obj?.name_en || obj?.nameEn || '',
+      fBn: obj?.father_name_bn || obj?.fatherBn || '',
+      fEn: obj?.father_name_en || obj?.fatherEn || '',
+      mBn: obj?.mother_name_bn || obj?.motherBn || '',
+      mEn: obj?.mother_name_en || obj?.motherEn || '',
+      sBn: obj?.spouse_name_bn || obj?.spouseBn || '',
+      sEn: obj?.spouse_name_en || obj?.spouseEn || ''
+    };
+  }
+
+  function _dagMatchesAnyPerson(targetBn, targetEn, cards = []) {
+    if (!targetBn && !targetEn) return false;
+    return cards.some((c) => {
+      const p = _dagExtractPersonNames(c);
+      return (p.nBn || p.nEn) && _dagIsSamePersonName(targetBn, p.nBn, targetEn, p.nEn);
+    });
+  }
+
+  function _dagMatchesAnyCardSpouse(memberBn, memberEn, cards = []) {
+    if (!memberBn && !memberEn) return false;
+    return cards.some((c) => {
+      const p = _dagExtractPersonNames(c);
+      return (p.sBn || p.sEn) && _dagIsSamePersonName(memberBn, p.sBn, memberEn, p.sEn);
+    });
+  }
+
   function inferKinshipRelationGraph(memberData = {}, applicantData = {}, existingMembers = []) {
     const mGenderRaw = _dagNormalizeBn(String(memberData.gender || ''));
-    const mNameBn = memberData.name_bn || memberData.nameBn || '';
-    const mNameEn = memberData.name_en || memberData.nameEn || '';
+    const m = _dagExtractPersonNames(memberData);
     const isFemale = mGenderRaw.includes('নারী') || mGenderRaw.includes('মহিলা') || mGenderRaw === 'female' || mGenderRaw === 'f'
-      || (!mGenderRaw && /^(?:মোছাঃ?|মোসাঃ?|শ্রীমতী|mst\.?|mrs\.?|ms\.?)(?:\s|[.:ঃ]|$)/i.test(`${mNameBn} ${mNameEn}`.trim()));
+      || (!mGenderRaw && /^(?:মোছাঃ?|মোসাঃ?|শ্রীমতী|mst\.?|mrs\.?|ms\.?)(?:\s|[.:ঃ]|$)/i.test(`${m.nBn} ${m.nEn}`.trim()));
     const childRel = isFemale ? 'কন্যা' : 'পুত্র';
-    const grandChildRel = isFemale ? 'নাতনি' : 'নাতি';
+    const grandChildRel = isFemale ? 'নাতিন' : 'নাতি';
     const siblingRel = isFemale ? 'বোন' : 'ভাই';
+    const husbandSiblingRel = isFemale ? 'ননদ' : 'দেবর';
 
-    const appNameBn = applicantData.nameBn || applicantData.name_bn || '';
-    const appNameEn = applicantData.nameEn || applicantData.name_en || '';
+    const app = _dagExtractPersonNames(applicantData);
     const appGender = _dagNormalizeBn(applicantData.gender || 'নারী');
     const appIsMale = appGender.includes('পুরুষ');
-    const appSpouseBn = applicantData.spouseBn || applicantData.spouse_name_bn || '';
-    const appSpouseEn = applicantData.spouseEn || applicantData.spouse_name_en || '';
-    const appFatherBn = applicantData.fatherBn || applicantData.father_name_bn || '';
-    const appFatherEn = applicantData.fatherEn || applicantData.father_name_en || '';
-    const appMotherBn = applicantData.motherBn || applicantData.mother_name_bn || '';
-    const appMotherEn = applicantData.motherEn || applicantData.mother_name_en || '';
+    const memAge = computeAgeYears(memberData.dob || '', memberData.age ?? '');
+    const appAge = computeAgeYears(applicantData.dob || '', applicantData.age ?? applicantData.ageText ?? '');
 
-    const mFatherBn = memberData.father_name_bn || memberData.fatherBn || '';
-    const mFatherEn = memberData.father_name_en || memberData.fatherEn || '';
-    const mMotherBn = memberData.mother_name_bn || memberData.motherBn || '';
-    const mMotherEn = memberData.mother_name_en || memberData.motherEn || '';
-    const mSpouseBn = memberData.spouse_name_bn || memberData.spouseBn || '';
-    const mSpouseEn = memberData.spouse_name_en || memberData.spouseEn || '';
+    const list = (Array.isArray(existingMembers) ? existingMembers : []).filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      // Exclude the member itself if existingMembers includes the full household array
+      const p = _dagExtractPersonNames(item);
+      if (memberData === item) return false;
+      const mDoc = _dagNormalizeDigits(memberData.docNum || memberData.doc_number || memberData.nid_number || '').replace(/[^0-9]/g, '');
+      const iDoc = _dagNormalizeDigits(item.docNum || item.doc_number || item.nid_number || '').replace(/[^0-9]/g, '');
+      if (mDoc && iDoc && mDoc === iDoc) return false;
+      if ((m.nBn || m.nEn) && (p.nBn || p.nEn) && memberData.dob && item.dob && memberData.dob === item.dob &&
+          _dagIsSamePersonName(m.nBn, p.nBn, m.nEn, p.nEn)) return false;
+      return true;
+    });
 
-    const list = Array.isArray(existingMembers) ? existingMembers : [];
-    const spouseCard = list.find((m) => ['স্বামী', 'স্ত্রী'].includes(_dagNormalizeBn(m?.relation || m?.relationship || ''))) || null;
-    const sonCards = list.filter((m) => ['পুত্র', 'ছেলে'].includes(_dagNormalizeBn(m?.relation || m?.relationship || '')));
-    const daughterOrDilCards = list.filter((m) => ['কন্যা', 'মেয়ে', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা'].includes(_dagNormalizeBn(m?.relation || m?.relationship || '')));
+    const relOf = (item) => canonicalizePortalRelation(item?.relation || item?.relationship || '');
+    const spouseCard = list.find((x) => ['স্বামী', 'স্ত্রী'].includes(relOf(x))) || null;
+    const fatherCard = list.find((x) => relOf(x) === 'পিতা') || null;
+    const motherCard = list.find((x) => relOf(x) === 'মাতা') || null;
+    const filCard = list.find((x) => relOf(x) === 'শ্বশুর') || null;
+    const milCard = list.find((x) => relOf(x) === 'শ্বাশুড়ি') || null;
+    const sonCards = list.filter((x) => relOf(x) === 'পুত্র');
+    const daughterCards = list.filter((x) => relOf(x) === 'কন্যা');
+    const dilCards = list.filter((x) => relOf(x) === 'ছেলের বউ');
+    const silCards = list.filter((x) => relOf(x) === 'জামাতা');
+    const brotherCards = list.filter((x) => relOf(x) === 'ভাই');
+    const sisterCards = list.filter((x) => relOf(x) === 'বোন');
+    const deborCards = list.filter((x) => relOf(x) === 'দেবর');
+    const nonodCards = list.filter((x) => relOf(x) === 'ননদ');
+    const grandpaCards = list.filter((x) => relOf(x) === 'দাদা');
+    const grandmaCards = list.filter((x) => relOf(x) === 'দাদী');
+    const grandchildCards = list.filter((x) => ['নাতি', 'নাতিন'].includes(relOf(x)));
 
-    // Edge 1: Member's Mother == Female Applicant OR Member's Father == Male Applicant -> Son/Daughter
-    if (!appIsMale && (mMotherBn || mMotherEn) && (appNameBn || appNameEn) && _dagIsSamePersonName(mMotherBn, appNameBn, mMotherEn, appNameEn)) {
-      return childRel;
-    }
-    if (appIsMale && (mFatherBn || mFatherEn) && (appNameBn || appNameEn) && _dagIsSamePersonName(mFatherBn, appNameBn, mFatherEn, appNameEn)) {
-      return childRel;
-    }
+    const sp = spouseCard ? _dagExtractPersonNames(spouseCard) : _dagExtractPersonNames({});
+    const spouseRefBn = app.sBn || sp.nBn || '';
+    const spouseRefEn = app.sEn || sp.nEn || '';
+    const spouseAge = spouseCard ? computeAgeYears(spouseCard.dob || '', spouseCard.age ?? '') : null;
 
-    // Edge 2: Member's Father == Female Applicant's Husband (from Step 2 or Spouse Card) -> Son/Daughter
-    const spouseRefBn = appSpouseBn || spouseCard?.nameBn || spouseCard?.name_bn || '';
-    const spouseRefEn = appSpouseEn || spouseCard?.nameEn || spouseCard?.name_en || '';
-    if (!appIsMale && (mFatherBn || mFatherEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(mFatherBn, spouseRefBn, mFatherEn, spouseRefEn)) {
-      return childRel;
-    }
-    if (appIsMale && (mMotherBn || mMotherEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(mMotherBn, spouseRefBn, mMotherEn, spouseRefEn)) {
-      return childRel;
-    }
+    const isSameAsApplicant = Boolean((m.nBn || m.nEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.nBn, app.nBn, m.nEn, app.nEn));
+    const isSameAsSpouse = Boolean((m.nBn || m.nEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(m.nBn, spouseRefBn, m.nEn, spouseRefEn));
 
-    // Edge 3: Member's Name == Applicant's Spouse OR Member's Spouse == Applicant's Name -> Spouse
-    if ((spouseRefBn || spouseRefEn) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, spouseRefBn, mNameEn, spouseRefEn)) {
+    // Resolve Applicant's parents from Step 2, পিতা/মাতা cards, or existing ভাই/বোন cards
+    const appFatherRef = _dagExtractPersonNames(fatherCard || {});
+    const appMotherRef = _dagExtractPersonNames(motherCard || {});
+    const appSibSample = brotherCards[0] || sisterCards[0] ? _dagExtractPersonNames(brotherCards[0] || sisterCards[0]) : _dagExtractPersonNames({});
+    const applicantParents = {
+      fBn: app.fBn || appFatherRef.nBn || appSibSample.fBn || '',
+      fEn: app.fEn || appFatherRef.nEn || appSibSample.fEn || '',
+      mBn: app.mBn || appMotherRef.nBn || appSibSample.mBn || '',
+      mEn: app.mEn || appMotherRef.nEn || appSibSample.mEn || ''
+    };
+
+    // Resolve Husband's parents from স্বামী card, শ্বশুর/শ্বাশুড়ি cards, or existing দেবর/ননদ cards
+    const filRef = _dagExtractPersonNames(filCard || {});
+    const milRef = _dagExtractPersonNames(milCard || {});
+    const husSibSample = deborCards[0] || nonodCards[0] ? _dagExtractPersonNames(deborCards[0] || nonodCards[0]) : _dagExtractPersonNames({});
+    const husbandParents = {
+      fBn: sp.fBn || filRef.nBn || husSibSample.fBn || '',
+      fEn: sp.fEn || filRef.nEn || husSibSample.fEn || '',
+      mBn: sp.mBn || milRef.nBn || husSibSample.mBn || '',
+      mEn: sp.mEn || milRef.nEn || husSibSample.mEn || ''
+    };
+
+    // Edge 1: Spouse (স্বামী / স্ত্রী) — checked before child/sibling so husband is never misclassified
+    if (isSameAsSpouse || ((m.sBn || m.sEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.sBn, app.nBn, m.sEn, app.nEn))) {
       return isFemale ? 'স্ত্রী' : 'স্বামী';
     }
-    if ((mSpouseBn || mSpouseEn) && (appNameBn || appNameEn) && _dagIsSamePersonName(mSpouseBn, appNameBn, mSpouseEn, appNameEn)) {
-      return isFemale ? 'স্ত্রী' : 'স্বামী';
+
+    // Edge 2: Applicant's Children (পুত্র / কন্যা)
+    if (!appIsMale && (m.mBn || m.mEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.mBn, app.nBn, m.mEn, app.nEn)) {
+      return childRel;
+    }
+    if (appIsMale && (m.fBn || m.fEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.fBn, app.nBn, m.fEn, app.nEn)) {
+      return childRel;
+    }
+    if (!appIsMale && (m.fBn || m.fEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(m.fBn, spouseRefBn, m.fEn, spouseRefEn)) {
+      return childRel;
+    }
+    if (appIsMale && (m.mBn || m.mEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(m.mBn, spouseRefBn, m.mEn, spouseRefEn)) {
+      return childRel;
     }
 
-    // Edge 4: Member's Name == Applicant's Father or Mother -> Father / Mother
-    if ((appFatherBn || appFatherEn) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, appFatherBn, mNameEn, appFatherEn)) return 'পিতা';
-    if ((appMotherBn || appMotherEn) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, appMotherBn, mNameEn, appMotherEn)) return 'মাতা';
-
-    // Edge 5 (NEW): Member's Name == Spouse Card's Father or Mother -> Father-in-law / Mother-in-law
-    if (spouseCard) {
-      const spFbn = spouseCard.fatherBn || spouseCard.father_name_bn || '';
-      const spFen = spouseCard.fatherEn || spouseCard.father_name_en || '';
-      const spMbn = spouseCard.motherBn || spouseCard.mother_name_bn || '';
-      const spMen = spouseCard.motherEn || spouseCard.mother_name_en || '';
-      if ((spFbn || spFen) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, spFbn, mNameEn, spFen)) return 'শ্বশুর';
-      if ((spMbn || spMen) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, spMbn, mNameEn, spMen)) return 'শ্বাশুড়ি';
+    // Edge 3: Applicant's Parents (পিতা / মাতা) — direct name match OR spouse of existing পিতা/মাতা
+    if ((applicantParents.fBn || applicantParents.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, applicantParents.fBn, m.nEn, applicantParents.fEn)) {
+      return 'পিতা';
     }
+    if ((applicantParents.mBn || applicantParents.mEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, applicantParents.mBn, m.nEn, applicantParents.mEn)) {
+      return 'মাতা';
+    }
+    if (isFemale && fatherCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [fatherCard])) return 'মাতা';
+    if (!isFemale && motherCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [motherCard])) return 'পিতা';
 
-    // Edge 6 (NEW): Female Member's Spouse == Any Son Card's Name -> ছেলের বউ
-    if (isFemale && (mSpouseBn || mSpouseEn) && sonCards.some((s) => _dagIsSamePersonName(mSpouseBn, s.nameBn || s.name_bn, mSpouseEn, s.nameEn || s.name_en))) {
+    // Edge 4: Husband's Parents / In-Laws (শ্বশুর / শ্বাশুড়ি) — from স্বামী or দেবর/ননদ parents OR spouse of existing শ্বশুর/শ্বাশুড়ি
+    if ((husbandParents.fBn || husbandParents.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, husbandParents.fBn, m.nEn, husbandParents.fEn)) {
+      return 'শ্বশুর';
+    }
+    if ((husbandParents.mBn || husbandParents.mEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, husbandParents.mBn, m.nEn, husbandParents.mEn)) {
+      return 'শ্বাশুড়ি';
+    }
+    if (isFemale && filCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [filCard])) return 'শ্বাশুড়ি';
+    if (!isFemale && milCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [milCard])) return 'শ্বশুর';
+
+    // Edge 5: Daughter-in-Law (ছেলের বউ) — spouse of any পুত্র OR mother of a পুত্র's child
+    if (isFemale && ((m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, sonCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, sonCards))) {
+      return 'ছেলের বউ';
+    }
+    if (isFemale && (m.nBn || m.nEn) && grandchildCards.some((gc) => {
+      const gp = _dagExtractPersonNames(gc);
+      return _dagIsSamePersonName(m.nBn, gp.mBn, m.nEn, gp.mEn) && _dagMatchesAnyPerson(gp.fBn, gp.fEn, sonCards);
+    })) {
       return 'ছেলের বউ';
     }
 
-    // Edge 7 (NEW): Member's Father == Son Card OR Member's Mother == Daughter / Daughter-in-law -> Grandchild (নাতি/নাতনি)
-    if ((mFatherBn || mFatherEn) && sonCards.some((s) => _dagIsSamePersonName(mFatherBn, s.nameBn || s.name_bn, mFatherEn, s.nameEn || s.name_en))) {
+    // Edge 6: Son-in-Law (জামাতা) — spouse of any কন্যা OR father of a কন্যা's child
+    if (!isFemale && ((m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, daughterCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, daughterCards))) {
+      return 'জামাতা';
+    }
+    if (!isFemale && (m.nBn || m.nEn) && grandchildCards.some((gc) => {
+      const gp = _dagExtractPersonNames(gc);
+      return _dagIsSamePersonName(m.nBn, gp.fBn, m.nEn, gp.fEn) && _dagMatchesAnyPerson(gp.mBn, gp.mEn, daughterCards);
+    })) {
+      return 'জামাতা';
+    }
+
+    // Edge 7: Grandchildren (নাতি / নাতিন) — child of পুত্র, কন্যা, ছেলের বউ, or জামাতা
+    if ((m.fBn || m.fEn) && (_dagMatchesAnyPerson(m.fBn, m.fEn, sonCards) || _dagMatchesAnyPerson(m.fBn, m.fEn, silCards))) {
       return grandChildRel;
     }
-    if ((mMotherBn || mMotherEn) && daughterOrDilCards.some((d) => _dagIsSamePersonName(mMotherBn, d.nameBn || d.name_bn, mMotherEn, d.nameEn || d.name_en))) {
+    if ((m.mBn || m.mEn) && (_dagMatchesAnyPerson(m.mBn, m.mEn, daughterCards) || _dagMatchesAnyPerson(m.mBn, m.mEn, dilCards))) {
       return grandChildRel;
     }
 
-    // Edge 8 (NEW): Shared Father AND Mother with Applicant -> Sibling (ভাই/বোন)
-    if ((mFatherBn || mFatherEn) && (mMotherBn || mMotherEn) && (appFatherBn || appFatherEn) && (appMotherBn || appMotherEn) &&
-        _dagIsSamePersonName(mFatherBn, appFatherBn, mFatherEn, appFatherEn) &&
-        _dagIsSamePersonName(mMotherBn, appMotherBn, mMotherEn, appMotherEn) &&
-        !_dagIsSamePersonName(mNameBn, appNameBn, mNameEn, appNameEn)) {
+    // Edge 8: Husband's Brother / Sister (দেবর / ননদ) — member's parents match স্বামী / শ্বশুর / শ্বাশুড়ি parents
+    if (!isSameAsSpouse && !isSameAsApplicant && _dagParentsMatch(m, husbandParents, memAge, spouseAge ?? appAge)) {
+      return appIsMale ? 'অন্যান্য আত্মীয়' : husbandSiblingRel;
+    }
+
+    // Edge 9: Applicant's Brother / Sister (ভাই / বোন) — member's parents match আবেদনকারী / পিতা / মাতা parents
+    if (!isSameAsApplicant && !isSameAsSpouse && _dagParentsMatch(m, applicantParents, memAge, appAge)) {
       return siblingRel;
     }
 
-    // Edge 9: OCR explicit relation suggestion (excluding self)
-    const docSug = _dagNormalizeBn(memberData.relation_suggestion || '');
-    if (docSug && docSug !== 'নিজে' && docSug !== 'নিজ') {
-      return memberData.relation_suggestion;
+    // Edge 10: Grandparents (দাদা / দাদী) — পিতা's parents OR শ্বশুর's parents (joint Bangladeshi family) OR spouse of দাদা/দাদী
+    const paternalElderAnchors = [fatherCard, filCard].filter(Boolean);
+    for (const anc of paternalElderAnchors) {
+      const ap = _dagExtractPersonNames(anc);
+      if ((ap.fBn || ap.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, ap.fBn, m.nEn, ap.fEn)) return 'দাদা';
+      if ((ap.mBn || ap.mEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, ap.mBn, m.nEn, ap.mEn)) return 'দাদী';
+    }
+    if (isFemale && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, grandpaCards)) return 'দাদী';
+    if (!isFemale && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, grandmaCards)) return 'দাদা';
+
+    // Edge 11: Extended Bangladeshi Relatives (অন্যান্য আত্মীয়)
+    // 11a. ভাবি (ভাইয়ের বউ), জা (দেবর/ভাশুরের বউ), দুলাভাই (বোনের স্বামী), নন্দাই (ননদের স্বামী), নাতির বউ / নাতিনের জামাই
+    if (isFemale && ((m.sBn || m.sEn) && (_dagMatchesAnyPerson(m.sBn, m.sEn, brotherCards) || _dagMatchesAnyPerson(m.sBn, m.sEn, deborCards)) ||
+        _dagMatchesAnyCardSpouse(m.nBn, m.nEn, brotherCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, deborCards))) {
+      return 'অন্যান্য আত্মীয়';
+    }
+    if (!isFemale && ((m.sBn || m.sEn) && (_dagMatchesAnyPerson(m.sBn, m.sEn, sisterCards) || _dagMatchesAnyPerson(m.sBn, m.sEn, nonodCards)) ||
+        _dagMatchesAnyCardSpouse(m.nBn, m.nEn, sisterCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, nonodCards))) {
+      return 'অন্যান্য আত্মীয়';
+    }
+    if ((m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, grandchildCards)) {
+      return 'অন্যান্য আত্মীয়';
+    }
+    // 11b. ভাতিজা / ভাতিজি / ভাগিনা / ভাগিনি (children of ভাই, বোন, দেবর, ননদ)
+    if ((m.fBn || m.fEn) && (_dagMatchesAnyPerson(m.fBn, m.fEn, brotherCards) || _dagMatchesAnyPerson(m.fBn, m.fEn, deborCards))) {
+      return 'অন্যান্য আত্মীয়';
+    }
+    if ((m.mBn || m.mEn) && (_dagMatchesAnyPerson(m.mBn, m.mEn, sisterCards) || _dagMatchesAnyPerson(m.mBn, m.mEn, nonodCards))) {
+      return 'অন্যান্য আত্মীয়';
+    }
+    // 11c. নানা / নানী (মাতা or শ্বাশুড়ি's parents)
+    const maternalElderAnchors = [motherCard, milCard].filter(Boolean);
+    for (const anc of maternalElderAnchors) {
+      const ap = _dagExtractPersonNames(anc);
+      if (((ap.fBn || ap.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, ap.fBn, m.nEn, ap.fEn)) ||
+          ((ap.mBn || ap.mEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, ap.mBn, m.nEn, ap.mEn))) {
+        return 'অন্যান্য আত্মীয়';
+      }
+    }
+    // 11d. চাচা / ফুফু / মামা / খালা (siblings of পিতা, মাতা, শ্বশুর, শ্বাশুড়ি)
+    for (const anc of [fatherCard, motherCard, filCard, milCard].filter(Boolean)) {
+      const ap = _dagExtractPersonNames(anc);
+      const ancAge = computeAgeYears(anc.dob || '', anc.age ?? '');
+      if (!(_dagIsSamePersonName(m.nBn, ap.nBn, m.nEn, ap.nEn)) && _dagParentsMatch(m, ap, memAge, ancAge)) {
+        return 'অন্যান্য আত্মীয়';
+      }
     }
 
-    // Edge 10: Safe age-bracket fallback
-    const memAge = computeAgeYears(memberData.dob || '', memberData.age ?? '');
-    const appAge = computeAgeYears(applicantData.dob || '', applicantData.age ?? applicantData.ageText ?? '');
+    // Edge 12: Paid Domestic Worker (বেতনভুক্ত গৃহকর্মী)
+    const occNorm = _dagNormalizeBn(memberData.occupation || '');
+    if (/গৃহকর্মী|গৃহপরিচারিকা|বুয়া|বুয়া|কাজের লোক|কাজের মেয়ে|কাজের মেয়ে|housemaid|maid|domestic/.test(occNorm)) {
+      return 'বেতনভুক্ত গৃহকর্মী';
+    }
+
+    // Edge 13: OCR explicit relation suggestion (canonicalized onto the 20 exact portal options; excluding self)
+    const docSugRaw = _dagNormalizeBn(memberData.relation_suggestion || '');
+    if (docSugRaw && docSugRaw !== 'নিজে' && docSugRaw !== 'নিজ') {
+      return canonicalizePortalRelation(memberData.relation_suggestion);
+    }
+
+    // Edge 14: Safe Bangladeshi cultural age-bracket fallback
     const appMarital = _dagNormalizeBn(applicantData.maritalStatus || applicantData.marital_status || '');
     const hasSpouseInList = Boolean(spouseCard);
+    const isUnmarriedHead = appMarital === 'অবিবাহিত';
     const noSpouseAllowed = /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(appMarital);
 
     if (memAge !== null && memAge < 18) return childRel;
+    if (appAge !== null && memAge !== null && memAge - appAge >= 40) {
+      return isFemale ? 'দাদী' : 'দাদা';
+    }
     if (appAge !== null && memAge !== null && memAge - appAge >= 18) {
-      return isFemale ? (appIsMale ? 'মাতা' : 'শ্বাশুড়ি') : (appIsMale ? 'পিতা' : 'শ্বশুর');
+      if (appIsMale || isUnmarriedHead) {
+        return isFemale ? 'মাতা' : 'পিতা';
+      }
+      if (isFemale) return milCard ? (motherCard ? 'অন্যান্য আত্মীয়' : 'মাতা') : 'শ্বাশুড়ি';
+      return filCard ? (fatherCard ? 'অন্যান্য আত্মীয়' : 'পিতা') : 'শ্বশুর';
     }
     if (!hasSpouseInList && !noSpouseAllowed && (memAge === null || memAge >= 18)) {
       if (!appIsMale && !isFemale && (appAge === null || memAge === null || Math.abs(memAge - appAge) <= 18)) return 'স্বামী';
@@ -385,7 +603,37 @@
     }
     if (appAge !== null && memAge !== null && appAge - memAge >= 14) return childRel;
     if (isFemale && !appIsMale && hasSpouseInList && memAge !== null && memAge >= 18 && memAge <= 36) return 'ছেলের বউ';
+    if (appAge !== null && memAge !== null && Math.abs(appAge - memAge) < 14 && (hasSpouseInList || noSpouseAllowed)) {
+      return 'অন্যান্য আত্মীয়';
+    }
     return childRel;
+  }
+
+  // Retroactive multi-pass kinship reconciler: fixes scan-order dependencies
+  // (e.g. scanning দেবর/ননদ/শ্বশুর BEFORE স্বামী, or নাতি BEFORE পুত্র, or জামাতা BEFORE কন্যা)
+  function reconcileHouseholdRelations(membersList = [], applicantData = {}) {
+    if (!Array.isArray(membersList) || membersList.length < 2) return [];
+    const changedIndices = [];
+    for (let pass = 0; pass < 2; pass++) {
+      let changedThisPass = false;
+      for (let i = 0; i < membersList.length; i++) {
+        const m = membersList[i];
+        if (!m || typeof m !== 'object' || m.relationUserEdited === true) continue;
+        const curRel = canonicalizePortalRelation(m.relation || m.relationship || '');
+        if (curRel === 'নিজে' || curRel === 'স্বামী' || curRel === 'স্ত্রী') continue;
+        const others = membersList.filter((_, j) => j !== i);
+        const inferred = inferKinshipRelationGraph(m, applicantData, others);
+        if (inferred && inferred !== curRel) {
+          // Only upgrade when the inferred relation is backed by graph evidence or fixes a wrong fallback
+          m.relation = inferred;
+          if ('relationship' in m) m.relationship = inferred;
+          if (!changedIndices.includes(i)) changedIndices.push(i);
+          changedThisPass = true;
+        }
+      }
+      if (!changedThisPass) break;
+    }
+    return changedIndices;
   }
 
   // --- 4. Ranked Adult Non-Self Nominee Selector (Fixes D1 & D13) ---
@@ -591,6 +839,23 @@
       if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') {
         m.maritalStatus = 'বিবাহিত';
       }
+    } else if (relNorm === 'জামাতা') {
+      m.gender = 'পুরুষ';
+      if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') {
+        m.maritalStatus = 'বিবাহিত';
+      }
+    } else if (['পিতা', 'শ্বশুর', 'দাদা'].includes(relNorm)) {
+      m.gender = 'পুরুষ';
+      if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') m.maritalStatus = 'বিবাহিত';
+    } else if (['মাতা', 'শ্বাশুড়ি', 'দাদী'].includes(relNorm)) {
+      m.gender = 'নারী';
+      if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') m.maritalStatus = 'বিবাহিত';
+    } else if (['দেবর', 'ভাই', 'পুত্র', 'নাতি'].includes(relNorm)) {
+      m.gender = 'পুরুষ';
+    } else if (['ননদ', 'বোন', 'কন্যা', 'নাতিন', 'নাতনি'].includes(relNorm)) {
+      m.gender = 'নারী';
+    } else if (relNorm === 'বেতনভুক্ত গৃহকর্মী') {
+      m.govtJob = 'না';
     }
     if (/বেসরকারি/i.test(_dagNormalizeBn(m.occupation || ''))) {
       m.govtJob = 'না';
@@ -1030,6 +1295,8 @@
 
   const api = {
     VERSION: '2.0.0',
+    PORTAL_RELATION_OPTIONS,
+    canonicalizePortalRelation,
     normalizeDigits: _dagNormalizeDigits,
     toBnDigits: _dagToBnDigits,
     normalizeBn: _dagNormalizeBn,
@@ -1041,6 +1308,7 @@
     inferReligionFromNames,
     expandOptionAliases,
     inferKinshipRelationGraph,
+    reconcileHouseholdRelations,
     selectBestNominee,
     computeWeighted2500Plan,
     isIlliterateEducation,

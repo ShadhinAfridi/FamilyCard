@@ -3113,7 +3113,7 @@
         openExtraIdxSet.add(Number(idxAttr));
       }
     });
-    const depRelOptions = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
+    const depRelOptions = ['পিতা', 'মাতা', 'স্বামী', 'পুত্র', 'কন্যা', 'দাদা', 'দাদী', 'ভাই', 'বোন', 'শ্বশুর', 'শ্বাশুড়ি', 'দেবর', 'ননদ', 'ছেলের বউ', 'নাতি', 'নাতিন', 'জামাতা', 'বেতনভুক্ত গৃহকর্মী', 'অন্যান্য আত্মীয়', 'অনাত্মীয়'];
     listEl.innerHTML = membersList.map((m, idx) => {
       const memNum = idx + 2;
       const isHusbandRel = normalizeBn(m.relation || '') === 'স্বামী';
@@ -3326,15 +3326,15 @@
       if (m.maritalStatus !== 'বিবাহিত') { m.maritalStatus = 'বিবাহিত'; reRender = true; }
     }
     if (changedField === 'relation') {
-      if (['স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাসুর', 'জামাই', 'জামাতা'].includes(r) && m.gender !== 'পুরুষ') { m.gender = 'পুরুষ'; reRender = true; }
-      else if (['স্ত্রী', 'কন্যা', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'শ্বাশুড়ি', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ননদ', 'জা'].includes(r) && m.gender !== 'নারী') { m.gender = 'নারী'; reRender = true; }
+      if (['স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাশুর', 'ভাসুর', 'জামাই', 'জামাতা'].includes(r) && m.gender !== 'পুরুষ') { m.gender = 'পুরুষ'; reRender = true; }
+      else if (['স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতিন', 'নাতনি', 'নাতনী', 'শাশুড়ি', 'শ্বাশুড়ি', 'শ্বাশুড়ি', 'শাশুড়ি', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ননদ', 'জা'].includes(r) && m.gender !== 'নারী') { m.gender = 'নারী'; reRender = true; }
       if (r === 'স্বামী') {
         m.maritalStatus = 'বিবাহিত';
         reRender = true;
-      } else if (['স্ত্রী', 'পিতা', 'মাতা', 'শ্বশুর', 'শ্বাশুড়ি', 'শাশুড়ি', 'ছেলের বউ'].includes(r) && (!m.maritalStatus || m.maritalStatus === 'অবিবাহিত')) {
+      } else if (['স্ত্রী', 'পিতা', 'মাতা', 'শ্বশুর', 'শ্বাশুড়ি', 'শ্বাশুড়ি', 'শাশুড়ি', 'শাশুড়ি', 'দাদা', 'দাদী', 'ছেলের বউ', 'জামাতা'].includes(r) && (!m.maritalStatus || m.maritalStatus === 'অবিবাহিত')) {
         m.maritalStatus = 'বিবাহিত';
         reRender = true;
-      } else if (['পুত্র', 'ছেলে', 'কন্যা', 'মেয়ে', 'নাতি', 'নাতনি', 'ভাই', 'বোন'].includes(r)) {
+      } else if (['পুত্র', 'ছেলে', 'কন্যা', 'মেয়ে', 'মেয়ে', 'নাতি', 'নাতিন', 'নাতনি', 'ভাই', 'বোন', 'দেবর', 'ননদ'].includes(r)) {
         const curAgeStr = normalizeDigits(String(m.age ?? '')).replace(/[^0-9]/g, '');
         const curAgeNum = curAgeStr !== '' ? parseInt(curAgeStr, 10) : NaN;
         if ((Number.isNaN(curAgeNum) || curAgeNum < 18) && m.maritalStatus === 'বিবাহিত') {
@@ -3342,16 +3342,18 @@
           reRender = true;
         }
       }
-      if (['স্ত্রী', 'মাতা', 'ছেলের বউ'].includes(r) && (!m.occupation || m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী')) {
+      if (['স্ত্রী', 'মাতা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বাশুড়ি'].includes(r) && (!m.occupation || m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী')) {
         m.occupation = 'গৃহিণী';
         if (m.education === 'ছাত্র/ছাত্রী') m.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
         if (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা') m.isStudent = 'না';
         reRender = true;
-      } else if (['স্বামী', 'পিতা'].includes(r) && (m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী')) {
+      } else if (['স্বামী', 'পিতা', 'জামাতা'].includes(r) && (m.occupation === 'ছাত্র' || m.occupation === 'ছাত্র/ছাত্রী')) {
         m.occupation = 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)';
         if (m.education === 'ছাত্র/ছাত্রী') m.education = 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি';
         if (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা') m.isStudent = 'না';
         reRender = true;
+      } else if (r === 'বেতনভুক্ত গৃহকর্মী') {
+        if (m.govtJob === 'হ্যাঁ') { m.govtJob = 'না'; reRender = true; }
       }
       if ((r === 'পুত্র' || r === 'কন্যা')) {
         const appGender = $('s1Gender')?.value || 'নারী';
@@ -4474,8 +4476,9 @@
 
     let maritalStatus = 'অবিবাহিত';
     if (normalizeBn(relation) === 'স্বামী') maritalStatus = 'বিবাহিত';
+    else if (['ছেলের বউ', 'জামাতা'].includes(normalizeBn(relation))) maritalStatus = 'বিবাহিত';
     else if (ageNum !== null && ageNum < 18) maritalStatus = 'অবিবাহিত';
-    else if (['স্বামী', 'স্ত্রী', 'পিতা', 'মাতা'].includes(relation)) maritalStatus = 'বিবাহিত';
+    else if (['স্বামী', 'স্ত্রী', 'পিতা', 'মাতা', 'শ্বশুর', 'শ্বাশুড়ি', 'দাদা', 'দাদী'].includes(normalizeBn(relation))) maritalStatus = 'বিবাহিত';
     else if (ageNum !== null && ageNum >= 26 && relation === 'পুত্র') maritalStatus = 'বিবাহিত';
 
     let education = '৫ম/পিইসি/ইবতেদায়ী';
@@ -5129,7 +5132,7 @@
         return { ok: true, data: d };
       } else {
         ensureCloneSurveyStarted('member_ocr');
-        const memObj = inferScannedMemberDefaults(d, {
+        const scanApplicantCtx = {
           nameBn: $('s2NameBn')?.value.trim() || '',
           nameEn: $('s2NameEn')?.value.trim() || '',
           fatherBn: $('s2FatherBn')?.value.trim() || '',
@@ -5142,7 +5145,8 @@
           maritalStatus: $('s2Marital')?.value || 'বিবাহিত',
           dob: $('s1Dob')?.value || '',
           age: computeAgeFromDob($('s1Dob')?.value || '')
-        });
+        };
+        const memObj = inferScannedMemberDefaults(d, scanApplicantCtx);
         if (memObj.relation === 'পুত্র' || memObj.relation === 'কন্যা') {
           const appGender = $('s1Gender')?.value || 'নারী';
           const appName = $('s2NameBn')?.value.trim() || '';
@@ -5190,6 +5194,10 @@
           wasRescanUpdate = true;
         } else {
           membersList.push(memObj);
+        }
+        if (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.reconcileHouseholdRelations === 'function') {
+          const fixedIdxs = FC_HOUSEHOLD_DAG.reconcileHouseholdRelations(membersList, scanApplicantCtx);
+          fixedIdxs.forEach((fi) => smartSyncMemberEntry(membersList[fi], 'relation'));
         }
         const memPos = dupIdx !== -1 ? dupIdx : membersList.indexOf(memObj);
         renderMembers();
@@ -6742,18 +6750,40 @@
             needRender = true;
           }
         }
-        if ((field === 'motherBn' || field === 'fatherBn' || field === 'gender') && typeof isSamePersonName === 'function') {
-          const appNameBn = $('s2NameBn')?.value.trim() || '';
-          const appNameEn = $('s2NameEn')?.value.trim() || '';
-          const appGender = normalizeBn($('s1Gender')?.value || 'নারী');
+        if (field === 'relation' && e.isTrusted) {
+          membersList[idx].relationUserEdited = true;
+        }
+        if ((field === 'motherBn' || field === 'fatherBn' || field === 'gender' || field === 'nameBn' || field === 'relation') && typeof inferSmartMemberRelation === 'function') {
+          const liveAppCtx = {
+            nameBn: $('s2NameBn')?.value.trim() || '',
+            nameEn: $('s2NameEn')?.value.trim() || '',
+            fatherBn: $('s2FatherBn')?.value.trim() || '',
+            fatherEn: $('s2FatherEn')?.value.trim() || '',
+            motherBn: $('s2MotherBn')?.value.trim() || '',
+            motherEn: $('s2MotherEn')?.value.trim() || '',
+            spouseBn: $('s2SpouseBn')?.value.trim() || '',
+            spouseEn: $('s2SpouseEn')?.value.trim() || '',
+            gender: $('s1Gender')?.value || 'নারী',
+            maritalStatus: $('s2Marital')?.value || 'বিবাহিত',
+            dob: $('s1Dob')?.value || '',
+            age: computeAgeFromDob($('s1Dob')?.value || '')
+          };
           const m = membersList[idx];
-          const childRel = m.gender === 'নারী' ? 'কন্যা' : 'পুত্র';
-          const matchedMother = Boolean(m.motherBn && appNameBn && isSamePersonName(m.motherBn, appNameBn, m.motherEn || '', appNameEn));
-          const matchedFather = Boolean(appGender.includes('পুরুষ') && m.fatherBn && appNameBn && isSamePersonName(m.fatherBn, appNameBn, m.fatherEn || '', appNameEn));
-          if ((matchedMother || matchedFather) && m.relation !== childRel) {
-            m.relation = childRel;
-            smartSyncMemberEntry(m, 'relation');
-            needRender = true;
+          if (field !== 'relation' && !m.relationUserEdited) {
+            const peers = membersList.filter((_, j) => j !== idx);
+            const nextRel = inferSmartMemberRelation(m, liveAppCtx, peers);
+            if (nextRel && nextRel !== m.relation) {
+              m.relation = nextRel;
+              smartSyncMemberEntry(m, 'relation');
+              needRender = true;
+            }
+          }
+          if (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.reconcileHouseholdRelations === 'function') {
+            const fixedIdxs = FC_HOUSEHOLD_DAG.reconcileHouseholdRelations(membersList, liveAppCtx);
+            if (fixedIdxs.length > 0) {
+              fixedIdxs.forEach((fi) => smartSyncMemberEntry(membersList[fi], 'relation'));
+              needRender = true;
+            }
           }
         }
         if (needRender) renderMembers();

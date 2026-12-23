@@ -2969,7 +2969,7 @@
     if (!gender && isSelf) gender = app.gender || '';
     const rel = isSelf ? 'নিজ' : readMemberControlValue(relCtrl);
     if (!gender && rel) {
-      if (['স্ত্রী', 'কন্যা', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি'].some(k => rel.includes(normalizeBn(k)))) {
+      if (['স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতিন', 'নাতনি', 'নাতনী', 'ননদ', 'ছেলের বউ', 'শাশুড়ি', 'শ্বাশুড়ি'].some(k => rel.includes(normalizeBn(k)))) {
         gender = 'নারী';
       }
     }
@@ -7384,7 +7384,7 @@
     let draftList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers().map(m => ({ ...m })) : [];
     const curFid = (typeof scrapeFamilyId === 'function' ? scrapeFamilyId() : '') || '';
     const mainInfo = typeof buildMainApplicantPreloadedMember === 'function' ? buildMainApplicantPreloadedMember({}) : {};
-    const relOpts = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
+    const relOpts = ['পিতা', 'মাতা', 'স্বামী', 'পুত্র', 'কন্যা', 'দাদা', 'দাদী', 'ভাই', 'বোন', 'শ্বশুর', 'শ্বাশুড়ি', 'দেবর', 'ননদ', 'ছেলের বউ', 'নাতি', 'নাতিন', 'জামাতা', 'বেতনভুক্ত গৃহকর্মী', 'অন্যান্য আত্মীয়', 'অনাত্মীয়'];
     const eduOpts = ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'প্রাথমিক', 'মাধ্যমিক', 'উচ্চ মাধ্যমিক', 'স্নাতক', 'ছাত্র/ছাত্রী'];
     const govCardOpts = ['সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)', 'টিসিবি কার্ড', 'উপবৃত্তি কার্ড (শিক্ষা)', 'বয়স্ক ভাতা', 'বিধবা ভাতা', 'প্রতিবন্ধী ভাতা', 'ভিজিএফ / খাদ্য সহায়তা'];
     const thumbMap = {};
@@ -8033,6 +8033,9 @@
     } else {
       list.push(entry);
     }
+    if (typeof window !== 'undefined' && window.FC_HOUSEHOLD_DAG && typeof window.FC_HOUSEHOLD_DAG.reconcileHouseholdRelations === 'function' && typeof getApplicantProfileSignals === 'function') {
+      window.FC_HOUSEHOLD_DAG.reconcileHouseholdRelations(list, getApplicantProfileSignals());
+    }
     return savePreloadedFamilyMembers(list);
   }
 
@@ -8134,7 +8137,7 @@
 
     const preList = getPreloadedFamilyMembers();
     const preMetrics = deriveStepMetricsFromPreloadedMembers(preList);
-    const depRelOpts = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
+    const depRelOpts = ['পিতা', 'মাতা', 'স্বামী', 'পুত্র', 'কন্যা', 'দাদা', 'দাদী', 'ভাই', 'বোন', 'শ্বশুর', 'শ্বাশুড়ি', 'দেবর', 'ননদ', 'ছেলের বউ', 'নাতি', 'নাতিন', 'জামাতা', 'বেতনভুক্ত গৃহকর্মী', 'অন্যান্য আত্মীয়', 'অনাত্মীয়'];
     const govCardOpts = [
       'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)',
       'টিসিবি কার্ড',

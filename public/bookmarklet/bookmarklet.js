@@ -256,6 +256,43 @@
       return { religion: 'ইসলাম', confidence: 'default', aliases: ['ইসলাম'] };
     }
   
+    // Exact 20 portal dropdown options for "খানাপ্রধানের সাথে সম্পর্ক*"
+    const PORTAL_RELATION_OPTIONS = [
+      'পিতা', 'মাতা', 'স্বামী', 'পুত্র', 'কন্যা',
+      'দাদা', 'দাদী', 'ভাই', 'বোন',
+      'শ্বশুর', 'শ্বাশুড়ি', 'দেবর', 'ননদ',
+      'ছেলের বউ', 'নাতি', 'নাতিন', 'জামাতা',
+      'বেতনভুক্ত গৃহকর্মী', 'অন্যান্য আত্মীয়', 'অনাত্মীয়'
+    ];
+  
+    function canonicalizePortalRelation(rawRel = '') {
+      const n = _dagNormalizeBn(rawRel || '');
+      if (!n) return '';
+      if (n === 'নিজ' || n === 'নিজে') return 'নিজে';
+      if (n === 'পিতা' || n === 'বাবা' || n === 'আব্বা') return 'পিতা';
+      if (n === 'মাতা' || n === 'মা' || n === 'আম্মা') return 'মাতা';
+      if (n === 'স্বামী') return 'স্বামী';
+      if (n === 'স্ত্রী') return 'স্ত্রী';
+      if (n === 'পুত্র' || n === 'ছেলে') return 'পুত্র';
+      if (n === 'কন্যা' || n === 'মেয়ে' || n === 'মেয়ে') return 'কন্যা';
+      if (n === 'দাদা' || n === 'দাদু') return 'দাদা';
+      if (n === 'দাদী' || n === 'দাদি') return 'দাদী';
+      if (n === 'ভাই' || n === 'বড় ভাই' || n === 'ছোট ভাই' || n === 'বড় ভাই') return 'ভাই';
+      if (n === 'বোন' || n === 'বড় বোন' || n === 'ছোট বোন' || n === 'বড় বোন') return 'বোন';
+      if (n === 'শ্বশুর' || n === 'শশুর') return 'শ্বশুর';
+      if (n === 'শ্বাশুড়ি' || n === 'শ্বাশুড়ি' || n === 'শাশুড়ি' || n === 'শাশুড়ি' || n === 'শাশুড়ী' || n === 'শ্বাশুড়ী') return 'শ্বাশুড়ি';
+      if (n === 'দেবর' || n === 'ভাশুর' || n === 'ভাসুর' || n === 'ভাসূর') return 'দেবর';
+      if (n === 'ননদ' || n === 'ননদিনী' || n === 'ননাস') return 'ননদ';
+      if (n === 'ছেলের বউ' || n === 'ছেলের বৌ' || n === 'পুত্রবধূ' || n === 'পুত্রবধু' || n === 'বউমা' || n === 'বৌমা') return 'ছেলের বউ';
+      if (n === 'নাতি' || n === 'নাতী') return 'নাতি';
+      if (n === 'নাতিন' || n === 'নাতনি' || n === 'নাতনী') return 'নাতিন';
+      if (n === 'জামাতা' || n === 'জামাই' || n === 'মেয়ের জামাই' || n === 'মেয়ের জামাই') return 'জামাতা';
+      if (/গৃহকর্মী|গৃহপরিচারিকা|বুয়া|বুয়া|কাজের লোক|কাজের মেয়ে|কাজের মেয়ে|maid|domestic/.test(n)) return 'বেতনভুক্ত গৃহকর্মী';
+      if (n === 'অনাত্মীয়' || n === 'অনাত্মীয়' || n === 'ভাড়াটিয়া' || n === 'ভাড়াটিয়া') return 'অনাত্মীয়';
+      if (/ভাবি|ভাবী|^জা$|ভাতিজা|ভাতিজি|ভাতিজী|ভাগিনা|ভাগিনি|ভাগ্নে|ভাগ্নি|নানা|নানী|নানি|চাচা|চাচী|চাচি|ফুফু|ফুফা|মামা|মামী|মামি|খালা|খালু|দুলাভাই|নন্দাই|শ্যালক|শ্যালিকা|আত্মীয়|আত্মীয়|অন্যান্য/.test(n)) return 'অন্যান্য আত্মীয়';
+      return rawRel;
+    }
+  
     function expandOptionAliases(kind, rawVal) {
       const n = _dagNormalizeBn(rawVal || '');
       if (!n) return [];
@@ -265,12 +302,23 @@
         return [rawVal];
       }
       if (kind === 'relation') {
-        if (n === 'ছেলে' || n === 'পুত্র') return ['পুত্র', 'ছেলে'];
-        if (n === 'মেয়ে' || n === 'কন্যা') return ['কন্যা', 'মেয়ে', 'মেয়ে'];
-        if (n === 'ছেলের বউ' || n === 'পুত্রবধূ' || n === 'বউমা') return ['ছেলের বউ', 'পুত্রবধূ', 'বউমা'];
-        if (n === 'শ্বাশুড়ি' || n === 'শাশুড়ি' || n === 'শাশুড়ী' || n === 'শ্বাশুড়ী') return ['শ্বাশুড়ি', 'শাশুড়ি', 'শ্বাশুড়ি', 'শাশুড়ি'];
-        if (n === 'শ্বশুর' || n === 'শশুর') return ['শ্বশুর', 'শশুর'];
-        if (n === 'নিজে' || n === 'নিজ') return ['নিজ', 'নিজে'];
+        const canon = canonicalizePortalRelation(rawVal);
+        if (canon === 'পুত্র') return ['পুত্র', 'ছেলে'];
+        if (canon === 'কন্যা') return ['কন্যা', 'মেয়ে', 'মেয়ে'];
+        if (canon === 'ছেলের বউ') return ['ছেলের বউ', 'পুত্রবধূ', 'বউমা'];
+        if (canon === 'শ্বাশুড়ি') return ['শ্বাশুড়ি', 'শ্বাশুড়ি', 'শাশুড়ি', 'শাশুড়ি'];
+        if (canon === 'শ্বশুর') return ['শ্বশুর', 'শশুর'];
+        if (canon === 'দেবর') return ['দেবর', 'ভাশুর', 'ভাসুর'];
+        if (canon === 'ননদ') return ['ননদ', 'ননদিনী'];
+        if (canon === 'নাতি') return ['নাতি', 'নাতী'];
+        if (canon === 'নাতিন') return ['নাতিন', 'নাতনি', 'নাতনী'];
+        if (canon === 'জামাতা') return ['জামাতা', 'জামাই'];
+        if (canon === 'দাদা') return ['দাদা', 'দাদু'];
+        if (canon === 'দাদী') return ['দাদী', 'দাদি'];
+        if (canon === 'বেতনভুক্ত গৃহকর্মী') return ['বেতনভুক্ত গৃহকর্মী', 'গৃহকর্মী'];
+        if (canon === 'অন্যান্য আত্মীয়') return ['অন্যান্য আত্মীয়', 'অন্যান্য আত্মীয়', 'অন্যান্য'];
+        if (canon === 'অনাত্মীয়') return ['অনাত্মীয়', 'অনাত্মীয়'];
+        if (canon === 'নিজে') return ['নিজ', 'নিজে'];
         return [rawVal];
       }
       if (kind === 'occupation') {
@@ -297,117 +345,287 @@
       return [rawVal];
     }
   
-    // --- 3. 10-Edge Deterministic NID/BRC Kinship Graph ---
+    // --- 3. 15-Edge Deterministic Bangladeshi NID/BRC Kinship Graph (All 20 Portal Options) ---
+    function _dagParentsMatch(mParents, refParents, memAge = null, refAge = null) {
+      const hasMF = Boolean(mParents.fBn || mParents.fEn);
+      const hasMM = Boolean(mParents.mBn || mParents.mEn);
+      const hasRF = Boolean(refParents.fBn || refParents.fEn);
+      const hasRM = Boolean(refParents.mBn || refParents.mEn);
+      const fMatch = hasMF && hasRF && _dagIsSamePersonName(mParents.fBn, refParents.fBn, mParents.fEn, refParents.fEn);
+      const mMatch = hasMM && hasRM && _dagIsSamePersonName(mParents.mBn, refParents.mBn, mParents.mEn, refParents.mEn);
+      const fConflict = hasMF && hasRF && !fMatch;
+      const mConflict = hasMM && hasRM && !mMatch;
+  
+      // 1. Both father and mother match
+      if (fMatch && mMatch) return true;
+      // 2. Single-parent match when the other parent is missing on either side
+      if ((fMatch && !mConflict) || (mMatch && !fConflict)) return true;
+      // 3. Same-father half-sibling or minor mother OCR mismatch within same generation (<= 22 yrs apart)
+      if (fMatch && mConflict && memAge !== null && refAge !== null && Math.abs(memAge - refAge) <= 22) return true;
+      return false;
+    }
+  
+    function _dagExtractPersonNames(obj = {}) {
+      return {
+        nBn: obj?.name_bn || obj?.nameBn || '',
+        nEn: obj?.name_en || obj?.nameEn || '',
+        fBn: obj?.father_name_bn || obj?.fatherBn || '',
+        fEn: obj?.father_name_en || obj?.fatherEn || '',
+        mBn: obj?.mother_name_bn || obj?.motherBn || '',
+        mEn: obj?.mother_name_en || obj?.motherEn || '',
+        sBn: obj?.spouse_name_bn || obj?.spouseBn || '',
+        sEn: obj?.spouse_name_en || obj?.spouseEn || ''
+      };
+    }
+  
+    function _dagMatchesAnyPerson(targetBn, targetEn, cards = []) {
+      if (!targetBn && !targetEn) return false;
+      return cards.some((c) => {
+        const p = _dagExtractPersonNames(c);
+        return (p.nBn || p.nEn) && _dagIsSamePersonName(targetBn, p.nBn, targetEn, p.nEn);
+      });
+    }
+  
+    function _dagMatchesAnyCardSpouse(memberBn, memberEn, cards = []) {
+      if (!memberBn && !memberEn) return false;
+      return cards.some((c) => {
+        const p = _dagExtractPersonNames(c);
+        return (p.sBn || p.sEn) && _dagIsSamePersonName(memberBn, p.sBn, memberEn, p.sEn);
+      });
+    }
+  
     function inferKinshipRelationGraph(memberData = {}, applicantData = {}, existingMembers = []) {
       const mGenderRaw = _dagNormalizeBn(String(memberData.gender || ''));
-      const mNameBn = memberData.name_bn || memberData.nameBn || '';
-      const mNameEn = memberData.name_en || memberData.nameEn || '';
+      const m = _dagExtractPersonNames(memberData);
       const isFemale = mGenderRaw.includes('নারী') || mGenderRaw.includes('মহিলা') || mGenderRaw === 'female' || mGenderRaw === 'f'
-        || (!mGenderRaw && /^(?:মোছাঃ?|মোসাঃ?|শ্রীমতী|mst\.?|mrs\.?|ms\.?)(?:\s|[.:ঃ]|$)/i.test(`${mNameBn} ${mNameEn}`.trim()));
+        || (!mGenderRaw && /^(?:মোছাঃ?|মোসাঃ?|শ্রীমতী|mst\.?|mrs\.?|ms\.?)(?:\s|[.:ঃ]|$)/i.test(`${m.nBn} ${m.nEn}`.trim()));
       const childRel = isFemale ? 'কন্যা' : 'পুত্র';
-      const grandChildRel = isFemale ? 'নাতনি' : 'নাতি';
+      const grandChildRel = isFemale ? 'নাতিন' : 'নাতি';
       const siblingRel = isFemale ? 'বোন' : 'ভাই';
+      const husbandSiblingRel = isFemale ? 'ননদ' : 'দেবর';
   
-      const appNameBn = applicantData.nameBn || applicantData.name_bn || '';
-      const appNameEn = applicantData.nameEn || applicantData.name_en || '';
+      const app = _dagExtractPersonNames(applicantData);
       const appGender = _dagNormalizeBn(applicantData.gender || 'নারী');
       const appIsMale = appGender.includes('পুরুষ');
-      const appSpouseBn = applicantData.spouseBn || applicantData.spouse_name_bn || '';
-      const appSpouseEn = applicantData.spouseEn || applicantData.spouse_name_en || '';
-      const appFatherBn = applicantData.fatherBn || applicantData.father_name_bn || '';
-      const appFatherEn = applicantData.fatherEn || applicantData.father_name_en || '';
-      const appMotherBn = applicantData.motherBn || applicantData.mother_name_bn || '';
-      const appMotherEn = applicantData.motherEn || applicantData.mother_name_en || '';
+      const memAge = computeAgeYears(memberData.dob || '', memberData.age ?? '');
+      const appAge = computeAgeYears(applicantData.dob || '', applicantData.age ?? applicantData.ageText ?? '');
   
-      const mFatherBn = memberData.father_name_bn || memberData.fatherBn || '';
-      const mFatherEn = memberData.father_name_en || memberData.fatherEn || '';
-      const mMotherBn = memberData.mother_name_bn || memberData.motherBn || '';
-      const mMotherEn = memberData.mother_name_en || memberData.motherEn || '';
-      const mSpouseBn = memberData.spouse_name_bn || memberData.spouseBn || '';
-      const mSpouseEn = memberData.spouse_name_en || memberData.spouseEn || '';
+      const list = (Array.isArray(existingMembers) ? existingMembers : []).filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        // Exclude the member itself if existingMembers includes the full household array
+        const p = _dagExtractPersonNames(item);
+        if (memberData === item) return false;
+        const mDoc = _dagNormalizeDigits(memberData.docNum || memberData.doc_number || memberData.nid_number || '').replace(/[^0-9]/g, '');
+        const iDoc = _dagNormalizeDigits(item.docNum || item.doc_number || item.nid_number || '').replace(/[^0-9]/g, '');
+        if (mDoc && iDoc && mDoc === iDoc) return false;
+        if ((m.nBn || m.nEn) && (p.nBn || p.nEn) && memberData.dob && item.dob && memberData.dob === item.dob &&
+            _dagIsSamePersonName(m.nBn, p.nBn, m.nEn, p.nEn)) return false;
+        return true;
+      });
   
-      const list = Array.isArray(existingMembers) ? existingMembers : [];
-      const spouseCard = list.find((m) => ['স্বামী', 'স্ত্রী'].includes(_dagNormalizeBn(m?.relation || m?.relationship || ''))) || null;
-      const sonCards = list.filter((m) => ['পুত্র', 'ছেলে'].includes(_dagNormalizeBn(m?.relation || m?.relationship || '')));
-      const daughterOrDilCards = list.filter((m) => ['কন্যা', 'মেয়ে', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা'].includes(_dagNormalizeBn(m?.relation || m?.relationship || '')));
+      const relOf = (item) => canonicalizePortalRelation(item?.relation || item?.relationship || '');
+      const spouseCard = list.find((x) => ['স্বামী', 'স্ত্রী'].includes(relOf(x))) || null;
+      const fatherCard = list.find((x) => relOf(x) === 'পিতা') || null;
+      const motherCard = list.find((x) => relOf(x) === 'মাতা') || null;
+      const filCard = list.find((x) => relOf(x) === 'শ্বশুর') || null;
+      const milCard = list.find((x) => relOf(x) === 'শ্বাশুড়ি') || null;
+      const sonCards = list.filter((x) => relOf(x) === 'পুত্র');
+      const daughterCards = list.filter((x) => relOf(x) === 'কন্যা');
+      const dilCards = list.filter((x) => relOf(x) === 'ছেলের বউ');
+      const silCards = list.filter((x) => relOf(x) === 'জামাতা');
+      const brotherCards = list.filter((x) => relOf(x) === 'ভাই');
+      const sisterCards = list.filter((x) => relOf(x) === 'বোন');
+      const deborCards = list.filter((x) => relOf(x) === 'দেবর');
+      const nonodCards = list.filter((x) => relOf(x) === 'ননদ');
+      const grandpaCards = list.filter((x) => relOf(x) === 'দাদা');
+      const grandmaCards = list.filter((x) => relOf(x) === 'দাদী');
+      const grandchildCards = list.filter((x) => ['নাতি', 'নাতিন'].includes(relOf(x)));
   
-      // Edge 1: Member's Mother == Female Applicant OR Member's Father == Male Applicant -> Son/Daughter
-      if (!appIsMale && (mMotherBn || mMotherEn) && (appNameBn || appNameEn) && _dagIsSamePersonName(mMotherBn, appNameBn, mMotherEn, appNameEn)) {
-        return childRel;
-      }
-      if (appIsMale && (mFatherBn || mFatherEn) && (appNameBn || appNameEn) && _dagIsSamePersonName(mFatherBn, appNameBn, mFatherEn, appNameEn)) {
-        return childRel;
-      }
+      const sp = spouseCard ? _dagExtractPersonNames(spouseCard) : _dagExtractPersonNames({});
+      const spouseRefBn = app.sBn || sp.nBn || '';
+      const spouseRefEn = app.sEn || sp.nEn || '';
+      const spouseAge = spouseCard ? computeAgeYears(spouseCard.dob || '', spouseCard.age ?? '') : null;
   
-      // Edge 2: Member's Father == Female Applicant's Husband (from Step 2 or Spouse Card) -> Son/Daughter
-      const spouseRefBn = appSpouseBn || spouseCard?.nameBn || spouseCard?.name_bn || '';
-      const spouseRefEn = appSpouseEn || spouseCard?.nameEn || spouseCard?.name_en || '';
-      if (!appIsMale && (mFatherBn || mFatherEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(mFatherBn, spouseRefBn, mFatherEn, spouseRefEn)) {
-        return childRel;
-      }
-      if (appIsMale && (mMotherBn || mMotherEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(mMotherBn, spouseRefBn, mMotherEn, spouseRefEn)) {
-        return childRel;
-      }
+      const isSameAsApplicant = Boolean((m.nBn || m.nEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.nBn, app.nBn, m.nEn, app.nEn));
+      const isSameAsSpouse = Boolean((m.nBn || m.nEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(m.nBn, spouseRefBn, m.nEn, spouseRefEn));
   
-      // Edge 3: Member's Name == Applicant's Spouse OR Member's Spouse == Applicant's Name -> Spouse
-      if ((spouseRefBn || spouseRefEn) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, spouseRefBn, mNameEn, spouseRefEn)) {
+      // Resolve Applicant's parents from Step 2, পিতা/মাতা cards, or existing ভাই/বোন cards
+      const appFatherRef = _dagExtractPersonNames(fatherCard || {});
+      const appMotherRef = _dagExtractPersonNames(motherCard || {});
+      const appSibSample = brotherCards[0] || sisterCards[0] ? _dagExtractPersonNames(brotherCards[0] || sisterCards[0]) : _dagExtractPersonNames({});
+      const applicantParents = {
+        fBn: app.fBn || appFatherRef.nBn || appSibSample.fBn || '',
+        fEn: app.fEn || appFatherRef.nEn || appSibSample.fEn || '',
+        mBn: app.mBn || appMotherRef.nBn || appSibSample.mBn || '',
+        mEn: app.mEn || appMotherRef.nEn || appSibSample.mEn || ''
+      };
+  
+      // Resolve Husband's parents from স্বামী card, শ্বশুর/শ্বাশুড়ি cards, or existing দেবর/ননদ cards
+      const filRef = _dagExtractPersonNames(filCard || {});
+      const milRef = _dagExtractPersonNames(milCard || {});
+      const husSibSample = deborCards[0] || nonodCards[0] ? _dagExtractPersonNames(deborCards[0] || nonodCards[0]) : _dagExtractPersonNames({});
+      const husbandParents = {
+        fBn: sp.fBn || filRef.nBn || husSibSample.fBn || '',
+        fEn: sp.fEn || filRef.nEn || husSibSample.fEn || '',
+        mBn: sp.mBn || milRef.nBn || husSibSample.mBn || '',
+        mEn: sp.mEn || milRef.nEn || husSibSample.mEn || ''
+      };
+  
+      // Edge 1: Spouse (স্বামী / স্ত্রী) — checked before child/sibling so husband is never misclassified
+      if (isSameAsSpouse || ((m.sBn || m.sEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.sBn, app.nBn, m.sEn, app.nEn))) {
         return isFemale ? 'স্ত্রী' : 'স্বামী';
       }
-      if ((mSpouseBn || mSpouseEn) && (appNameBn || appNameEn) && _dagIsSamePersonName(mSpouseBn, appNameBn, mSpouseEn, appNameEn)) {
-        return isFemale ? 'স্ত্রী' : 'স্বামী';
+  
+      // Edge 2: Applicant's Children (পুত্র / কন্যা)
+      if (!appIsMale && (m.mBn || m.mEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.mBn, app.nBn, m.mEn, app.nEn)) {
+        return childRel;
+      }
+      if (appIsMale && (m.fBn || m.fEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.fBn, app.nBn, m.fEn, app.nEn)) {
+        return childRel;
+      }
+      if (!appIsMale && (m.fBn || m.fEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(m.fBn, spouseRefBn, m.fEn, spouseRefEn)) {
+        return childRel;
+      }
+      if (appIsMale && (m.mBn || m.mEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(m.mBn, spouseRefBn, m.mEn, spouseRefEn)) {
+        return childRel;
       }
   
-      // Edge 4: Member's Name == Applicant's Father or Mother -> Father / Mother
-      if ((appFatherBn || appFatherEn) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, appFatherBn, mNameEn, appFatherEn)) return 'পিতা';
-      if ((appMotherBn || appMotherEn) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, appMotherBn, mNameEn, appMotherEn)) return 'মাতা';
-  
-      // Edge 5 (NEW): Member's Name == Spouse Card's Father or Mother -> Father-in-law / Mother-in-law
-      if (spouseCard) {
-        const spFbn = spouseCard.fatherBn || spouseCard.father_name_bn || '';
-        const spFen = spouseCard.fatherEn || spouseCard.father_name_en || '';
-        const spMbn = spouseCard.motherBn || spouseCard.mother_name_bn || '';
-        const spMen = spouseCard.motherEn || spouseCard.mother_name_en || '';
-        if ((spFbn || spFen) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, spFbn, mNameEn, spFen)) return 'শ্বশুর';
-        if ((spMbn || spMen) && (mNameBn || mNameEn) && _dagIsSamePersonName(mNameBn, spMbn, mNameEn, spMen)) return 'শ্বাশুড়ি';
+      // Edge 3: Applicant's Parents (পিতা / মাতা) — direct name match OR spouse of existing পিতা/মাতা
+      if ((applicantParents.fBn || applicantParents.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, applicantParents.fBn, m.nEn, applicantParents.fEn)) {
+        return 'পিতা';
       }
+      if ((applicantParents.mBn || applicantParents.mEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, applicantParents.mBn, m.nEn, applicantParents.mEn)) {
+        return 'মাতা';
+      }
+      if (isFemale && fatherCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [fatherCard])) return 'মাতা';
+      if (!isFemale && motherCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [motherCard])) return 'পিতা';
   
-      // Edge 6 (NEW): Female Member's Spouse == Any Son Card's Name -> ছেলের বউ
-      if (isFemale && (mSpouseBn || mSpouseEn) && sonCards.some((s) => _dagIsSamePersonName(mSpouseBn, s.nameBn || s.name_bn, mSpouseEn, s.nameEn || s.name_en))) {
+      // Edge 4: Husband's Parents / In-Laws (শ্বশুর / শ্বাশুড়ি) — from স্বামী or দেবর/ননদ parents OR spouse of existing শ্বশুর/শ্বাশুড়ি
+      if ((husbandParents.fBn || husbandParents.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, husbandParents.fBn, m.nEn, husbandParents.fEn)) {
+        return 'শ্বশুর';
+      }
+      if ((husbandParents.mBn || husbandParents.mEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, husbandParents.mBn, m.nEn, husbandParents.mEn)) {
+        return 'শ্বাশুড়ি';
+      }
+      if (isFemale && filCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [filCard])) return 'শ্বাশুড়ি';
+      if (!isFemale && milCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [milCard])) return 'শ্বশুর';
+  
+      // Edge 5: Daughter-in-Law (ছেলের বউ) — spouse of any পুত্র OR mother of a পুত্র's child
+      if (isFemale && ((m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, sonCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, sonCards))) {
+        return 'ছেলের বউ';
+      }
+      if (isFemale && (m.nBn || m.nEn) && grandchildCards.some((gc) => {
+        const gp = _dagExtractPersonNames(gc);
+        return _dagIsSamePersonName(m.nBn, gp.mBn, m.nEn, gp.mEn) && _dagMatchesAnyPerson(gp.fBn, gp.fEn, sonCards);
+      })) {
         return 'ছেলের বউ';
       }
   
-      // Edge 7 (NEW): Member's Father == Son Card OR Member's Mother == Daughter / Daughter-in-law -> Grandchild (নাতি/নাতনি)
-      if ((mFatherBn || mFatherEn) && sonCards.some((s) => _dagIsSamePersonName(mFatherBn, s.nameBn || s.name_bn, mFatherEn, s.nameEn || s.name_en))) {
+      // Edge 6: Son-in-Law (জামাতা) — spouse of any কন্যা OR father of a কন্যা's child
+      if (!isFemale && ((m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, daughterCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, daughterCards))) {
+        return 'জামাতা';
+      }
+      if (!isFemale && (m.nBn || m.nEn) && grandchildCards.some((gc) => {
+        const gp = _dagExtractPersonNames(gc);
+        return _dagIsSamePersonName(m.nBn, gp.fBn, m.nEn, gp.fEn) && _dagMatchesAnyPerson(gp.mBn, gp.mEn, daughterCards);
+      })) {
+        return 'জামাতা';
+      }
+  
+      // Edge 7: Grandchildren (নাতি / নাতিন) — child of পুত্র, কন্যা, ছেলের বউ, or জামাতা
+      if ((m.fBn || m.fEn) && (_dagMatchesAnyPerson(m.fBn, m.fEn, sonCards) || _dagMatchesAnyPerson(m.fBn, m.fEn, silCards))) {
         return grandChildRel;
       }
-      if ((mMotherBn || mMotherEn) && daughterOrDilCards.some((d) => _dagIsSamePersonName(mMotherBn, d.nameBn || d.name_bn, mMotherEn, d.nameEn || d.name_en))) {
+      if ((m.mBn || m.mEn) && (_dagMatchesAnyPerson(m.mBn, m.mEn, daughterCards) || _dagMatchesAnyPerson(m.mBn, m.mEn, dilCards))) {
         return grandChildRel;
       }
   
-      // Edge 8 (NEW): Shared Father AND Mother with Applicant -> Sibling (ভাই/বোন)
-      if ((mFatherBn || mFatherEn) && (mMotherBn || mMotherEn) && (appFatherBn || appFatherEn) && (appMotherBn || appMotherEn) &&
-          _dagIsSamePersonName(mFatherBn, appFatherBn, mFatherEn, appFatherEn) &&
-          _dagIsSamePersonName(mMotherBn, appMotherBn, mMotherEn, appMotherEn) &&
-          !_dagIsSamePersonName(mNameBn, appNameBn, mNameEn, appNameEn)) {
+      // Edge 8: Husband's Brother / Sister (দেবর / ননদ) — member's parents match স্বামী / শ্বশুর / শ্বাশুড়ি parents
+      if (!isSameAsSpouse && !isSameAsApplicant && _dagParentsMatch(m, husbandParents, memAge, spouseAge ?? appAge)) {
+        return appIsMale ? 'অন্যান্য আত্মীয়' : husbandSiblingRel;
+      }
+  
+      // Edge 9: Applicant's Brother / Sister (ভাই / বোন) — member's parents match আবেদনকারী / পিতা / মাতা parents
+      if (!isSameAsApplicant && !isSameAsSpouse && _dagParentsMatch(m, applicantParents, memAge, appAge)) {
         return siblingRel;
       }
   
-      // Edge 9: OCR explicit relation suggestion (excluding self)
-      const docSug = _dagNormalizeBn(memberData.relation_suggestion || '');
-      if (docSug && docSug !== 'নিজে' && docSug !== 'নিজ') {
-        return memberData.relation_suggestion;
+      // Edge 10: Grandparents (দাদা / দাদী) — পিতা's parents OR শ্বশুর's parents (joint Bangladeshi family) OR spouse of দাদা/দাদী
+      const paternalElderAnchors = [fatherCard, filCard].filter(Boolean);
+      for (const anc of paternalElderAnchors) {
+        const ap = _dagExtractPersonNames(anc);
+        if ((ap.fBn || ap.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, ap.fBn, m.nEn, ap.fEn)) return 'দাদা';
+        if ((ap.mBn || ap.mEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, ap.mBn, m.nEn, ap.mEn)) return 'দাদী';
+      }
+      if (isFemale && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, grandpaCards)) return 'দাদী';
+      if (!isFemale && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, grandmaCards)) return 'দাদা';
+  
+      // Edge 11: Extended Bangladeshi Relatives (অন্যান্য আত্মীয়)
+      // 11a. ভাবি (ভাইয়ের বউ), জা (দেবর/ভাশুরের বউ), দুলাভাই (বোনের স্বামী), নন্দাই (ননদের স্বামী), নাতির বউ / নাতিনের জামাই
+      if (isFemale && ((m.sBn || m.sEn) && (_dagMatchesAnyPerson(m.sBn, m.sEn, brotherCards) || _dagMatchesAnyPerson(m.sBn, m.sEn, deborCards)) ||
+          _dagMatchesAnyCardSpouse(m.nBn, m.nEn, brotherCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, deborCards))) {
+        return 'অন্যান্য আত্মীয়';
+      }
+      if (!isFemale && ((m.sBn || m.sEn) && (_dagMatchesAnyPerson(m.sBn, m.sEn, sisterCards) || _dagMatchesAnyPerson(m.sBn, m.sEn, nonodCards)) ||
+          _dagMatchesAnyCardSpouse(m.nBn, m.nEn, sisterCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, nonodCards))) {
+        return 'অন্যান্য আত্মীয়';
+      }
+      if ((m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, grandchildCards)) {
+        return 'অন্যান্য আত্মীয়';
+      }
+      // 11b. ভাতিজা / ভাতিজি / ভাগিনা / ভাগিনি (children of ভাই, বোন, দেবর, ননদ)
+      if ((m.fBn || m.fEn) && (_dagMatchesAnyPerson(m.fBn, m.fEn, brotherCards) || _dagMatchesAnyPerson(m.fBn, m.fEn, deborCards))) {
+        return 'অন্যান্য আত্মীয়';
+      }
+      if ((m.mBn || m.mEn) && (_dagMatchesAnyPerson(m.mBn, m.mEn, sisterCards) || _dagMatchesAnyPerson(m.mBn, m.mEn, nonodCards))) {
+        return 'অন্যান্য আত্মীয়';
+      }
+      // 11c. নানা / নানী (মাতা or শ্বাশুড়ি's parents)
+      const maternalElderAnchors = [motherCard, milCard].filter(Boolean);
+      for (const anc of maternalElderAnchors) {
+        const ap = _dagExtractPersonNames(anc);
+        if (((ap.fBn || ap.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, ap.fBn, m.nEn, ap.fEn)) ||
+            ((ap.mBn || ap.mEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, ap.mBn, m.nEn, ap.mEn))) {
+          return 'অন্যান্য আত্মীয়';
+        }
+      }
+      // 11d. চাচা / ফুফু / মামা / খালা (siblings of পিতা, মাতা, শ্বশুর, শ্বাশুড়ি)
+      for (const anc of [fatherCard, motherCard, filCard, milCard].filter(Boolean)) {
+        const ap = _dagExtractPersonNames(anc);
+        const ancAge = computeAgeYears(anc.dob || '', anc.age ?? '');
+        if (!(_dagIsSamePersonName(m.nBn, ap.nBn, m.nEn, ap.nEn)) && _dagParentsMatch(m, ap, memAge, ancAge)) {
+          return 'অন্যান্য আত্মীয়';
+        }
       }
   
-      // Edge 10: Safe age-bracket fallback
-      const memAge = computeAgeYears(memberData.dob || '', memberData.age ?? '');
-      const appAge = computeAgeYears(applicantData.dob || '', applicantData.age ?? applicantData.ageText ?? '');
+      // Edge 12: Paid Domestic Worker (বেতনভুক্ত গৃহকর্মী)
+      const occNorm = _dagNormalizeBn(memberData.occupation || '');
+      if (/গৃহকর্মী|গৃহপরিচারিকা|বুয়া|বুয়া|কাজের লোক|কাজের মেয়ে|কাজের মেয়ে|housemaid|maid|domestic/.test(occNorm)) {
+        return 'বেতনভুক্ত গৃহকর্মী';
+      }
+  
+      // Edge 13: OCR explicit relation suggestion (canonicalized onto the 20 exact portal options; excluding self)
+      const docSugRaw = _dagNormalizeBn(memberData.relation_suggestion || '');
+      if (docSugRaw && docSugRaw !== 'নিজে' && docSugRaw !== 'নিজ') {
+        return canonicalizePortalRelation(memberData.relation_suggestion);
+      }
+  
+      // Edge 14: Safe Bangladeshi cultural age-bracket fallback
       const appMarital = _dagNormalizeBn(applicantData.maritalStatus || applicantData.marital_status || '');
       const hasSpouseInList = Boolean(spouseCard);
+      const isUnmarriedHead = appMarital === 'অবিবাহিত';
       const noSpouseAllowed = /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(appMarital);
   
       if (memAge !== null && memAge < 18) return childRel;
+      if (appAge !== null && memAge !== null && memAge - appAge >= 40) {
+        return isFemale ? 'দাদী' : 'দাদা';
+      }
       if (appAge !== null && memAge !== null && memAge - appAge >= 18) {
-        return isFemale ? (appIsMale ? 'মাতা' : 'শ্বাশুড়ি') : (appIsMale ? 'পিতা' : 'শ্বশুর');
+        if (appIsMale || isUnmarriedHead) {
+          return isFemale ? 'মাতা' : 'পিতা';
+        }
+        if (isFemale) return milCard ? (motherCard ? 'অন্যান্য আত্মীয়' : 'মাতা') : 'শ্বাশুড়ি';
+        return filCard ? (fatherCard ? 'অন্যান্য আত্মীয়' : 'পিতা') : 'শ্বশুর';
       }
       if (!hasSpouseInList && !noSpouseAllowed && (memAge === null || memAge >= 18)) {
         if (!appIsMale && !isFemale && (appAge === null || memAge === null || Math.abs(memAge - appAge) <= 18)) return 'স্বামী';
@@ -415,7 +633,37 @@
       }
       if (appAge !== null && memAge !== null && appAge - memAge >= 14) return childRel;
       if (isFemale && !appIsMale && hasSpouseInList && memAge !== null && memAge >= 18 && memAge <= 36) return 'ছেলের বউ';
+      if (appAge !== null && memAge !== null && Math.abs(appAge - memAge) < 14 && (hasSpouseInList || noSpouseAllowed)) {
+        return 'অন্যান্য আত্মীয়';
+      }
       return childRel;
+    }
+  
+    // Retroactive multi-pass kinship reconciler: fixes scan-order dependencies
+    // (e.g. scanning দেবর/ননদ/শ্বশুর BEFORE স্বামী, or নাতি BEFORE পুত্র, or জামাতা BEFORE কন্যা)
+    function reconcileHouseholdRelations(membersList = [], applicantData = {}) {
+      if (!Array.isArray(membersList) || membersList.length < 2) return [];
+      const changedIndices = [];
+      for (let pass = 0; pass < 2; pass++) {
+        let changedThisPass = false;
+        for (let i = 0; i < membersList.length; i++) {
+          const m = membersList[i];
+          if (!m || typeof m !== 'object' || m.relationUserEdited === true) continue;
+          const curRel = canonicalizePortalRelation(m.relation || m.relationship || '');
+          if (curRel === 'নিজে' || curRel === 'স্বামী' || curRel === 'স্ত্রী') continue;
+          const others = membersList.filter((_, j) => j !== i);
+          const inferred = inferKinshipRelationGraph(m, applicantData, others);
+          if (inferred && inferred !== curRel) {
+            // Only upgrade when the inferred relation is backed by graph evidence or fixes a wrong fallback
+            m.relation = inferred;
+            if ('relationship' in m) m.relationship = inferred;
+            if (!changedIndices.includes(i)) changedIndices.push(i);
+            changedThisPass = true;
+          }
+        }
+        if (!changedThisPass) break;
+      }
+      return changedIndices;
     }
   
     // --- 4. Ranked Adult Non-Self Nominee Selector (Fixes D1 & D13) ---
@@ -621,6 +869,23 @@
         if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') {
           m.maritalStatus = 'বিবাহিত';
         }
+      } else if (relNorm === 'জামাতা') {
+        m.gender = 'পুরুষ';
+        if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') {
+          m.maritalStatus = 'বিবাহিত';
+        }
+      } else if (['পিতা', 'শ্বশুর', 'দাদা'].includes(relNorm)) {
+        m.gender = 'পুরুষ';
+        if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') m.maritalStatus = 'বিবাহিত';
+      } else if (['মাতা', 'শ্বাশুড়ি', 'দাদী'].includes(relNorm)) {
+        m.gender = 'নারী';
+        if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') m.maritalStatus = 'বিবাহিত';
+      } else if (['দেবর', 'ভাই', 'পুত্র', 'নাতি'].includes(relNorm)) {
+        m.gender = 'পুরুষ';
+      } else if (['ননদ', 'বোন', 'কন্যা', 'নাতিন', 'নাতনি'].includes(relNorm)) {
+        m.gender = 'নারী';
+      } else if (relNorm === 'বেতনভুক্ত গৃহকর্মী') {
+        m.govtJob = 'না';
       }
       if (/বেসরকারি/i.test(_dagNormalizeBn(m.occupation || ''))) {
         m.govtJob = 'না';
@@ -1060,6 +1325,8 @@
   
     const api = {
       VERSION: '2.0.0',
+      PORTAL_RELATION_OPTIONS,
+      canonicalizePortalRelation,
       normalizeDigits: _dagNormalizeDigits,
       toBnDigits: _dagToBnDigits,
       normalizeBn: _dagNormalizeBn,
@@ -1071,6 +1338,7 @@
       inferReligionFromNames,
       expandOptionAliases,
       inferKinshipRelationGraph,
+      reconcileHouseholdRelations,
       selectBestNominee,
       computeWeighted2500Plan,
       isIlliterateEducation,
@@ -2357,11 +2625,37 @@
   let _cachedFidTs = 0;
   let lastKnownPortalFamilyId = '';
 
+  function detectPortalSuccessPage() {
+    if (typeof document === 'undefined') return null;
+    const root = document.getElementById('family-card-success') || document.querySelector('.fc-success-card');
+    if (!root || root.hidden || root.style?.display === 'none' || root.closest?.('[id^="fc-"]')) return null;
+    const idBox = root.querySelector('.fc-success-id-box');
+    const idRaw = idBox
+      ? (idBox.querySelector('.text-h5, .primary--text, strong, b')?.textContent || idBox.textContent || '')
+      : '';
+    const idMatch = idRaw.match(/([০-৯0-9]{4,})/) || (root.textContent || '').match(/পরিবার\s*আইডি\s*[:ঃ\-–]?\s*([০-৯0-9]{4,})/);
+    const govFamilyId = idMatch ? normalizeDigits(idMatch[1]).replace(/[^0-9]/g, '') : '';
+    const newSurveyLink = Array.from(root.querySelectorAll('a, button')).find((el) => {
+      if (el.closest?.('[id^="fc-"]')) return false;
+      const href = String(el.getAttribute?.('href') || '');
+      const txt = normalizeBn(el.textContent || '');
+      return href.includes('/online-application-family-card') || /নতুন\s*শুমারি|নতুন\s*আবেদন/.test(txt);
+    }) || null;
+    return { root, govFamilyId, newSurveyLink };
+  }
+
   function scrapeFamilyId(forceRefresh = false) {
     const now = Date.now();
     if (_cachedFidNode && _cachedFidNode.isConnected === false) {
       _cachedFidNode = null;
       _cachedFidText = '';
+    }
+    const successPage = detectPortalSuccessPage();
+    if (successPage && successPage.govFamilyId) {
+      _cachedFidVal = successPage.govFamilyId;
+      lastKnownPortalFamilyId = _cachedFidVal;
+      _cachedFidTs = now;
+      return _cachedFidVal;
     }
     const cacheTtlMs = _cachedFidVal ? 350 : 1500;
     if (!forceRefresh && now - _cachedFidTs < cacheTtlMs) {
@@ -2369,7 +2663,7 @@
     }
     const idNode = (_cachedFidNode && _cachedFidNode.isConnected !== false)
       ? _cachedFidNode
-      : document.querySelector('.family-card-draft-application-id, .fc-family-id-label');
+      : document.querySelector('.fc-success-id-box, .family-card-draft-application-id, .fc-family-id-label');
     if (idNode && !idNode.closest('[id^="fc-"]')) {
       const txt = idNode.textContent || '';
       if (!forceRefresh && txt === _cachedFidText && _cachedFidNode === idNode) {
@@ -8320,9 +8614,11 @@ ${JSON.stringify(sourceOnly)}`;
   function extractFullStepsBackupData() {
     const fid = scrapeFamilyId() || lastExtractedData?.family_id || lastExtractedData?.nid_number || '';
     const summary = typeof collectFullFamilyCardSummary === 'function' ? collectFullFamilyCardSummary() : null;
-    const tab0 = (typeof document !== 'undefined' && typeof document.querySelector === 'function')
-      ? document.querySelector('[data-family-card-tab="0"]')
-      : null;
+    const tab0 = typeof getPortalTabPanel === 'function'
+      ? getPortalTabPanel('0')
+      : ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
+        ? document.querySelector('[data-family-card-tab="0"]')
+        : null);
     const s1Dom = typeof scrapeStep1Identity === 'function' ? scrapeStep1Identity(tab0) : {};
     const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
     const tab2 = document.querySelector('[data-family-card-tab="2"]');
@@ -8530,10 +8826,14 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function getPrimaryApplicantNid(backupData = null) {
-    const tab0 = (typeof document !== 'undefined' && typeof document.querySelector === 'function')
-      ? document.querySelector('[data-family-card-tab="0"]')
-      : null;
-    const tab1 = typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="1"]') : null;
+    const tab0 = typeof getPortalTabPanel === 'function'
+      ? getPortalTabPanel('0')
+      : ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
+        ? document.querySelector('[data-family-card-tab="0"]')
+        : null);
+    const tab1 = typeof getPortalTabPanel === 'function'
+      ? getPortalTabPanel('1')
+      : (typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="1"]') : null);
     const domDoc = typeof getVisiblePortalDocDigits === 'function' ? getVisiblePortalDocDigits(tab0, tab1) : '';
     const _last = typeof lastExtractedData !== 'undefined' ? lastExtractedData : null;
     const _locked = typeof activeLockedApp !== 'undefined' ? activeLockedApp : null;
@@ -9505,7 +9805,7 @@ ${JSON.stringify(sourceOnly)}`;
     let draftList = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers().map(m => ({ ...m })) : [];
     const curFid = (typeof scrapeFamilyId === 'function' ? scrapeFamilyId() : '') || '';
     const mainInfo = typeof buildMainApplicantPreloadedMember === 'function' ? buildMainApplicantPreloadedMember({}) : {};
-    const relOpts = ['স্বামী', 'স্ত্রী', 'পুত্র', 'কন্যা', 'ছেলের বউ', 'শ্বাশুড়ি', 'শ্বশুর', 'পিতা', 'মাতা', 'ভাই', 'বোন', 'নাতি', 'নাতনি', 'অন্যান্য'];
+    const relOpts = ['পিতা', 'মাতা', 'স্বামী', 'পুত্র', 'কন্যা', 'দাদা', 'দাদী', 'ভাই', 'বোন', 'শ্বশুর', 'শ্বাশুড়ি', 'দেবর', 'ননদ', 'ছেলের বউ', 'নাতি', 'নাতিন', 'জামাতা', 'বেতনভুক্ত গৃহকর্মী', 'অন্যান্য আত্মীয়', 'অনাত্মীয়'];
     const eduOpts = ['নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি', 'প্রাথমিক', 'মাধ্যমিক', 'উচ্চ মাধ্যমিক', 'স্নাতক', 'ছাত্র/ছাত্রী'];
     const govCardOpts = [
       'সমাজসেবা ভাতা কার্ড (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)',
@@ -10883,6 +11183,9 @@ ${JSON.stringify(sourceOnly)}`;
     } else {
       list.push(entry);
     }
+    if (typeof window !== 'undefined' && window.FC_HOUSEHOLD_DAG && typeof window.FC_HOUSEHOLD_DAG.reconcileHouseholdRelations === 'function' && typeof getApplicantProfileSignals === 'function') {
+      window.FC_HOUSEHOLD_DAG.reconcileHouseholdRelations(list, getApplicantProfileSignals());
+    }
     return savePreloadedFamilyMembers(list);
   }
 
@@ -11219,8 +11522,8 @@ ${JSON.stringify(sourceOnly)}`;
     const norm = normalizeBn(raw || '');
     if (!norm) return '';
     const transTerms = ['হিজড়া', 'তৃতীয় লিঙ্গ'];
-    const maleTerms = ['পুরুষ', 'স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাসুর', 'জামাই', 'জামাতা', 'ভাতিজা', 'ভাগ্নে'];
-    const femaleTerms = ['নারী', 'মহিলা', 'স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতনি', 'শাশুড়ি', 'শাশুড়ি', 'শ্বাশুড়ি', 'শ্বাশুড়ি', 'চাচী', 'মামী', 'ফুফু', 'খালা', 'ননদ', 'জা', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ভাতিজি', 'ভাগ্নি'];
+    const maleTerms = ['পুরুষ', 'স্বামী', 'পুত্র', 'ছেলে', 'পিতা', 'বাবা', 'ভাই', 'দাদা', 'নানা', 'নাতি', 'শ্বশুর', 'চাচা', 'মামা', 'ফুফা', 'খালু', 'দেবর', 'ভাশুর', 'ভাসুর', 'জামাই', 'জামাতা', 'ভাতিজা', 'ভাগ্নে'];
+    const femaleTerms = ['নারী', 'মহিলা', 'স্ত্রী', 'কন্যা', 'মেয়ে', 'মেয়ে', 'মাতা', 'মা', 'বোন', 'দাদী', 'নানী', 'নাতিন', 'নাতনি', 'নাতনী', 'শাশুড়ি', 'শাশুড়ি', 'শ্বাশুড়ি', 'শ্বাশুড়ি', 'চাচী', 'মামী', 'ফুফু', 'খালা', 'ননদ', 'জা', 'ছেলের বউ', 'পুত্রবধূ', 'বউমা', 'ভাতিজি', 'ভাগ্নি'];
     if (transTerms.some(t => norm === t || norm.includes(t))) return 'হিজড়া';
     if (maleTerms.some(t => norm === t)) return 'পুরুষ';
     if (femaleTerms.some(t => norm === t)) return 'নারী';
@@ -11456,11 +11759,24 @@ ${JSON.stringify(sourceOnly)}`;
       const n = normalizeBn(rawVal || '');
       if (!n) return [];
       if (kind === 'relation') {
+        if (typeof window !== 'undefined' && window.FC_HOUSEHOLD_DAG && typeof window.FC_HOUSEHOLD_DAG.expandOptionAliases === 'function') {
+          return window.FC_HOUSEHOLD_DAG.expandOptionAliases('relation', rawVal);
+        }
         if (n === 'ছেলে' || n === 'পুত্র') return ['পুত্র', 'ছেলে'];
         if (n === 'মেয়ে' || n === 'মেয়ে' || n === 'কন্যা') return ['কন্যা', 'মেয়ে', 'মেয়ে'];
         if (n === 'ছেলের বউ' || n === 'পুত্রবধূ' || n === 'বউমা') return ['ছেলের বউ', 'পুত্রবধূ', 'বউমা'];
         if (n === 'শ্বাশুড়ি' || n === 'শাশুড়ি' || n === 'শ্বাশুড়ি' || n === 'শাশুড়ি') return ['শ্বাশুড়ি', 'শাশুড়ি', 'শ্বাশুড়ি', 'শাশুড়ি'];
         if (n === 'শ্বশুর' || n === 'শশুর') return ['শ্বশুর', 'শশুর'];
+        if (n === 'দেবর' || n === 'ভাশুর' || n === 'ভাসুর') return ['দেবর', 'ভাশুর', 'ভাসুর'];
+        if (n === 'ননদ' || n === 'ননদিনী') return ['ননদ', 'ননদিনী'];
+        if (n === 'নাতি' || n === 'নাতী') return ['নাতি', 'নাতী'];
+        if (n === 'নাতিন' || n === 'নাতনি' || n === 'নাতনী') return ['নাতিন', 'নাতনি', 'নাতনী'];
+        if (n === 'জামাতা' || n === 'জামাই') return ['জামাতা', 'জামাই'];
+        if (n === 'দাদা' || n === 'দাদু') return ['দাদা', 'দাদু'];
+        if (n === 'দাদী' || n === 'দাদি') return ['দাদী', 'দাদি'];
+        if (n === 'বেতনভুক্ত গৃহকর্মী' || n === 'গৃহকর্মী') return ['বেতনভুক্ত গৃহকর্মী', 'গৃহকর্মী'];
+        if (n === 'অন্যান্য আত্মীয়' || n === 'অন্যান্য আত্মীয়' || n === 'অন্যান্য') return ['অন্যান্য আত্মীয়', 'অন্যান্য আত্মীয়', 'অন্যান্য'];
+        if (n === 'অনাত্মীয়' || n === 'অনাত্মীয়') return ['অনাত্মীয়', 'অনাত্মীয়'];
         if (n === 'নিজে' || n === 'নিজ') return ['নিজ', 'নিজে'];
         return [rawVal];
       }
@@ -11484,8 +11800,31 @@ ${JSON.stringify(sourceOnly)}`;
       return [rawVal];
     };
     let rel = data.relationship || data.relation || data.relation_suggestion || '';
-    if ((!rel || rel === 'অন্যান্য') && typeof inferSmartMemberRelation === 'function' && (data.mother_name_bn || data.mother_name_en || data.father_name_bn || data.father_name_en)) {
-      const sigRel = inferSmartMemberRelation(data, getApplicantProfileSignals(), typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : []);
+    const isGenericRel = !rel || ['অন্যান্য', 'অন্যান্য আত্মীয়', 'অন্যান্য আত্মীয়'].includes(normalizeBn(rel));
+    if (isGenericRel && typeof inferSmartMemberRelation === 'function' && (data.mother_name_bn || data.mother_name_en || data.father_name_bn || data.father_name_en || data.spouse_name_bn || data.spouse_name_en || data.name_bn || data.name_en)) {
+      const liveCardsCtx = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'))
+        .filter((c) => c !== card)
+        .map((c) => {
+          const rCtrl = findMemberFieldControl(c, (l) => l.includes('সম্পর্ক'));
+          const nCtrl = findMemberFieldControl(c, (l) => (l.includes('নাম') || l.includes('সদস্যের নাম')) && !l.includes('পিতা') && !l.includes('মাতা') && !l.includes('স্বামী') && !l.includes('ইংরেজি'));
+          const fCtrl = findMemberFieldControl(c, (l) => l.includes('পিতার নাম') || l.includes('পিতা'));
+          const mCtrl = findMemberFieldControl(c, (l) => l.includes('মাতার নাম') || l.includes('মাতা'));
+          const sCtrl = findMemberFieldControl(c, (l) => l.includes('স্বামী') || l.includes('স্ত্রী'));
+          const gCtrl = findMemberFieldControl(c, (l) => l.includes('লিঙ্গ'));
+          const dCtrl = findMemberFieldControl(c, (l) => l.includes('জন্ম তারিখ'));
+          return {
+            relation: rCtrl ? readMemberControlValue(rCtrl) : '',
+            nameBn: nCtrl ? readMemberControlValue(nCtrl) : '',
+            fatherBn: fCtrl ? readMemberControlValue(fCtrl) : '',
+            motherBn: mCtrl ? readMemberControlValue(mCtrl) : '',
+            spouseBn: sCtrl ? readMemberControlValue(sCtrl) : '',
+            gender: gCtrl ? readMemberControlValue(gCtrl) : '',
+            dob: dCtrl ? readMemberControlValue(dCtrl) : ''
+          };
+        })
+        .filter((x) => x.nameBn || x.relation);
+      const preCtx = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+      const sigRel = inferSmartMemberRelation(data, getApplicantProfileSignals(), [...liveCardsCtx, ...preCtx]);
       if (sigRel) rel = sigRel;
     }
     if (rel) {
@@ -11497,8 +11836,8 @@ ${JSON.stringify(sourceOnly)}`;
     let mNameBn = data.mother_name_bn || '';
     const isChildRel = ['পুত্র', 'কন্যা', 'ছেলে', 'মেয়ে', 'মেয়ে'].some(r => normalizeBn(rel) === normalizeBn(r));
     if (isChildRel && (!fNameBn || !mNameBn)) {
-      const tab0El = document.querySelector('[data-family-card-tab="0"]');
-      const tab1El = document.querySelector('[data-family-card-tab="1"]');
+      const tab0El = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
+      const tab1El = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
       const s2Live = tab1El ? readStep2FieldState(tab1El) : null;
       const appNameBn = findLabelVal(tab1El || tab0El, FC_FIELD_SPECS.nameBn) || lastExtractedData?.name_bn || activeLockedApp?.payload?.step2?.nameBn || '';
       const spNameBn = s2Live?.spouseBn || lastExtractedData?.spouse_name_bn || activeLockedApp?.payload?.step2?.spouseBn || '';
@@ -11802,6 +12141,47 @@ ${JSON.stringify(sourceOnly)}`;
     const isSchoolAge = sig.age !== null && sig.age >= 5 && sig.age <= 18;
     const isUnderEq18 = sig.age !== null && sig.age <= 18;
     const isWomanOver18 = sig.isFemale && sig.age !== null && sig.age > 18;
+
+    // 0.5. Auto-infer blank "খানাপ্রধানের সাথে সম্পর্ক" on live dependent cards from parent/spouse/household kinship graph
+    if (!sig.isSelf && !sig.rel && typeof inferSmartMemberRelation === 'function') {
+      const relFieldCtrl = findMemberFieldControl(card, lbl => lbl.includes('সম্পর্ক'));
+      if (relFieldCtrl && relFieldCtrl.col?.dataset?.fcS8UserEdited !== 'true' && !readMemberControlValue(relFieldCtrl)) {
+        const cardNameBn = readMemberControlValue(findMemberFieldControl(card, lbl => (lbl.includes('নাম') || lbl.includes('সদস্যের নাম')) && !lbl.includes('পিতা') && !lbl.includes('মাতা') && !lbl.includes('স্বামী') && !lbl.includes('ইংরেজি')));
+        const cardFatherBn = readMemberControlValue(findMemberFieldControl(card, lbl => lbl.includes('পিতার নাম') || lbl.includes('পিতা')));
+        const cardMotherBn = readMemberControlValue(findMemberFieldControl(card, lbl => lbl.includes('মাতার নাম') || lbl.includes('মাতা')));
+        const cardSpouseBn = readMemberControlValue(findMemberFieldControl(card, lbl => lbl.includes('স্বামী') || lbl.includes('স্ত্রী')));
+        if (cardFatherBn || cardMotherBn || cardSpouseBn || cardNameBn) {
+          const peerCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'))
+            .filter((c) => c !== card)
+            .map((c) => ({
+              relation: readMemberControlValue(findMemberFieldControl(c, l => l.includes('সম্পর্ক'))),
+              nameBn: readMemberControlValue(findMemberFieldControl(c, l => (l.includes('নাম') || l.includes('সদস্যের নাম')) && !l.includes('পিতা') && !l.includes('মাতা') && !l.includes('স্বামী') && !l.includes('ইংরেজি'))),
+              fatherBn: readMemberControlValue(findMemberFieldControl(c, l => l.includes('পিতার নাম') || l.includes('পিতা'))),
+              motherBn: readMemberControlValue(findMemberFieldControl(c, l => l.includes('মাতার নাম') || l.includes('মাতা'))),
+              spouseBn: readMemberControlValue(findMemberFieldControl(c, l => l.includes('স্বামী') || l.includes('স্ত্রী'))),
+              gender: readMemberControlValue(findMemberFieldControl(c, l => l.includes('লিঙ্গ'))),
+              dob: readMemberControlValue(findMemberFieldControl(c, l => l.includes('জন্ম তারিখ')))
+            }))
+            .filter((x) => x.nameBn || x.relation);
+          const prePeers = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
+          const inferredRel = inferSmartMemberRelation(
+            { nameBn: cardNameBn, fatherBn: cardFatherBn, motherBn: cardMotherBn, spouseBn: cardSpouseBn, gender: sig.gender, dob: sig.dob, age: sig.age },
+            app,
+            [...peerCards, ...prePeers]
+          );
+          if (inferredRel && inferredRel !== 'নিজে' && inferredRel !== 'নিজ') {
+            const relCands = (typeof window !== 'undefined' && window.FC_HOUSEHOLD_DAG?.expandOptionAliases)
+              ? window.FC_HOUSEHOLD_DAG.expandOptionAliases('relation', inferredRel)
+              : [inferredRel];
+            if (await applyMemberControlDefault(relFieldCtrl, relCands, { force: false })) {
+              sig.rel = inferredRel;
+              sig.relNorm = normalizeBn(inferredRel);
+              filled++;
+            }
+          }
+        }
+      }
+    }
 
     // 1. Religion (inherit Step 2 applicant religion -> saved member default -> ইসলাম; with হিন্দু <-> সনাতন alias)
     if (!sig.isSelf) {
@@ -13339,9 +13719,11 @@ ${JSON.stringify(sourceOnly)}`;
   function readStep2FieldState(tab1) {
     const entries = collectTabFieldEntries(tab1);
     const val = (spec) => findEntryByKeywords(entries, spec)?.value || '';
-    const tab0 = (typeof document !== 'undefined' && typeof document.querySelector === 'function')
-      ? document.querySelector('[data-family-card-tab="0"]')
-      : null;
+    const tab0 = typeof getPortalTabPanel === 'function'
+      ? getPortalTabPanel('0')
+      : ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
+        ? document.querySelector('[data-family-card-tab="0"]')
+        : null);
     const nameBn = val(FC_FIELD_SPECS.nameBn) || (tab0 ? findLabelVal(tab0, FC_FIELD_SPECS.nameBn) : '') || '';
     const nameEn = val(FC_FIELD_SPECS.nameEn) || (tab0 ? findLabelVal(tab0, FC_FIELD_SPECS.nameEn) : '') || '';
     const gender = val(['লিঙ্গ']) || (tab0 ? findLabelVal(tab0, ['লিঙ্গ']) : '') || '';
@@ -19713,8 +20095,16 @@ ${JSON.stringify(sourceOnly)}`;
     const key = String(tabAttr);
     const matches = Array.from(document.querySelectorAll(`[data-family-card-tab="${key}"]`));
     if (!matches.length) return null;
-    if (matches.length === 1) return matches[0];
-    return matches.find(el => isPanelActiveVisible(el)) || matches[0];
+    // Live portal puts data-family-card-tab="0" on the outer .family-card-form-card wrapper as well as
+    // on the actual inner .v-expansion-panel / .halnagad-tab-pane. Exclude the outer card so Step 0 never masks Steps 2-11!
+    const innerPanels = matches.filter((el) => (
+      !el.classList?.contains('family-card-form-card')
+      && (el.classList?.contains('v-expansion-panel') || el.classList?.contains('halnagad-tab-pane') || !el.querySelector?.('[data-family-card-tab]'))
+    ));
+    const nonCard = innerPanels.length ? innerPanels : matches.filter((el) => !el.classList?.contains('family-card-form-card'));
+    const candidates = nonCard.length ? nonCard : matches;
+    if (candidates.length === 1) return candidates[0];
+    return candidates.find(el => isPanelActiveVisible(el)) || candidates[0];
   }
 
   const PORTAL_STEP_META = [
@@ -22654,11 +23044,35 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function syncPortalSurveyLifecycle() {
+    const successPage = typeof detectPortalSuccessPage === 'function' ? detectPortalSuccessPage() : null;
     const formOpen = isPortalSurveyFormVisible();
-    const curFid = scrapeFamilyId() || '';
+    const curFid = (successPage && successPage.govFamilyId) || scrapeFamilyId() || '';
     const curUrlKey = (window.location?.pathname || '') + (window.location?.search || '');
     const st = getPortalSurveyTimerState();
     const now = Date.now();
+
+    if (successPage) {
+      const succSig = `succ|${curFid || st?.docId || 'ok'}|${Math.floor(now / 10000)}`;
+      if (window.__fcLastSubmitSuccessSig !== succSig) {
+        window.__fcLastSubmitSuccessSig = succSig;
+        pendingPortalSubmitAt = 0;
+        endPortalSurveyTimer('portal_success_page', { familyId: curFid, docId: curFid || st?.docId || '' });
+        if (typeof activeLockedApp !== 'undefined' && activeLockedApp && typeof completeActiveLockedApp === 'function') {
+          completeActiveLockedApp('portal_success_page', { govFamilyId: curFid });
+        } else {
+          if (typeof syncDirectPortalSubmissionToQueue === 'function') syncDirectPortalSubmissionToQueue('portal_success_page', { govFamilyId: curFid });
+          if (typeof resetPortalSessionCaches === 'function') resetPortalSessionCaches();
+          if (typeof continuousAutoPilot !== 'undefined' && continuousAutoPilot && successPage.newSurveyLink) {
+            try { sessionStorage.setItem('fc_autopilot_next_on_load', String(Date.now())); } catch (_) {}
+            setTimeout(() => {
+              const liveLink = detectPortalSuccessPage()?.newSurveyLink;
+              if (liveLink) liveLink.click();
+            }, 900);
+          }
+        }
+      }
+      return;
+    }
 
     if (formOpen) {
       if (typeof captureApplicationStartLocation === 'function') {
@@ -22667,19 +23081,19 @@ ${JSON.stringify(sourceOnly)}`;
 
       // Check for portal success toast/dialog BEFORE gating on st.status === 'running'
       // so completeActiveLockedApp() & cache reset are always reachable after submit!
-      const activeDialogEl = document.querySelector('.v-snack--active, .swal2-popup');
+      const activeDialogEl = document.querySelector('.Vue-Toastification__toast--success, .v-snack--active, .swal2-popup');
       const activeDialogText = activeDialogEl?.textContent || '';
       const isErrorDialog = Boolean(activeDialogEl && activeDialogEl.querySelector('.swal2-error, .mdi-alert-circle, .error--text'));
-      if (!isErrorDialog && /সফলভাবে\s*(?:জমা|দাখিল|সংরক্ষণ)|আবেদন\s*সফল|submitted\s*successfully/i.test(activeDialogText)) {
+      if (!isErrorDialog && /সফলভাবে\s*(?:জমা|দাখিল|সংরক্ষণ)|আবেদন\s*সফল|শুমারি\s*সফল|submitted\s*successfully/i.test(activeDialogText)) {
         const toastSig = `${curFid || st?.docId || 'ok'}|${Math.floor(now / 10000)}`;
         if (window.__fcLastSubmitSuccessSig !== toastSig) {
           window.__fcLastSubmitSuccessSig = toastSig;
           pendingPortalSubmitAt = 0;
           endPortalSurveyTimer('portal_success_toast');
           if (typeof activeLockedApp !== 'undefined' && activeLockedApp && typeof completeActiveLockedApp === 'function') {
-            completeActiveLockedApp('portal_success_toast');
+            completeActiveLockedApp('portal_success_toast', { govFamilyId: curFid });
           } else {
-            if (typeof syncDirectPortalSubmissionToQueue === 'function') syncDirectPortalSubmissionToQueue('portal_success_toast');
+            if (typeof syncDirectPortalSubmissionToQueue === 'function') syncDirectPortalSubmissionToQueue('portal_success_toast', { govFamilyId: curFid });
             if (typeof resetPortalSessionCaches === 'function') resetPortalSessionCaches();
           }
         }
@@ -24191,9 +24605,15 @@ ${JSON.stringify(sourceOnly)}`;
       reconcileActiveLocked(topQueueApps);
       renderTopQueueBar();
       const tab0ForAuto = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
-      if (continuousAutoPilot && !activeLockedApp && !isSelectingApp && tab0ForAuto && isPanelActiveVisible(tab0ForAuto) && isStep0BlankForNewSurvey() && !scrapeFamilyId()) {
+      let autoNextPending = false;
+      try {
+        const tsNext = Number(sessionStorage.getItem('fc_autopilot_next_on_load') || 0);
+        if (tsNext > 0 && (Date.now() - tsNext) < 45000) autoNextPending = true;
+      } catch (_) {}
+      if ((continuousAutoPilot || autoNextPending) && !activeLockedApp && !isSelectingApp && tab0ForAuto && isPanelActiveVisible(tab0ForAuto) && isStep0BlankForNewSurvey() && !scrapeFamilyId()) {
         const nextQueued = topQueueApps.find((a) => a && a.queueStatus === 'queued' && !deferredLaterAppIds.has(a.appId));
         if (nextQueued) {
+          try { sessionStorage.removeItem('fc_autopilot_next_on_load'); } catch (_) {}
           selectAndClaimApplication(nextQueued.appId, { autoStartPilot: true });
         }
       }
@@ -24257,8 +24677,8 @@ ${JSON.stringify(sourceOnly)}`;
     const previewApp = topQueueApps.find((x) => x.appId === appId) || null;
     if (activeLockedApp && activeLockedApp.appId && activeLockedApp.appId !== appId) {
       const fidNow = scrapeFamilyId() || '';
-      const tab0CheckNow = document.querySelector('[data-family-card-tab="0"]');
-      const tab1CheckNow = document.querySelector('[data-family-card-tab="1"]');
+      const tab0CheckNow = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
+      const tab1CheckNow = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
       const visDocNow = getVisiblePortalDocDigits(tab0CheckNow, tab1CheckNow);
       const activeDocNow = normalizeDigits(activeLockedApp.canonicalDocNumber || '').replace(/[^0-9]/g, '');
       const hasDirtyPortalState = Boolean(
@@ -24289,8 +24709,8 @@ ${JSON.stringify(sourceOnly)}`;
     try {
       // Pre-validate portal mismatch BEFORE locking/claiming on server
       const preClaimFid = scrapeFamilyId() || '';
-      const tab0Check = document.querySelector('[data-family-card-tab="0"]');
-      const tab1Check = document.querySelector('[data-family-card-tab="1"]');
+      const tab0Check = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
+      const tab1Check = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
       const isTab0Open = Boolean(tab0Check && isPanelActiveVisible(tab0Check));
       const preClaimDoc = getVisiblePortalDocDigits(tab0Check, tab1Check);
       if (preClaimFid && previewApp) {
@@ -24505,13 +24925,14 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function fitDataUrlForPortalSlot(dataUrl, maxW = 600, maxH = 600, maxBytes = 198 * 1024, opts = {}) {
-    if (!dataUrl || typeof Image === 'undefined' || typeof document === 'undefined' || !/^data:image\//i.test(String(dataUrl))) {
+    if (!dataUrl || !/^data:image\//i.test(String(dataUrl))) {
       return Promise.reject(new Error('ছবির ডাটা বা প্রয়োজনীয় ব্রাউজার API পাওয়া যায়নি'));
     }
     const targetW = Math.max(1, Number(maxW) || 600);
     const targetH = Math.max(1, Number(maxH) || 600);
     const byteLimit = Math.max(1, Number(maxBytes) || (198 * 1024));
-    const cropAspect = Number(opts?.cropAspect) > 0 ? Number(opts.cropAspect) : 0;
+    const preserveQuality = Boolean(opts?.preserveQuality);
+    const cropAspect = (!preserveQuality && Number(opts?.cropAspect) > 0) ? Number(opts.cropAspect) : 0;
     const dataUrlByteLength = (value) => {
       const base64 = String(value).match(/^data:[^;,]+;base64,([\s\S]*)$/i);
       if (!base64) return Infinity;
@@ -24519,6 +24940,18 @@ ${JSON.stringify(sourceOnly)}`;
       const padding = encoded.endsWith('==') ? 2 : (encoded.endsWith('=') ? 1 : 0);
       return Math.max(0, Math.floor(encoded.length * 3 / 4) - padding);
     };
+    // Server-loaded Step 3 images: return original bytes verbatim with ZERO quality loss / re-encoding
+    // whenever already a portal-accepted JPEG/PNG within the portal byte limit!
+    if (
+      preserveQuality
+      && /^data:image\/(jpeg|jpg|png);base64,/i.test(dataUrl)
+      && dataUrlByteLength(dataUrl) <= byteLimit
+    ) {
+      return Promise.resolve(dataUrl);
+    }
+    if (typeof Image === 'undefined' || typeof document === 'undefined') {
+      return Promise.reject(new Error('ছবির ডাটা বা প্রয়োজনীয় ব্রাউজার API পাওয়া যায়নি'));
+    }
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onerror = () => reject(new Error('সার্ভার থেকে পাওয়া ছবিটি পড়া যাচ্ছে না'));
@@ -24579,7 +25012,9 @@ ${JSON.stringify(sourceOnly)}`;
             res({ ok: sz <= byteLimit, output, size: sz });
           });
           const yieldTick = () => (typeof setTimeout === 'function' ? new Promise((r) => setTimeout(r, 0)) : Promise.resolve());
-          const qualities = [0.96, 0.92, 0.88, 0.84, 0.78, 0.72, 0.64, 0.56, 0.46, 0.36, 0.3];
+          const qualities = preserveQuality
+            ? [0.98, 0.95, 0.92, 0.88, 0.84, 0.78, 0.72, 0.64, 0.56, 0.46, 0.36]
+            : [0.96, 0.92, 0.88, 0.84, 0.78, 0.72, 0.64, 0.56, 0.46, 0.36, 0.3];
           (async () => {
             try {
               for (let resizePass = 0; resizePass < 10; resizePass++) {
@@ -24630,14 +25065,38 @@ ${JSON.stringify(sourceOnly)}`;
   async function applyDataUrlToFileInput(inputEl, dataUrl, fileName, opts = {}) {
     if (!inputEl || !dataUrl || typeof DataTransfer === 'undefined') return false;
     try {
-      const fittedUrl = await fitDataUrlForPortalSlot(dataUrl, opts.maxW || 600, opts.maxH || 600, opts.maxBytes || (198 * 1024), { cropAspect: opts.cropAspect });
+      let resolvedUrl = String(dataUrl || '').trim();
+      if (/^https?:\/\//i.test(resolvedUrl) && typeof fetch === 'function' && typeof FileReader === 'function') {
+        const resp = await fetch(resolvedUrl);
+        if (resp.ok) {
+          const blob = await resp.blob();
+          resolvedUrl = await new Promise((res, rej) => {
+            const fr = new FileReader();
+            fr.onerror = () => rej(new Error('সার্ভারের ছবি লোড ব্যর্থ'));
+            fr.onload = () => res(String(fr.result || ''));
+            fr.readAsDataURL(blob);
+          });
+        }
+      }
+      const preserveQuality = Boolean(opts.preserveQuality);
+      const fittedUrl = await fitDataUrlForPortalSlot(
+        resolvedUrl,
+        opts.maxW || (preserveQuality ? 2000 : 600),
+        opts.maxH || (preserveQuality ? 2000 : 600),
+        opts.maxBytes || (198 * 1024),
+        { cropAspect: opts.cropAspect, preserveQuality }
+      );
       let file = null;
       const m = String(fittedUrl || '').match(/^data:([^;,]+);base64,(.+)$/i);
-      if (!m || m[1].toLowerCase() !== 'image/jpeg') throw new Error('রূপান্তরের ফলাফল বৈধ JPEG ডাটা নয়');
+      const mime = m ? m[1].toLowerCase() : '';
+      const validMime = preserveQuality ? /^image\/(jpeg|jpg|png)$/.test(mime) : mime === 'image/jpeg';
+      if (!m || !validMime) throw new Error('রূপান্তরের ফলাফল বৈধ JPEG/PNG ডাটা নয়');
+      const finalMime = mime === 'image/jpg' ? 'image/jpeg' : mime;
+      const finalName = finalMime === 'image/png' ? String(fileName || 'image.png').replace(/\.jpe?g$/i, '.png') : (fileName || 'image.jpg');
       const bin = atob(m[2]);
       const arr = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-      file = new File([arr], fileName, { type: 'image/jpeg' });
+      file = new File([arr], finalName, { type: finalMime });
       const dt = new DataTransfer();
       dt.items.add(file);
       inputEl.files = dt.files;
@@ -24652,16 +25111,25 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   async function attachActiveAppMediaToTab9(tab9, opts = {}) {
-    if (!tab9 || !activeLockedMedia) return 0;
+    if (!tab9) return 0;
+    if ((!activeLockedMedia || (!activeLockedMedia.photoData && !activeLockedMedia.signatureData && !activeLockedMedia.houseData)) && activeLockedApp?.appId && !activeMediaFetchAttempted[activeLockedApp.appId]) {
+      const mRes = await callAppsApi(`?id=${encodeURIComponent(activeLockedApp.appId)}&includeMedia=1`).catch(() => null);
+      if (mRes && mRes.ok) {
+        activeMediaFetchAttempted[activeLockedApp.appId] = true;
+        if (mRes?.json?.media) activeLockedMedia = mRes.json.media;
+      }
+    }
+    if (!activeLockedMedia) return 0;
     const force = Boolean(opts.force);
     const curState = typeof inspectSection3Media === 'function' ? inspectSection3Media(tab9) : null;
     const fileInputs = Array.from(tab9.querySelectorAll('input[type="file"]'));
     let attached = 0;
 
+    // Load all 3 images from the server at original quality (preserveQuality: true — zero unnecessary compression/cropping!)
     const slotSpecs = [
-      { slot: curState?.photo, id: 'image', idx: 0, re: /ছবি|photo/i, dataUrl: activeLockedMedia.photoData, fname: 'applicant_photo.jpg', maxW: 1000, maxH: 1000, cropAspect: 1 },
-      { slot: curState?.signature, id: 'signature', idx: 1, re: /স্বাক্ষর|signature/i, dataUrl: activeLockedMedia.signatureData, fname: 'signature.jpg', maxW: 1000, maxH: 400, cropAspect: 2.5 },
-      { slot: curState?.house, id: 'house_image', idx: 2, re: /বাড়ির|বাড়ি|বাড়ির|house/i, dataUrl: activeLockedMedia.houseData, fname: 'house.jpg', maxW: 600, maxH: 400, cropAspect: 1.5 }
+      { slot: curState?.photo, id: 'image', idx: 0, re: /ছবি|photo/i, dataUrl: activeLockedMedia.photoData, fname: 'applicant_photo.jpg', maxW: 1000, maxH: 1000 },
+      { slot: curState?.signature, id: 'signature', idx: 1, re: /স্বাক্ষর|signature/i, dataUrl: activeLockedMedia.signatureData, fname: 'signature.jpg', maxW: 1000, maxH: 400 },
+      { slot: curState?.house, id: 'house_image', idx: 2, re: /বাড়ির|বাড়ি|বাড়ির|house/i, dataUrl: activeLockedMedia.houseData, fname: 'house.jpg', maxW: 600, maxH: 400 }
     ];
 
     for (const sp of slotSpecs) {
@@ -24670,7 +25138,7 @@ ${JSON.stringify(sourceOnly)}`;
       const target = tab9.querySelector(`#${sp.id}`)
         || fileInputs.find((inp) => sp.re.test(inp.closest('.fc-media-col, .col, .v-input, div')?.textContent || ''))
         || fileInputs[sp.idx];
-      if (target && await applyDataUrlToFileInput(target, sp.dataUrl, sp.fname, { maxW: sp.maxW, maxH: sp.maxH, maxBytes: 198 * 1024, cropAspect: sp.cropAspect })) {
+      if (target && await applyDataUrlToFileInput(target, sp.dataUrl, sp.fname, { maxW: sp.maxW, maxH: sp.maxH, maxBytes: 198 * 1024, preserveQuality: true })) {
         attached++;
       }
     }
@@ -25524,12 +25992,26 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // 3. Step 3 Media Check
+    // 3. Step 3 Media Check (server availability + live Step 3 upload parity)
     if (typeof activeLockedMedia !== 'undefined' && activeLockedMedia) {
       const miss = [!activeLockedMedia.photoData && 'আবেদনকারীর ছবি', !activeLockedMedia.signatureData && 'স্বাক্ষর', !activeLockedMedia.houseData && 'বাড়ির ছবি'].filter(Boolean);
       if (miss.length) {
         warnings.push({ id: 'SUP-MEDIA-MISSING', step: 3, text: `ধাপ ৩: ${miss.join(', ')} সংযুক্ত নেই।` });
         score -= 8;
+      }
+      const tab9Live = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('9') : (typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="9"]') : null);
+      if (tab9Live && typeof inspectSection3Media === 'function') {
+        const s3Live = inspectSection3Media(tab9Live);
+        const needsAttach = Boolean(
+          (activeLockedMedia.photoData && !s3Live?.photo?.ok && s3Live?.photo?.status !== 'uploading')
+          || (activeLockedMedia.signatureData && !s3Live?.signature?.ok && s3Live?.signature?.status !== 'uploading')
+          || (activeLockedMedia.houseData && !s3Live?.house?.ok && s3Live?.house?.status !== 'uploading')
+        );
+        if (needsAttach) {
+          autoFixes.step3_media = true;
+          warnings.push({ id: 'SUP-MEDIA-UNATTACHED', step: 3, text: 'ধাপ ৩: সার্ভারের ছবি এখনো পোর্টালে বসেনি — অটো-বসানো যাবে (মূল কোয়ালিটিসহ)।' });
+          score -= 5;
+        }
       }
     }
 
@@ -25822,20 +26304,39 @@ ${JSON.stringify(sourceOnly)}`;
     7: '8', 8: '5', 9: '6', 10: '10', 11: '11'
   };
   const BM_SUP_STEP_FIX_KEYS = {
-    1: ['step1'], 2: ['step2'], 3: [], 4: ['step4'], 5: ['step5'], 6: ['step6'],
+    1: ['step1'], 2: ['step2'], 3: ['step3_media'], 4: ['step4'], 5: ['step5'], 6: ['step6'],
     7: ['step7_nominee'], 8: ['step8_eligibility'], 9: ['step9_members'], 10: ['step10_money'], 11: ['step11']
   };
-  function getActivePortalStepNumber() {
-    if (typeof document !== 'undefined' && typeof isPanelActiveVisible === 'function') {
-      const checkOrder = ['0', '1', '9', '2', '3', '4', '8', '5', '6', '10', '7', '11'];
+  function getActivePortalTabAttr() {
+    if (typeof document === 'undefined') return '0';
+    // Check visible inner panels first (non-zero steps before '0' so outer .family-card-form-card[data-family-card-tab="0"] never masks Steps 2-11)
+    if (typeof isPanelActiveVisible === 'function') {
+      const checkOrder = ['1', '9', '2', '3', '4', '8', '5', '6', '10', '7', '11', '0'];
       for (const tabAttr of checkOrder) {
-        const pnl = document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
-        if (pnl && isPanelActiveVisible(pnl)) {
-          return BM_PORTAL_TAB_TO_STEP[tabAttr] || 1;
+        const pnl = typeof getPortalTabPanel === 'function'
+          ? getPortalTabPanel(tabAttr)
+          : document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
+        if (pnl && !pnl.classList?.contains('family-card-form-card') && isPanelActiveVisible(pnl)) {
+          return tabAttr;
         }
       }
     }
-    return 1;
+    // Fallback: active sidebar step item (.family-card-form-step--active)
+    const activeStepEl = document.querySelector('.family-card-form-step--active');
+    if (activeStepEl) {
+      const titleTxt = normalizeBn(activeStepEl.querySelector?.('.family-card-form-step__title')?.textContent || activeStepEl.textContent || '');
+      if (titleTxt && typeof TAB_STEP_TITLE_MAP === 'object') {
+        for (const [tabKey, patterns] of Object.entries(TAB_STEP_TITLE_MAP)) {
+          if (patterns.some((pat) => titleTxt.includes(normalizeBn(pat)))) {
+            return tabKey;
+          }
+        }
+      }
+    }
+    return '0';
+  }
+  function getActivePortalStepNumber() {
+    return BM_PORTAL_TAB_TO_STEP[getActivePortalTabAttr()] || 1;
   }
 
   function mergeScopedAutoFixes(baseObj = {}, additionObj = {}) {
@@ -25890,7 +26391,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (!stepNum || !scopedFixes || !Object.keys(scopedFixes).length) return 0;
     const tabAttr = BM_STEP_TO_PORTAL_TAB[stepNum];
     if (tabAttr && typeof jumpToPortalSection === 'function') {
-      const targetPanel = document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
+      const targetPanel = typeof getPortalTabPanel === 'function' ? getPortalTabPanel(tabAttr) : document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
       if (targetPanel && !isPanelActiveVisible(targetPanel)) {
         jumpToPortalSection(tabAttr, { skipScroll: true, silent: true });
         await new Promise((r) => setTimeout(r, 120));
@@ -25898,6 +26399,13 @@ ${JSON.stringify(sourceOnly)}`;
     }
     let fixedCount = 0;
     // NOTE: Never mutates activeLockedApp.payload or applicant NID; only fixes live portal DOM inputs on the active page.
+    if (stepNum === 3 && scopedFixes.step3_media && typeof attachActiveAppMediaToTab9 === 'function') {
+      const tab9 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('9') : document.querySelector('[data-family-card-tab="9"]');
+      if (tab9) {
+        const cnt9 = await attachActiveAppMediaToTab9(tab9, { force: true });
+        if (cnt9 > 0) fixedCount += cnt9;
+      }
+    }
     if (stepNum === 1 && scopedFixes.step1?.gender) {
       const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
       if (tab0) {
@@ -26408,12 +26916,16 @@ ${JSON.stringify(sourceOnly)}`;
   function detectHumanVerificationChallenge(container) {
     const scopeRoot = container || document;
     const turnstileInput = scopeRoot.querySelector?.('input[name="cf-turnstile-response"], input[id^="cf-chl-widget-"][id$="_response"]')
-      || (container ? document.querySelector('.cf-turnstile-mount input[name="cf-turnstile-response"], .cf-turnstile input[name="cf-turnstile-response"]') : null);
-    const turnstileEl = scopeRoot.querySelector?.('.cf-turnstile, .cf-turnstile-mount, [id^="cf-chl-widget-"], iframe[src*="challenges.cloudflare.com"]')
-      || (container ? document.querySelector('.cf-turnstile-mount, .cf-turnstile') : null);
+      || (container && typeof document !== 'undefined' ? document.querySelector('.cf-turnstile-mount input[name="cf-turnstile-response"], .cf-turnstile input[name="cf-turnstile-response"], .captcha--turnstile input[name="cf-turnstile-response"]') : null);
+    const turnstileEl = scopeRoot.querySelector?.('.cf-turnstile, .cf-turnstile-mount, .captcha--turnstile, .manual-captcha, .captcha-checkbox, [id^="cf-chl-widget-"], iframe[src*="challenges.cloudflare.com"]')
+      || (container && typeof document !== 'undefined' ? document.querySelector('.cf-turnstile-mount, .cf-turnstile, .captcha--turnstile') : null);
     if (turnstileEl || turnstileInput) {
       const token = String(turnstileInput?.value || '').trim();
-      return { required: true, solved: token.length > 10, type: 'cloudflare' };
+      const verifiedUi = Boolean(
+        turnstileEl?.classList?.contains?.('captcha--verified')
+        || scopeRoot.querySelector?.('.captcha--verified, .manual-captcha--verified, .captcha-checkbox--checked')
+      );
+      return { required: true, solved: token.length > 10 || verifiedUi, type: 'cloudflare' };
     }
     if (!container) return { required: false, solved: true, type: '' };
     const recaptchaInput = container.querySelector('textarea[name="g-recaptcha-response"]');
@@ -26549,17 +27061,49 @@ ${JSON.stringify(sourceOnly)}`;
     };
   }
 
+  function isPortalButtonClickable(btn) {
+    if (!btn) return false;
+    if (btn.disabled || btn.getAttribute?.('aria-disabled') === 'true' || btn.classList?.contains?.('v-btn--disabled')) return false;
+    if (btn.hidden || btn.style?.display === 'none' || btn.style?.visibility === 'hidden') return false;
+    if (btn.closest?.('[id^="fc-"], [class*="fc-bm-"], .fc-tq-bar')) return false;
+    return true;
+  }
+
   function clickPortalStepNext(panel) {
-    if (!panel) return false;
-    const verifyBtn = panel.querySelector('#verify-button');
-    if (verifyBtn && !verifyBtn.disabled && verifyBtn.getAttribute('aria-disabled') !== 'true') {
+    const canClick = (b) => (typeof isPortalButtonClickable === 'function'
+      ? isPortalButtonClickable(b)
+      : Boolean(b && !b.disabled && b.getAttribute?.('aria-disabled') !== 'true' && !b.classList?.contains?.('v-btn--disabled')));
+    const isStep0Panel = Boolean(panel && panel.getAttribute?.('data-family-card-tab') === '0');
+    // 1. Step 0 Verify Button (.verify-btn / #verify-button)
+    const verifyBtn = panel?.querySelector?.('.verify-btn, #verify-button')
+      || (isStep0Panel && typeof document !== 'undefined' ? document.querySelector('.family-card-form-card .verify-btn, .verify-btn, #verify-button') : null);
+    if (canClick(verifyBtn)) {
       verifyBtn.click();
       return true;
     }
+    // 2. Live portal Steps 2-10 Footer Next Button (.family-card-form-footer__btn--next — lives OUTSIDE the tab panel!)
+    if (!isStep0Panel && typeof document !== 'undefined') {
+      const footerNext = document.querySelector('.family-card-form-footer__btn--next');
+      if (canClick(footerNext)) {
+        footerNext.click();
+        return true;
+      }
+      const footerBtns = Array.from(document.querySelectorAll('.family-card-form-footer button, .family-card-form-footer [role="button"]')).filter((b) => {
+        if (!canClick(b)) return false;
+        const t = String(b.textContent || '').trim();
+        return /পরবর্তী\s*ধাপ|পরবর্তী|Next/i.test(t) && !/পূর্ববর্তী|Previous|Back|বাতিল/i.test(t);
+      });
+      if (footerBtns.length) {
+        footerBtns[footerBtns.length - 1].click();
+        return true;
+      }
+    }
+    if (!panel) return false;
+    // 3. Fallback: buttons inside the active tab panel (e.g. halnagad / legacy layouts)
     const btns = Array.from(panel.querySelectorAll('button, [role="button"]')).filter((b) => {
-      if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+      if (!canClick(b)) return false;
       const t = String(b.textContent || '').trim();
-      return /পরবর্তী\s*ধাপ|পরবর্তী|Next|জাতীয় পরিচয়পত্র যাচাই|যাচাই|Verify/i.test(t) && !/পূর্ববর্তী|Previous|Back|বাতিল/i.test(t);
+      return /পরবর্তী\s*ধাপ|পরবর্তী|Next|জাতীয় পরিচয়পত্র যাচাই|জাতীয় পরিচয়পত্র যাচাই|যাচাই|Verify/i.test(t) && !/পূর্ববর্তী|Previous|Back|বাতিল/i.test(t);
     });
     if (!btns.length) return false;
     btns[btns.length - 1].click();
@@ -26567,9 +27111,29 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function clickPortalFinalSubmit(panel) {
+    const canClick = (b) => (typeof isPortalButtonClickable === 'function'
+      ? isPortalButtonClickable(b)
+      : Boolean(b && !b.disabled && b.getAttribute?.('aria-disabled') !== 'true' && !b.classList?.contains?.('v-btn--disabled')));
+    // 1. Live portal Step 11 Footer Submit Button (.family-card-form-footer__btn--submit — lives OUTSIDE tab 11!)
+    if (typeof document !== 'undefined') {
+      const footerSubmit = document.querySelector('.family-card-form-footer__btn--submit');
+      if (canClick(footerSubmit)) {
+        footerSubmit.click();
+        return true;
+      }
+      const footerBtns = Array.from(document.querySelectorAll('.family-card-form-footer button, .family-card-form-footer [role="button"]')).filter((b) => {
+        if (!canClick(b)) return false;
+        const t = String(b.textContent || '').trim();
+        return /সাবমিট|আবেদন জমা|জমা দিন|Submit/i.test(t) && !/খসড়া|ড্রাফট|বাতিল|পূর্ববর্তী|Previous|Back|Cancel/i.test(t);
+      });
+      if (footerBtns.length) {
+        footerBtns[footerBtns.length - 1].click();
+        return true;
+      }
+    }
     if (!panel) return false;
     const btns = Array.from(panel.querySelectorAll('button, [role="button"]')).filter((b) => {
-      if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+      if (!canClick(b)) return false;
       const t = String(b.textContent || '').trim();
       return /সাবমিট|আবেদন জমা|জমা দিন|সংরক্ষণ|Submit/i.test(t) && !/খসড়া|ড্রাফট|বাতিল|পূর্ববর্তী|Previous|Back|Cancel/i.test(t);
     });
@@ -26578,8 +27142,37 @@ ${JSON.stringify(sourceOnly)}`;
     return true;
   }
 
+  async function clickPortalSubmitConfirmDialog(maxWaitMs = 4000) {
+    if (typeof document === 'undefined') return false;
+    const start = Date.now();
+    while ((Date.now() - start) <= maxWaitMs) {
+      const dialogs = Array.from(document.querySelectorAll('.v-dialog.v-dialog--active, .v-dialog--active, .swal2-popup')).filter((d) => (
+        !d.closest?.('[id^="fc-"]')
+        && d.style?.display !== 'none'
+        && !d.querySelector?.('.swal2-error, .swal2-icon-error')
+      ));
+      for (const dlg of dialogs) {
+        const dlgTxt = normalizeBn(dlg.textContent || '');
+        if (!/নিশ্চিতকরণ|নিশ্চিত\s*করুন|জমা\s*দেওয়ার|জমা\s*দেওয়ার|confirm/i.test(dlgTxt)) continue;
+        const btns = Array.from(dlg.querySelectorAll('button, [role="button"]')).filter((b) => {
+          if (!isPortalButtonClickable(b)) return false;
+          const t = normalizeBn(b.textContent || '');
+          return /নিশ্চিত\s*করুন|নিশ্চিত|হ্যাঁ|Confirm/i.test(t) && !/বাতিল|না|Cancel/i.test(t);
+        });
+        if (btns.length) {
+          const preferred = btns.find((b) => b.classList?.contains?.('primary') || b.classList?.contains?.('success')) || btns[btns.length - 1];
+          preferred.click();
+          return true;
+        }
+      }
+      if (maxWaitMs <= 0) break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    return false;
+  }
+
   function hasVisiblePortalErrorModalOrAlert(panel = null) {
-    if (document.querySelector('.swal2-error, .swal2-icon-error, .v-alert.error, .v-alert--border .error--text')) {
+    if (document.querySelector('.swal2-error, .swal2-icon-error, .Vue-Toastification__toast--error, .v-alert.error, .v-alert--border .error--text')) {
       const dlg = document.querySelector('.swal2-popup, .v-dialog--active');
       if (!dlg || dlg.style?.display !== 'none') return true;
     }
@@ -26596,23 +27189,28 @@ ${JSON.stringify(sourceOnly)}`;
     const check = () => {
       attempt++;
       if (!activeLockedApp || activeLockedApp.appId !== appId) return;
-      const panel11 = document.querySelector('[data-family-card-tab="11"]');
+      const successPage = typeof detectPortalSuccessPage === 'function' ? detectPortalSuccessPage() : null;
+      if (successPage) {
+        completeActiveLockedApp(reason, { govFamilyId: successPage.govFamilyId || scrapeFamilyId() || '' });
+        return;
+      }
+      const panel11 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
       if (hasVisiblePortalErrorModalOrAlert(panel11)) {
         showToast('⚠️ পোর্টালে সাবমিট ত্রুটি/ভ্যালিডেশন আটকে গেছে — অনুগ্রহ করে দেখে পুনরায় সাবমিট করুন।', 6000);
         return;
       }
-      const hasSuccessUi = Boolean(document.querySelector('.swal2-success, .swal2-icon-success'));
+      const hasSuccessUi = Boolean(document.querySelector('.swal2-success, .swal2-icon-success, .Vue-Toastification__toast--success'));
       const leftAddRoute = Boolean(prePath && window.location?.pathname && window.location.pathname !== prePath);
       const panel11Dismissed = Boolean(panel11 && !isPanelActiveVisible(panel11));
       const newFid = scrapeFamilyId() || '';
       const newFidCreated = Boolean(!preSubmitFid && newFid);
       if (hasSuccessUi || leftAddRoute || panel11Dismissed || newFidCreated) {
-        completeActiveLockedApp(reason);
+        completeActiveLockedApp(reason, { govFamilyId: newFid });
         return;
       }
-      if (attempt < 6) setTimeout(check, 1200);
+      if (attempt < 12) setTimeout(check, 1000);
     };
-    setTimeout(check, 1800);
+    setTimeout(check, 1200);
   }
 
   function showBmPreSubmitConfirmModal(sup, panel11, appId) {
@@ -26652,6 +27250,7 @@ ${JSON.stringify(sourceOnly)}`;
       const clickPreFid = scrapeFamilyId() || '';
       const clicked = clickPortalFinalSubmit(panel11);
       if (clicked) {
+        await clickPortalSubmitConfirmDialog(4000);
         schedulePostSubmitCompletionCheck(appId, bypassed ? 'autopilot_bypass_submit' : 'autopilot_collector_confirmed', { preSubmitFid: clickPreFid });
       } else {
         showToast('⚠️ সাবমিট বাটন পাওয়া যায়নি — অনুগ্রহ করে নিজেই সাবমিট দিন।');
@@ -26704,7 +27303,7 @@ ${JSON.stringify(sourceOnly)}`;
       await applyActiveAppForVisibleTabs(true);
       const consentBoxes = tab0.querySelectorAll('input[type="checkbox"]');
       consentBoxes.forEach((cb) => {
-        if (!cb.checked && !cb.disabled) {
+        if (!cb.closest?.('[id^="fc-"], [class*="fc-bm-"]') && !cb.checked && !cb.disabled) {
           cb.click();
           cb.dispatchEvent(new Event('change', { bubbles: true }));
         }
@@ -26712,8 +27311,14 @@ ${JSON.stringify(sourceOnly)}`;
       await new Promise(r => setTimeout(r, 150));
       const challenge = detectHumanVerificationChallenge(tab0);
       if (challenge.required && !challenge.solved && !scrapeFamilyId()) {
-        const label = challenge.type === 'cloudflare' ? 'Cloudflare যাচাই (Turnstile)' : 'ক্যাপচা';
-        showToast(`🛡️ ধাপ ০-তে ${label} সম্পন্ন করুন — সম্পন্ন হলেই অটো-পাইলট নিজেই পরের ধাপে যাবে!`);
+        // NEVER auto-click Cloudflare Turnstile / CAPTCHA: scroll into view and wait for human verification,
+        // then automatically click "জাতীয় পরিচয়পত্র যাচাই করুন" (.verify-btn) and continue Steps 2-11!
+        const captchaBox = tab0.querySelector('.captcha--turnstile, .manual-captcha, .cf-turnstile-mount, .cf-turnstile');
+        if (captchaBox && typeof captchaBox.scrollIntoView === 'function') {
+          try { captchaBox.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+        }
+        const label = challenge.type === 'cloudflare' ? '"I\'m not a robot" (Cloudflare Turnstile)' : 'ক্যাপচা';
+        showToast(`🛡️ ধাপ ১-এ ${label} টিক দিন — যাচাই সম্পন্ন হলেই অটো-পাইলট নিজেই যাচাই বাটন চেপে পরের ধাপগুলো পূরণ করবে!`, 6500);
         if (!turnstileResumeTimer) {
           turnstileResumeTimer = setInterval(() => {
             if (!autoPilotActive || !activeLockedApp) {
@@ -26721,31 +27326,39 @@ ${JSON.stringify(sourceOnly)}`;
               turnstileResumeTimer = null;
               return;
             }
-            const curTab0 = document.querySelector('[data-family-card-tab="0"], .halnagad-tab-pane');
+            const curTab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"], .halnagad-tab-pane');
             const st = detectHumanVerificationChallenge(curTab0);
-            if (!curTab0 || !isPanelActiveVisible(curTab0) || st.solved || scrapeFamilyId()) {
+            const vBtn = curTab0?.querySelector?.('.verify-btn, #verify-button') || document.querySelector('.verify-btn, #verify-button');
+            const verifyReady = Boolean(st.solved && isPortalButtonClickable(vBtn));
+            if (!curTab0 || !isPanelActiveVisible(curTab0) || verifyReady || scrapeFamilyId()) {
               clearInterval(turnstileResumeTimer);
               turnstileResumeTimer = null;
               if (curTab0 && isPanelActiveVisible(curTab0) && st.solved) {
                 clickPortalStepNext(curTab0);
-                setTimeout(() => { if (autoPilotActive && !isRunningAutoPilot) runGuidedAutoPilot(); }, 950);
+                setTimeout(() => { if (autoPilotActive && !isRunningAutoPilot) runGuidedAutoPilot(); }, 1100);
               } else {
                 runGuidedAutoPilot();
               }
             }
-          }, 750);
+          }, 650);
         }
         return;
       }
       if (!scrapeFamilyId()) {
         clickPortalStepNext(tab0);
-        // Wait up to 3.5s for portal verification/transition without dropping autoPilotActive
-        for (let t = 0; t < 14; t++) {
+        // Wait up to 6s for NID server verification & transition to Step 2 without dropping autoPilotActive
+        for (let t = 0; t < 24; t++) {
           await new Promise(r => setTimeout(r, 250));
-          if (!isPanelActiveVisible(tab0) || scrapeFamilyId()) break;
+          if (hasVisiblePortalErrorModalOrAlert(tab0)) {
+            setAutoPilotActiveState(false);
+            renderTopQueueBar();
+            showToast('⚠️ ধাপ ১ যাচাইয়ে পোর্টাল ত্রুটি দেখা দিয়েছে — অনুগ্রহ করে NID/জন্ম তারিখ দেখে নিন।', 6500);
+            return;
+          }
+          if (!isPanelActiveVisible(tab0) || scrapeFamilyId() || getActivePortalTabAttr() !== '0') break;
         }
-        if (isPanelActiveVisible(tab0) && !scrapeFamilyId()) {
-          showToast('🧩 ধাপ ০ যাচাই শেষ হলে Next চাপুন — পরের ধাপগুলো অটো-পাইলট পূর্ণ করবে!');
+        if (isPanelActiveVisible(tab0) && !scrapeFamilyId() && getActivePortalTabAttr() === '0') {
+          showToast('🧩 ধাপ ১ যাচাই শেষ হলে "জাতীয় পরিচয়পত্র যাচাই করুন" চাপুন — পরের ধাপগুলো অটো-পাইলট পূরণ করবে!');
           return;
         }
       }
@@ -26753,15 +27366,7 @@ ${JSON.stringify(sourceOnly)}`;
 
     isRunningAutoPilot = true;
     try {
-      const waitPanelVisible = async (pnl, maxWait = 450) => {
-        if (!pnl || isPanelActiveVisible(pnl)) return;
-        const start = Date.now();
-        while (Date.now() - start < maxWait) {
-          await new Promise(r => setTimeout(r, 40));
-          if (isPanelActiveVisible(pnl)) return;
-        }
-      };
-      const waitTab9MediaReady = async (panel9, maxChecks = 8) => {
+      const waitTab9MediaReady = async (panel9, maxChecks = 12) => {
         if (!panel9 || typeof inspectSection3Media !== 'function') return true;
         for (let w = 0; w < maxChecks; w++) {
           const st = inspectSection3Media(panel9);
@@ -26771,35 +27376,62 @@ ${JSON.stringify(sourceOnly)}`;
         }
         return false;
       };
-      const tabOrder = ['1', '9', '2', '3', '4', '8', '5', '6', '10', '7', '11'];
       const appId = activeLockedApp.appId;
-      for (const tabAttr of tabOrder) {
+      const tabAttemptCount = {};
+      for (let iter = 0; iter < 16; iter++) {
         if (!autoPilotActive || !activeLockedApp || activeLockedApp.appId !== appId) break;
+        const succNow = typeof detectPortalSuccessPage === 'function' ? detectPortalSuccessPage() : null;
+        if (succNow) {
+          setAutoPilotActiveState(false);
+          completeActiveLockedApp('autopilot_success_page', { govFamilyId: succNow.govFamilyId || scrapeFamilyId() || '' });
+          break;
+        }
         if (typeof isUserActivelyInteracting === 'function' && isUserActivelyInteracting()) {
           for (let kw = 0; kw < 20 && isUserActivelyInteracting(); kw++) {
             await new Promise(r => setTimeout(r, 400));
           }
         }
-        if (tabAttr === '11') {
-          const panel11 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
-          if (panel11) {
-            if (!isPanelActiveVisible(panel11)) {
-              jumpToPortalSection('11', { skipScroll: true, silent: true });
-              await waitPanelVisible(panel11, 280);
+        const activeTab = typeof getActivePortalTabAttr === 'function' ? getActivePortalTabAttr() : '1';
+        if (activeTab === '0') break;
+        tabAttemptCount[activeTab] = (tabAttemptCount[activeTab] || 0) + 1;
+        if (tabAttemptCount[activeTab] > 2) {
+          setAutoPilotActiveState(false);
+          renderTopQueueBar();
+          showToast(`⚠️ ধাপ ${toBnDigits(BM_PORTAL_TAB_TO_STEP[activeTab] || activeTab)} থেকে পরের ধাপে যাওয়া যায়নি — অনুগ্রহ করে বর্তমান পাতাটি যাচাই করুন।`, 6500);
+          break;
+        }
+        const panel = typeof getPortalTabPanel === 'function' ? getPortalTabPanel(activeTab) : document.querySelector(`[data-family-card-tab="${activeTab}"]`);
+        if (!panel) break;
+
+        const idleOk = await waitForApplyingStepIdle(2500);
+        if (!idleOk) {
+          setAutoPilotActiveState(false);
+          renderTopQueueBar();
+          showToast('⏳ বর্তমান ধাপের অটো-ফিল এখনো চলছে — শেষ হলে পুনরায় অটো-পাইলট চালু করুন।', 5000);
+          break;
+        }
+        await applyActiveAppForVisibleTabs(true);
+
+        if (activeTab === '9') {
+          await attachActiveAppMediaToTab9(panel, { force: false });
+          await waitTab9MediaReady(panel, 12);
+        }
+
+        const stepNo = (typeof BM_PORTAL_TAB_TO_STEP !== 'undefined' && BM_PORTAL_TAB_TO_STEP[activeTab]) || Number(activeTab) || 1;
+        if (activeTab === '11') {
+          const panel11 = panel;
+          panel11.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+            if (!cb.closest('[id^="fc-"], [class*="fc-bm-"]') && !cb.checked && !cb.disabled) {
+              cb.click();
+              cb.dispatchEvent(new Event('change', { bubbles: true }));
             }
-            await waitForApplyingStepIdle(2500);
-            await applyActiveAppForVisibleTabs(true);
-            panel11.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-              if (!cb.closest('[id^="fc-"], [class*="fc-bm-"]') && !cb.checked && !cb.disabled) {
-                cb.click();
-                cb.dispatchEvent(new Event('change', { bubbles: true }));
-              }
-            });
-            panel11.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          });
+          if (typeof panel11.scrollIntoView === 'function') {
+            try { panel11.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
           }
           showToast('🤖 AI সুপারভাইজার চূড়ান্ত ধাপ যাচাই করছে...');
           const sup = await runBookmarkletAiSupervisorCheck(11);
-          if (sup?.auto_fixes && typeof applyBmPageAutoFixToPortal === 'function') {
+          if (sup?.auto_fixes && Object.keys(sup.auto_fixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
             await applyBmPageAutoFixToPortal(11, sup.auto_fixes).catch(() => {});
           }
           const finalPostFix = typeof runBookmarkletFullHumanAudit === 'function'
@@ -26816,7 +27448,7 @@ ${JSON.stringify(sourceOnly)}`;
             showToast(`⛔ AI সুপারভাইজার ${toBnDigits(allFinalBlockers.length)}টি ত্রুটি পেয়েছে: ${allFinalBlockers[0].reason_bn}`, 7000);
             break;
           }
-          const finalChallenge = detectHumanVerificationChallenge(panel11);
+          const finalChallenge = detectHumanVerificationChallenge(panel);
           if (finalChallenge.required && !finalChallenge.solved) {
             const cLbl = finalChallenge.type === 'cloudflare' ? 'Cloudflare যাচাই (I\'m not a robot)' : 'ক্যাপচা';
             showToast(`🛡️ শেষ ধাপে ${cLbl} সম্পন্ন করুন${scoreTxt} — হয়ে গেলেই অটো-পাইলট নিজেই সাবমিট করবে!`);
@@ -26839,10 +27471,13 @@ ${JSON.stringify(sourceOnly)}`;
             break;
           }
           if (autoPilotAutoSubmit && (!finalChallenge.required || finalChallenge.solved)) {
-            showToast(`⚡ AI সুপারভাইজার পাস${scoreTxt} — অটো-সাবমিট হচ্ছে...`);
-            await new Promise(r => setTimeout(r, 350));
+            showToast(`⚡ AI সুপারভাইজার পাস${scoreTxt} — অটো-সাবমিট ও নিশ্চিতকরণ হচ্ছে...`);
+            await new Promise(r => setTimeout(r, 300));
             const preFid = scrapeFamilyId() || '';
-            const clicked = clickPortalFinalSubmit(panel11);
+            const clicked = clickPortalFinalSubmit(panel);
+            if (clicked) {
+              await clickPortalSubmitConfirmDialog(4000);
+            }
             setAutoPilotActiveState(false);
             renderTopQueueBar();
             if (clicked) {
@@ -26854,71 +27489,60 @@ ${JSON.stringify(sourceOnly)}`;
           }
           setAutoPilotActiveState(false);
           renderTopQueueBar();
-          showBmPreSubmitConfirmModal(sup, panel11, appId);
+          showBmPreSubmitConfirmModal(sup, panel, appId);
           break;
         }
-        const panel = typeof getPortalTabPanel === 'function' ? getPortalTabPanel(tabAttr) : document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
-        if (!panel) continue;
-        if (!isPanelActiveVisible(panel)) {
-          jumpToPortalSection(tabAttr, { skipScroll: true, silent: true });
-          await waitPanelVisible(panel, 300);
-        }
-        if (!autoPilotActive || !activeLockedApp || activeLockedApp.appId !== appId) break;
-        if (isPanelActiveVisible(panel)) {
-          const idleOk = await waitForApplyingStepIdle(2500);
-          if (!idleOk) {
-            setAutoPilotActiveState(false);
-            renderTopQueueBar();
-            showToast('⏳ বর্তমান ধাপের অটো-ফিল এখনো চলছে — শেষ হলে পুনরায় অটো-পাইলট চালু করুন।', 5000);
-            break;
-          }
-          await applyActiveAppForVisibleTabs(true);
-          if (tabAttr === '9') {
-            await waitTab9MediaReady(panel, 8);
-          }
-          const stepNo = (typeof BM_PORTAL_TAB_TO_STEP !== 'undefined' && BM_PORTAL_TAB_TO_STEP[tabAttr]) || Number(tabAttr) || null;
-          if (stepNo && typeof runBookmarkletFullHumanAudit === 'function') {
-            const localAudit = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
-            let stepFixes = scopeBmAutoFixes(localAudit.auto_fixes || {}, stepNo);
-            let supBlockers = localAudit.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
-            const useRemoteAi = stepNo === 8 || localAudit.warnings.length > 0 || localAudit.blockers.length > 0;
-            if (useRemoteAi && typeof runBookmarkletAiSupervisorCheck === 'function') {
-              const aiRes = await runBookmarkletAiSupervisorCheck(stepNo).catch(() => null);
-              if (aiRes) {
-                stepFixes = { ...stepFixes, ...scopeBmAutoFixes(aiRes.auto_fixes || {}, stepNo) };
-                for (const ab of (aiRes.blockers || [])) {
-                  if (Number(ab?.step) === stepNo && ab?.reason_bn && !supBlockers.some((x) => x.reason_bn === ab.reason_bn)) {
-                    supBlockers.push(ab);
-                  }
+
+        // Per-page Hybrid AI Supervisor + Auto-Fix on Steps 2-10
+        if (stepNo && typeof runBookmarkletFullHumanAudit === 'function') {
+          const localAudit = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
+          let stepFixes = scopeBmAutoFixes(localAudit.auto_fixes || {}, stepNo);
+          let supBlockers = localAudit.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
+          const useRemoteAi = stepNo === 8 || localAudit.warnings.length > 0 || localAudit.blockers.length > 0;
+          if (useRemoteAi && typeof runBookmarkletAiSupervisorCheck === 'function') {
+            const aiRes = await runBookmarkletAiSupervisorCheck(stepNo).catch(() => null);
+            if (aiRes) {
+              stepFixes = mergeScopedAutoFixes(stepFixes, scopeBmAutoFixes(aiRes.auto_fixes || {}, stepNo));
+              for (const ab of (aiRes.blockers || [])) {
+                if (Number(ab?.step) === stepNo && ab?.reason_bn && !supBlockers.some((x) => x.reason_bn === ab.reason_bn)) {
+                  supBlockers.push(ab);
                 }
               }
             }
-            if (stepFixes && Object.keys(stepFixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
-              await applyBmPageAutoFixToPortal(stepNo, stepFixes).catch(() => {});
-              const postFixLocal = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
-              supBlockers = postFixLocal.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
-            }
-            if (supBlockers.length > 0) {
-              setAutoPilotActiveState(false);
-              renderTopQueueBar();
-              showToast(`⛔ ধাপ ${toBnDigits(stepNo)}-এ AI সুপারভাইজার সমস্যা পেয়েছে: ${supBlockers[0].reason_bn}`, 6500);
-              break;
-            }
           }
-          const settleMs = ['2', '4', '6'].includes(tabAttr) ? 220 : 110;
-          await new Promise(r => setTimeout(r, settleMs));
-          clickPortalStepNext(panel);
-          // Give Vuetify/Vue a moment to transition tabs or show validation errors
-          for (let waitNext = 0; waitNext < 5; waitNext++) {
-            await new Promise(r => setTimeout(r, 90));
-            if (!isPanelActiveVisible(panel)) break;
+          if (stepFixes && Object.keys(stepFixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
+            await applyBmPageAutoFixToPortal(stepNo, stepFixes).catch(() => {});
+            const postFixLocal = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
+            supBlockers = postFixLocal.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
           }
-          if (isPanelActiveVisible(panel) && hasVisiblePortalErrorModalOrAlert(panel)) {
+          if (supBlockers.length > 0) {
             setAutoPilotActiveState(false);
             renderTopQueueBar();
-            showToast(`⚠️ ধাপ ${toBnDigits(stepNo || tabAttr)}-এ পোর্টাল ভ্যালিডেশন আটকেছে — অনুগ্রহ করে ঠিক করে পুনরায় চালু করুন।`, 6500);
+            showToast(`⛔ ধাপ ${toBnDigits(stepNo)}-এ AI সুপারভাইজার সমস্যা পেয়েছে: ${supBlockers[0].reason_bn}`, 6500);
             break;
           }
+        }
+
+        const settleMs = ['2', '4', '6', '9'].includes(activeTab) ? 260 : 140;
+        await new Promise(r => setTimeout(r, settleMs));
+        const clickedNext = clickPortalStepNext(panel);
+        if (!clickedNext) {
+          setAutoPilotActiveState(false);
+          renderTopQueueBar();
+          showToast(`⚠️ ধাপ ${toBnDigits(stepNo)}-এ "পরবর্তী ধাপ" বাটন সক্রিয় নেই — অনুগ্রহ করে যাচাই করুন।`, 6000);
+          break;
+        }
+        // Wait for live portal to transition to the next active tab (or success page)
+        for (let waitNext = 0; waitNext < 20; waitNext++) {
+          await new Promise(r => setTimeout(r, 120));
+          if (typeof detectPortalSuccessPage === 'function' && detectPortalSuccessPage()) break;
+          if (!isPanelActiveVisible(panel) || getActivePortalTabAttr() !== activeTab) break;
+        }
+        if (isPanelActiveVisible(panel) && getActivePortalTabAttr() === activeTab && hasVisiblePortalErrorModalOrAlert(panel)) {
+          setAutoPilotActiveState(false);
+          renderTopQueueBar();
+          showToast(`⚠️ ধাপ ${toBnDigits(stepNo)}-এ পোর্টাল ভ্যালিডেশন আটকেছে — অনুগ্রহ করে ঠিক করে পুনরায় চালু করুন।`, 6500);
+          break;
         }
       }
     } finally {
@@ -27062,7 +27686,11 @@ ${JSON.stringify(sourceOnly)}`;
     lastDbProtectionCheckAtMs = nowMs;
     try {
       const visibleNid = typeof getVisiblePortalDocDigits === 'function'
-        ? getVisiblePortalDocDigits(document.querySelector('[data-family-card-tab="0"]'), document.querySelector('[data-family-card-tab="1"]'), document.querySelector('.halnagad-tab-pane'))
+        ? getVisiblePortalDocDigits(
+          typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]'),
+          typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]'),
+          document.querySelector('.halnagad-tab-pane')
+        )
         : '';
       const visibleFid = typeof scrapeFamilyId === 'function' ? scrapeFamilyId() : '';
       const nidLookupSig = `${visibleNid}|${visibleFid}`;
@@ -27120,9 +27748,9 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  async function syncDirectPortalSubmissionToQueue(reason = 'portal_submit_direct') {
+  async function syncDirectPortalSubmissionToQueue(reason = 'portal_submit_direct', opts = {}) {
     try {
-      const govFamilyId = scrapeFamilyId() || lastKnownPortalFamilyId || (lastExtractedData && lastExtractedData.family_id) || '';
+      const govFamilyId = String(opts?.govFamilyId || '').trim() || scrapeFamilyId() || lastKnownPortalFamilyId || (lastExtractedData && lastExtractedData.family_id) || '';
       const s1Doc = normalizeDigits(lastExtractedData?.nid_number || lastExtractedData?.birth_reg_no || lastExtractedData?.doc_number || '').replace(/[^0-9]/g, '');
       const s1Dob = lastExtractedData?.dob || '';
       if (!s1Doc || s1Doc.length < 10) return false;
@@ -27159,12 +27787,12 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  async function completeActiveLockedApp(reason = 'portal_submit') {
+  async function completeActiveLockedApp(reason = 'portal_submit', opts = {}) {
     if (!activeLockedApp || isCompletingApp) return;
     isCompletingApp = true;
     try {
       const appId = activeLockedApp.appId;
-      const govFamilyId = scrapeFamilyId() || activeLockedApp.govFamilyId || lastKnownPortalFamilyId || (lastExtractedData && lastExtractedData.family_id) || '';
+      const govFamilyId = String(opts?.govFamilyId || '').trim() || scrapeFamilyId() || activeLockedApp.govFamilyId || lastKnownPortalFamilyId || (lastExtractedData && lastExtractedData.family_id) || '';
       const applicantName = activeLockedApp.applicantNameBn || activeLockedApp.canonicalDocNumber;
       endPortalSurveyTimer(reason || 'portal_submit_complete', {
         familyId: govFamilyId,
@@ -27174,8 +27802,8 @@ ${JSON.stringify(sourceOnly)}`;
       try {
         const snap = window.__fcOcrSnapshots?.[activeLockedApp.canonicalDocNumber] || window.__fcOcrSnapshots?.__latest;
         if (snap && typeof computeOcrCorrectionStats === 'function' && typeof recordOcrAnalyticsEvent === 'function') {
-          const curStep1 = typeof scrapeStep1Identity === 'function' ? scrapeStep1Identity(document.querySelector('[data-family-card-tab="0"]')) : {};
-          const curStep2 = typeof readStep2FieldState === 'function' ? readStep2FieldState(document.querySelector('[data-family-card-tab="1"]')) : {};
+          const curStep1 = typeof scrapeStep1Identity === 'function' ? scrapeStep1Identity(typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]')) : {};
+          const curStep2 = typeof readStep2FieldState === 'function' ? readStep2FieldState(typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]')) : {};
           const stats = computeOcrCorrectionStats(snap, {
             name_bn: curStep1?.nameBn || curStep2?.nameBn || '',
             name_en: curStep1?.nameEn || '',
@@ -27228,6 +27856,18 @@ ${JSON.stringify(sourceOnly)}`;
         : (savedForRetry
           ? `⚠️ "${applicantName}" পোর্টালে সাবমিট হয়েছে — সার্ভার স্ট্যাটাস পরে অটো-সিঙ্ক হবে`
           : `❌ "${applicantName}"-এর সার্ভার স্ট্যাটাস সিঙ্ক ব্যর্থ এবং রিট্রাই সংরক্ষণ করা যায়নি`));
+      // Continuous Auto-Pilot: automatically navigate from #family-card-success to "নতুন শুমারি তৈরি করুন"
+      if (continuousAutoPilot) {
+        const succLink = typeof detectPortalSuccessPage === 'function' ? detectPortalSuccessPage()?.newSurveyLink : null;
+        if (succLink) {
+          try { sessionStorage.setItem('fc_autopilot_next_on_load', String(Date.now())); } catch (_) {}
+          showToast('♻️ অটো-পরবর্তী চালু — নতুন শুমারি পেজে পরবর্তী আবেদনে যাওয়া হচ্ছে...');
+          setTimeout(() => {
+            const liveLink = typeof detectPortalSuccessPage === 'function' ? detectPortalSuccessPage()?.newSurveyLink : succLink;
+            if (liveLink && typeof liveLink.click === 'function') liveLink.click();
+          }, 950);
+        }
+      }
     } finally {
       isCompletingApp = false;
     }
@@ -27485,6 +28125,18 @@ ${JSON.stringify(sourceOnly)}`;
     if (isTab0Visible) {
       attachLiveBrcObserver(tab0);
       validateAndRenderBrcWarningInScope(tab0);
+      let autoNextOnSpa = false;
+      try {
+        const tsNext = Number(sessionStorage.getItem('fc_autopilot_next_on_load') || 0);
+        if (tsNext > 0 && (Date.now() - tsNext) < 45000) autoNextOnSpa = true;
+      } catch (_) {}
+      if ((continuousAutoPilot || autoNextOnSpa) && !activeLockedApp && !isSelectingApp && !curFid && isStep0BlankForNewSurvey()) {
+        const nextQueuedSpa = (topQueueApps || []).find((a) => a && a.queueStatus === 'queued' && !deferredLaterAppIds.has(a.appId));
+        if (nextQueuedSpa) {
+          try { sessionStorage.removeItem('fc_autopilot_next_on_load'); } catch (_) {}
+          selectAndClaimApplication(nextQueuedSpa.appId, { autoStartPilot: true });
+        }
+      }
       if (!activeLockedApp && lastExtractedData && unclaimedPortalMatch.ok && !isFillingPortalFields && (!lastExtractedData.family_id || !curFid || lastExtractedData.family_id === curFid)) {
         const { docNumber } = resolveDocNumberAndType(lastExtractedData);
         const step0Sig = `${curFid}_${docNumber || ''}`;

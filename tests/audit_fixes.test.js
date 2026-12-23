@@ -2781,7 +2781,7 @@ test('Multi-device Application Queue (/online-application-family-card, /api/appl
   const selfMemberWrites = [];
   const bmApplySandbox = createSandbox({
     SAJIB_PORTAL_ADDRESS_DEFAULTS: { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' },
-    activeLockedApp: mediaJson.application,
+    activeLockedApp: { ...mediaJson.application, queueStatus: 'in_progress' },
     isApplyingActiveStep: false,
     activeStepDoneFlags: {},
     verifyPortalMatchesActiveApp: () => true,
@@ -10214,4 +10214,63 @@ test('Worker R2 apps_summary.json Compaction & 503 Resilience: compact index, si
   // 4. Client transient 502/503/504 retry guards in Clone App and Bookmarklet
   assert.match(cloneJs, /const isTransient5xx = res\.status === 502 \|\| res\.status === 503 \|\| res\.status === 504;/);
   assert.match(bmJs, /lastResp\.status !== 502 && lastResp\.status !== 503 && lastResp\.status !== 504/);
+});
+
+test('Hybrid AI Auto-Pilot, True Gov-ID Duplicate Check, Missing Gov-ID Tray Tab & Pending-Only Autofill Fixes', async () => {
+  const wrkJs = readRepoFile('cloudflare/worker.js');
+  const srvJs = readRepoFile('server/server.js');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Worker /api/applications tracks submittedNoGid, submittedGovDocHashes (only submitted WITH govFamilyId), and status=submitted_no_gid filter
+  const modBody = wrkJs.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const seeded = {
+    APP_1000000001: { appId: 'APP_1000000001', canonicalDocNumber: '1000000001', applicantNameBn: 'ক', queueStatus: 'queued', roomCode: 'FC-101', updatedAtMs: 100 },
+    APP_1000000002: { appId: 'APP_1000000002', canonicalDocNumber: '1000000002', applicantNameBn: 'খ', queueStatus: 'submitted', govFamilyId: '', roomCode: 'FC-101', updatedAtMs: 200 },
+    APP_1000000003: { appId: 'APP_1000000003', canonicalDocNumber: '1000000003', applicantNameBn: 'গ', queueStatus: 'submitted', govFamilyId: '55443322', roomCode: 'FC-101', updatedAtMs: 300 }
+  };
+  const mockR2 = createMockR2Bucket({ 'indexes/apps_summary.json': { apps: seeded } });
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', FC_MEDIA: mockR2, ASSETS: { fetch: async () => new Response('ok') } };
+
+  const allJson = await (await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101&lite=1'), wEnv, {})).json();
+  assert.equal(allJson.summary.submittedNoGid, 1);
+  assert.deepEqual(allJson.summary.submittedGovDocHashes, ['1000000003']);
+
+  const noGidJson = await (await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101&status=submitted_no_gid&lite=1'), wEnv, {})).json();
+  assert.equal(noGidJson.applications.length, 1);
+  assert.equal(noGidJson.applications[0].appId, 'APP_1000000002');
+  assert.match(srvJs, /statusFilter === 'submitted_no_gid'/);
+  assert.match(srvJs, /submittedGovDocHashes/);
+
+  // 2. Clone App & Bookmarklet duplicate checks trigger red duplicate alert ONLY for gov-submitted records with govFamilyId
+  assert.match(cloneJs, /const isRealGovSubmitted = ex\.queueStatus === 'submitted' && Boolean\(String\(ex\.govFamilyId \|\| ''\)\.trim\(\)\);/);
+  assert.match(cloneJs, /json\?\.summary\?\.submittedGovDocHashes/);
+  assert.match(bmJs, /const isRealGovDupApp = \(app\) => Boolean\(app && app\.queueStatus === 'submitted' && String\(app\.govFamilyId \|\| ''\)\.trim\(\)\);/);
+  assert.match(bmJs, /rawCfs\.filter\(\(c\) => c && c\.matchedQueueStatus === 'submitted' && Boolean\(String\(c\.matchedGovFamilyId \|\| ''\)\.trim\(\)\)\)/);
+  assert.match(bmJs, /topQueueSummary\?\.submittedGovDocHashes/);
+
+  // 3. Bookmarklet Tray exposes "Gov ID নেই" tab & inline link button
+  assert.match(bmJs, /data-tq-filter="submitted_no_gid"/);
+  assert.match(bmJs, /data-tq-link-gid=/);
+
+  // 4. applyActiveAppForVisibleTabs restricts auto-fill strictly to pending/locked states and runs applyMemberSmartDefaults on dependents
+  assert.match(bmJs, /if \(activeLockedApp\.queueStatus && !\['queued', 'in_progress', 'needs_fix'\]\.includes\(activeLockedApp\.queueStatus\)\) return;/);
+  assert.match(bmJs, /await fillMemberCard\(card, memberCardData\);\s*if \(typeof applyMemberSmartDefaults === 'function'\) \{\s*await applyMemberSmartDefaults\(card, \{ force: false \}\);/);
+
+  // 5. Migrated Turnstile (.cf-turnstile-mount) & Hybrid Per-Step AI Supervisor Auto-Pilot + Continuous autoStartPilot
+  const turnstileCode = extractDeclCode(bmJs, ['detectHumanVerificationChallenge']);
+  const tCtx = createSandbox({ document: { querySelector: () => null } });
+  vm.runInContext(turnstileCode, tCtx);
+  const migratedUnsolvedPanel = {
+    querySelector: (sel) => (sel.includes('.cf-turnstile-mount') ? {} : (sel.includes('cf-turnstile-response') ? { value: '' } : null))
+  };
+  const migratedSolvedPanel = {
+    querySelector: (sel) => (sel.includes('.cf-turnstile-mount') ? {} : (sel.includes('cf-turnstile-response') ? { value: '0.turnstile_token_verified_12345' } : null))
+  };
+  assert.deepEqual({ ...tCtx.detectHumanVerificationChallenge(migratedUnsolvedPanel) }, { required: true, solved: false, type: 'cloudflare' });
+  assert.deepEqual({ ...tCtx.detectHumanVerificationChallenge(migratedSolvedPanel) }, { required: true, solved: true, type: 'cloudflare' });
+  assert.match(bmJs, /applyBmPageAutoFixToPortal\(stepNo, stepFixes\)/);
+  assert.match(bmJs, /selectAndClaimApplication\(nextQueued\.appId,\s*\{\s*autoStartPilot:\s*true\s*\}\)/);
 });

@@ -5237,7 +5237,7 @@
         playCloneFeedbackTone('dup');
         showBanner(
           $('oaDupWarning'),
-          `⚠️ <b>অফলাইন ডুপ্লিকেট সতর্কতা!</b> NID/BRC <b>${escapeHtml(canon)}</b> এই রুমে আগেই নিবন্ধিত আছে বলে লোকাল ক্যাশে পাওয়া গেছে — যাচাই চলছে...`,
+          `⚠️ <b>অফলাইন ডুপ্লিকেট সতর্কতা!</b> NID/BRC <b>${escapeHtml(canon)}</b> আগেই সরকারি পোর্টালে (Gov ID সহ) সাবমিট করা আছে বলে লোকাল ক্যাশে পাওয়া গেছে — যাচাই চলছে...`,
           'warn'
         );
       }
@@ -5246,15 +5246,21 @@
       const { json } = await apiFetchJson(`/api/applications?nid=${encodeURIComponent(canon)}`);
       if (json?.exists && json?.application && json.application.appId !== activeAppId) {
         const ex = json.application;
-        playCloneFeedbackTone('dup');
-        const stLabel = ex.queueStatus === 'submitted'
-          ? `✅ ইতিমধ্যেই সরকারি পোর্টালে সাবমিট সম্পন্ন (Family ID: ${escapeHtml(ex.govFamilyId || '-')})`
-          : `⏳ ইতিমধ্যেই কিউতে আছে (সংগ্রহকারী: ${escapeHtml(ex.collectorName || 'অজানা')} • স্ট্যাটাস: ${escapeHtml(ex.queueStatus)})`;
-        showBanner(
-          $('oaDupWarning'),
-          `⚠️ <b>ডুপ্লিকেট সতর্কতা!</b> NID/BRC <b>${escapeHtml(canon)}</b> (${escapeHtml(ex.applicantNameBn || '')}) ${stLabel}। <button type="button" id="btnLoadExistingDup" class="oa-btn oa-btn-outline oa-btn-sm" style="margin-left:6px;">📂 এই ফর্মটি লোড করুন</button>`,
-          'err'
-        );
+        const isRealGovSubmitted = ex.queueStatus === 'submitted' && Boolean(String(ex.govFamilyId || '').trim());
+        if (isRealGovSubmitted) {
+          playCloneFeedbackTone('dup');
+          showBanner(
+            $('oaDupWarning'),
+            `🚫 <b>ডুপ্লিকেট সতর্কতা!</b> NID/BRC <b>${escapeHtml(canon)}</b> (${escapeHtml(ex.applicantNameBn || '')}) ইতিমধ্যেই সরকারি পোর্টালে সাবমিট সম্পন্ন (Gov ID: <b>${escapeHtml(ex.govFamilyId)}</b>)। <button type="button" id="btnLoadExistingDup" class="oa-btn oa-btn-outline oa-btn-sm" style="margin-left:6px;">📂 এই ফর্মটি লোড করুন</button>`,
+            'err'
+          );
+        } else {
+          showBanner(
+            $('oaDupWarning'),
+            `ℹ️ NID/BRC <b>${escapeHtml(canon)}</b> (${escapeHtml(ex.applicantNameBn || '')}) এখনো সরকারি সার্ভারে (Gov ID সহ) সাবমিট হয়নি (স্ট্যাটাস: ${escapeHtml(ex.queueStatus)} • সংগ্রহকারী: ${escapeHtml(ex.collectorName || 'অজানা')})। <button type="button" id="btnLoadExistingDup" class="oa-btn oa-btn-outline oa-btn-sm" style="margin-left:6px;">📂 এই ফর্মটি খুলুন</button>`,
+            'ok'
+          );
+        }
         const btn = $('btnLoadExistingDup');
         if (btn) {
           btn.onclick = () => loadSingleApplication(ex.appId);
@@ -5263,18 +5269,27 @@
       }
       if (json?.memberMatch?.application && json.memberMatch.application.appId !== activeAppId) {
         const ma = json.memberMatch.application;
-        playCloneFeedbackTone('dup');
-        showBanner(
-          $('oaDupWarning'),
-          `⚠️ <b>সদস্য হিসেবে নিবন্ধিত!</b> NID/BRC <b>${escapeHtml(canon)}</b> (${escapeHtml(json.memberMatch.memberName || '')}) ইতিমধ্যেই <b>${escapeHtml(ma.applicantNameBn || ma.canonicalDocNumber)}</b>-এর পরিবারে সদস্য হিসেবে যুক্ত আছেন। <button type="button" id="btnLoadExistingDup" class="oa-btn oa-btn-outline oa-btn-sm" style="margin-left:6px;">📂 ওই পরিবার দেখুন</button>`,
-          'warn'
-        );
-        const btn = $('btnLoadExistingDup');
-        if (btn) btn.onclick = () => loadSingleApplication(ma.appId);
+        const isRealMemberGovDup = ma.queueStatus === 'submitted' && Boolean(String(ma.govFamilyId || '').trim());
+        if (isRealMemberGovDup) {
+          playCloneFeedbackTone('dup');
+          showBanner(
+            $('oaDupWarning'),
+            `⚠️ <b>সদস্য হিসেবে সরকারি ডুপ্লিকেট!</b> NID/BRC <b>${escapeHtml(canon)}</b> (${escapeHtml(json.memberMatch.memberName || '')}) ইতিমধ্যেই <b>${escapeHtml(ma.applicantNameBn || ma.canonicalDocNumber)}</b> (Gov ID: <b>${escapeHtml(ma.govFamilyId)}</b>)-এর পরিবারে সাবমিট করা আছে। <button type="button" id="btnLoadExistingDup" class="oa-btn oa-btn-outline oa-btn-sm" style="margin-left:6px;">📂 ওই পরিবার দেখুন</button>`,
+            'warn'
+          );
+          const btn = $('btnLoadExistingDup');
+          if (btn) btn.onclick = () => loadSingleApplication(ma.appId);
+        } else if (!quietIfClean) {
+          showBanner(
+            $('oaDupWarning'),
+            `ℹ️ <b>${escapeHtml(canon)}</b> রুমের অন্য একটি অসাবমিট/Gov-ID-বিহীন আবেদনে (${escapeHtml(ma.applicantNameBn || ma.canonicalDocNumber)}) সদস্য হিসেবে রয়েছে।`,
+            'ok'
+          );
+        }
         return ma;
       }
       if (!quietIfClean) {
-        showBanner($('oaDupWarning'), `✅ <b>${escapeHtml(canon)}</b> — এই রুমে কোনো ডুপ্লিকেট পাওয়া যায়নি।`, 'ok');
+        showBanner($('oaDupWarning'), `✅ <b>${escapeHtml(canon)}</b> — সরকারি সার্ভারে (Gov ID সহ) কোনো ডুপ্লিকেট পাওয়া যায়নি।`, 'ok');
       } else {
         showBanner($('oaDupWarning'), '');
       }
@@ -5776,9 +5791,12 @@
         };
       }
       try {
-        const hashes = Array.isArray(json?.summary?.docHashes)
-          ? json.summary.docHashes
-          : queueItemsCache.map(a => a.canonicalDocNumber).filter(Boolean);
+        const hashes = Array.isArray(json?.summary?.submittedGovDocHashes)
+          ? json.summary.submittedGovDocHashes
+          : queueItemsCache
+            .filter((a) => a && a.queueStatus === 'submitted' && Boolean(String(a.govFamilyId || '').trim()))
+            .map((a) => a.canonicalDocNumber)
+            .filter(Boolean);
         localStorage.setItem(CLONE_DOC_HASHES_KEY, JSON.stringify(hashes));
       } catch (_) {}
       const smCounts = json.summary || null;

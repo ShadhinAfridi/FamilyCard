@@ -19662,6 +19662,8 @@ ${JSON.stringify(sourceOnly)}`;
         const paneTxt = normalizeBn(pane.textContent || '');
         if (fileCount >= 2 || (paneTxt.includes('স্বাক্ষর') && paneTxt.includes('বাড়ির ছবি'))) {
           matchedTab = '9';
+        } else if (pane.querySelector('#verify-button, .cf-turnstile-mount, .cf-turnstile') || paneTxt.includes('যাচাইকরণ') || paneTxt.includes('জাতীয় পরিচয়পত্র যাচাই')) {
+          matchedTab = '0';
         }
       }
       if (matchedTab) {
@@ -23393,6 +23395,7 @@ ${JSON.stringify(sourceOnly)}`;
           <button type="button" class="fc-tq-btn" data-tq-filter="queued">⏳ নতুন</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="in_progress">✍️ চলমান</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="submitted">✅ সাবমিট</button>
+          <button type="button" class="fc-tq-btn" data-tq-filter="submitted_no_gid" title="সাবমিট হয়েছে কিন্তু এখনো সরকারি Family ID যুক্ত হয়নি">🔖 Gov ID নেই</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="needs_fix">⚠️ ফেরত</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="draft">📝 ড্রাফট</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="sync_pending">📡 সিঙ্ক বাকি</button>
@@ -23496,12 +23499,36 @@ ${JSON.stringify(sourceOnly)}`;
         renderTopQueueBar();
       });
     });
-    bar.querySelector('#fc-tq-chips').addEventListener('click', (e) => {
+    bar.querySelector('#fc-tq-chips').addEventListener('click', async (e) => {
       const retryBtn = e.target.closest('[data-tq-retry-submitted]');
       if (retryBtn) {
         e.preventDefault();
         e.stopPropagation();
         retryPendingSubmittedApp(retryBtn.getAttribute('data-tq-retry-submitted'));
+        return;
+      }
+      const linkGidBtn = e.target.closest('[data-tq-link-gid]');
+      if (linkGidBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const targetId = linkGidBtn.getAttribute('data-tq-link-gid');
+        const rawGid = prompt('সরকারি পোর্টাল থেকে পাওয়া Family ID নম্বর দিন:');
+        const cleanGid = normalizeDigits(String(rawGid || '')).replace(/[^0-9]/g, '');
+        if (!cleanGid || cleanGid.length < 4) {
+          if (rawGid !== null) showToast('⚠️ সঠিক সরকারি Family ID দিন।');
+          return;
+        }
+        const res = await callAppsApi('', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'link_family_id', appId: targetId, govFamilyId: cleanGid })
+        }).catch(() => null);
+        if (res && res.ok && res.json?.success) {
+          showToast(`✅ Gov Family ID (${cleanGid}) যুক্ত হয়েছে!`);
+          fetchTopQueueApplications(true);
+        } else {
+          showToast(`❌ Gov ID যুক্ত হয়নি: ${res?.json?.error || res?.status || 'সার্ভার ত্রুটি'}`);
+        }
         return;
       }
       const chip = e.target.closest('[data-tq-appid]');
@@ -23586,7 +23613,12 @@ ${JSON.stringify(sourceOnly)}`;
       return { icon: '⚠️', label: 'স্ট্যাটাস আপডেট ব্যর্থ', detail: pendingSync.lastError || '' };
     }
     if (pendingSync) return { icon: '📡', label: 'সাবমিট হয়েছে · সার্ভার সিঙ্ক বাকি', detail: '' };
-    if (app.queueStatus === 'submitted') return { icon: '✅', label: 'সার্ভারে সাবমিট সম্পন্ন', detail: '' };
+    if (app.queueStatus === 'submitted') {
+      const hasGid = Boolean(String(app.govFamilyId || '').trim());
+      return hasGid
+        ? { icon: '✅', label: 'সার্ভারে সাবমিট সম্পন্ন', detail: `Gov ID: ${app.govFamilyId}` }
+        : { icon: '🔖', label: 'সম্পন্ন · Gov ID নেই', detail: '' };
+    }
     if (app.queueStatus === 'needs_fix') return { icon: '⚠️', label: 'সংশোধনের জন্য ফেরত', detail: app.fixNote || '' };
     if (app.queueStatus === 'in_progress') return { icon: '✍️', label: 'এন্ট্রি চলছে', detail: '' };
     return { icon: '⏳', label: 'অপেক্ষমান', detail: '' };
@@ -23720,7 +23752,13 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     bar.querySelectorAll('[data-tq-filter]').forEach((b) => {
-      b.classList.toggle('primary', b.getAttribute('data-tq-filter') === topQueueFilter);
+      const fKey = b.getAttribute('data-tq-filter');
+      b.classList.toggle('primary', fKey === topQueueFilter);
+      if (fKey === 'submitted_no_gid') {
+        const noGidCnt = topQueueApps.filter((a) => a && a.queueStatus === 'submitted' && !String(a.govFamilyId || '').trim()).length;
+        b.textContent = noGidCnt > 0 ? `🔖 Gov ID নেই (${toBnDigits(noGidCnt)})` : '🔖 Gov ID নেই';
+        b.classList.toggle('warn', noGidCnt > 0 && fKey !== topQueueFilter);
+      }
     });
 
     if (activeLockedApp) {
@@ -23849,7 +23887,8 @@ ${JSON.stringify(sourceOnly)}`;
     const list = topQueueApps.filter((a) => {
       const pendingSync = pendingSubmitted.get(a.appId);
       if (topQueueFilter === 'sync_pending' && !pendingSync) return false;
-      if (topQueueFilter !== 'all' && topQueueFilter !== 'sync_pending' && a.queueStatus !== topQueueFilter) return false;
+      if (topQueueFilter === 'submitted_no_gid' && !(a.queueStatus === 'submitted' && !String(a.govFamilyId || '').trim())) return false;
+      if (topQueueFilter !== 'all' && topQueueFilter !== 'sync_pending' && topQueueFilter !== 'submitted_no_gid' && a.queueStatus !== topQueueFilter) return false;
       if (topQueueCollectorFilter !== 'all' && String(a.collectorName || '').trim() !== topQueueCollectorFilter) return false;
       if (!qNorm) return true;
       return normalizeDigits(`${a.applicantNameBn} ${a.canonicalDocNumber} ${a.collectorName} ${a.mobileNumber}`).toLowerCase().includes(qNorm);
@@ -23857,7 +23896,7 @@ ${JSON.stringify(sourceOnly)}`;
 
     if (!chipsWrap) return;
     const filterLabels = {
-      queued: 'নতুন', in_progress: 'চলমান', submitted: 'সাবমিট',
+      queued: 'নতুন', in_progress: 'চলমান', submitted: 'সাবমিট', submitted_no_gid: 'সাবমিট সম্পন্ন (Gov ID নেই)',
       needs_fix: 'সংশোধনের জন্য ফেরত', draft: 'ড্রাফট', sync_pending: 'সার্ভার সিঙ্ক বাকি', all: 'সব'
     };
     const chipsHtml = list.length === 0
@@ -23896,6 +23935,7 @@ ${JSON.stringify(sourceOnly)}`;
                     ${status.detail ? `<small style="max-width:90px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#fecaca;" title="${escapeHtml(status.detail)}">${escapeHtml(status.detail)}</small>` : ''}
                   </span>
                 </button>
+                ${app.queueStatus === 'submitted' && !String(app.govFamilyId || '').trim() ? `<button type="button" class="fc-tq-btn warn" data-tq-link-gid="${escapeHtml(app.appId)}" title="সরকারি Family ID যুক্ত করুন">🆔</button>` : ''}
                 ${pendingSync?.syncState === 'failed' ? `<button type="button" class="fc-tq-btn warn" data-tq-retry-submitted="${escapeHtml(app.appId)}" title="সার্ভার স্ট্যাটাস আবার সিঙ্ক করুন">↻</button>` : ''}
               </div>`;
             }).join('')}
@@ -24077,18 +24117,17 @@ ${JSON.stringify(sourceOnly)}`;
       topQueueApps = res.json.applications;
       topQueueSummary = res.json.summary || null;
       saveQueueCacheToBrowser(targetRoom, topQueueApps, topQueueSummary);
-      if (Array.isArray(topQueueSummary?.docHashes)) {
-        try { localStorage.setItem(FC_ROOM_DOC_HASHES_KEY, JSON.stringify(topQueueSummary.docHashes)); } catch (_) {}
-      }
+      const govHashes = Array.isArray(topQueueSummary?.submittedGovDocHashes)
+        ? topQueueSummary.submittedGovDocHashes
+        : topQueueApps.filter((a) => a && a.queueStatus === 'submitted' && Boolean(String(a.govFamilyId || '').trim())).map((a) => a.canonicalDocNumber).filter(Boolean);
+      try { localStorage.setItem(FC_ROOM_DOC_HASHES_KEY, JSON.stringify(govHashes)); } catch (_) {}
       reconcileActiveLocked(topQueueApps);
       renderTopQueueBar();
-      const tab0ForAuto = document.querySelector('[data-family-card-tab="0"]');
+      const tab0ForAuto = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
       if (continuousAutoPilot && !activeLockedApp && !isSelectingApp && tab0ForAuto && isPanelActiveVisible(tab0ForAuto) && isStep0BlankForNewSurvey() && !scrapeFamilyId()) {
         const nextQueued = topQueueApps.find((a) => a && a.queueStatus === 'queued' && !deferredLaterAppIds.has(a.appId));
         if (nextQueued) {
-          if (typeof setAutoPilotActiveState === 'function') setAutoPilotActiveState(true);
-          else autoPilotActive = true;
-          selectAndClaimApplication(nextQueued.appId);
+          selectAndClaimApplication(nextQueued.appId, { autoStartPilot: true });
         }
       }
       return;
@@ -24146,7 +24185,7 @@ ${JSON.stringify(sourceOnly)}`;
     return { ok: true };
   }
 
-  async function selectAndClaimApplication(appId) {
+  async function selectAndClaimApplication(appId, claimOpts = {}) {
     if (!appId || isSelectingApp) return;
     const previewApp = topQueueApps.find((x) => x.appId === appId) || null;
     if (activeLockedApp && activeLockedApp.appId && activeLockedApp.appId !== appId) {
@@ -24292,23 +24331,37 @@ ${JSON.stringify(sourceOnly)}`;
 
       // Fill Step 0 if open; if already verified (preClaimFid or no captcha), also fill visible post-verification tabs right away
       const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
+      const shouldStartPilot = Boolean(claimOpts?.autoStartPilot || autoPilotActive);
+      if (shouldStartPilot && typeof setAutoPilotActiveState === 'function') {
+        setAutoPilotActiveState(true);
+      }
       if (tab0 && isPanelActiveVisible(tab0)) {
         await fillPortalFields(norm, { overwriteExisting: true });
-        const hasCaptcha = Boolean(tab0.querySelector('.captcha-component, input[placeholder*="ক্যাপচা"], input[name*="captcha"], input[id*="captcha"]'));
+        const step0Challenge = typeof detectHumanVerificationChallenge === 'function' ? detectHumanVerificationChallenge(tab0) : { required: false, solved: true };
+        const hasCaptcha = Boolean(step0Challenge.required && !step0Challenge.solved);
         if (preClaimFid || !hasCaptcha) {
           await applyActiveAppForVisibleTabs(true);
           showToast(`✅ "${appObj.applicantNameBn || targetDoc}" ভেরিফাইড ফর্মে (Family ID: ${preClaimFid || 'Verified'}) পরের স্টেপসহ লোড হয়েছে!`);
+          if (shouldStartPilot) setTimeout(() => { if (!isRunningAutoPilot) runGuidedAutoPilot(); }, 180);
         } else {
           const captchaInp = tab0.querySelector('input[placeholder*="ক্যাপচা"], input[name*="captcha"], input[id*="captcha"]')
             || Array.from(tab0.querySelectorAll('input[type="text"]')).find((inp) => /ক্যাপচা|captcha/i.test(inp.closest('.v-input')?.textContent || ''));
           if (captchaInp) {
             captchaInp.focus();
             captchaInp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } else {
+            const cfEl = tab0.querySelector('.cf-turnstile-mount, .cf-turnstile, [id^="cf-chl-widget-"]');
+            if (cfEl) cfEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
           }
-          showToast(`🪪 ${appObj.applicantNameBn || targetDoc} স্টেপ ০-এ বসানো হয়েছে — ক্যাপচা দিয়ে Next চাপুন!`);
+          if (shouldStartPilot) {
+            setTimeout(() => { if (!isRunningAutoPilot) runGuidedAutoPilot(); }, 180);
+          } else {
+            showToast(`🛡️ ${appObj.applicantNameBn || targetDoc} স্টেপ ০-এ বসানো হয়েছে — Cloudflare/ক্যাপচা যাচাই সম্পন্ন করে Next চাপুন!`);
+          }
         }
       } else {
         await applyActiveAppForVisibleTabs(true);
+        if (shouldStartPilot) setTimeout(() => { if (!isRunningAutoPilot) runGuidedAutoPilot(); }, 180);
       }
       fetchTopQueueApplications(true);
     } catch (err) {
@@ -24705,6 +24758,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function applyActiveAppForVisibleTabs(forceRefill = false) {
     if (!activeLockedApp || isApplyingActiveStep) return;
+    if (activeLockedApp.queueStatus && !['queued', 'in_progress', 'needs_fix'].includes(activeLockedApp.queueStatus)) return;
     if (!verifyPortalMatchesActiveApp()) return;
 
     const p = activeLockedApp.payload || {};
@@ -24772,8 +24826,8 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 2 (Step 4: Address — ALWAYS load server-provided fields like village FIRST; auto-fill ONLY missing fields)
-      const tab2 = document.querySelector('[data-family-card-tab="2"]');
-      if (tab2 && isPanelActiveVisible(tab2) && (p.step4 || activeLockedApp.village) && (forceRefill || !activeStepDoneFlags[`${appId}_tab2`])) {
+      const tab2 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('2') : document.querySelector('[data-family-card-tab="2"]');
+      if (tab2 && isPanelActiveVisible(tab2) && (p.step4 || activeLockedApp.village || typeof getSavedAddressConfig === 'function') && (forceRefill || !activeStepDoneFlags[`${appId}_tab2`])) {
         const savedS4Cfg = getSavedAddressConfig();
         const effS4 = resolveEffectiveStep4Config(activeLockedApp, savedS4Cfg);
         const colAddrData = {
@@ -24842,31 +24896,35 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 3 (Step 5: Household & MFS — pass only server-defined values so missing ones auto-fill)
-      const tab3 = document.querySelector('[data-family-card-tab="3"]');
-      if (tab3 && isPanelActiveVisible(tab3) && p.step5 && (forceRefill || !activeStepDoneFlags[`${appId}_tab3`])) {
+      const tab3 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('3') : document.querySelector('[data-family-card-tab="3"]');
+      if (tab3 && isPanelActiveVisible(tab3) && (forceRefill || !activeStepDoneFlags[`${appId}_tab3`])) {
         const s5Ov = {};
         const addOv = (k, val) => {
           if (val !== undefined && val !== null && String(val).trim() !== '') s5Ov[k] = val;
         };
-        addOv('male', p.step5.maleCount);
-        addOv('female', p.step5.femaleCount);
-        addOv('trans', p.step5.transCount);
-        addOv('abroadMale', p.step5.abroadMale);
-        addOv('abroadFemale', p.step5.abroadFemale);
-        addOv('abroadTrans', p.step5.abroadTrans);
-        addOv('mfs', p.step5.mfsAccount);
-        addOv('training', p.step5.socialTraining);
-        await autoFillSection5Defaults({
-          force: true,
-          fillMissingOnly: true,
-          overrides: s5Ov
-        });
+        if (p.step5) {
+          addOv('male', p.step5.maleCount);
+          addOv('female', p.step5.femaleCount);
+          addOv('trans', p.step5.transCount);
+          addOv('abroadMale', p.step5.abroadMale);
+          addOv('abroadFemale', p.step5.abroadFemale);
+          addOv('abroadTrans', p.step5.abroadTrans);
+          addOv('mfs', p.step5.mfsAccount);
+          addOv('training', p.step5.socialTraining);
+        }
+        if (typeof autoFillSection5Defaults === 'function') {
+          await autoFillSection5Defaults({
+            force: true,
+            fillMissingOnly: true,
+            overrides: s5Ov
+          });
+        }
         activeStepDoneFlags[`${appId}_tab3`] = true;
       }
 
       // Tab 4 (Step 6: Bank / MFS Account — server fields ALWAYS win per-field; auto-fill only missing ones)
-      const tab4 = document.querySelector('[data-family-card-tab="4"]');
-      if (tab4 && isPanelActiveVisible(tab4) && (p.step6 || p.step5?.mfsAccount) && (forceRefill || !activeStepDoneFlags[`${appId}_tab4`])) {
+      const tab4 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('4') : document.querySelector('[data-family-card-tab="4"]');
+      if (tab4 && isPanelActiveVisible(tab4) && (p.step6 || p.step5?.mfsAccount || typeof resolveEffectiveStep6Config === 'function') && (forceRefill || !activeStepDoneFlags[`${appId}_tab4`])) {
         const s6Def = getSavedStep6Defaults();
         const eff6 = resolveEffectiveStep6Config(p, s6Def);
         const accRadioGroup = tab4.querySelector('#account_type');
@@ -25146,6 +25204,9 @@ ${JSON.stringify(sourceOnly)}`;
               memberCardData.religion = getSavedMemberDefaults().religion || 'ইসলাম';
             }
             await fillMemberCard(card, memberCardData);
+            if (typeof applyMemberSmartDefaults === 'function') {
+              await applyMemberSmartDefaults(card, { force: false });
+            }
             card.dataset.fcMemberAppId = appId;
           }
         }
@@ -25192,8 +25253,8 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 11 (Step 12: Consent & Declaration)
-      const tab11 = document.querySelector('[data-family-card-tab="11"]');
-      if (tab11 && isPanelActiveVisible(tab11) && p.step12_consent?.agreed && (forceRefill || !activeStepDoneFlags[`${appId}_tab11`])) {
+      const tab11 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
+      if (tab11 && isPanelActiveVisible(tab11) && p.step12_consent?.agreed !== false && (forceRefill || !activeStepDoneFlags[`${appId}_tab11`])) {
         const c11 = typeof inspectSection11Consent === 'function' ? inspectSection11Consent() : null;
         if (c11 && typeof checkAllSection11ConsentBoxes === 'function') {
           checkAllSection11ConsentBoxes(c11);
@@ -26228,13 +26289,16 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function detectHumanVerificationChallenge(container) {
-    if (!container) return { required: false, solved: true, type: '' };
-    const turnstileInput = container.querySelector('input[name="cf-turnstile-response"], input[id^="cf-chl-widget-"][id$="_response"]');
-    const turnstileEl = container.querySelector('.cf-turnstile, [id^="cf-chl-widget-"], iframe[src*="challenges.cloudflare.com"]');
+    const scopeRoot = container || document;
+    const turnstileInput = scopeRoot.querySelector?.('input[name="cf-turnstile-response"], input[id^="cf-chl-widget-"][id$="_response"]')
+      || (container ? document.querySelector('.cf-turnstile-mount input[name="cf-turnstile-response"], .cf-turnstile input[name="cf-turnstile-response"]') : null);
+    const turnstileEl = scopeRoot.querySelector?.('.cf-turnstile, .cf-turnstile-mount, [id^="cf-chl-widget-"], iframe[src*="challenges.cloudflare.com"]')
+      || (container ? document.querySelector('.cf-turnstile-mount, .cf-turnstile') : null);
     if (turnstileEl || turnstileInput) {
       const token = String(turnstileInput?.value || '').trim();
       return { required: true, solved: token.length > 10, type: 'cloudflare' };
     }
+    if (!container) return { required: false, solved: true, type: '' };
     const recaptchaInput = container.querySelector('textarea[name="g-recaptcha-response"]');
     const recaptchaEl = container.querySelector('.g-recaptcha, iframe[src*="recaptcha"]');
     if (recaptchaEl || recaptchaInput) {
@@ -26600,9 +26664,7 @@ ${JSON.stringify(sourceOnly)}`;
           }
         }
         if (tabAttr === '11') {
-          showToast('🤖 AI সুপারভাইজার ও ঘরের ছবি চূড়ান্ত যাচাই করছে...');
-          const sup = await runBookmarkletAiSupervisorCheck();
-          const panel11 = document.querySelector('[data-family-card-tab="11"]');
+          const panel11 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
           if (panel11) {
             if (!isPanelActiveVisible(panel11)) {
               jumpToPortalSection('11', { skipScroll: true, silent: true });
@@ -26618,14 +26680,47 @@ ${JSON.stringify(sourceOnly)}`;
             });
             panel11.scrollIntoView({ behavior: 'smooth', block: 'center' });
           }
+          showToast('🤖 AI সুপারভাইজার চূড়ান্ত ধাপ যাচাই করছে...');
+          const sup = await runBookmarkletAiSupervisorCheck(11);
+          if (sup?.auto_fixes && typeof applyBmPageAutoFixToPortal === 'function') {
+            await applyBmPageAutoFixToPortal(11, sup.auto_fixes).catch(() => {});
+          }
+          const finalPostFix = typeof runBookmarkletFullHumanAudit === 'function'
+            ? scopeBmAuditToStep(runBookmarkletFullHumanAudit(), 11)
+            : { blockers: [], warnings: [], approval_score: 100 };
+          const allFinalBlockers = [
+            ...(Array.isArray(sup?.blockers) ? sup.blockers : []),
+            ...(finalPostFix?.blockers || []).map((b) => ({ step: b.step, reason_bn: b.text }))
+          ];
           const scoreTxt = sup ? ` (AI স্কোর: ${toBnDigits(sup.approval_score)}/১০০)` : '';
-          if (sup && Array.isArray(sup.blockers) && sup.blockers.length > 0) {
+          if (allFinalBlockers.length > 0) {
             setAutoPilotActiveState(false);
             renderTopQueueBar();
-            showToast(`⛔ AI সুপারভাইজার ${toBnDigits(sup.blockers.length)}টি ত্রুটি পেয়েছে: ${sup.blockers[0].reason_bn}`, 7000);
+            showToast(`⛔ AI সুপারভাইজার ${toBnDigits(allFinalBlockers.length)}টি ত্রুটি পেয়েছে: ${allFinalBlockers[0].reason_bn}`, 7000);
             break;
           }
           const finalChallenge = detectHumanVerificationChallenge(panel11);
+          if (finalChallenge.required && !finalChallenge.solved) {
+            const cLbl = finalChallenge.type === 'cloudflare' ? 'Cloudflare যাচাই (I\'m not a robot)' : 'ক্যাপচা';
+            showToast(`🛡️ শেষ ধাপে ${cLbl} সম্পন্ন করুন${scoreTxt} — হয়ে গেলেই অটো-পাইলট নিজেই সাবমিট করবে!`);
+            if (!turnstileResumeTimer) {
+              turnstileResumeTimer = setInterval(() => {
+                if (!autoPilotActive || !activeLockedApp) {
+                  clearInterval(turnstileResumeTimer);
+                  turnstileResumeTimer = null;
+                  return;
+                }
+                const curPanel11 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
+                const st = detectHumanVerificationChallenge(curPanel11);
+                if (!st.required || st.solved || scrapeFamilyId()) {
+                  clearInterval(turnstileResumeTimer);
+                  turnstileResumeTimer = null;
+                  if (!isRunningAutoPilot) runGuidedAutoPilot();
+                }
+              }, 650);
+            }
+            break;
+          }
           if (autoPilotAutoSubmit && (!finalChallenge.required || finalChallenge.solved)) {
             showToast(`⚡ AI সুপারভাইজার পাস${scoreTxt} — অটো-সাবমিট হচ্ছে...`);
             await new Promise(r => setTimeout(r, 350));
@@ -26642,14 +26737,10 @@ ${JSON.stringify(sourceOnly)}`;
           }
           setAutoPilotActiveState(false);
           renderTopQueueBar();
-          if (finalChallenge.required && !finalChallenge.solved) {
-            showToast(`🛡️ ধাপ ১১-এ থেমেছে${scoreTxt} — Cloudflare/reCAPTCHA যাচাই সম্পন্ন করে সাবমিট দিন!`);
-          } else {
-            showBmPreSubmitConfirmModal(sup, panel11, appId);
-          }
+          showBmPreSubmitConfirmModal(sup, panel11, appId);
           break;
         }
-        const panel = document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
+        const panel = typeof getPortalTabPanel === 'function' ? getPortalTabPanel(tabAttr) : document.querySelector(`[data-family-card-tab="${tabAttr}"]`);
         if (!panel) continue;
         if (!isPanelActiveVisible(panel)) {
           jumpToPortalSection(tabAttr, { skipScroll: true, silent: true });
@@ -26668,6 +26759,35 @@ ${JSON.stringify(sourceOnly)}`;
           if (tabAttr === '9') {
             await waitTab9MediaReady(panel, 8);
           }
+          const stepNo = (typeof BM_PORTAL_TAB_TO_STEP !== 'undefined' && BM_PORTAL_TAB_TO_STEP[tabAttr]) || Number(tabAttr) || null;
+          if (stepNo && typeof runBookmarkletFullHumanAudit === 'function') {
+            const localAudit = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
+            let stepFixes = scopeBmAutoFixes(localAudit.auto_fixes || {}, stepNo);
+            let supBlockers = localAudit.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
+            const useRemoteAi = stepNo === 8 || localAudit.warnings.length > 0 || localAudit.blockers.length > 0;
+            if (useRemoteAi && typeof runBookmarkletAiSupervisorCheck === 'function') {
+              const aiRes = await runBookmarkletAiSupervisorCheck(stepNo).catch(() => null);
+              if (aiRes) {
+                stepFixes = { ...stepFixes, ...scopeBmAutoFixes(aiRes.auto_fixes || {}, stepNo) };
+                for (const ab of (aiRes.blockers || [])) {
+                  if (Number(ab?.step) === stepNo && ab?.reason_bn && !supBlockers.some((x) => x.reason_bn === ab.reason_bn)) {
+                    supBlockers.push(ab);
+                  }
+                }
+              }
+            }
+            if (stepFixes && Object.keys(stepFixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
+              await applyBmPageAutoFixToPortal(stepNo, stepFixes).catch(() => {});
+              const postFixLocal = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
+              supBlockers = postFixLocal.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
+            }
+            if (supBlockers.length > 0) {
+              setAutoPilotActiveState(false);
+              renderTopQueueBar();
+              showToast(`⛔ ধাপ ${toBnDigits(stepNo)}-এ AI সুপারভাইজার সমস্যা পেয়েছে: ${supBlockers[0].reason_bn}`, 6500);
+              break;
+            }
+          }
           const settleMs = ['2', '4', '6'].includes(tabAttr) ? 220 : 110;
           await new Promise(r => setTimeout(r, settleMs));
           clickPortalStepNext(panel);
@@ -26679,8 +26799,7 @@ ${JSON.stringify(sourceOnly)}`;
           if (isPanelActiveVisible(panel) && hasVisiblePortalErrorModalOrAlert(panel)) {
             setAutoPilotActiveState(false);
             renderTopQueueBar();
-            const stepNo = (typeof BM_PORTAL_TAB_TO_STEP !== 'undefined' && BM_PORTAL_TAB_TO_STEP[tabAttr]) || tabAttr;
-            showToast(`⚠️ ধাপ ${toBnDigits(stepNo)}-এ পোর্টাল ভ্যালিডেশন আটকেছে — অনুগ্রহ করে ঠিক করে পুনরায় চালু করুন।`, 6500);
+            showToast(`⚠️ ধাপ ${toBnDigits(stepNo || tabAttr)}-এ পোর্টাল ভ্যালিডেশন আটকেছে — অনুগ্রহ করে ঠিক করে পুনরায় চালু করুন।`, 6500);
             break;
           }
         }
@@ -26702,13 +26821,18 @@ ${JSON.stringify(sourceOnly)}`;
       const mApp = dbMatchedDraftState.application;
       const mMem = dbMatchedDraftState.memberMatch;
       const isDifferentFromLocked = mApp && (!activeLockedApp || activeLockedApp.appId !== mApp.appId);
+      const isRealGovDupApp = (app) => Boolean(app && app.queueStatus === 'submitted' && String(app.govFamilyId || '').trim());
       if (mApp && isDifferentFromLocked) {
         const stLabels = { queued: '⏳ কিউ', in_progress: '✍️ চলমান', submitted: '✅ সাবমিট', needs_fix: '⚠️ ফেরত', draft: '📝 ড্রাফট' };
         const stTxt = stLabels[mApp.queueStatus] || mApp.queueStatus || 'অজানা';
+        const isGovDup = isRealGovDupApp(mApp);
         dbBanner.style.display = 'flex';
+        dbBanner.style.background = isGovDup
+          ? 'linear-gradient(135deg,#991b1b,#b45309)'
+          : 'linear-gradient(135deg,#1e3a8a,#0f766e)';
         dbBanner.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px; flex-wrap:wrap;">
-            <span>🔎 <b>ড্রাফট / NID সার্ভারে পাওয়া গেছে:</b> ${escapeHtml(mApp.applicantNameBn || mApp.applicantNameEn || 'নাম নেই')} • NID: <b>${escapeHtml(mApp.canonicalDocNumber)}</b> • ${escapeHtml(stTxt)} • সংগ্রহ: <b>${escapeHtml(mApp.collectorName || 'সহকারী')}</b>${mApp.govFamilyId ? ` • Gov ID: <b>${escapeHtml(mApp.govFamilyId)}</b>` : ''} • সদস্য: <b>${toBnDigits(mApp.memberCount || (1 + (mApp.payload?.step9_members?.length || 0)))}</b></span>
+            <span>${isGovDup ? '🚫 <b>সরকারি সার্ভারে ডুপ্লিকেট (Gov ID সহ):</b>' : '📥 <b>রুম সার্ভারে পাওয়া গেছে (এখনো Gov ID নেই):</b>'} ${escapeHtml(mApp.applicantNameBn || mApp.applicantNameEn || 'নাম নেই')} • NID: <b>${escapeHtml(mApp.canonicalDocNumber)}</b> • ${escapeHtml(stTxt)} • সংগ্রহ: <b>${escapeHtml(mApp.collectorName || 'সহকারী')}</b>${mApp.govFamilyId ? ` • Gov ID: <b>${escapeHtml(mApp.govFamilyId)}</b>` : ''} • সদস্য: <b>${toBnDigits(mApp.memberCount || (1 + (mApp.payload?.step9_members?.length || 0)))}</b></span>
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button type="button" id="fc-dbm-load-fix" class="fc-tq-btn primary" style="background:#059669; border-color:#6ee7b7;">📥 লোড ও সুপারভাইজার ফিক্স</button>
@@ -26744,22 +26868,24 @@ ${JSON.stringify(sourceOnly)}`;
           dbMatchedDraftState.application = null;
           renderDbMatchAndProtectionBanners();
         });
-      } else if (mMem && !activeLockedApp) {
+      } else if (mMem && !activeLockedApp && isRealGovDupApp(mMem.application)) {
         dbBanner.style.display = 'flex';
-        dbBanner.innerHTML = `<span>⚠️ <b>সার্ভার সদস্য ম্যাচ:</b> এই NID ইতিমধ্যে <b>${escapeHtml(mMem.application?.applicantNameBn || '')}</b> (${escapeHtml(mMem.application?.canonicalDocNumber || '')})-এর পরিবারে <b>${escapeHtml(mMem.relation || 'সদস্য')}</b> হিসেবে সংরক্ষিত আছে!</span>`;
+        dbBanner.style.background = 'linear-gradient(135deg,#991b1b,#b45309)';
+        dbBanner.innerHTML = `<span>🚫 <b>সরকারি সার্ভারে সদস্য ডুপ্লিকেট:</b> এই NID ইতিমধ্যে <b>${escapeHtml(mMem.application?.applicantNameBn || '')}</b> (Gov ID: <b>${escapeHtml(mMem.application?.govFamilyId || '')}</b>)-এর পরিবারে <b>${escapeHtml(mMem.relation || 'সদস্য')}</b> হিসেবে সাবমিট করা আছে!</span>`;
       } else {
         dbBanner.style.display = 'none';
       }
     }
 
     if (mpBanner) {
-      const cfs = Array.isArray(dbMemberProtectState.conflicts) ? dbMemberProtectState.conflicts : [];
+      const rawCfs = Array.isArray(dbMemberProtectState.conflicts) ? dbMemberProtectState.conflicts : [];
+      const cfs = rawCfs.filter((c) => c && c.matchedQueueStatus === 'submitted' && Boolean(String(c.matchedGovFamilyId || '').trim()));
       if (cfs.length) {
         mpBanner.style.display = 'flex';
         mpBanner.innerHTML = `
-          <div><b>🚨 পারিবারিক সদস্য সুরক্ষা সতর্কতা (ডাটাবেজ ম্যাচ — ${toBnDigits(cfs.length)}টি):</b></div>
+          <div><b>🚨 সরকারি সার্ভারে ডুপ্লিকেট সদস্য (Gov ID সহ — ${toBnDigits(cfs.length)}টি):</b></div>
           <ul style="margin:2px 0 0 15px; padding:0; font-size:10.5px;">
-            ${cfs.slice(0, 4).map((c) => `<li>সদস্য <b>${escapeHtml(c.matchedMemberName || c.memberDoc)}</b> (<code>${escapeHtml(c.memberDoc)}</code>) ইতিমধ্যে <b>${escapeHtml(c.matchedApplicantName || c.matchedApplicantDoc)}</b> (${escapeHtml(c.matchedApplicantDoc)}, স্ট্যাটাস: ${escapeHtml(c.matchedQueueStatus)}${c.matchedGovFamilyId ? `, Gov ID: ${escapeHtml(c.matchedGovFamilyId)}` : ''})-এর আবেদনে ${c.matchedRole === 'applicant' ? 'মূল আবেদনকারী' : 'সদস্য'} হিসেবে রয়েছে!</li>`).join('')}
+            ${cfs.slice(0, 4).map((c) => `<li>সদস্য <b>${escapeHtml(c.matchedMemberName || c.memberDoc)}</b> (<code>${escapeHtml(c.memberDoc)}</code>) ইতিমধ্যে <b>${escapeHtml(c.matchedApplicantName || c.matchedApplicantDoc)}</b> (${escapeHtml(c.matchedApplicantDoc)}, Gov ID: <b>${escapeHtml(c.matchedGovFamilyId)}</b>)-এর সাবমিটকৃত আবেদনে ${c.matchedRole === 'applicant' ? 'মূল আবেদনকারী' : 'সদস্য'} হিসেবে রয়েছে!</li>`).join('')}
           </ul>
         `;
       } else {
@@ -26977,9 +27103,11 @@ ${JSON.stringify(sourceOnly)}`;
         savedForRetry = queuePendingSubmittedApp({ appId, govFamilyId, reason, ts: Date.now() });
       }
       clearActiveLockedApp();
-      fetchTopQueueApplications(true);
+      await fetchTopQueueApplications(true);
       showToast(subOk
-        ? `✅ "${applicantName}" সাবমিট সম্পন্ন ও কিউ থেকে ক্লিয়ার করা হয়েছে!`
+        ? (govFamilyId
+          ? `✅ "${applicantName}" সাবমিট সম্পন্ন (Gov ID: ${govFamilyId}) ও কিউ থেকে ক্লিয়ার!`
+          : `✅ "${applicantName}" সম্পন্ন হয়েছে ("🔖 Gov ID নেই" ট্যাবে দেখতে পারবেন)।`)
         : (savedForRetry
           ? `⚠️ "${applicantName}" পোর্টালে সাবমিট হয়েছে — সার্ভার স্ট্যাটাস পরে অটো-সিঙ্ক হবে`
           : `❌ "${applicantName}"-এর সার্ভার স্ট্যাটাস সিঙ্ক ব্যর্থ এবং রিট্রাই সংরক্ষণ করা যায়নি`));

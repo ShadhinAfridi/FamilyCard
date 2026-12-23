@@ -4496,9 +4496,11 @@ app.get('/api/applications', async (req, res) => {
       in_progress: 0,
       needs_fix: 0,
       submitted: 0,
+      submittedNoGid: 0,
       todayTotal: 0,
       todaySubmitted: 0,
       docHashes: [],
+      submittedGovDocHashes: [],
       byCollector: {},
       ocrAnalytics: {
         totalTracked: 0,
@@ -4515,6 +4517,13 @@ app.get('/api/applications', async (req, res) => {
       if (a.canonicalDocNumber) summary.docHashes.push(a.canonicalDocNumber);
       const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
       summary[st] = (summary[st] || 0) + 1;
+      if (st === 'submitted') {
+        if (String(a.govFamilyId || '').trim()) {
+          if (a.canonicalDocNumber) summary.submittedGovDocHashes.push(a.canonicalDocNumber);
+        } else {
+          summary.submittedNoGid += 1;
+        }
+      }
       const cName = a.collectorName || 'অজানা';
       if (!summary.byCollector[cName]) {
         summary.byCollector[cName] = {
@@ -4573,7 +4582,8 @@ app.get('/api/applications', async (req, res) => {
       .map(([field, count]) => ({ field, count }));
 
     let filtered = allApps;
-    if (statusFilter && statusFilter !== 'all') filtered = filtered.filter((a) => a.queueStatus === statusFilter);
+    if (statusFilter === 'submitted_no_gid') filtered = filtered.filter((a) => a.queueStatus === 'submitted' && !String(a.govFamilyId || '').trim());
+    else if (statusFilter && statusFilter !== 'all') filtered = filtered.filter((a) => a.queueStatus === statusFilter);
     if (collectorFilter) filtered = filtered.filter((a) => a.collectorName === collectorFilter);
     if (dateFilter && /^\d{4}-\d{2}-\d{2}$/.test(dateFilter)) {
       filtered = filtered.filter((a) => toDhakaDayKey(getAppEventTs(a)) === dateFilter);
@@ -4586,6 +4596,7 @@ app.get('/api/applications', async (req, res) => {
     }
     filtered.sort((a, b) => getAppEventTs(b) - getAppEventTs(a));
     summary.docHashes = Array.from(new Set(summary.docHashes));
+    summary.submittedGovDocHashes = Array.from(new Set(summary.submittedGovDocHashes));
     summary.availableDates = Array.from(availableDatesSet).sort((a, b) => b.localeCompare(a));
     const totalItems = filtered.length;
     const totalPages = Math.max(1, Math.ceil(totalItems / limit));

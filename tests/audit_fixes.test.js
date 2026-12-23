@@ -10274,3 +10274,58 @@ test('Hybrid AI Auto-Pilot, True Gov-ID Duplicate Check, Missing Gov-ID Tray Tab
   assert.match(bmJs, /applyBmPageAutoFixToPortal\(stepNo, stepFixes\)/);
   assert.match(bmJs, /selectAndClaimApplication\(nextQueued\.appId,\s*\{\s*autoStartPilot:\s*true\s*\}\)/);
 });
+
+test('Bookmarklet Anti-Freeze Fixes: non-blocking image fitting, MutationObserver self-trigger/Turnstile guard, zero-reflow dropdowns & deduped audits', async () => {
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. fitDataUrlForPortalSlot uses binary-search + async toBlob / yieldTick instead of 256 sync toDataURL calls
+  let encodeCalls = 0;
+  class FastMockImage {
+    set src(_v) {
+      this.naturalWidth = 1000;
+      this.naturalHeight = 1000;
+      this.onload();
+    }
+  }
+  const probeCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({ fillRect() {}, drawImage() {} }),
+    toDataURL: (_mime, q) => {
+      encodeCalls++;
+      // Simulate quality >= 0.85 overflowing 190KB while <= 0.80 fits
+      const len = q >= 0.85 ? 270000 : 80000;
+      return `data:image/jpeg;base64,${'A'.repeat(len)}`;
+    }
+  };
+  const fitSandbox = createSandbox({
+    Image: FastMockImage,
+    setTimeout: (fn) => { fn(); return 1; },
+    document: { createElement: () => probeCanvas }
+  });
+  vm.runInContext(extractDeclCode(bmJs, ['fitDataUrlForPortalSlot']), fitSandbox);
+  const outUrl = await fitSandbox.fitDataUrlForPortalSlot('data:image/png;base64,AAAA', 600, 600, 190 * 1024, { cropAspect: 1 });
+  assert.match(outUrl, /^data:image\/jpeg;base64,/);
+  assert.ok(encodeCalls <= 6, `Expected binary-search <= 6 encodes, got ${encodeCalls}`);
+
+  // 2. MutationObserver ignores document.body toast/fc-* mutations, caps batch inspection, and enforces automation cooldown
+  assert.match(bmJs, /const isIgnoredObserverNode = \(node\) =>/);
+  assert.match(bmJs, /cl\.contains\('fc-bm-toast'\)/);
+  assert.match(bmJs, /cl\.contains\('cf-turnstile'\)/);
+  assert.match(bmJs, /if \(t === document\.body \|\| t === document\.documentElement\)/);
+  assert.match(bmJs, /const inspectLimit = Math\.min\(mutations\.length, 60\);/);
+  assert.match(bmJs, /let lastPortalAutomationDoneAt = 0;/);
+
+  // 3. Zero-reflow dropdown polling (40ms + deadlineAt, no offsetParent in collectVuetifyMenuItems / selectDropdown)
+  assert.ok(!bmJs.includes('el.offsetParent !== null'), 'Dropdown menu polling must not force layout reflow via offsetParent');
+  assert.match(bmJs, /const pollMs = 40;/);
+  assert.match(bmJs, /Date\.now\(\) >= deadlineAt/);
+
+  // 4. Deduplicated full-DOM scraping & idle supervisor badge + targeted resetPortalSessionCaches + compact queue cache + EXIF segLen guard
+  assert.match(bmJs, /const s3Media = summary\?\.s3Media \|\|/);
+  assert.match(bmJs, /let pendingTopQueueSupAuditHandle = null;/);
+  assert.match(bmJs, /if \(activeAppMismatchMsg !== msg\)/);
+  assert.ok(!bmJs.includes('[data-family-card-tab] *'), 'resetPortalSessionCaches must not scan every descendant with wildcard *');
+  assert.match(bmJs, /let _lastSavedQueueCacheSig = '';/);
+  assert.match(bmJs, /const segLen = view\.getUint16\(offset, false\);\s*if \(segLen < 2\) break;/);
+});

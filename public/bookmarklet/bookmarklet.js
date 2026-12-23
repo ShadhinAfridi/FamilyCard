@@ -2363,7 +2363,8 @@
       _cachedFidNode = null;
       _cachedFidText = '';
     }
-    if (!forceRefresh && now - _cachedFidTs < 350) {
+    const cacheTtlMs = _cachedFidVal ? 350 : 1500;
+    if (!forceRefresh && now - _cachedFidTs < cacheTtlMs) {
       return _cachedFidVal;
     }
     const idNode = (_cachedFidNode && _cachedFidNode.isConnected !== false)
@@ -2382,6 +2383,22 @@
       if (_cachedFidVal) lastKnownPortalFamilyId = _cachedFidVal;
       _cachedFidTs = now;
       return _cachedFidVal;
+    }
+    const headerCandidates = document.querySelectorAll('.family-card-form-header, .family-card-page-root > .v-card__title, .v-toolbar__title, .v-chip');
+    for (let hi = 0; hi < headerCandidates.length && hi < 24; hi++) {
+      const hEl = headerCandidates[hi];
+      if (!hEl || hEl.closest?.('[id^="fc-"]')) continue;
+      const hTxt = hEl.textContent || '';
+      if (hTxt.length > 240) continue;
+      const hMatch = hTxt.match(/পরিবার\s*আইডি\s*[:ঃ\-–]?\s*([০-৯0-9]+)/);
+      if (hMatch) {
+        _cachedFidNode = hEl;
+        _cachedFidText = hTxt;
+        _cachedFidVal = normalizeDigits(hMatch[1]);
+        if (_cachedFidVal) lastKnownPortalFamilyId = _cachedFidVal;
+        _cachedFidTs = now;
+        return _cachedFidVal;
+      }
     }
     const scope = document.querySelector('.family-card-form-card, .family-card-page-root, form');
     if (scope && !scope.closest('[id^="fc-"]')) {
@@ -6383,7 +6400,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         } else if ((marker & 0xFF00) !== 0xFF00) break;
         else {
           if (offset + 2 > view.byteLength) break;
-          offset += view.getUint16(offset, false);
+          const segLen = view.getUint16(offset, false);
+          if (segLen < 2) break;
+          offset += segLen;
         }
       }
     } catch (_) {}
@@ -8317,22 +8336,26 @@ ${JSON.stringify(sourceOnly)}`;
     const tab11 = document.querySelector('[data-family-card-tab="11"]');
 
     const s2State = tab1 ? readStep2FieldState(tab1) : {};
-    const s3Media = tab9 ? inspectSection3Media(tab9) : (summary?.s3Media || {});
-    const s4Addr = tab2 ? inspectSection4Address(tab2) : (summary?.s4Addr || {});
-    const s5Data = inspectSection5Details()?.data || (typeof trackSection5Data === 'function' ? trackSection5Data() : null) || summary?.sec5 || {};
-    const s6Bank = typeof inspectSection6Bank === 'function' ? inspectSection6Bank() : {};
-    const s7Elig = typeof inspectSection7Eligibility === 'function' ? inspectSection7Eligibility() : {};
-    const s8Scan = typeof scanFamilyMembers === 'function' ? scanFamilyMembers() : null;
+    const s3Media = summary?.s3Media || (tab9 ? inspectSection3Media(tab9) : {});
+    const s4Addr = summary?.s4Addr || (tab2 ? inspectSection4Address(tab2) : {});
+    const s5Data = summary?.s5Inspect?.data || summary?.sec5 || inspectSection5Details()?.data || (typeof trackSection5Data === 'function' ? trackSection5Data() : null) || {};
+    const s6Bank = summary?.s6Inspect || (typeof inspectSection6Bank === 'function' ? inspectSection6Bank() : {});
+    const s7Elig = summary?.s7Inspect || (typeof inspectSection7Eligibility === 'function' ? inspectSection7Eligibility() : {});
+    const s8Scan = (Array.isArray(summary?.members) && summary.members.length > 0)
+      ? null
+      : (typeof scanFamilyMembers === 'function' ? scanFamilyMembers() : null);
     const preloadedMembers = typeof getPreloadedFamilyMembers === 'function' ? getPreloadedFamilyMembers() : [];
     const s8Members = (Array.isArray(summary?.members) && summary.members.length > 0)
       ? summary.members
       : ((Array.isArray(s8Scan) && s8Scan.length > 0)
         ? s8Scan
         : ((Array.isArray(s8Scan?.membersDetail) && s8Scan.membersDetail.length > 0) ? s8Scan.membersDetail : preloadedMembers));
-    const s9Elems = typeof getSection9MoneyElements === 'function' ? getSection9MoneyElements() : null;
-    const s9Money = s9Elems && typeof readCurrentMoneyDistribution === 'function' ? readCurrentMoneyDistribution(s9Elems.fields) : (summary?.s9Dist || {});
-    const s10User = typeof inspectSection10EntryUser === 'function' ? inspectSection10EntryUser() : {};
-    const c11Consent = typeof inspectSection11Consent === 'function' ? inspectSection11Consent() : {};
+    const s9Money = summary?.s9Dist || (() => {
+      const s9Elems = typeof getSection9MoneyElements === 'function' ? getSection9MoneyElements() : null;
+      return s9Elems && typeof readCurrentMoneyDistribution === 'function' ? readCurrentMoneyDistribution(s9Elems.fields) : {};
+    })();
+    const s10User = summary?.s10User || (typeof inspectSection10EntryUser === 'function' ? inspectSection10EntryUser() : {});
+    const c11Consent = summary?.c11 || (typeof inspectSection11Consent === 'function' ? inspectSection11Consent() : {});
 
     const applicant = summary?.applicant || {};
     const nid = applicant.nid || s1Dom.docNumber || lastExtractedData?.nid_number || lastExtractedData?.doc_number || fid;
@@ -13079,7 +13102,9 @@ ${JSON.stringify(sourceOnly)}`;
 
       const listId = clickTarget.getAttribute('aria-owns') || container.querySelector('[aria-owns]')?.getAttribute('aria-owns');
       clickTarget.click();
-      const maxAttempts = opts.maxAttempts || (opts.waitForOptionsMs ? Math.max(25, Math.ceil(opts.waitForOptionsMs / 12)) : 50);
+      const pollMs = 40;
+      const maxAttempts = opts.maxAttempts || (opts.waitForOptionsMs ? Math.max(10, Math.ceil(opts.waitForOptionsMs / pollMs)) : 16);
+      const deadlineAt = Date.now() + Math.max(opts.waitForOptionsMs || 700, maxAttempts * pollMs) + 400;
       let attempts = 0;
       let nonEmptyMisses = 0;
       const interval = setInterval(() => {
@@ -13089,13 +13114,13 @@ ${JSON.stringify(sourceOnly)}`;
           if (items.length === 0) {
             if (listId) {
               const listEl = document.getElementById(listId);
-              if (listEl) items = Array.from(listEl.querySelectorAll('.v-list-item'));
+              if (listEl && !isMenuHostClosed(listEl)) items = Array.from(listEl.querySelectorAll('.v-list-item'));
             }
-            if (items.length === 0 && (!listId || attempts >= 5)) {
+            if (items.length === 0 && (!listId || attempts >= 3)) {
               items = Array.from(document.querySelectorAll('.v-menu__content.menuable__content__active .v-list-item, .v-menu__content.menuable__content__active .v-list-item__title'));
             }
-            if (items.length === 0 && attempts >= 6) {
-              items = Array.from(document.querySelectorAll('.v-menu__content .v-list-item, .v-menu__content .v-list-item__title')).filter(el => el.offsetParent !== null);
+            if (items.length === 0 && attempts >= 4) {
+              items = Array.from(document.querySelectorAll('.v-menu__content .v-list-item, .v-menu__content .v-list-item__title')).filter(el => !isMenuHostClosed(el));
             }
           }
           items = items.filter((it) => {
@@ -13130,7 +13155,7 @@ ${JSON.stringify(sourceOnly)}`;
           if (items.length > 0) {
             nonEmptyMisses++;
           }
-          if (attempts >= maxAttempts || (!opts.waitForOptionsMs && nonEmptyMisses >= 2)) {
+          if (attempts >= maxAttempts || Date.now() >= deadlineAt || (!opts.waitForOptionsMs && nonEmptyMisses >= 2)) {
             clearInterval(interval);
             closeSelectMenuClean();
             resolve(false);
@@ -13140,7 +13165,7 @@ ${JSON.stringify(sourceOnly)}`;
           closeSelectMenuClean();
           resolve(false);
         }
-      }, 12);
+      }, pollMs);
     });
     return typeof withBookmarkletMenuLock === 'function' ? withBookmarkletMenuLock(_runTask) : _runTask();
   }
@@ -14294,7 +14319,9 @@ ${JSON.stringify(sourceOnly)}`;
         } else if ((marker & 0xFF00) !== 0xFF00) break;
         else {
           if (offset + 2 > view.byteLength) break;
-          offset += view.getUint16(offset, false);
+          const segLen = view.getUint16(offset, false);
+          if (segLen < 2) break;
+          offset += segLen;
         }
       }
     } catch (_) {}
@@ -17182,7 +17209,7 @@ ${JSON.stringify(sourceOnly)}`;
       items = Array.from(document.querySelectorAll('.v-menu__content.menuable__content__active .v-list-item, .v-autocomplete__content.menuable__content__active .v-list-item'));
       if (items.length === 0 && attempts >= 3) {
         items = Array.from(document.querySelectorAll('.v-menu__content .v-list-item, .v-autocomplete__content .v-list-item'))
-          .filter(el => !isMenuHostClosed(el) && el.offsetParent !== null);
+          .filter(el => !isMenuHostClosed(el) && !(el.style && el.style.display === 'none'));
       }
     }
     return items.filter(it => {
@@ -17397,7 +17424,9 @@ ${JSON.stringify(sourceOnly)}`;
 
         const listId = clickTarget.getAttribute('aria-owns') || container.querySelector('[aria-owns]')?.getAttribute('aria-owns');
         clickTarget.click();
-        const maxAttempts = opts?.maxAttempts || 42;
+        const pollMs = 40;
+        const maxAttempts = opts?.maxAttempts || (opts?.waitForOptionsMs ? Math.max(10, Math.ceil(opts.waitForOptionsMs / pollMs)) : 16);
+        const deadlineAt = Date.now() + Math.max(opts?.waitForOptionsMs || 700, maxAttempts * pollMs) + 400;
         let attempts = 0;
         let nonEmptyMisses = 0;
         const interval = setInterval(() => {
@@ -17419,7 +17448,7 @@ ${JSON.stringify(sourceOnly)}`;
               return;
             }
             if (items.length > 0 && !opts?.waitForOptionsMs) nonEmptyMisses++;
-            if (attempts >= maxAttempts || (!opts?.waitForOptionsMs && nonEmptyMisses >= 2)) {
+            if (attempts >= maxAttempts || Date.now() >= deadlineAt || (!opts?.waitForOptionsMs && nonEmptyMisses >= 2)) {
               clearInterval(interval);
               closeVuetifyMenuSafely(container);
               setTimeout(() => resolve(false), 16);
@@ -17430,7 +17459,7 @@ ${JSON.stringify(sourceOnly)}`;
             closeVuetifyMenuSafely(container);
             resolve(false);
           }
-        }, 14);
+        }, pollMs);
       } catch (e) {
         console.warn('[FamilyCard] Error in selectVuetifyDropdown:', e);
         resolve(false);
@@ -17994,7 +18023,9 @@ ${JSON.stringify(sourceOnly)}`;
       if (slot.getAttribute('aria-expanded') !== 'true') slot.click();
 
       const normCands = effectiveCands.map(c => normalizeBn(c));
-      const maxAttempts = opts.maxAttempts || (opts.waitForOptionsMs ? Math.max(24, Math.ceil(opts.waitForOptionsMs / 12)) : 38);
+      const pollMs = 40;
+      const maxAttempts = opts.maxAttempts || (opts.waitForOptionsMs ? Math.max(10, Math.ceil(opts.waitForOptionsMs / pollMs)) : 14);
+      const deadlineAt = Date.now() + Math.max(opts.waitForOptionsMs || 600, maxAttempts * pollMs) + 400;
       let attempts = 0;
       let nonEmptyMisses = 0;
       const findItemForCand = (items, candNorm, candRaw) => {
@@ -18074,7 +18105,7 @@ ${JSON.stringify(sourceOnly)}`;
             if (!opts.waitForOptionsMs) nonEmptyMisses++;
           }
 
-          if (attempts >= maxAttempts || (!opts.waitForOptionsMs && nonEmptyMisses >= 2)) {
+          if (attempts >= maxAttempts || Date.now() >= deadlineAt || (!opts.waitForOptionsMs && nonEmptyMisses >= 2)) {
             clearInterval(timer);
             closeVuetifyMenuSafely(col);
             setTimeout(() => resolve(false), 12);
@@ -18085,7 +18116,7 @@ ${JSON.stringify(sourceOnly)}`;
           closeVuetifyMenuSafely(col);
           resolve(false);
         }
-      }, 12);
+      }, pollMs);
     });
     return typeof withBookmarkletMenuLock === 'function' ? withBookmarkletMenuLock(_runTask) : _runTask();
   }
@@ -20877,6 +20908,8 @@ ${JSON.stringify(sourceOnly)}`;
     return {
       familyId,
       applicant,
+      s3Media,
+      s4Addr,
       villageVal,
       postcodeVal,
       sec5,
@@ -20890,6 +20923,8 @@ ${JSON.stringify(sourceOnly)}`;
       s7Inspect,
       s9Total,
       s9Dist,
+      s10User,
+      c11,
       sections,
       blockers,
       readinessPct,
@@ -22604,7 +22639,7 @@ ${JSON.stringify(sourceOnly)}`;
     } catch (_) {}
     if (opts.clearDomFlags !== false && typeof document !== 'undefined') {
       const flagPrefixes = ['fcS4', 'fcS5', 'fcS6', 'fcS7', 'fcS8', 'fcS9', 'fcNom', 'fcAuto', 'fcMember', 'fcUserEdited', 'fcMoney'];
-      document.querySelectorAll('[data-family-card-tab], [data-family-card-tab] *, .fm-member-card, .fm-member-card *').forEach((el) => {
+      document.querySelectorAll('[data-family-card-tab], .fm-member-card, .col, [class*="col-"], .v-input, input, textarea, select').forEach((el) => {
         if (!el.dataset) return;
         for (const k of Object.keys(el.dataset)) {
           if (flagPrefixes.some((p) => k.startsWith(p))) {
@@ -22999,17 +23034,35 @@ ${JSON.stringify(sourceOnly)}`;
     return false;
   }
 
+  let _lastSavedQueueCacheSig = '';
   function saveQueueCacheToBrowser(targetRoom = roomCode, appsList = topQueueApps, summaryObj = topQueueSummary) {
     try {
       const cleanRoom = normalizeRoomCode(targetRoom || 'FC-101');
+      const arr = Array.isArray(appsList) ? appsList : [];
+      let maxUpd = 0;
+      for (let i = 0; i < arr.length; i++) {
+        const u = Number(arr[i]?.updatedAtMs || arr[i]?.submittedAtMs || 0);
+        if (u > maxUpd) maxUpd = u;
+      }
+      const cacheSig = `${cleanRoom}|${arr.length}|${maxUpd}|${Number(summaryObj?.total || 0)}|${Number(summaryObj?.queued || 0)}|${Number(summaryObj?.submitted || 0)}`;
+      if (cacheSig === _lastSavedQueueCacheSig) return true;
       const rKey = `${QUEUE_CACHE_STORAGE_PREFIX}${cleanRoom}`;
+      // Strip bulky nested payload/media before synchronous localStorage write & cap to 200 recent items (full 500 stay in memory)
+      const compactApps = arr.slice(0, 200).map((a) => {
+        if (!a || typeof a !== 'object') return a;
+        if (!a.payload && !a.media) return a;
+        const { payload: _p, media: _m, ...lite } = a;
+        return lite;
+      });
       const payloadStr = JSON.stringify({
         room: cleanRoom,
-        applications: Array.isArray(appsList) ? appsList.slice(0, 500) : [],
+        applications: compactApps,
         summary: summaryObj || null,
         cachedAtMs: Date.now()
       });
-      return typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(rKey, payloadStr) : (localStorage.setItem(rKey, payloadStr), true);
+      const ok = typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(rKey, payloadStr) : (localStorage.setItem(rKey, payloadStr), true);
+      if (ok) _lastSavedQueueCacheSig = cacheSig;
+      return ok;
     } catch (_) {
       return false;
     }
@@ -23627,6 +23680,7 @@ ${JSON.stringify(sourceOnly)}`;
   let lastTopQueueSupBadgeCheckMs = 0;
   let lastTopQueueSupAppSig = '';
   let cachedTopQueueSupLabel = '';
+  let pendingTopQueueSupAuditHandle = null;
   function renderTopQueueBar(opts = {}) {
     const bar = document.getElementById('fc-bm-top-queue-bar');
     if (!bar) return;
@@ -23685,16 +23739,29 @@ ${JSON.stringify(sourceOnly)}`;
         || supSig !== lastTopQueueSupAppSig
         || (nowSupMs - lastTopQueueSupBadgeCheckMs) >= 10000
       );
-      if (shouldRecomputeSup) {
+      if (shouldRecomputeSup && !pendingTopQueueSupAuditHandle) {
         lastTopQueueSupAppSig = supSig;
         lastTopQueueSupBadgeCheckMs = nowSupMs;
-        try {
-          const fullSup = runBookmarkletFullHumanAudit();
-          const quickSup = typeof scopeBmAuditToStep === 'function' ? scopeBmAuditToStep(fullSup, curStep) : fullSup;
-          cachedTopQueueSupLabel = quickSup.blockers.length
-            ? `🛡️ ধাপ ${toBnDigits(curStep)} (⛔${toBnDigits(quickSup.blockers.length)})`
-            : `🛡️ ধাপ ${toBnDigits(curStep)} (${toBnDigits(quickSup.approval_score)}%)`;
-        } catch (_) {}
+        const runSupBadge = () => {
+          pendingTopQueueSupAuditHandle = null;
+          if (document.hidden) return;
+          try {
+            const fullSup = runBookmarkletFullHumanAudit();
+            const quickSup = typeof scopeBmAuditToStep === 'function' ? scopeBmAuditToStep(fullSup, curStep) : fullSup;
+            cachedTopQueueSupLabel = quickSup.blockers.length
+              ? `🛡️ ধাপ ${toBnDigits(curStep)} (⛔${toBnDigits(quickSup.blockers.length)})`
+              : `🛡️ ধাপ ${toBnDigits(curStep)} (${toBnDigits(quickSup.approval_score)}%)`;
+            const liveBtn = document.getElementById('fc-tq-btn-supervisor');
+            if (liveBtn && cachedTopQueueSupLabel && liveBtn.textContent !== cachedTopQueueSupLabel) {
+              liveBtn.textContent = cachedTopQueueSupLabel;
+            }
+          } catch (_) {}
+        };
+        if (typeof window.requestIdleCallback === 'function') {
+          pendingTopQueueSupAuditHandle = window.requestIdleCallback(runSupBadge, { timeout: 1200 });
+        } else {
+          pendingTopQueueSupAuditHandle = setTimeout(runSupBadge, 80);
+        }
       }
       if (cachedTopQueueSupLabel && supBtnTop.textContent !== cachedTopQueueSupLabel) {
         supBtnTop.textContent = cachedTopQueueSupLabel;
@@ -24376,10 +24443,16 @@ ${JSON.stringify(sourceOnly)}`;
     const expectedDoc = normalizeDigits(activeLockedApp.canonicalDocNumber || '').replace(/[^0-9]/g, '');
     const curFid = scrapeFamilyId() || '';
 
+    const setMismatchMsg = (msg) => {
+      if (activeAppMismatchMsg !== msg) {
+        activeAppMismatchMsg = msg;
+        renderTopQueueBar({ skipSupervisorAudit: true });
+      }
+    };
+
     // 1. Check gov_family_id mismatch if already bound
     if (activeLockedApp.govFamilyId && curFid && curFid !== activeLockedApp.govFamilyId) {
-      activeAppMismatchMsg = `🚫 মিসম্যাচ! পোর্টালের পরিবার আইডি (${curFid}) এবং লকড আবেদনের আইডি (${activeLockedApp.govFamilyId}) মিলছে না!`;
-      renderTopQueueBar();
+      setMismatchMsg(`🚫 মিসম্যাচ! পোর্টালের পরিবার আইডি (${curFid}) এবং লকড আবেদনের আইডি (${activeLockedApp.govFamilyId}) মিলছে না!`);
       return false;
     }
 
@@ -24392,8 +24465,7 @@ ${JSON.stringify(sourceOnly)}`;
       const visibleDigits = normalizeDigits(idEntry?.value || '').replace(/[^0-9]/g, '');
       if (visibleDigits.length >= 10 && expectedDoc) {
         if (!docVariantsOverlap(visibleDigits, '', expectedDoc, activeLockedApp.dob || '')) {
-          activeAppMismatchMsg = `🚫 মিসম্যাচ সতর্কতা! পোর্টালে থাকা NID (${visibleDigits}) এবং সিলেক্ট করা আবেদন "${activeLockedApp.applicantNameBn}" (${expectedDoc}) এক নয়! অটো-ফিল বন্ধ করা হয়েছে।`;
-          renderTopQueueBar();
+          setMismatchMsg(`🚫 মিসম্যাচ সতর্কতা! পোর্টালে থাকা NID (${visibleDigits}) এবং সিলেক্ট করা আবেদন "${activeLockedApp.applicantNameBn}" (${expectedDoc}) এক নয়! অটো-ফিল বন্ধ করা হয়েছে।`);
           return false;
         }
         verifiedDocMatched = true;
@@ -24402,8 +24474,7 @@ ${JSON.stringify(sourceOnly)}`;
 
     // 3. Guard against hijacking an already-open draft if this app had no govFamilyId yet
     if (curFid && !activeLockedApp.govFamilyId && !verifiedDocMatched && activeLockedApp._claimedOnEmptyFid !== true) {
-      activeAppMismatchMsg = `🚫 পোর্টালে থাকা Family ID (${curFid}) এই আবেদনের সাথে যাচাই করা যায়নি! নতুন ফর্ম খুলে আবার লোড করুন।`;
-      renderTopQueueBar();
+      setMismatchMsg(`🚫 পোর্টালে থাকা Family ID (${curFid}) এই আবেদনের সাথে যাচাই করা যায়নি! নতুন ফর্ম খুলে আবার লোড করুন।`);
       return false;
     }
 
@@ -24481,27 +24552,73 @@ ${JSON.stringify(sourceOnly)}`;
           const canvas = document.createElement('canvas');
           const ctx = canvas.getContext('2d');
           if (!ctx) throw new Error('ছবি রূপান্তরের ক্যানভাস তৈরি করা যায়নি');
-          const qualities = [0.96, 0.94, 0.92, 0.90, 0.88, 0.86, 0.84, 0.81, 0.78, 0.74, 0.70, 0.64, 0.56, 0.48, 0.38, 0.3];
-          for (let resizePass = 0; resizePass < 16; resizePass++) {
-            canvas.width = cw;
-            canvas.height = ch;
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, cw, ch);
-            ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
-            for (const quality of qualities) {
-              const output = canvas.toDataURL('image/jpeg', quality);
-              if (!/^data:image\/jpeg;base64,/i.test(output)) {
-                throw new Error('ব্রাউজার JPEG ছবি তৈরি করতে পারেনি');
-              }
-              if (dataUrlByteLength(output) <= byteLimit) return resolve(output);
+          const encodeCanvasJpeg = (cv, quality) => new Promise((res, rej) => {
+            if (typeof cv.toBlob === 'function' && typeof FileReader === 'function') {
+              cv.toBlob((blob) => {
+                if (!blob) return rej(new Error('ব্রাউজার JPEG ছবি তৈরি করতে পারেনি'));
+                if (blob.type && blob.type.toLowerCase() !== 'image/jpeg') {
+                  return rej(new Error('ব্রাউজার JPEG ছবি তৈরি করতে পারেনি'));
+                }
+                if (blob.size > byteLimit) return res({ ok: false, output: '', size: blob.size });
+                const fr = new FileReader();
+                fr.onerror = () => rej(new Error('ছবি রূপান্তর পড়া যায়নি'));
+                fr.onload = () => {
+                  const out = String(fr.result || '');
+                  if (!/^data:image\/jpeg;base64,/i.test(out)) return rej(new Error('ব্রাউজার JPEG ছবি তৈরি করতে পারেনি'));
+                  res({ ok: true, output: out, size: blob.size });
+                };
+                fr.readAsDataURL(blob);
+              }, 'image/jpeg', quality);
+              return;
             }
-            if (Math.max(cw, ch) <= 128) break;
-            cw = Math.max(1, Math.floor(cw * 0.85));
-            ch = Math.max(1, cropAspect > 0 ? Math.round(cw / cropAspect) : Math.floor(ch * 0.85));
-          }
-          throw new Error(`রূপান্তরের পর ছবিটি ${Math.round(byteLimit / 1024)} KB সীমার মধ্যে আনা যায়নি`);
+            const output = cv.toDataURL('image/jpeg', quality);
+            if (!/^data:image\/jpeg;base64,/i.test(output)) {
+              return rej(new Error('ব্রাউজার JPEG ছবি তৈরি করতে পারেনি'));
+            }
+            const sz = dataUrlByteLength(output);
+            res({ ok: sz <= byteLimit, output, size: sz });
+          });
+          const yieldTick = () => (typeof setTimeout === 'function' ? new Promise((r) => setTimeout(r, 0)) : Promise.resolve());
+          const qualities = [0.96, 0.92, 0.88, 0.84, 0.78, 0.72, 0.64, 0.56, 0.46, 0.36, 0.3];
+          (async () => {
+            try {
+              for (let resizePass = 0; resizePass < 10; resizePass++) {
+                canvas.width = cw;
+                canvas.height = ch;
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(0, 0, cw, ch);
+                ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+                // Fast check lowest quality first; if even q=0.3 overflows, skip directly to downscaling!
+                const minProbe = await encodeCanvasJpeg(canvas, qualities[qualities.length - 1]);
+                if (minProbe.ok) {
+                  // Binary search highest quality <= byteLimit (max 4 encodes instead of 16)
+                  let lo = 0;
+                  let hi = qualities.length - 1;
+                  let best = minProbe.output;
+                  while (lo < hi) {
+                    const mid = (lo + hi) >> 1;
+                    const probe = await encodeCanvasJpeg(canvas, qualities[mid]);
+                    if (probe.ok) {
+                      best = probe.output;
+                      hi = mid;
+                    } else {
+                      lo = mid + 1;
+                    }
+                  }
+                  return resolve(best);
+                }
+                if (Math.max(cw, ch) <= 128) break;
+                cw = Math.max(1, Math.floor(cw * 0.82));
+                ch = Math.max(1, cropAspect > 0 ? Math.round(cw / cropAspect) : Math.floor(ch * 0.82));
+                await yieldTick();
+              }
+              throw new Error(`রূপান্তরের পর ছবিটি ${Math.round(byteLimit / 1024)} KB সীমার মধ্যে আনা যায়নি`);
+            } catch (err) {
+              reject(err);
+            }
+          })();
         } catch (error) {
           reject(error);
         }
@@ -27283,10 +27400,17 @@ ${JSON.stringify(sourceOnly)}`;
   let lastClaimHeartbeatAppId = '';
   let isSendingClaimHeartbeat = false;
 
+  let lastPortalAutomationDoneAt = 0;
+
   async function runPortalAutomations() {
     if (document.hidden || activeMediaStream || isRunningPortalAutomations || isBmUiModalVisible()) return;
     if (isUserActivelyInteracting()) {
       scheduleDeferredPortalAutomation(550);
+      return;
+    }
+    const sinceLastDone = Date.now() - lastPortalAutomationDoneAt;
+    if (lastPortalAutomationDoneAt > 0 && sinceLastDone < 350) {
+      scheduleDeferredPortalAutomation(380 - sinceLastDone);
       return;
     }
     syncBmModalBodyLock();
@@ -27430,48 +27554,82 @@ ${JSON.stringify(sourceOnly)}`;
           observer.takeRecords();
         }
       } catch (_) {}
+      lastPortalAutomationDoneAt = Date.now();
       isRunningPortalAutomations = false;
     }
   }
 
-  // Debounced MutationObserver (O(1) attribute filter + interaction yield for lag-free scrolling, typing & dropdowns)
+  // Debounced MutationObserver (O(1) attribute filter + self-UI/Turnstile ignore + batch cap + interaction yield)
   let observerTimer = null;
+  const isIgnoredObserverNode = (node) => {
+    if (!node || node.nodeType !== 1) return true;
+    const id = node.id || '';
+    if (id.startsWith('fc-') || id.startsWith('cf-chl-widget-')) return true;
+    const cl = node.classList;
+    if (cl && (
+      cl.contains('fc-bm-toast') ||
+      cl.contains('fc-card-scan-btn') ||
+      cl.contains('cf-turnstile') ||
+      cl.contains('cf-turnstile-mount') ||
+      cl.contains('v-ripple__container') ||
+      cl.contains('v-ripple__animation') ||
+      cl.contains('v-menu__content') ||
+      cl.contains('v-autocomplete__content') ||
+      cl.contains('v-overlay') ||
+      cl.contains('v-tooltip__content') ||
+      cl.contains('v-messages') ||
+      cl.contains('v-progress-linear')
+    )) return true;
+    const clsStr = typeof node.className === 'string' ? node.className : '';
+    if (clsStr && clsStr.includes('fc-bm-')) return true;
+    return false;
+  };
+  const isRelevantPortalMutation = (m) => {
+    const t = m.target;
+    if (!t || t.nodeType !== 1) return false;
+    // Fast O(1) gate for attribute mutations: only care about tab panel / snack / dialog visibility switches
+    if (m.type === 'attributes') {
+      return Boolean(
+        t.hasAttribute('data-family-card-tab') ||
+        t.classList?.contains('halnagad-tab-pane') ||
+        t.classList?.contains('v-expansion-panel') ||
+        t.classList?.contains('v-snack') ||
+        t.classList?.contains('swal2-popup')
+      );
+    }
+    // When body/html gets a childList mutation (e.g. showToast/modal/Vuetify overlay), inspect added/removed nodes so own UI never self-triggers!
+    if (t === document.body || t === document.documentElement) {
+      if (m.addedNodes) {
+        for (let ni = 0; ni < m.addedNodes.length && ni < 12; ni++) {
+          if (!isIgnoredObserverNode(m.addedNodes[ni])) return true;
+        }
+      }
+      if (m.removedNodes) {
+        for (let ni = 0; ni < m.removedNodes.length && ni < 12; ni++) {
+          if (!isIgnoredObserverNode(m.removedNodes[ni])) return true;
+        }
+      }
+      return false;
+    }
+    // Fast O(1) skip for own assistant UI, Turnstile widgets, and Vuetify transient widgets before walking ancestors
+    if (isIgnoredObserverNode(t)) return false;
+    if (t.closest('[id^="fc-"], [class*="fc-bm-"], .fc-card-scan-btn, .cf-turnstile, .cf-turnstile-mount, [id^="cf-chl-widget-"], .v-ripple__container, .v-ripple__animation, .v-menu__content, .v-autocomplete__content, .v-overlay, .v-tooltip__content, .v-messages, .v-progress-linear')) return false;
+    return true;
+  };
   const observer = new MutationObserver((mutations) => {
     if (isRunningPortalAutomations || isBmUiModalVisible() || document.hidden) return;
     if (isUserActivelyInteracting()) {
       scheduleDeferredPortalAutomation(550);
       return;
     }
-    const hasPortalMutation = mutations.some(m => {
-      const t = m.target;
-      if (!t || t.nodeType !== 1) return false;
-      // Fast O(1) gate for attribute mutations: only care about tab panel / snack / dialog visibility switches
-      if (m.type === 'attributes') {
-        return Boolean(
-          t.hasAttribute('data-family-card-tab') ||
-          t.classList?.contains('halnagad-tab-pane') ||
-          t.classList?.contains('v-expansion-panel') ||
-          t.classList?.contains('v-snack') ||
-          t.classList?.contains('swal2-popup')
-        );
+    let hasPortalMutation = false;
+    const inspectLimit = Math.min(mutations.length, 60);
+    for (let mi = 0; mi < inspectLimit; mi++) {
+      if (isRelevantPortalMutation(mutations[mi])) {
+        hasPortalMutation = true;
+        break;
       }
-      // Fast O(1) skip for own assistant UI and Vuetify transient widgets before walking ancestors
-      const tid = t.id || '';
-      if (tid.startsWith('fc-')) return false;
-      const cl = t.classList;
-      if (cl && (
-        cl.contains('v-ripple__container') ||
-        cl.contains('v-ripple__animation') ||
-        cl.contains('v-menu__content') ||
-        cl.contains('v-autocomplete__content') ||
-        cl.contains('v-overlay') ||
-        cl.contains('v-tooltip__content') ||
-        cl.contains('v-messages') ||
-        cl.contains('v-progress-linear')
-      )) return false;
-      if (t.closest('[id^="fc-"], [class*="fc-bm-"], .fc-card-scan-btn, .v-ripple__container, .v-ripple__animation, .v-menu__content, .v-autocomplete__content, .v-overlay, .v-tooltip__content, .v-messages, .v-progress-linear')) return false;
-      return true;
-    });
+    }
     if (!hasPortalMutation) return;
     clearTimeout(observerTimer);
     observerTimer = setTimeout(runPortalAutomations, 250);

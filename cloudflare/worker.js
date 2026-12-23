@@ -5686,7 +5686,7 @@ ${JSON.stringify(sourceOnly)}`;
           if (
             replacesDraftId
             && replacesDraftId !== appId
-            && /^(oa_|DRAFT_)/.test(replacesDraftId)
+            && /^(oa_|DRAFT_|APP_)/.test(replacesDraftId)
             && idxBefore?.apps?.[replacesDraftId]
           ) {
             const prevDraft = parseSurveyApplicationDoc(idxBefore.apps[replacesDraftId]);
@@ -5764,23 +5764,42 @@ ${JSON.stringify(sourceOnly)}`;
 
           const media = raw.media && typeof raw.media === 'object' ? raw.media : null;
           const existingFlagsSet = new Set(String(existingApp?.photoFlags || '').split(',').map(s => s.trim()).filter(Boolean));
+          const MEDIA_FIELD_SPECS = [
+            { key: 'photo_data', camel: 'photoData', flag: 'photo' },
+            { key: 'signature_data', camel: 'signatureData', flag: 'signature' },
+            { key: 'house_data', camel: 'houseData', flag: 'house' },
+            { key: 'nid_front_data', camel: 'nidFrontData', flag: 'nid_ref' },
+            { key: 'nid_back_data', camel: 'nidBackData', flag: 'nid_back' }
+          ];
+          const clearedMediaSpecs = media
+            ? MEDIA_FIELD_SPECS.filter((sp) => (
+              (Object.prototype.hasOwnProperty.call(media, sp.camel) || Object.prototype.hasOwnProperty.call(media, sp.key))
+              && !String(media[sp.camel] ?? media[sp.key] ?? '').trim()
+            ))
+            : [];
+          for (const sp of clearedMediaSpecs) existingFlagsSet.delete(sp.flag);
           let mediaSavedOk = false;
           let mediaError = '';
           const mediaErrors = [];
           const uploadedMediaFlags = [];
           const omittedMediaFields = [];
           if (migratedPrevMedia && !(media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData))) {
-            const migratedOk = await r2PutJson(env, `apps/media/${appId}.json`, { ...migratedPrevMedia, appId, updatedAtMs: now }).catch(() => false);
+            const migratedPayload = { ...migratedPrevMedia, appId, updatedAtMs: now };
+            for (const sp of clearedMediaSpecs) {
+              delete migratedPayload[sp.key];
+              delete migratedPayload[sp.camel];
+            }
+            const migratedOk = await r2PutJson(env, `apps/media/${appId}.json`, migratedPayload).catch(() => false);
             if (migratedOk) {
               mediaSavedOk = true;
-              if (migratedPrevMedia.photoData || migratedPrevMedia.photo_data) existingFlagsSet.add('photo');
-              if (migratedPrevMedia.signatureData || migratedPrevMedia.signature_data) existingFlagsSet.add('signature');
-              if (migratedPrevMedia.houseData || migratedPrevMedia.house_data) existingFlagsSet.add('house');
-              if (migratedPrevMedia.nidFrontData || migratedPrevMedia.nid_front_data) existingFlagsSet.add('nid_ref');
-              if (migratedPrevMedia.nidBackData || migratedPrevMedia.nid_back_data) existingFlagsSet.add('nid_back');
+              if (migratedPayload.photoData || migratedPayload.photo_data) existingFlagsSet.add('photo');
+              if (migratedPayload.signatureData || migratedPayload.signature_data) existingFlagsSet.add('signature');
+              if (migratedPayload.houseData || migratedPayload.house_data) existingFlagsSet.add('house');
+              if (migratedPayload.nidFrontData || migratedPayload.nid_front_data) existingFlagsSet.add('nid_ref');
+              if (migratedPayload.nidBackData || migratedPayload.nid_back_data) existingFlagsSet.add('nid_back');
             }
           }
-          if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
+          if ((media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) || (existingApp && clearedMediaSpecs.length > 0)) {
             const MEDIA_BUDGET_BYTES = 900000;
             const PER_FIELD_CAP_BYTES = {
               photo_data: 380 * 1024,
@@ -5821,10 +5840,14 @@ ${JSON.stringify(sourceOnly)}`;
                 keptItems.splice(idx, 1);
               }
             }
-            if (keptItems.length > 0) {
+            if (keptItems.length > 0 || (existingApp && clearedMediaSpecs.length > 0)) {
               try {
                 const prevMedia = await r2ReadJson(env, `apps/media/${appId}.json`, () => ({ app_id: appId })).catch(() => ({ app_id: appId }));
                 const nextMedia = { ...(prevMedia || {}), app_id: appId, updated_at_ms: now };
+                for (const sp of clearedMediaSpecs) {
+                  delete nextMedia[sp.key];
+                  delete nextMedia[sp.camel];
+                }
                 for (const it of keptItems) {
                   nextMedia[it.key] = it.val;
                   nextMedia[it.camel] = it.val;

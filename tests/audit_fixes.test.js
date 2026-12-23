@@ -9890,3 +9890,253 @@ test('Full Bookmarklet Audit Fixes: QuotaExceeded boot survival, self-healing bo
   assert.match(loaderJs, /caches\.open/);
   assert.ok(bmHtml.includes('__fcBmL=1'), 'bookmarklet/index.html loaders must keep in-flight lock');
 });
+
+test('Clone App Expert QA Fixes: draft delete visibility, NID typo draft migration, media deletion, reactive member sync, wizard collapse & layout guards', async () => {
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+  const cloneCss = readRepoFile('public/online-application-family-card/style.css');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const dagJs = readRepoFile('public/online-application-family-card/household_dag.js');
+  const wrkJs = readRepoFile('cloudflare/worker.js');
+  const srvJs = readRepoFile('server/server.js');
+
+  // 1. HTML input maxlengths & CSS wizard/mobile/grid fixes
+  assert.match(cloneHtml, /id="s1Dob"[^>]*maxlength="32"/);
+  assert.match(cloneHtml, /id="s2Mobile"[^>]*maxlength="20"/);
+  assert.match(cloneHtml, /id="s7NomMobile"[^>]*maxlength="20"/);
+  assert.match(cloneCss, /body\[data-wizard-view="start"\] \.oa-sticky-footer/);
+  assert.match(cloneCss, /\.oa-wrap\[data-wizard-view="steps"\] \.oa-step-hdr::after\s*\{\s*display:\s*none;/);
+  assert.match(cloneCss, /\.oa-village-chip-del\s*\{/);
+
+  // 2. App.js static & unit checks
+  assert.match(cloneJs, /if \(!target\?\.closest\?\.\('\[data-step\]'\)\) return;/);
+  assert.match(cloneJs, /document\.body\?\.setAttribute\?\.\('data-wizard-view',\s*'steps'\)/);
+  assert.match(cloneJs, /\['gender',\s*'relation',\s*'livingAbroad',\s*'socialTraining',\s*'safetyNet'/);
+  assert.match(cloneJs, /const isPdfFile = \(file\) =>/);
+
+  const dagCtx = createSandbox({});
+  vm.runInContext(dagJs, dagCtx);
+  const delBtnEl = { style: { display: 'none' } };
+  const sendBtnEl = { textContent: '' };
+  const unitElements = new Map([
+    ['btnDeleteActiveDraft', delBtnEl],
+    ['btnSendToQueue', sendBtnEl],
+    ['s2Marital', { value: 'অবিবাহিত' }],
+    ['s2SpouseBn', { value: 'মোঃ মান্নান' }],
+    ['s2SpouseEn', { value: 'MD. MANNAN' }],
+    ['s1Gender', { value: 'নারী' }],
+    ['s2NameBn', { value: 'নুরজাহান' }],
+    ['s8SpouseEdu', { value: 'নিরক্ষর', dataset: {}, options: [{ value: 'নিরক্ষর', textContent: 'নিরক্ষর' }, { value: 'স্বামী নেই/ প্রযোজ্য নয়', textContent: 'স্বামী নেই/ প্রযোজ্য নয়' }] }]
+  ]);
+  const unitCtx = createSandbox({
+    location: { origin: 'http://localhost:3000', hostname: 'localhost', pathname: '/online-application-family-card/', search: '', hash: '' },
+    navigator: { onLine: true },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    FC_HOUSEHOLD_DAG: dagCtx.FC_HOUSEHOLD_DAG,
+    document: {
+      hidden: false,
+      body: { classList: { add() {}, remove() {} }, setAttribute() {} },
+      getElementById: (id) => unitElements.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {}
+    }
+  });
+  unitCtx.window = unitCtx;
+  unitCtx.globalThis = unitCtx;
+  vm.runInContext(
+    cloneJs.replace(
+      /document\.addEventListener\('DOMContentLoaded',\s*init\);\s*\}\)\(\);\s*$/,
+      `window.__QA__ = {
+        syncActionButtonsForActiveApp, validateCloneFormEssentials, smartSyncMemberEntry,
+        setActiveApp: (id, meta, dirty) => { activeAppId = id; activeAppOriginalMeta = meta; activeDraftDirty = dirty; }
+      }; })();`
+    ),
+    unitCtx
+  );
+  const Q = unitCtx.__QA__;
+
+  // 2a. Delete button must stay hidden when an already queued/submitted app is open (even with activeDraftDirty=true)
+  Q.setActiveApp('APP_8743033825', { canonicalDocNumber: '8743033825', queueStatus: 'queued' }, true);
+  Q.syncActionButtonsForActiveApp();
+  assert.equal(delBtnEl.style.display, 'none', 'Queued application must NOT show active draft delete button');
+  Q.setActiveApp('APP_8743033825', { canonicalDocNumber: '8743033825', queueStatus: 'draft' }, true);
+  Q.syncActionButtonsForActiveApp();
+  assert.equal(delBtnEl.style.display, 'inline-flex', 'Draft application must show delete button');
+
+  // 2b. Fixing NID typo on a draft must NOT trigger SUP-IDENTITY-REPLACEMENT, while queued/loaded apps still block
+  const validDraftPayload = {
+    canonical_doc_number: '8743033826',
+    dob: '1990-05-15',
+    name_bn: 'নুরজাহান',
+    mobile_number: '01712345678',
+    payload: {
+      step1: { docType: 'nid', docNumber: '8743033826', dob: '1990-05-15', gender: 'নারী' },
+      step2: { nameBn: 'নুরজাহান', mobile: '01712345678', maritalStatus: 'বিবাহিত', religion: 'ইসলাম' },
+      step4: { village: 'বসাকুষ্টিয়া' },
+      step5: { totalMembers: 1, maleCount: 0, femaleCount: 1, transCount: 0 },
+      step9_members: [],
+      step10_money: { food: 2500 },
+      step12_consent: { agreed: true }
+    }
+  };
+  assert.equal(
+    Q.validateCloneFormEssentials(validDraftPayload).blockers.some((b) => b.id === 'SUP-IDENTITY-REPLACEMENT'),
+    false,
+    'Editing NID typo on a draft must not trigger SUP-IDENTITY-REPLACEMENT'
+  );
+  Q.setActiveApp('APP_8743033825', { canonicalDocNumber: '8743033825', queueStatus: 'queued' }, false);
+  assert.equal(
+    Q.validateCloneFormEssentials(validDraftPayload).blockers.some((b) => b.id === 'SUP-IDENTITY-REPLACEMENT'),
+    true,
+    'Editing NID on a queued application must still trigger SUP-IDENTITY-REPLACEMENT'
+  );
+
+  // 2c. Switching member relation from স্বামী -> পুত্র resets maritalStatus from বিবাহিত -> অবিবাহিত
+  const mSwitch = { relation: 'পুত্র', maritalStatus: 'বিবাহিত', gender: 'পুরুষ', age: '11' };
+  Q.smartSyncMemberEntry(mSwitch, 'relation');
+  assert.equal(mSwitch.maritalStatus, 'অবিবাহিত');
+
+  // 3. Worker APP_* draft typo migration & explicit media deletion
+  const modBody = wrkJs.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const mockR2 = createMockR2Bucket({});
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', FC_MEDIA: mockR2, ASSETS: { fetch: async () => new Response('ok') } };
+
+  await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({
+      app_id: 'APP_1111111111',
+      queue_status: 'draft',
+      room_code: 'FC-101',
+      media: { photoData: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', signatureData: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' },
+      payload: { step1: { docType: 'nid', docNumber: '1111111111', dob: '1990-05-15' }, step2: { nameBn: 'রহিমা' } }
+    })
+  }), wEnv, {});
+
+  // Migrate typo draft APP_1111111111 -> APP_1111111112 while explicitly clearing signatureData
+  const migRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({
+      app_id: 'APP_1111111112',
+      replaces_draft_id: 'APP_1111111111',
+      queue_status: 'draft',
+      room_code: 'FC-101',
+      media: { signatureData: '' },
+      payload: { step1: { docType: 'nid', docNumber: '1111111112', dob: '1990-05-15' }, step2: { nameBn: 'রহিমা' } }
+    })
+  }), wEnv, {});
+  assert.equal(migRes.status, 200);
+  const migJson = await migRes.json();
+  assert.equal(migJson.application.photoFlags, 'photo');
+  const idxAfter = JSON.parse(await (await mockR2.get('indexes/apps_summary.json')).text());
+  assert.equal(Boolean(idxAfter.apps.APP_1111111111), false, 'Old APP_* typo draft must be deleted on migration');
+  assert.equal(Boolean(idxAfter.apps.APP_1111111112), true);
+
+  // Express server parity
+  assert.match(srvJs, /\^\(oa_\|DRAFT_\|APP_\)/);
+  assert.match(srvJs, /clearedMediaSpecs/);
+});
+
+test('Bookmarklet Expert QA Fixes: safeSetLocalStorage coverage, isSafeMediaSrc lightbox/thumb guard, Supervisor Step 8/10 completeness, Auto-Fix Step 8 parity & AutoPilot timer/checkbox guards', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+
+  // 1. Zero unguarded localStorage.setItem calls outside safeSetLocalStorage / try blocks
+  const safeSetStart = bmSrc.indexOf('function safeSetLocalStorage(');
+  const safeSetEnd = bmSrc.indexOf('\n  function ', safeSetStart + 30);
+  const lines = bmSrc.split('\n');
+  const unguarded = [];
+  let braceDepth = 0;
+  const tryDepths = [];
+  let charOffset = 0;
+  lines.forEach((l, i) => {
+    const lineStart = charOffset;
+    charOffset += l.length + 1;
+    const stripped = l.replace(/\/\/.*$/, '').replace(/'(?:\\.|[^'])*'|"(?:\\.|[^"])*"|`(?:\\.|[^`])*`/g, '""');
+    for (let j = 0; j < stripped.length; j++) {
+      if (stripped.slice(j).match(/^try\s*\{/)) tryDepths.push(braceDepth + 1);
+      if (stripped[j] === '{') braceDepth++;
+      else if (stripped[j] === '}') {
+        while (tryDepths.length && tryDepths[tryDepths.length - 1] >= braceDepth) tryDepths.pop();
+        braceDepth = Math.max(0, braceDepth - 1);
+      }
+    }
+    const hadTryOnLine = /\btry\s*\{/.test(stripped);
+    const inSafeSet = safeSetStart !== -1 && lineStart >= safeSetStart && (safeSetEnd === -1 || lineStart < safeSetEnd);
+    if (/localStorage\.setItem\s*\(/.test(l) && !inSafeSet && !hadTryOnLine && tryDepths.length === 0) {
+      unguarded.push(`L${i + 1}: ${l.trim()}`);
+    }
+  });
+  assert.deepEqual(unguarded, [], `Unguarded localStorage.setItem calls found: ${unguarded.join('; ')}`);
+  assert.match(bmSrc, /k\.startsWith\('fc_bm_queue_cache_'\)/, 'safeSetLocalStorage must evict fc_bm_queue_cache_* under QuotaExceeded');
+
+  // 2. isSafeMediaSrc enforced in showNidRefLightbox & Top Queue thumbnails
+  const unitCode = extractDeclCode(bmSrc, ['isSafeMediaSrc', 'applyBmPageAutoFixToPortal']);
+  const uCtx = createSandbox({});
+  vm.runInContext(unitCode, uCtx);
+  assert.equal(uCtx.isSafeMediaSrc('javascript:alert(1)'), false);
+  assert.equal(uCtx.isSafeMediaSrc('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(uCtx.isSafeMediaSrc('data:image/jpeg;base64,/9j/4AAQ'), true);
+  assert.equal(uCtx.isSafeMediaSrc('https://familycard-10n.pages.dev/img.jpg'), true);
+  assert.match(bmSrc, /function showNidRefLightbox[\s\S]{0,120}if \(!isSafeMediaSrc\(imgSrc\)\) return;/);
+  assert.match(bmSrc, /if \(!isSafeMediaSrc\(src\) \|\| !thumbs\) return;/);
+
+  // 3. renderBmSupervisorTab reads floor_materials array & renders all 9 Step 10 money buckets
+  assert.match(bmSrc, /Array\.isArray\(s8\.floor_materials\) \? s8\.floor_materials\.join\(', '\)/);
+  for (const k of ['clothing', 'debt', 'other']) {
+    assert.match(bmSrc, new RegExp(`step10_money\\.${k}`));
+  }
+
+  // 4. applyBmPageAutoFixToPortal Step 8 supports lpg_usage, head_education, spouse_education, electricity_source, etc.
+  for (const key of ['lpg_usage', 'head_education', 'spouse_education', 'electricity_source', 'foreign_remittance', 'safety_net']) {
+    assert.match(bmSrc, new RegExp(`applyBmPageAutoFixToPortal[\\s\\S]*${key}`));
+  }
+
+  // 5. Auto-Pilot Step 11 checkbox guard excludes [id^="fc-"] & setAutoPilotActiveState clears resume timers
+  assert.match(bmSrc, /panel11\.querySelectorAll\('input\[type="checkbox"\]'\)\.forEach\(\(cb\) => \{\s*if \(!cb\.closest\('\[id\^="fc-"\], \[class\*="fc-bm-"\]'\)/);
+  assert.match(bmSrc, /function setAutoPilotActiveState\(val\)[\s\S]*clearInterval\(turnstileResumeTimer\)[\s\S]*clearInterval\(keyboardResumeTimer\)/);
+});
+
+test('Clone App Empty-Draft & New-Form Step-1 Reset Fixes: no phantom auto-drafts on idle forms and new forms always reset to Step 1', () => {
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+
+  // 1. Unit-test hasMeaningfulFormWork on empty/default vs real user data
+  const unitCode = extractDeclCode(cloneJs, ['normalizeDigits', 'hasMeaningfulFormWork']);
+  const cCtx = createSandbox({
+    $: () => null,
+    activeMedia: {},
+    activeGps: null
+  });
+  vm.runInContext(unitCode, cCtx);
+  assert.equal(cCtx.hasMeaningfulFormWork({
+    collector_name: 'আফ্রিদী',
+    room_code: 'FC-101',
+    payload: {
+      step4: { village: 'মাছপাড়া', union: 'মাছপাড়া' },
+      step8_eligibility: { rooms: '2', safety_net: 'না' },
+      step10_money: { food: 600, total: 2500 },
+      step12_consent: { agreed: true }
+    }
+  }), false, 'Default/idle form payload must not count as meaningful user work');
+  assert.equal(cCtx.hasMeaningfulFormWork({ canonical_doc_number: '1990123456' }), true);
+  assert.equal(cCtx.hasMeaningfulFormWork({ name_bn: 'নিলা খাতুন' }), true);
+  assert.equal(cCtx.hasMeaningfulFormWork({ payload: { step9_members: [{ nameBn: 'করিম' }] } }), true);
+  assert.equal(cCtx.hasMeaningfulFormWork({ media: { photoData: 'data:image/jpeg;base64,/9j/4AAQ' } }), true);
+
+  // 2. persistDraftSafe, scheduleDraftSaveAndReadiness, and submitApplication block blank auto-drafts
+  assert.match(cloneJs, /function persistDraftSafe[\s\S]*if \(!opts\.force && !activeAppId && !hasMeaningfulFormWork\(body\)\)/);
+  assert.match(cloneJs, /function scheduleDraftSaveAndReadiness[\s\S]*if \(!activeAppId && !hasMeaningfulFormWork\(\)\)/);
+  assert.match(cloneJs, /if \(targetStatus === 'draft' && !activeAppId && !hasMeaningfulFormWork\(body\)\)/);
+
+  // 3. Start-screen boot hydration is marked isUntouchedBootDraft & skipped cleanly when starting a new form
+  assert.match(cloneJs, /applyApplicationToForm\(draftObj,\s*draftObj\.media \|\| null,\s*\{\s*isBootHydration:\s*true\s*\}\)/);
+  assert.match(cloneJs, /function requestNewBlankForm\(\)[\s\S]*isUntouchedBootDraft \|\| \(!activeAppId && !meaningfulWork\) \|\| \(!hasUnsavedFormEdits/);
+  assert.match(cloneJs, /btnWizardStartNew[\s\S]*isUntouchedBootDraft[\s\S]*activateStepCard\(cards\[0\]\)/);
+
+  // 4. saveAndStartNewForm & discardAndStartNewForm always reset local draft pointer and jump back to Step 1
+  assert.match(cloneJs, /function startFreshFormAtStep1\([\s\S]*resetBlankForm\(options\);[\s\S]*data-step="1"/);
+  assert.match(cloneJs, /async function saveAndStartNewForm\(\)[\s\S]*startFreshFormAtStep1\(\{\s*preserveDraft:\s*false\s*\}\)/);
+  assert.match(cloneJs, /async function discardAndStartNewForm\(\)[\s\S]*startFreshFormAtStep1\(\{\s*preserveDraft:\s*false\s*\}\)/);
+});

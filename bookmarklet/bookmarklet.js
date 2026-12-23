@@ -1971,7 +1971,7 @@
 
   function saveBookmarkletDeviceSession(room, session) {
     const targetRoom = normalizeRoomCode(room);
-    localStorage.setItem(`${ROOM_DEVICE_SESSION_PREFIX}${targetRoom}`, JSON.stringify(session));
+    safeSetLocalStorage(`${ROOM_DEVICE_SESSION_PREFIX}${targetRoom}`, JSON.stringify(session));
     try { sessionStorage.removeItem(BM_DEVICE_SESSION_KEY); } catch (_) {}
     if (typeof saveBmBrowserKv === 'function') {
       saveBmBrowserKv(`${ROOM_DEVICE_SESSION_PREFIX}${targetRoom}`, session).catch(() => {});
@@ -2235,7 +2235,7 @@
     m.scans += 1;
     m.usd = Number((m.usd + usage.costUsd).toFixed(7));
     stats.byModel[usage.model] = m;
-    localStorage.setItem('fc_ocr_cost_stats', JSON.stringify(stats));
+    safeSetLocalStorage('fc_ocr_cost_stats', JSON.stringify(stats));
     return stats;
   }
 
@@ -3640,7 +3640,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   dockToggleBtn.addEventListener('click', () => {
     const collapsed = dock.classList.toggle('collapsed');
-    localStorage.setItem('fc_dock_collapsed', collapsed ? '1' : '0');
+    safeSetLocalStorage('fc_dock_collapsed', collapsed ? '1' : '0');
     dockToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     dockToggleBtn.textContent = collapsed ? '🪪' : '✕';
   });
@@ -4476,12 +4476,13 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   function applySurveyPreset(presetKey, applyPortalNow = true) {
     const preset = FC_SURVEY_PRESETS[presetKey];
     if (!preset) return false;
+    const setLS = (k, v) => (typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(k, v) : (() => { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } })());
     const prevS7 = safeJsonParse(localStorage.getItem('fc_section7_custom_defaults'), {});
-    localStorage.setItem('fc_section7_custom_defaults', JSON.stringify({ ...prevS7, ...preset.s7 }));
-    if (preset.s5Mfs) localStorage.setItem('fc_s5_default_mfs', preset.s5Mfs);
-    if (preset.s6AccountType) localStorage.setItem('fc_default_account_type', preset.s6AccountType);
-    if (preset.s6Ownership) localStorage.setItem('fc_default_account_ownership', preset.s6Ownership);
-    localStorage.setItem('fc_active_survey_preset', presetKey);
+    setLS('fc_section7_custom_defaults', JSON.stringify({ ...prevS7, ...preset.s7 }));
+    if (preset.s5Mfs) setLS('fc_s5_default_mfs', preset.s5Mfs);
+    if (preset.s6AccountType) setLS('fc_default_account_type', preset.s6AccountType);
+    if (preset.s6Ownership) setLS('fc_default_account_ownership', preset.s6Ownership);
+    setLS('fc_active_survey_preset', presetKey);
     const pill = document.getElementById('fc-preset-active-pill');
     if (pill) pill.textContent = preset.label;
     const s7Sel = document.getElementById('fc-s7-preset-select');
@@ -4498,7 +4499,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         if (bar) bar.dataset.renderHash = '';
       }
       if (!tab5 || !isPanelActiveVisible(tab5)) {
-        localStorage.setItem('fc_pending_survey_preset', presetKey);
+        setLS('fc_pending_survey_preset', presetKey);
       } else {
         localStorage.removeItem('fc_pending_survey_preset');
       }
@@ -4536,11 +4537,12 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   function saveSection5Config(partial = {}) {
     const cur = getSavedSection5Config();
-    if (partial.transCount !== undefined) localStorage.setItem('fc_s5_default_trans', String(partial.transCount).trim() || '০');
-    if (partial.training !== undefined) localStorage.setItem('fc_s5_default_training', String(partial.training).trim() || 'না');
-    if (partial.mfsAccount !== undefined) localStorage.setItem('fc_s5_default_mfs', String(partial.mfsAccount).trim() || 'নগদ');
-    if (partial.abroadDefault !== undefined) localStorage.setItem('fc_s5_default_abroad', String(partial.abroadDefault).trim() || '০');
-    if (partial.autoFill !== undefined) localStorage.setItem('fc_s5_auto_fill', partial.autoFill ? '1' : '0');
+    const setLS = (k, v) => (typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(k, v) : (() => { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } })());
+    if (partial.transCount !== undefined) setLS('fc_s5_default_trans', String(partial.transCount).trim() || '০');
+    if (partial.training !== undefined) setLS('fc_s5_default_training', String(partial.training).trim() || 'না');
+    if (partial.mfsAccount !== undefined) setLS('fc_s5_default_mfs', String(partial.mfsAccount).trim() || 'নগদ');
+    if (partial.abroadDefault !== undefined) setLS('fc_s5_default_abroad', String(partial.abroadDefault).trim() || '০');
+    if (partial.autoFill !== undefined) setLS('fc_s5_auto_fill', partial.autoFill ? '1' : '0');
     const next = getSavedSection5Config();
     if (typeof updateBmSection5Controls === 'function') updateBmSection5Controls();
     return next;
@@ -4936,9 +4938,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     const nDesig = document.getElementById('fc-bm-s10-desig')?.value.trim();
     if (nName !== undefined) prof.name = nName;
     if (nDesig !== undefined) prof.designation = nDesig;
-    localStorage.setItem('fc_entry_user_profile', JSON.stringify(prof));
+    safeSetLocalStorage('fc_entry_user_profile', JSON.stringify(prof));
     const autoAgreeCb = document.getElementById('fc-bm-s11-autoagree');
-    if (autoAgreeCb) localStorage.setItem('fc_auto_agree_s11', autoAgreeCb.checked ? 'true' : 'false');
+    if (autoAgreeCb) safeSetLocalStorage('fc_auto_agree_s11', autoAgreeCb.checked ? 'true' : 'false');
   };
 
   ['fc-bm-s4-div', 'fc-bm-s4-dist', 'fc-bm-s4-area', 'fc-bm-s4-upz', 'fc-bm-s4-sub', 'fc-bm-s4-uni', 'fc-bm-s4-ward', 'fc-bm-s4-perm-same',
@@ -5136,8 +5138,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     const cur = getSavedStep2Defaults();
     const marital = String(partial.marital ?? cur.marital).trim() || 'বিবাহিত';
     const religion = String(partial.religion ?? cur.religion).trim() || 'ইসলাম';
-    localStorage.setItem('fc_default_marital', marital);
-    localStorage.setItem('fc_default_religion', religion);
+    const setLS = (k, v) => (typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(k, v) : (() => { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } })());
+    setLS('fc_default_marital', marital);
+    setLS('fc_default_religion', religion);
     return { marital, religion };
   }
 
@@ -5160,11 +5163,12 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       mfsProvider: String(partial.mfsProvider ?? cur.mfsProvider).trim() || 'নগদ',
       branchText: String(partial.branchText ?? cur.branchText).trim() || 'মাছপাড়া শাখা'
     };
-    localStorage.setItem('fc_default_account_type', next.accountType);
-    localStorage.setItem('fc_default_account_ownership', next.ownership);
-    localStorage.setItem('fc_default_bank_name', next.bankName);
-    localStorage.setItem('fc_default_mfs_provider', next.mfsProvider);
-    localStorage.setItem('fc_default_bank_branch', next.branchText);
+    const setLS = (k, v) => (typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(k, v) : (() => { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } })());
+    setLS('fc_default_account_type', next.accountType);
+    setLS('fc_default_account_ownership', next.ownership);
+    setLS('fc_default_bank_name', next.bankName);
+    setLS('fc_default_mfs_provider', next.mfsProvider);
+    setLS('fc_default_bank_branch', next.branchText);
     return next;
   }
 
@@ -5187,7 +5191,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   function saveMemberDefaults(partial = {}) {
     const cur = getSavedMemberDefaults();
     const next = { ...cur, ...(partial && typeof partial === 'object' ? partial : {}) };
-    localStorage.setItem('fc_s8_member_defaults', JSON.stringify(next));
+    const setLS = (k, v) => (typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(k, v) : (() => { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } })());
+    setLS('fc_s8_member_defaults', JSON.stringify(next));
     if (typeof document !== 'undefined') {
       document.querySelectorAll('.fm-member-card[data-fc-member-defaults-sig]').forEach((c) => {
         delete c.dataset.fcMemberDefaultsSig;
@@ -5236,6 +5241,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   function saveAddressConfig({ postcode = null, village = null, addVillage = null, removeVillage = null, permSameDefault = null, division = null, district = null, areaType = null, upazila = null, subLocation = null, union = null, ward = null } = {}) {
     const cfg = getSavedAddressConfig();
+    const setLS = (k, v) => (typeof safeSetLocalStorage === 'function' ? safeSetLocalStorage(k, v) : (() => { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } })());
     let list = [...cfg.villages];
     let defV = cfg.village;
     let defP = cfg.postcode;
@@ -5250,31 +5256,31 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       ward: ward !== null && ward !== undefined ? (String(ward).trim() || cfg.ward) : cfg.ward
     };
     if ([division, district, areaType, upazila, subLocation, union, ward].some(x => x !== null && x !== undefined)) {
-      localStorage.setItem('fc_s4_address_defaults', JSON.stringify(areaFields));
+      setLS('fc_s4_address_defaults', JSON.stringify(areaFields));
     }
 
     if (postcode !== null && postcode !== undefined) {
       const cleanP = normalizeDigits(String(postcode)).replace(/[^0-9]/g, '').slice(0, 6);
       if (cleanP) defP = cleanP;
-      localStorage.setItem('fc_default_postcode', defP);
+      setLS('fc_default_postcode', defP);
     }
     if (addVillage) {
       const cleanV = String(addVillage).replace(/\s+/g, ' ').trim();
       if (cleanV) {
         if (!list.includes(cleanV)) list.push(cleanV);
         defV = cleanV;
-        localStorage.setItem('fc_village_list', JSON.stringify(list));
-        localStorage.setItem('fc_default_village', defV);
+        setLS('fc_village_list', JSON.stringify(list));
+        setLS('fc_default_village', defV);
       }
     }
     if (removeVillage) {
       const cleanR = String(removeVillage).replace(/\s+/g, ' ').trim();
       if (list.length > 1) {
         list = list.filter(v => v !== cleanR);
-        localStorage.setItem('fc_village_list', JSON.stringify(list));
+        setLS('fc_village_list', JSON.stringify(list));
         if (defV === cleanR) {
           defV = list[0];
-          localStorage.setItem('fc_default_village', defV);
+          setLS('fc_default_village', defV);
         }
       }
     }
@@ -5283,15 +5289,15 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       if (cleanSel) {
         if (!list.includes(cleanSel)) {
           list.push(cleanSel);
-          localStorage.setItem('fc_village_list', JSON.stringify(list));
+          setLS('fc_village_list', JSON.stringify(list));
         }
         defV = cleanSel;
-        localStorage.setItem('fc_default_village', defV);
+        setLS('fc_default_village', defV);
       }
     }
     if (typeof permSameDefault === 'boolean') {
       permSame = permSameDefault;
-      localStorage.setItem('fc_s4_perm_same_default', permSame ? 'true' : 'false');
+      setLS('fc_s4_perm_same_default', permSame ? 'true' : 'false');
     }
     if (typeof savedVillageList !== 'undefined') savedVillageList = list;
     if (typeof savedDefaultVillage !== 'undefined') savedDefaultVillage = defV;
@@ -5782,12 +5788,17 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     savedDefaultKeySlot = (selectDefaultKey && selectDefaultKey.value) || savedDefaultKeySlot || 'auto';
     savedGeminiModel = (selectGeminiModel && selectGeminiModel.value) || savedGeminiModel || DEFAULT_GEMINI_MODEL;
     savedDeepSeekModel = (selectDeepSeekModel && selectDeepSeekModel.value) || savedDeepSeekModel || 'deepseek-flash';
-    localStorage.setItem('fc_gemini_api_key', savedApiKey);
-    localStorage.setItem('fc_deepseek_api_key', savedDeepSeekKey);
-    localStorage.setItem('fc_ai_provider', savedAiProvider);
-    localStorage.setItem('fc_default_key_slot', savedDefaultKeySlot);
-    localStorage.setItem('fc_gemini_model', savedGeminiModel);
-    localStorage.setItem('fc_deepseek_model', savedDeepSeekModel);
+    try {
+      localStorage.setItem('fc_gemini_api_key', savedApiKey);
+      localStorage.setItem('fc_deepseek_api_key', savedDeepSeekKey);
+    } catch (_) {
+      safeSetLocalStorage('fc_gemini_api_key', savedApiKey);
+      safeSetLocalStorage('fc_deepseek_api_key', savedDeepSeekKey);
+    }
+    safeSetLocalStorage('fc_ai_provider', savedAiProvider);
+    safeSetLocalStorage('fc_default_key_slot', savedDefaultKeySlot);
+    safeSetLocalStorage('fc_gemini_model', savedGeminiModel);
+    safeSetLocalStorage('fc_deepseek_model', savedDeepSeekModel);
     if (typeof saveBmBrowserKv === 'function') {
       saveBmBrowserKv('fc_ai_settings_v1', {
         savedApiKey, savedDeepSeekKey, savedAiProvider, savedDefaultKeySlot, savedGeminiModel, savedDeepSeekModel
@@ -5825,7 +5836,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         expiresAtMs: Number(result.expiresAtMs || 0)
       });
       roomCode = pairedRoom;
-      localStorage.setItem('fc_room_code', pairedRoom);
+      safeSetLocalStorage('fc_room_code', pairedRoom);
       const chatRoomEl = document.getElementById('fc-bm-room-input');
       if (chatRoomEl) chatRoomEl.value = pairedRoom;
       const aiRoomEl = document.getElementById('fc-bm-ai-room');
@@ -5891,9 +5902,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       if (aiRoomEl) aiRoomEl.value = pairedRoom;
       const aiTokEl = document.getElementById('fc-bm-ai-room-token');
       if (aiTokEl) aiTokEl.value = token;
-      localStorage.setItem('fc_room_code', pairedRoom);
+      safeSetLocalStorage('fc_room_code', pairedRoom);
       myDeviceName = devName;
-      localStorage.setItem('fc_device_name', myDeviceName);
+      safeSetLocalStorage('fc_device_name', myDeviceName);
       if (statusEl) {
         statusEl.style.color = '#047857';
         statusEl.textContent = `✅ ${pairedRoom} রুমে সংযুক্ত ও টোকেন ব্রাউজারে সেভ হয়েছে।`;
@@ -8204,7 +8215,7 @@ ${JSON.stringify(sourceOnly)}`;
             const k = localStorage.key(i);
             if (!k || k === key) continue;
             if (k.startsWith('fc_step_backup_') || k.startsWith('fc_nid_backup_')) backupKeys.push(k);
-            else if (k.startsWith('fc_queue_cache_')) queueKeys.push(k);
+            else if (k.startsWith('fc_queue_cache_') || k.startsWith('fc_bm_queue_cache_')) queueKeys.push(k);
           }
         }
         if (backupKeys.length > 0) {
@@ -16042,7 +16053,7 @@ ${JSON.stringify(sourceOnly)}`;
       const serialized = JSON.stringify(data);
       if (serialized !== lastSec5Serialized) {
         lastSec5Serialized = serialized;
-        localStorage.setItem('fc_section5_data', serialized);
+        safeSetLocalStorage('fc_section5_data', serialized);
       }
       return data;
     }
@@ -17536,7 +17547,7 @@ ${JSON.stringify(sourceOnly)}`;
           const curList = safeJsonParse(localStorage.getItem('fc_branch_list'), defaultList);
           const filtered = (Array.isArray(curList) ? curList : defaultList).filter(b => !branchMatches(b, targetDel));
           const safeList = filtered.length ? filtered : [DEFAULT_BANK_BRANCH];
-          localStorage.setItem('fc_branch_list', JSON.stringify(safeList));
+          safeSetLocalStorage('fc_branch_list', JSON.stringify(safeList));
           if (branchMatches(getDefaultBankBranch(), targetDel)) {
             saveStep6Defaults({ branchText: safeList[0] });
           }
@@ -17594,7 +17605,7 @@ ${JSON.stringify(sourceOnly)}`;
           const curList = safeJsonParse(localStorage.getItem('fc_branch_list'), defaultList);
           const list = Array.isArray(curList) ? [...curList] : [...defaultList];
           if (!list.some(b => branchMatches(b, val))) list.push(val);
-          localStorage.setItem('fc_branch_list', JSON.stringify(list));
+          safeSetLocalStorage('fc_branch_list', JSON.stringify(list));
           saveStep6Defaults({ branchText: val });
           if (inp) inp.value = '';
           await handleSection6Bank({ force: true });
@@ -18715,7 +18726,7 @@ ${JSON.stringify(sourceOnly)}`;
       const latestS7 = inspectSection7Eligibility(panel);
       if (latestS7.floorChecked.length > 0) { custom.floor_materials = latestS7.floorChecked.slice(); savedCnt++; }
       if (latestS7.assetChecked.length > 0) { custom.assets_owned = latestS7.assetChecked.slice(); savedCnt++; }
-      localStorage.setItem('fc_section7_custom_defaults', JSON.stringify(custom));
+      safeSetLocalStorage('fc_section7_custom_defaults', JSON.stringify(custom));
       showToast(`✅ ${toBnDigits(savedCnt)}টি কাস্টম ডিফল্ট মান (মেঝে ও পরিসম্পদসহ) সেভ হয়েছে!`);
     };
 
@@ -19472,7 +19483,7 @@ ${JSON.stringify(sourceOnly)}`;
         alert(`মোট বরাদ্দ অবশ্যই ঠিক ২৫০০ টাকা হতে হবে (বর্তমান: ${current.total} টাকা)। "⚖️ ২৫০০ টাকায় ব্যালেন্স করুন" বাটনে চাপুন।`);
         return;
       }
-      localStorage.setItem('fc_custom_money_dist', JSON.stringify(current));
+      safeSetLocalStorage('fc_custom_money_dist', JSON.stringify(current));
       showToast('💾 এই ২৫০০ টাকা বণ্টনটি ভবিষ্যৎ সকল ফ্যামিলি কার্ডের জন্য ডিফল্ট সেভ করা হয়েছে!');
     });
 
@@ -20047,7 +20058,7 @@ ${JSON.stringify(sourceOnly)}`;
       const v = String(f.el.value || f.value || '').trim();
       if (v) next[f.role] = v;
     }
-    localStorage.setItem('fc_entry_user_profile', JSON.stringify(next));
+    safeSetLocalStorage('fc_entry_user_profile', JSON.stringify(next));
     return next;
   }
 
@@ -20367,7 +20378,7 @@ ${JSON.stringify(sourceOnly)}`;
     const autoCb = bar.querySelector('#fc-s11-auto-agree-cb');
     if (autoCb) {
       autoCb.onchange = () => {
-        localStorage.setItem('fc_auto_agree_s11', autoCb.checked ? 'true' : 'false');
+        safeSetLocalStorage('fc_auto_agree_s11', autoCb.checked ? 'true' : 'false');
         delete bar.dataset.lastSig;
         handleSection11Consent();
       };
@@ -21349,10 +21360,10 @@ ${JSON.stringify(sourceOnly)}`;
       const nextRoom = normalizeRoomCode(inpRoom.value);
       inpRoom.value = nextRoom;
       myDeviceName = inpName.value.trim() || 'ট্যাব-বুকমার্কলেট';
-      localStorage.setItem('fc_device_name', myDeviceName);
+      safeSetLocalStorage('fc_device_name', myDeviceName);
       if (nextRoom !== roomCode) {
         roomCode = nextRoom;
-        localStorage.setItem('fc_room_code', roomCode);
+        safeSetLocalStorage('fc_room_code', roomCode);
         roomMsgMap.clear();
         lastRoomMetaSig = '';
         lastRoomClearedMs = 0;
@@ -21398,7 +21409,7 @@ ${JSON.stringify(sourceOnly)}`;
     });
     inpName.addEventListener('change', () => {
       myDeviceName = inpName.value.trim() || 'ট্যাব-বুকমার্কলেট';
-      localStorage.setItem('fc_device_name', myDeviceName);
+      safeSetLocalStorage('fc_device_name', myDeviceName);
       fetchRoomMessages(false);
     });
 
@@ -21416,7 +21427,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (chkAuto) {
       chkAuto.onchange = () => {
         roomAutoFillEnabled = chkAuto.checked;
-        localStorage.setItem('fc_room_autofill', roomAutoFillEnabled ? '1' : '0');
+        safeSetLocalStorage('fc_room_autofill', roomAutoFillEnabled ? '1' : '0');
       };
     }
 
@@ -22947,6 +22958,16 @@ ${JSON.stringify(sourceOnly)}`;
   let autoPilotActive = sessionStorage.getItem('fc_autopilot_active') === '1';
   function setAutoPilotActiveState(val) {
     autoPilotActive = Boolean(val);
+    if (!autoPilotActive) {
+      if (typeof turnstileResumeTimer !== 'undefined' && turnstileResumeTimer) {
+        clearInterval(turnstileResumeTimer);
+        turnstileResumeTimer = null;
+      }
+      if (typeof keyboardResumeTimer !== 'undefined' && keyboardResumeTimer) {
+        clearInterval(keyboardResumeTimer);
+        keyboardResumeTimer = null;
+      }
+    }
     try {
       if (autoPilotActive) sessionStorage.setItem('fc_autopilot_active', '1');
       else sessionStorage.removeItem('fc_autopilot_active');
@@ -23122,8 +23143,13 @@ ${JSON.stringify(sourceOnly)}`;
     return lastResp;
   }
 
+  function isSafeMediaSrc(val) {
+    const s = String(val || '').trim();
+    return /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s) || /^https:\/\/[^\s"'<>]+$/i.test(s);
+  }
+
   function showNidRefLightbox(imgSrc, titleText = 'মূল NID / জন্ম সনদ') {
-    if (!imgSrc) return;
+    if (!isSafeMediaSrc(imgSrc)) return;
     let ov = document.getElementById('fc-bm-nidref-lightbox');
     if (!ov) {
       ov = document.createElement('div');
@@ -23398,7 +23424,7 @@ ${JSON.stringify(sourceOnly)}`;
     bar.querySelector('#fc-tq-toggle').addEventListener('click', () => {
       topQueueCollapsed = !topQueueCollapsed;
       bar.classList.toggle('collapsed', topQueueCollapsed);
-      localStorage.setItem('fc_top_queue_collapsed', topQueueCollapsed ? '1' : '0');
+      safeSetLocalStorage('fc_top_queue_collapsed', topQueueCollapsed ? '1' : '0');
       const tgl = bar.querySelector('#fc-tq-toggle');
       tgl.textContent = topQueueCollapsed ? '◀ খুলুন' : '▶ ছোট';
       tgl.setAttribute('aria-expanded', topQueueCollapsed ? 'false' : 'true');
@@ -23413,7 +23439,7 @@ ${JSON.stringify(sourceOnly)}`;
     });
     bar.querySelector('#fc-tq-btn-cont-ap')?.addEventListener('click', () => {
       continuousAutoPilot = !continuousAutoPilot;
-      localStorage.setItem('fc_continuous_autopilot', continuousAutoPilot ? '1' : '0');
+      safeSetLocalStorage('fc_continuous_autopilot', continuousAutoPilot ? '1' : '0');
       renderTopQueueBar();
       showToast(continuousAutoPilot
         ? '♻️ কন্টিনিউয়াস অটো-পাইলট চালু — একটি শেষেই পরের নতুন আবেদন অটো লোড হবে!'
@@ -23421,7 +23447,7 @@ ${JSON.stringify(sourceOnly)}`;
     });
     bar.querySelector('#fc-tq-btn-auto-submit')?.addEventListener('click', () => {
       autoPilotAutoSubmit = !autoPilotAutoSubmit;
-      localStorage.setItem('fc_autopilot_auto_submit', autoPilotAutoSubmit ? '1' : '0');
+      safeSetLocalStorage('fc_autopilot_auto_submit', autoPilotAutoSubmit ? '1' : '0');
       renderTopQueueBar();
       showToast(autoPilotAutoSubmit
         ? '⚡ অটো-সাবমিট চালু — AI সুপারভাইজার পাস করলে এবং ক্যাপচা না থাকলে নিজেই সাবমিট হবে!'
@@ -23731,7 +23757,7 @@ ${JSON.stringify(sourceOnly)}`;
             { key: 'signatureData', label: 'স্বাক্ষর', short: '✍️ স্বাক্ষর' }
           ].forEach((item) => {
             const src = String(media[item.key] || '');
-            if (!src || !thumbs) return;
+            if (!isSafeMediaSrc(src) || !thumbs) return;
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'fc-tq-btn';
@@ -24491,10 +24517,6 @@ ${JSON.stringify(sourceOnly)}`;
     box.id = 'fc-s3-active-media-bar';
     box.dataset.appId = curAppId;
     box.style.cssText = 'margin-bottom:10px; padding:9px 11px; border-radius:10px; background:#eff6ff; border:1.5px solid #60a5fa; font-size:11.5px;';
-    const isSafeMediaSrc = (val) => {
-      const s = String(val || '').trim();
-      return /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s) || /^https:\/\/[^\s"'<>]+$/i.test(s);
-    };
     const slots = [
       ['photoData', 'আবেদনকারীর ছবি', 'applicant_photo.jpg'],
       ['signatureData', 'স্বাক্ষর', 'signature.jpg'],
@@ -25765,11 +25787,26 @@ ${JSON.stringify(sourceOnly)}`;
       const tab5 = document.querySelector('[data-family-card-tab="5"]');
       const f8 = scopedFixes.step8_eligibility;
       if (tab5) {
-        const wallVal = f8.wallMaterial || f8.wall_material;
-        const childVal = f8.childrenCount || f8.children_count;
+        const dropFixPairs = [
+          [['ছাদ'], f8.roofMaterial || f8.roof_material],
+          [['দেয়াল', 'দেওয়াল'], f8.wallMaterial || f8.wall_material],
+          [['খানার শিশু সংখ্যা', 'শিশু সংখ্যা'], f8.childrenCount || f8.children_count],
+          [['খানা প্রধানের শিক্ষা'], f8.headEducation || f8.head_education],
+          [['স্বামীর শিক্ষা'], f8.spouseEducation || f8.spouse_education],
+          [['বিদ্যুৎ লাইনের উৎস'], f8.electricitySource || f8.electricity_source],
+          [['এলপিজি গ্যাস ব্যবহারের'], f8.lpgUsage || f8.lpg_usage],
+          [['বিদেশে অবস্থানরত'], f8.foreignRemittance || f8.foreign_remittance],
+          [['অন্য কোনো ভাতা', 'অন্য ভাতা'], f8.safetyNet || f8.safety_net]
+        ];
+        if (typeof selectDropdown === 'function') {
+          for (const [kws, val] of dropFixPairs) {
+            if (val !== undefined && val !== null && String(val).trim() !== '') {
+              await selectDropdown(kws, String(val), tab5, { respectNonEmpty: false, ignoreUserGuard: true });
+              fixedCount++;
+            }
+          }
+        }
         const roomsVal = f8.rooms || f8.roomsVal || f8.rooms_val;
-        if (wallVal && typeof selectDropdown === 'function') { await selectDropdown(['দেয়াল', 'দেওয়াল'], wallVal, tab5, { respectNonEmpty: false, ignoreUserGuard: true }); fixedCount++; }
-        if (childVal && typeof selectDropdown === 'function') { await selectDropdown(['খানার শিশু সংখ্যা', 'শিশু সংখ্যা'], childVal, tab5, { respectNonEmpty: false, ignoreUserGuard: true }); fixedCount++; }
         if (roomsVal !== undefined && typeof findEntryByKeywords === 'function') {
           const entries5 = collectTabFieldEntries(tab5);
           const roomEntry = findEntryByKeywords(entries5, ['মোট রুম/কক্ষ সংখ্যা', 'রুম/কক্ষ সংখ্যা', 'কক্ষ সংখ্যা']);
@@ -26068,9 +26105,13 @@ ${JSON.stringify(sourceOnly)}`;
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:5px;">
           ${fieldRow('step8_eligibility.headAge', 'প্রধানের বয়স', s8.headAge || s8.head_age || '')}
           ${fieldRow('step8_eligibility.childrenCount', 'শিশু সংখ্যা', s8.childrenCount || s8.children_count || '')}
+          ${fieldRow('step8_eligibility.headEducation', 'প্রধানের শিক্ষা', s8.headEducation || s8.head_education || '')}
+          ${fieldRow('step8_eligibility.spouseEducation', 'স্বামীর শিক্ষা', s8.spouseEducation || s8.spouse_education || '')}
           ${fieldRow('step8_eligibility.roofMaterial', 'ছাদ', s8.roofMaterial || s8.roof_material || '')}
           ${fieldRow('step8_eligibility.wallMaterial', 'দেয়াল', s8.wallMaterial || s8.wall_material || '')}
-          ${fieldRow('step8_eligibility.floorMaterial', 'মেঝে/ফ্লোর', s8.floorMaterial || s8.floor_material || '')}
+          ${fieldRow('step8_eligibility.floorMaterial', 'মেঝে/ফ্লোর', Array.isArray(s8.floor_materials) ? s8.floor_materials.join(', ') : (s8.floorMaterial || s8.floor_material || ''))}
+          ${fieldRow('step8_eligibility.toiletType', 'পায়খানা', s8.toiletType || s8.toilet_type || '')}
+          ${fieldRow('step8_eligibility.totalLand', 'মোট জমি', s8.totalLand || s8.total_land || '')}
           ${fieldRow('step8_eligibility.cookingFuel', 'জ্বালানি', s8.cookingFuel || s8.cooking_fuel || '')}
           ${fieldRow('step8_eligibility.electricitySource', 'বিদ্যুৎ', s8.electricitySource || s8.electricity_source || '')}
           ${fieldRow('step8_eligibility.rooms', 'মোট রুম', s8.rooms || s8.roomsVal || s8.rooms_val || '')}
@@ -26108,7 +26149,10 @@ ${JSON.stringify(sourceOnly)}`;
           ${fieldRow('step10_money.education', 'শিক্ষা', s10.education ?? 0, 'number')}
           ${fieldRow('step10_money.income', 'আয়বর্ধক', s10.income ?? 0, 'number')}
           ${fieldRow('step10_money.housing', 'বাসস্থান', s10.housing ?? 0, 'number')}
+          ${fieldRow('step10_money.clothing', 'বস্ত্র', s10.clothing ?? 0, 'number')}
+          ${fieldRow('step10_money.debt', 'ঋণ পরিশোধ', s10.debt ?? 0, 'number')}
           ${fieldRow('step10_money.savings', 'সঞ্চয়', s10.savings ?? 0, 'number')}
+          ${fieldRow('step10_money.other', 'অন্যান্য', s10.other ?? 0, 'number')}
         </div>
       </div>` : ''}
       ${showStepCard(11) ? `<div class="fc-bm-section-card">
@@ -26417,7 +26461,7 @@ ${JSON.stringify(sourceOnly)}`;
       modal.remove();
       if (bypassed) {
         autoPilotAutoSubmit = true;
-        localStorage.setItem('fc_autopilot_auto_submit', '1');
+        safeSetLocalStorage('fc_autopilot_auto_submit', '1');
         renderTopQueueBar();
       }
       const clickPreFid = scrapeFamilyId() || '';
@@ -26563,7 +26607,7 @@ ${JSON.stringify(sourceOnly)}`;
             await waitForApplyingStepIdle(2500);
             await applyActiveAppForVisibleTabs(true);
             panel11.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-              if (!cb.checked && !cb.disabled) {
+              if (!cb.closest('[id^="fc-"], [class*="fc-bm-"]') && !cb.checked && !cb.disabled) {
                 cb.click();
                 cb.dispatchEvent(new Event('change', { bubbles: true }));
               }
@@ -26950,29 +26994,29 @@ ${JSON.stringify(sourceOnly)}`;
           if (row.k === 'fc_ai_settings_v1' && row.value && typeof row.value === 'object') {
             const v = row.value;
             if (!localStorage.getItem('fc_gemini_api_key') && v.savedApiKey) {
-              localStorage.setItem('fc_gemini_api_key', v.savedApiKey);
+              safeSetLocalStorage('fc_gemini_api_key', v.savedApiKey);
               savedApiKey = v.savedApiKey;
               if (inputApiKey) inputApiKey.value = savedApiKey;
             }
             if (!localStorage.getItem('fc_deepseek_api_key') && v.savedDeepSeekKey) {
-              localStorage.setItem('fc_deepseek_api_key', v.savedDeepSeekKey);
+              safeSetLocalStorage('fc_deepseek_api_key', v.savedDeepSeekKey);
               savedDeepSeekKey = v.savedDeepSeekKey;
               if (inputDeepSeekKey) inputDeepSeekKey.value = savedDeepSeekKey;
             }
             if (v.savedAiProvider && !localStorage.getItem('fc_ai_provider')) {
-              localStorage.setItem('fc_ai_provider', v.savedAiProvider);
+              safeSetLocalStorage('fc_ai_provider', v.savedAiProvider);
               savedAiProvider = v.savedAiProvider;
               if (selectAiProvider) selectAiProvider.value = savedAiProvider;
             }
           } else if (String(row.k).startsWith(ROOM_TOKEN_STORAGE_PREFIX) && row.value && !localStorage.getItem(row.k)) {
-            localStorage.setItem(row.k, String(row.value));
+            safeSetLocalStorage(row.k, String(row.value));
             const aiTokEl = document.getElementById('fc-bm-ai-room-token');
             if (aiTokEl && !aiTokEl.value && row.k === `${ROOM_TOKEN_STORAGE_PREFIX}${roomCode}`) {
               aiTokEl.value = String(row.value);
             }
           } else if (String(row.k).startsWith(ROOM_DEVICE_SESSION_PREFIX) && row.value && !localStorage.getItem(row.k)) {
             if (Number(row.value.expiresAtMs || 0) > Date.now()) {
-              localStorage.setItem(row.k, JSON.stringify(row.value));
+              safeSetLocalStorage(row.k, JSON.stringify(row.value));
             }
           }
         }

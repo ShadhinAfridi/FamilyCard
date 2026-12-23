@@ -4768,14 +4768,14 @@ async function handleApplicationsWriteRoute(req, res) {
       return res.status(400).json({ success: false, error: 'কিউতে পাঠাতে সঠিক ১০ বা ১৭ ডিজিটের NID / জন্ম নিবন্ধন নম্বর দিন।' });
     }
 
-    const rawAppId = String(raw.appId || raw.app_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+    const rawAppId = String(req.body?.appId || raw.appId || raw.app_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
     const appId = makeApplicationId(canonicalDoc, rawAppId);
     const replacesDraftRaw = String(raw.replaces_draft_id || raw.replacesDraftId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
     const replacesDraftId = replacesDraftRaw || ((rawAppId && rawAppId !== appId && /^(oa_|DRAFT_)/.test(rawAppId)) ? rawAppId : '');
     const store = loadServerStore();
     const curRawStored = store.apps?.[appId] || null;
     let existingApp = curRawStored ? normalizeStoredSurveyApplication(curRawStored, appId) : null;
-    const prevReplacedRaw = (replacesDraftId && replacesDraftId !== appId && /^(oa_|DRAFT_)/.test(replacesDraftId))
+    const prevReplacedRaw = (replacesDraftId && replacesDraftId !== appId && /^(oa_|DRAFT_|APP_)/.test(replacesDraftId))
       ? (store.apps?.[replacesDraftId] || null)
       : null;
     const prevReplacedApp = prevReplacedRaw ? normalizeStoredSurveyApplication(prevReplacedRaw, replacesDraftId) : null;
@@ -4834,13 +4834,31 @@ async function handleApplicationsWriteRoute(req, res) {
 
     const media = raw.media && typeof raw.media === 'object' ? raw.media : null;
     const existingFlagsSet = new Set(String(existingApp?.photoFlags || '').split(',').map(s => s.trim()).filter(Boolean));
+    const MEDIA_FIELD_SPECS = [
+      { key: 'photo_data', camel: 'photoData', flag: 'photo' },
+      { key: 'signature_data', camel: 'signatureData', flag: 'signature' },
+      { key: 'house_data', camel: 'houseData', flag: 'house' },
+      { key: 'nid_front_data', camel: 'nidFrontData', flag: 'nid_ref' },
+      { key: 'nid_back_data', camel: 'nidBackData', flag: 'nid_back' }
+    ];
+    const clearedMediaSpecs = media
+      ? MEDIA_FIELD_SPECS.filter((sp) => (
+        (Object.prototype.hasOwnProperty.call(media, sp.camel) || Object.prototype.hasOwnProperty.call(media, sp.key))
+        && !String(media[sp.camel] ?? media[sp.key] ?? '').trim()
+      ))
+      : [];
+    for (const sp of clearedMediaSpecs) existingFlagsSet.delete(sp.flag);
     let mediaSavedOk = false;
     let mediaError = '';
     const mediaErrors = [];
     const uploadedMediaFlags = [];
     const omittedMediaFields = [];
     if (shouldDeleteReplacedDraft && store.appMedia?.[replacesDraftId] && !(media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData))) {
-      const prevM = store.appMedia[replacesDraftId];
+      const prevM = { ...store.appMedia[replacesDraftId] };
+      for (const sp of clearedMediaSpecs) {
+        delete prevM[sp.key];
+        delete prevM[sp.camel];
+      }
       store.appMedia[appId] = { ...prevM, app_id: appId, updated_at_ms: now };
       mediaSavedOk = true;
       if (prevM.photo_data || prevM.photoData) existingFlagsSet.add('photo');
@@ -4849,7 +4867,7 @@ async function handleApplicationsWriteRoute(req, res) {
       if (prevM.nid_front_data || prevM.nidFrontData) existingFlagsSet.add('nid_ref');
       if (prevM.nid_back_data || prevM.nidBackData) existingFlagsSet.add('nid_back');
     }
-    if (media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) {
+    if ((media && (media.photoData || media.signatureData || media.houseData || media.nidFrontData || media.nidBackData)) || (existingApp && clearedMediaSpecs.length > 0)) {
       const MEDIA_BUDGET_BYTES = 900000;
       const PER_FIELD_CAP_BYTES = {
         photo_data: 380 * 1024,
@@ -4888,9 +4906,13 @@ async function handleApplicationsWriteRoute(req, res) {
           keptItems.splice(idx, 1);
         }
       }
-      if (keptItems.length > 0) {
+      if (keptItems.length > 0 || (existingApp && clearedMediaSpecs.length > 0)) {
         const prevMedia = (store.appMedia?.[appId] && typeof store.appMedia[appId] === 'object') ? store.appMedia[appId] : {};
         const nextMedia = { ...prevMedia, app_id: appId, updated_at_ms: now };
+        for (const sp of clearedMediaSpecs) {
+          delete nextMedia[sp.key];
+          delete nextMedia[sp.camel];
+        }
         for (const it of keptItems) nextMedia[it.key] = it.val;
         store.appMedia[appId] = nextMedia;
         if (saveServerStore()) {

@@ -23170,23 +23170,27 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function callAppsApi(pathSuffix = '', fetchOpts = {}) {
     let lastResp = null;
-    for (const base of APPS_API_BASES) {
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
-      try {
-        const headers = { ...(fetchOpts.headers || {}), ...getBookmarkletApiHeaders(roomCode) };
-        const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
-        if (tm) clearTimeout(tm);
-        if (res.status === 404 || res.status >= 500) {
-          const j5 = await res.json().catch(() => null);
-          lastResp = { ok: false, status: res.status, json: j5 };
-          continue;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (const base of APPS_API_BASES) {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
+        try {
+          const headers = { ...(fetchOpts.headers || {}), ...getBookmarkletApiHeaders(roomCode) };
+          const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
+          if (tm) clearTimeout(tm);
+          if (res.status === 404 || res.status >= 500) {
+            const j5 = await res.json().catch(() => null);
+            lastResp = { ok: false, status: res.status, json: j5 };
+            continue;
+          }
+          const json = await res.json().catch(() => null);
+          if (json) return { ok: res.ok, status: res.status, json };
+        } catch (_) {
+          if (tm) clearTimeout(tm);
         }
-        const json = await res.json().catch(() => null);
-        if (json) return { ok: res.ok, status: res.status, json };
-      } catch (_) {
-        if (tm) clearTimeout(tm);
       }
+      if (!lastResp || (lastResp.status !== 502 && lastResp.status !== 503 && lastResp.status !== 504) || attempt >= 1) break;
+      await new Promise((r) => setTimeout(r, 350 + Math.floor(Math.random() * 200)));
     }
     return lastResp;
   }

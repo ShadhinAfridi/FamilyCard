@@ -651,40 +651,50 @@
       mergedHeaders['x-device-session'] = deviceSession.token;
     }
     let lastErr = null;
-    for (let i = 0; i < urls.length; i++) {
-      const u = urls[i];
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-      try {
-        const res = await fetch(u, { cache: 'no-store', ...options, headers: mergedHeaders, ...(ctrl ? { signal: ctrl.signal } : {}) });
-        const json = await res.json().catch(() => null);
-        if (res.status === 403) {
-          setApiConnectionStatus('warn', `🔒 ${requestRoom} রুমে API অনুমতি নেই। সেটিংসে সঠিক রুম কোড ও অ্যাক্সেস টোকেন দিন, তারপর “এই ডিভাইস সংযোগ করুন” চাপুন।`);
-        } else if (res.status >= 500) {
-          setApiConnectionStatus('err', `⚠️ সার্ভার ত্রুটি (${res.status})${json?.error ? `: ${json.error}` : ''}`);
-        } else if (res.ok) {
-          if (deviceSession) {
-            setApiConnectionStatus('ok', `✅ ${requestRoom} রুমের সার্ভারে সংযুক্ত।`);
-          } else {
-            setApiConnectionStatus('ok', '');
-          }
-        }
-        if (json && (res.status !== 404 || i === urls.length - 1)) {
-          if (res.status >= 500 && i < urls.length - 1) {
+    const maxTransientAttempts = isOcrCall ? 1 : 2;
+    for (let attempt = 0; attempt < maxTransientAttempts; attempt++) {
+      for (let i = 0; i < urls.length; i++) {
+        const u = urls[i];
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+        try {
+          const res = await fetch(u, { cache: 'no-store', ...options, headers: mergedHeaders, ...(ctrl ? { signal: ctrl.signal } : {}) });
+          const json = await res.json().catch(() => null);
+          const isTransient5xx = res.status === 502 || res.status === 503 || res.status === 504;
+          if (isTransient5xx && !isOcrCall && attempt < maxTransientAttempts - 1) {
             lastErr = new Error(json?.error || `HTTP ${res.status}`);
             continue;
           }
-          return { ok: res.ok, status: res.status, json };
+          if (res.status === 403) {
+            setApiConnectionStatus('warn', `🔒 ${requestRoom} রুমে API অনুমতি নেই। সেটিংসে সঠিক রুম কোড ও অ্যাক্সেস টোকেন দিন, তারপর “এই ডিভাইস সংযোগ করুন” চাপুন।`);
+          } else if (res.status >= 500) {
+            setApiConnectionStatus('err', `⚠️ সার্ভার ত্রুটি (${res.status})${json?.error ? `: ${json.error}` : ''}`);
+          } else if (res.ok) {
+            if (deviceSession) {
+              setApiConnectionStatus('ok', `✅ ${requestRoom} রুমের সার্ভারে সংযুক্ত।`);
+            } else {
+              setApiConnectionStatus('ok', '');
+            }
+          }
+          if (json && (res.status !== 404 || i === urls.length - 1)) {
+            if (res.status >= 500 && i < urls.length - 1) {
+              lastErr = new Error(json?.error || `HTTP ${res.status}`);
+              continue;
+            }
+            return { ok: res.ok, status: res.status, json };
+          }
+          if (i === urls.length - 1) return { ok: res.ok, status: res.status, json };
+        } catch (e) {
+          const isAbort = Boolean(e && e.name === 'AbortError');
+          lastErr = isAbort ? new Error('নেটওয়ার্ক টাইমআউট হয়েছে') : e;
+          // Avoid retrying non-idempotent OCR POST after a timeout (prevents double billing)
+          if (isOcrCall && isAbort) break;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
-        if (i === urls.length - 1) return { ok: res.ok, status: res.status, json };
-      } catch (e) {
-        const isAbort = Boolean(e && e.name === 'AbortError');
-        lastErr = isAbort ? new Error('নেটওয়ার্ক টাইমআউট হয়েছে') : e;
-        // Avoid retrying non-idempotent OCR POST after a timeout (prevents double billing)
-        if (isOcrCall && isAbort) break;
-      } finally {
-        if (timer) clearTimeout(timer);
       }
+      if (isOcrCall || attempt >= maxTransientAttempts - 1) break;
+      await new Promise((r) => setTimeout(r, 350 + Math.floor(Math.random() * 250)));
     }
     if (lastErr) setApiConnectionStatus('err', `⚠️ সার্ভারের সাথে সংযোগ হয়নি: ${lastErr.message}`);
     throw lastErr || new Error('সার্ভারের সাথে সংযোগ হয়নি');

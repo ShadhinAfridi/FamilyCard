@@ -10140,3 +10140,78 @@ test('Clone App Empty-Draft & New-Form Step-1 Reset Fixes: no phantom auto-draft
   assert.match(cloneJs, /async function saveAndStartNewForm\(\)[\s\S]*startFreshFormAtStep1\(\{\s*preserveDraft:\s*false\s*\}\)/);
   assert.match(cloneJs, /async function discardAndStartNewForm\(\)[\s\S]*startFreshFormAtStep1\(\{\s*preserveDraft:\s*false\s*\}\)/);
 });
+
+test('Worker R2 apps_summary.json Compaction & 503 Resilience: compact index, single-read CAS, full docs preservation & client 503 retries', async () => {
+  const wrkJs = readRepoFile('cloudflare/worker.js');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+
+  const modBody = wrkJs.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const mockR2 = createMockR2Bucket({});
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', FC_MEDIA: mockR2, ASSETS: { fetch: async () => new Response('ok') } };
+
+  // 1. Draft without GPS skips houses_compact.json and writes compact apps_summary + full apps/docs
+  const draftRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({
+      queue_status: 'draft',
+      room_code: 'FC-101',
+      collector_name: 'আফ্রিদী',
+      payload: {
+        step1: { docType: 'nid', docNumber: '1991223344', dob: '1991-05-05' },
+        step2: { nameBn: 'সালমা খাতুন', mobile: '01711223344' },
+        step9_members: [{ nameBn: 'রহিম', docNumber: '1988001122', relation: 'স্বামী' }],
+        _ocrStats: { correctedFields: ['dob'], hadWarnings: false, wasCleanOcr: false }
+      }
+    })
+  }), wEnv, {});
+  assert.equal(draftRes.status, 200);
+  assert.equal(await mockR2.get('indexes/houses_compact.json'), null, 'Draft without GPS must not read/write houses_compact.json');
+
+  const idxObj = JSON.parse(await (await mockR2.get('indexes/apps_summary.json')).text());
+  const idxEntry = idxObj.apps.APP_1991223344;
+  assert.ok(idxEntry, 'Compact index must contain APP_1991223344');
+  assert.equal(idxEntry.payload?.step8_eligibility, undefined, 'Global index must strip heavy step5-12 payload fields');
+  assert.equal(idxEntry.payload?.step9_members, undefined, 'Global index must strip heavy step9_members array');
+  assert.deepEqual(idxEntry.memberDocs, ['1988001122']);
+  assert.equal(idxEntry.ocrStats?.correctedFields?.[0], 'dob');
+
+  const fullDoc = JSON.parse(await (await mockR2.get('apps/docs/APP_1991223344.json')).text());
+  assert.equal(fullDoc.payload?.step2?.nameBn, 'সালমা খাতুন');
+
+  // 2. memberDocs conflict detection works from compact index & ?id= returns full payload
+  const memChk = await (await wCtx.__workerExport.fetch(
+    new Request('https://familycard-10n.pages.dev/api/applications?memberDocs=1988001122&room=FC-101', { headers: { 'x-fc-room': 'FC-101' } }),
+    wEnv,
+    {}
+  )).json();
+  assert.equal(memChk.conflicts.length, 1);
+  assert.equal(memChk.conflicts[0].matchedAppId, 'APP_1991223344');
+
+  const singleGet = await (await wCtx.__workerExport.fetch(
+    new Request('https://familycard-10n.pages.dev/api/applications?id=APP_1991223344', { headers: { 'x-fc-room': 'FC-101' } }),
+    wEnv,
+    {}
+  )).json();
+  assert.equal(singleGet.application.payload?.step2?.nameBn, 'সালমা খাতুন');
+
+  // 3. STATUS_ONLY_ACTIONS (submitted) updates compact index while preserving full payload in apps/docs
+  const subRes = await (await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-fc-client': 'bookmarklet' },
+    body: JSON.stringify({ action: 'submitted', source: 'bookmarklet', appId: 'APP_1991223344', govFamilyId: '99887766' })
+  }), wEnv, {})).json();
+  assert.equal(subRes.success, true);
+  assert.equal(subRes.application.queueStatus, 'submitted');
+  assert.equal(subRes.application.payload?.step2?.nameBn, 'সালমা খাতুন');
+  const fullDocAfter = JSON.parse(await (await mockR2.get('apps/docs/APP_1991223344.json')).text());
+  assert.equal(fullDocAfter.queueStatus, 'submitted');
+  assert.equal(fullDocAfter.payload?.step2?.nameBn, 'সালমা খাতুন');
+
+  // 4. Client transient 502/503/504 retry guards in Clone App and Bookmarklet
+  assert.match(cloneJs, /const isTransient5xx = res\.status === 502 \|\| res\.status === 503 \|\| res\.status === 504;/);
+  assert.match(bmJs, /lastResp\.status !== 502 && lastResp\.status !== 503 && lastResp\.status !== 504/);
+});

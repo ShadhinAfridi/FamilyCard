@@ -87,9 +87,9 @@ async function r2PutJson(env, key, data, opts = {}) {
   }
 }
 
-async function r2UpdateJsonWithCas(env, key, defaultFactory, mutatorFn, maxRetries = 6) {
+async function r2UpdateJsonWithCas(env, key, defaultFactory, mutatorFn, maxRetries = 6, initialRead = null) {
   for (let attempt = 0; attempt < maxRetries; attempt++) {
-    const cur = await r2ReadWithEtag(env, key, defaultFactory);
+    const cur = (attempt === 0 && initialRead) ? initialRead : await r2ReadWithEtag(env, key, defaultFactory);
     const out = await mutatorFn(cur.data, cur);
     if (out && out.abort) {
       return out.result !== undefined ? out.result : { ok: false, aborted: true, conflict: Boolean(out.conflict), status: out.status || 409, data: cur.data, error: out.error };
@@ -2328,10 +2328,89 @@ function parseSurveyApplicationDoc(doc = {}) {
       plusCode: String(doc.plusCode || doc.plus_code || ''),
       createdAtMs: Number(doc.createdAtMs ?? doc.created_at_ms ?? 0) || 0,
       updatedAtMs: Number(doc.updatedAtMs ?? doc.updated_at_ms ?? 0) || 0,
+      ...(doc.ocrStats && typeof doc.ocrStats === 'object' ? { ocrStats: doc.ocrStats } : (payload._ocrStats && typeof payload._ocrStats === 'object' ? { ocrStats: payload._ocrStats } : {})),
+      ...(Array.isArray(doc.memberDocs) && doc.memberDocs.length ? { memberDocs: doc.memberDocs } : {}),
       payload
     };
   }
   return {};
+}
+
+function extractAppMemberDocs(doc = {}) {
+  if (Array.isArray(doc.memberDocs) && doc.memberDocs.length) {
+    return doc.memberDocs.map((d) => normalizeDigits(d).replace(/[^0-9]/g, '')).filter((d) => d.length >= 10).slice(0, 40);
+  }
+  const mems = Array.isArray(doc.payload?.step9_members)
+    ? doc.payload.step9_members
+    : (Array.isArray(doc.payload?.members) ? doc.payload.members : []);
+  return Array.from(new Set(
+    mems.map((m) => normalizeDigits(m?.docNumber || m?.docNum || '').replace(/[^0-9]/g, '')).filter((d) => d.length >= 10)
+  )).slice(0, 40);
+}
+
+function compactAppSummaryEntry(doc = {}) {
+  const p = parseSurveyApplicationDoc(doc);
+  const s1 = p.payload?.step1 || {};
+  const s2 = p.payload?.step2 || {};
+  const s4 = p.payload?.step4 || {};
+  const ocrStats = (doc.ocrStats && typeof doc.ocrStats === 'object')
+    ? doc.ocrStats
+    : (p.ocrStats && typeof p.ocrStats === 'object' ? p.ocrStats : (p.payload?._ocrStats && typeof p.payload._ocrStats === 'object' ? p.payload._ocrStats : null));
+  const memberDocs = extractAppMemberDocs(doc.memberDocs ? doc : p);
+  const lightPayload = {};
+  if (p.docType || p.canonicalDocNumber || p.dob || s1.docNumber) {
+    lightPayload.step1 = {
+      docType: s1.docType || p.docType || 'nid',
+      docNumber: s1.docNumber || p.canonicalDocNumber || '',
+      dob: s1.dob || p.dob || ''
+    };
+  }
+  if (p.applicantNameBn || p.applicantNameEn || p.mobileNumber || s2.nameBn) {
+    lightPayload.step2 = {
+      ...(s2.nameBn || p.applicantNameBn ? { nameBn: s2.nameBn || p.applicantNameBn } : {}),
+      ...(s2.nameEn || p.applicantNameEn ? { nameEn: s2.nameEn || p.applicantNameEn } : {}),
+      ...(s2.mobile || p.mobileNumber ? { mobile: s2.mobile || p.mobileNumber } : {})
+    };
+  }
+  if (s4.village || p.village) {
+    lightPayload.step4 = { village: s4.village || p.village || '' };
+  }
+  const out = {
+    appId: p.appId || '',
+    canonicalDocNumber: p.canonicalDocNumber || '',
+    docType: p.docType || 'nid',
+    applicantNameBn: p.applicantNameBn || '',
+    applicantNameEn: p.applicantNameEn || '',
+    dob: p.dob || '',
+    mobileNumber: p.mobileNumber || '',
+    queueStatus: p.queueStatus || 'queued',
+    collectorName: p.collectorName || '',
+    collectorId: p.collectorId || '',
+    roomCode: p.roomCode || 'FC-101',
+    claimedBy: p.claimedBy || '',
+    claimedAtMs: Number(p.claimedAtMs || 0) || 0,
+    submittedAtMs: Number(p.submittedAtMs || 0) || 0,
+    govFamilyId: p.govFamilyId || '',
+    fixNote: p.fixNote || '',
+    readinessPct: Number(p.readinessPct || 0) || 0,
+    memberCount: Number(p.memberCount || 0) || 0,
+    hasPhotos: Boolean(p.hasPhotos),
+    photoFlags: p.photoFlags || '',
+    village: p.village || '',
+    createdAtMs: Number(p.createdAtMs || 0) || 0,
+    updatedAtMs: Number(p.updatedAtMs || 0) || 0
+  };
+  if (Object.keys(lightPayload).length) out.payload = lightPayload;
+  if (p.lat !== null && p.lng !== null && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))) {
+    out.lat = Number(p.lat);
+    out.lng = Number(p.lng);
+    if (p.plusCode) out.plusCode = p.plusCode;
+    if (doc.accuracy !== undefined && doc.accuracy !== null) out.accuracy = Number(doc.accuracy);
+    if (doc.geo_recorded_at) out.geo_recorded_at = String(doc.geo_recorded_at);
+  }
+  if (ocrStats) out.ocrStats = ocrStats;
+  if (memberDocs.length) out.memberDocs = memberDocs;
+  return out;
 }
 
 function stripLargePayloadFields(obj, depth = 0) {
@@ -4541,7 +4620,8 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' }, { status: 400, headers: APP_HEADERS });
           }
 
-          const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idxReadBefore = await r2ReadWithEtag(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idxBefore = idxReadBefore?.data || { apps: {} };
           let existingRaw = idxBefore?.apps?.[targetId] || null;
           if (!existingRaw) {
             existingRaw = await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
@@ -4831,7 +4911,8 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' }, { status: 400, headers: APP_HEADERS });
           }
 
-          const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idxReadBefore = await r2ReadWithEtag(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idxBefore = idxReadBefore?.data || { apps: {} };
           let existingRaw = idxBefore?.apps?.[targetId] || null;
           if (!existingRaw) {
             existingRaw = await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
@@ -5120,20 +5201,25 @@ ${JSON.stringify(sourceOnly)}`;
                       matchedGovFamilyId: app.govFamilyId || ''
                     });
                   }
-                  const mems = Array.isArray(app.payload?.step9_members) ? app.payload.step9_members : [];
-                  for (const mem of mems) {
-                    const mDoc = normalizeDigits(mem?.docNumber || mem?.docNum || '').replace(/[^0-9]/g, '');
-                    if (mDoc && docsMatchVariants(md, mDoc)) {
-                      conflicts.push({
-                        memberDoc: md,
-                        matchedRole: 'member',
-                        matchedMemberName: mem.nameBn || mem.nameEn || '',
-                        matchedAppId: app.appId,
-                        matchedApplicantName: app.applicantNameBn || app.applicantNameEn || '',
-                        matchedApplicantDoc: appDoc,
-                        matchedQueueStatus: app.queueStatus || 'queued',
-                        matchedGovFamilyId: app.govFamilyId || ''
-                      });
+                  const mDocs = extractAppMemberDocs(app);
+                  if (mDocs.length) {
+                    const mems = Array.isArray(app.payload?.step9_members) ? app.payload.step9_members : [];
+                    for (const mDoc of mDocs) {
+                      for (const md of checkDocs) {
+                        if (docsMatchVariants(md, mDoc)) {
+                          const mem = mems.find((m) => normalizeDigits(m?.docNumber || m?.docNum || '').replace(/[^0-9]/g, '') === mDoc);
+                          conflicts.push({
+                            memberDoc: md,
+                            matchedRole: 'member',
+                            matchedMemberName: mem?.nameBn || mem?.nameEn || '',
+                            matchedAppId: app.appId,
+                            matchedApplicantName: app.applicantNameBn || app.applicantNameEn || '',
+                            matchedApplicantDoc: appDoc,
+                            matchedQueueStatus: app.queueStatus || 'queued',
+                            matchedGovFamilyId: app.govFamilyId || ''
+                          });
+                        }
+                      }
                     }
                   }
                 }
@@ -5186,19 +5272,27 @@ ${JSON.stringify(sourceOnly)}`;
                   break;
                 }
                 if (nidCheck && !memberMatch) {
-                  const mems = Array.isArray(parsedApp.payload?.step9_members) ? parsedApp.payload.step9_members : [];
-                  const hit = mems.find((m) => docsMatchVariants(nidCheck, normalizeDigits(m?.docNumber || m?.docNum || '').replace(/[^0-9]/g, '')));
-                  if (hit) {
+                  const mDocs = extractAppMemberDocs(parsedApp);
+                  if (mDocs.some((d) => docsMatchVariants(nidCheck, d))) {
+                    const fullParsed = Object.keys(parsedApp.payload || {}).length
+                      ? parsedApp
+                      : parseSurveyApplicationDoc(await r2ReadJson(env, `apps/docs/${parsedApp.appId}.json`, parsedApp).catch(() => parsedApp));
+                    const mems = Array.isArray(fullParsed.payload?.step9_members) ? fullParsed.payload.step9_members : [];
+                    const hit = mems.find((m) => docsMatchVariants(nidCheck, normalizeDigits(m?.docNumber || m?.docNum || '').replace(/[^0-9]/g, '')));
                     memberMatch = {
-                      memberName: hit.nameBn || hit.nameEn || '',
-                      relation: hit.relation || '',
-                      application: parsedApp
+                      memberName: hit?.nameBn || hit?.nameEn || '',
+                      relation: hit?.relation || '',
+                      application: fullParsed
                     };
                   }
                 }
               }
             }
             if (foundApp && !authIsAdmin && foundApp.roomCode !== authRoom) foundApp = null;
+            if (foundApp && foundApp.appId && (!foundApp.payload || (!foundApp.payload._manualOnlyMode && !foundApp.payload.step5 && !foundApp.payload.step8_eligibility && !foundApp.payload.step9_members))) {
+              const fullRaw = await r2ReadJson(env, `apps/docs/${foundApp.appId}.json`, null).catch(() => null);
+              if (fullRaw) foundApp = parseSurveyApplicationDoc(fullRaw);
+            }
             let media = null;
             if (foundApp && includeMedia) {
               const mDoc = await r2ReadJson(env, `apps/media/${foundApp.appId}.json`, null).catch(() => null);
@@ -5294,7 +5388,7 @@ ${JSON.stringify(sourceOnly)}`;
                 cRec.todaySubmitted += 1;
               }
             }
-            const oStats = a.payload && typeof a.payload === 'object' ? a.payload._ocrStats : null;
+            const oStats = a.ocrStats || (a.payload && typeof a.payload === 'object' ? a.payload._ocrStats : null);
             if (oStats && typeof oStats === 'object') {
               const corrList = Array.isArray(oStats.correctedFields) ? oStats.correctedFields.filter(Boolean) : [];
               const hadWarn = Boolean(oStats.hadWarnings);
@@ -5381,9 +5475,18 @@ ${JSON.stringify(sourceOnly)}`;
             return copy;
           };
 
+          let pageApps = filtered.slice(startIdx, startIdx + limit);
+          if (!liteMode && pageApps.some((a) => !a.payload || (!a.payload.step5 && !a.payload.step8_eligibility && !a.payload.step9_members))) {
+            pageApps = await Promise.all(pageApps.map(async (a) => {
+              if (a.payload && (a.payload.step5 || a.payload.step8_eligibility || a.payload.step9_members)) return a;
+              const fullRaw = await r2ReadJson(env, `apps/docs/${a.appId}.json`, null).catch(() => null);
+              return fullRaw ? parseSurveyApplicationDoc(fullRaw) : a;
+            }));
+          }
+
           return Response.json({
             success: true,
-            applications: filtered.slice(startIdx, startIdx + limit).map(stripMediaForLite),
+            applications: pageApps.map(stripMediaForLite),
             pagination: {
               page: safePage,
               limit,
@@ -5414,7 +5517,8 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' }, { status: 400, headers: APP_HEADERS });
           }
 
-          const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idxReadBefore = await r2ReadWithEtag(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idxBefore = idxReadBefore?.data || { apps: {} };
           let existingRaw = idxBefore?.apps?.[targetId] || null;
           if (!existingRaw) {
             existingRaw = await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
@@ -5602,7 +5706,7 @@ ${JSON.stringify(sourceOnly)}`;
                   nextRec.memberCount = nextRec.member_count = mc;
                 }
               }
-              appsMap[targetId] = nextRec;
+              appsMap[targetId] = compactAppSummaryEntry(nextRec);
               return { data: { apps: appsMap }, result: { ok: true, application: nextRec } };
             });
 
@@ -5616,7 +5720,20 @@ ${JSON.stringify(sourceOnly)}`;
               }, { status: casOutcome?.status || 409, headers: APP_HEADERS });
             }
 
-            const updatedDoc = casOutcome.application;
+            const updatedIndexDoc = casOutcome.application;
+            const hasFullIdxPayload = Boolean(updatedIndexDoc.payload && (updatedIndexDoc.payload._manualOnlyMode || updatedIndexDoc.payload.step5 || updatedIndexDoc.payload.step8_eligibility || updatedIndexDoc.payload.step9_members));
+            const prevFullDoc = hasFullIdxPayload
+              ? null
+              : await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
+            const updatedDoc = prevFullDoc
+              ? parseSurveyApplicationDoc({
+                  ...prevFullDoc,
+                  ...updatedIndexDoc,
+                  payload: (action === 'submitted' && !isBookmarkletClient && raw.payload && typeof raw.payload === 'object')
+                    ? stripLargePayloadFields({ ...(prevFullDoc.payload || {}), ...raw.payload })
+                    : (prevFullDoc.payload || updatedIndexDoc.payload || {})
+                })
+              : updatedIndexDoc;
             const actionRoom = authIsAdmin
               ? normalizeWorkerRoomCode(raw.room_code || raw.roomCode || updatedDoc.roomCode || 'FC-101')
               : authRoom;
@@ -5676,7 +5793,8 @@ ${JSON.stringify(sourceOnly)}`;
           const appId = makeApplicationId(canonicalDoc, rawAppId);
           const replacesDraftRaw = String(raw.replaces_draft_id || raw.replacesDraftId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
           const replacesDraftId = replacesDraftRaw || ((rawAppId && rawAppId !== appId && /^(oa_|DRAFT_)/.test(rawAppId)) ? rawAppId : '');
-          const idxBefore = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idxReadBefore = await r2ReadWithEtag(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idxBefore = idxReadBefore?.data || { apps: {} };
           const existingApp = idxBefore?.apps?.[appId] ? parseSurveyApplicationDoc(idxBefore.apps[appId]) : null;
           if (existingApp && !authIsAdmin && existingApp.roomCode !== authRoom) {
             return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
@@ -5707,10 +5825,10 @@ ${JSON.stringify(sourceOnly)}`;
                 await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
                   const appsMap = { ...(idx?.apps || {}) };
                   if (appsMap[appId]) {
-                    appsMap[appId] = { ...appsMap[appId], govFamilyId: gfid, gov_family_id: gfid, updatedAtMs: now };
+                    appsMap[appId] = compactAppSummaryEntry({ ...parseSurveyApplicationDoc(appsMap[appId]), govFamilyId: gfid, gov_family_id: gfid, updatedAtMs: now });
                   }
                   return { data: { apps: appsMap }, result: { ok: true } };
-                }).catch(() => {});
+                }, 6, idxReadBefore).catch(() => {});
                 existingApp.govFamilyId = gfid;
                 await r2PutJson(env, `apps/docs/${appId}.json`, existingApp).catch(() => {});
               }
@@ -5931,12 +6049,13 @@ ${JSON.stringify(sourceOnly)}`;
           });
 
           await r2PutJson(env, `apps/docs/${appId}.json`, savedParsed);
+          const compactSaved = compactAppSummaryEntry(savedParsed);
           await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
             const appsMap = { ...(idx?.apps || {}) };
             if (shouldDeleteReplacedDraft && replacesDraftId) delete appsMap[replacesDraftId];
-            appsMap[appId] = savedParsed;
+            appsMap[appId] = compactSaved;
             return { data: { apps: appsMap }, result: { ok: true } };
-          });
+          }, 6, idxReadBefore);
           if (shouldDeleteReplacedDraft && replacesDraftId) {
             const bucket = getMediaBucket(env);
             if (bucket && typeof bucket.delete === 'function') {
@@ -5988,41 +6107,43 @@ ${JSON.stringify(sourceOnly)}`;
             await bumpWorkerRoomVersion(env, savedParsed.roomCode || 'FC-101', { apps_ver: now });
           }
 
-          const mirrorTask = (async () => {
-            if (hasValidGps) {
-              const housePatch = {
-                docId: houseDocId,
-                lady_name: (nameBn || nameEn).slice(0, 120),
-                primary_lady_name_bn: (nameBn || nameEn).slice(0, 120),
-                nid_number: canonicalDoc,
-                ...(savedParsed.govFamilyId ? { family_id: savedParsed.govFamilyId } : {}),
-                contact_phone: mobileNumber,
-                village: village.slice(0, 120),
-                lat: Number(savedParsed.lat),
-                lng: Number(savedParsed.lng),
-                plus_code: savedParsed.plusCode || '',
-                survey_status: houseStatus,
-                room_code: savedParsed.roomCode || 'FC-101',
-                collector_name: savedParsed.collectorName || '',
-                source: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app',
-                geo_recorded_at: savedParsed.geo_recorded_at || new Date(now).toISOString(),
-                updated_at: new Date(now).toISOString(),
-                ...(Number.isFinite(Number(savedParsed.accuracy)) && Number(savedParsed.accuracy) > 0 ? { accuracy: Math.round(Number(savedParsed.accuracy)) } : {})
-              };
-              const prevH = await r2ReadJson(env, `houses/docs/${houseDocId}.json`, null).catch(() => null);
-              await r2PutJson(env, `houses/docs/${houseDocId}.json`, { ...(prevH || {}), ...housePatch }).catch(() => {});
-              await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
-                const houses = { ...(idx?.houses || {}) };
-                const cards = { ...(idx?.cards || {}) };
-                houses[houseDocId] = compactSummaryEntry(houseDocId, { ...(houses[houseDocId] || {}), ...housePatch });
-                return { data: { houses, cards }, result: { ok: true } };
-              }).catch(() => {});
-            } else {
-              await mirrorApplicationStatusToHouseAndCard(env, savedParsed);
-            }
-          })();
-          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(mirrorTask);
-          else await mirrorTask;
+          if (hasValidGps || queueStatus !== 'draft') {
+            const mirrorTask = (async () => {
+              if (hasValidGps) {
+                const housePatch = {
+                  docId: houseDocId,
+                  lady_name: (nameBn || nameEn).slice(0, 120),
+                  primary_lady_name_bn: (nameBn || nameEn).slice(0, 120),
+                  nid_number: canonicalDoc,
+                  ...(savedParsed.govFamilyId ? { family_id: savedParsed.govFamilyId } : {}),
+                  contact_phone: mobileNumber,
+                  village: village.slice(0, 120),
+                  lat: Number(savedParsed.lat),
+                  lng: Number(savedParsed.lng),
+                  plus_code: savedParsed.plusCode || '',
+                  survey_status: houseStatus,
+                  room_code: savedParsed.roomCode || 'FC-101',
+                  collector_name: savedParsed.collectorName || '',
+                  source: raw.source === 'bookmarklet' ? 'bookmarklet' : 'clone_app',
+                  geo_recorded_at: savedParsed.geo_recorded_at || new Date(now).toISOString(),
+                  updated_at: new Date(now).toISOString(),
+                  ...(Number.isFinite(Number(savedParsed.accuracy)) && Number(savedParsed.accuracy) > 0 ? { accuracy: Math.round(Number(savedParsed.accuracy)) } : {})
+                };
+                const prevH = await r2ReadJson(env, `houses/docs/${houseDocId}.json`, null).catch(() => null);
+                await r2PutJson(env, `houses/docs/${houseDocId}.json`, { ...(prevH || {}), ...housePatch }).catch(() => {});
+                await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+                  const houses = { ...(idx?.houses || {}) };
+                  const cards = { ...(idx?.cards || {}) };
+                  houses[houseDocId] = compactSummaryEntry(houseDocId, { ...(houses[houseDocId] || {}), ...housePatch });
+                  return { data: { houses, cards }, result: { ok: true } };
+                }).catch(() => {});
+              } else {
+                await mirrorApplicationStatusToHouseAndCard(env, savedParsed);
+              }
+            })();
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(mirrorTask);
+            else await mirrorTask;
+          }
           return Response.json({
             success: true,
             updatedExisting: Boolean(existingApp),

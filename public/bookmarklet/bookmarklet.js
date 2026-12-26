@@ -7,6 +7,13 @@
 (function () {
   'use strict';
 
+  // Strict hostname allowlist — never execute bookmarklet on unrelated websites (phishing/credential protection)
+  const fcHost = String((typeof window !== 'undefined' && window.location && window.location.hostname) || '').toLowerCase();
+  if (fcHost && !/^(?:fc\.bhata\.gov\.bd|familycard-10n\.pages\.dev|[a-z0-9-]+\.familycard-10n\.pages\.dev|localhost|127\.0\.0\.1)$/.test(fcHost)) {
+    if (typeof alert === 'function') alert('🔒 Family Card সহকারী শুধু fc.bhata.gov.bd পোর্টালে কাজ করে।');
+    return;
+  }
+
   if (window.__familyCardAssistantLoaded === true) {
     if (typeof window.__fcOpenModal === 'function') {
       window.__fcOpenModal();
@@ -2369,8 +2376,9 @@
   }
 
   let lastExtractedData = null;
-  let savedApiKey = localStorage.getItem('fc_gemini_api_key') || '';
-  let savedDeepSeekKey = localStorage.getItem('fc_deepseek_api_key') || '';
+  let savedEphemeralKeys = localStorage.getItem('fc_bm_ephemeral_keys') === '1';
+  let savedApiKey = localStorage.getItem('fc_gemini_api_key') || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('fc_gemini_api_key') : '') || '';
+  let savedDeepSeekKey = localStorage.getItem('fc_deepseek_api_key') || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('fc_deepseek_api_key') : '') || '';
   let savedAiProvider = localStorage.getItem('fc_ai_provider') || 'economy';
   let savedDefaultKeySlot = localStorage.getItem('fc_default_key_slot') || 'deepseek';
   let savedGeminiModel = localStorage.getItem('fc_gemini_model') || DEFAULT_GEMINI_MODEL;
@@ -2396,9 +2404,12 @@
 
   const BDT_PER_USD = 122;
   const AI_MODEL_CATALOG = {
-    'gemini-3.1-flash-lite': { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite', provider: 'gemini', inputPer1M: 0.25, outputPer1M: 1.50, cacheReadPer1M: 0.025, rpm: '4K', rpd: '150K', estPer1kUsd: 0.78 },
-    'gemini-3.5-flash-lite': { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', provider: 'gemini', inputPer1M: 0.30, outputPer1M: 2.50, cacheReadPer1M: 0.03, rpm: '4K', rpd: '150K', estPer1kUsd: 1.11 },
-    'gemini-3.8-flash': { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', provider: 'gemini', inputPer1M: 0.75, outputPer1M: 3.75, cacheReadPer1M: 0.075, stdInputPer1M: 1.50, stdOutputPer1M: 7.50, stdCacheReadPer1M: 0.15, introUntilUtcMs: Date.UTC(2027, 0, 1), rpm: '1K', rpd: '10K', estPer1kUsd: 2.53 },
+    'gemini-3.1-flash-lite': { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite', provider: 'gemini', freeTier: true, freeQuota: '15 RPM / 500 RPD', inputPer1M: 0.25, outputPer1M: 1.50, cacheReadPer1M: 0.025, rpm: '15 Free / 4K', rpd: '500 Free', estPer1kUsd: 0.78 },
+    'gemini-3.5-flash-lite': { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', provider: 'gemini', freeTier: true, freeQuota: '15 RPM / 500 RPD', inputPer1M: 0.30, outputPer1M: 2.50, cacheReadPer1M: 0.03, rpm: '15 Free / 4K', rpd: '500 Free', estPer1kUsd: 1.11 },
+    'gemini-3-flash-preview': { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (Free)', provider: 'gemini', freeTier: true, freeQuota: '5 RPM / 20 RPD', inputPer1M: 0.50, outputPer1M: 3.00, cacheReadPer1M: 0.05, rpm: '5 Free', rpd: '20 Free', estPer1kUsd: 1.50 },
+    'gemma-4-26b-a4b-it': { id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B (Free 14.4K/d)', provider: 'gemini', freeTier: true, freeQuota: '30 RPM / 14.4K RPD', inputPer1M: 0, outputPer1M: 0, cacheReadPer1M: 0, rpm: '30 Free', rpd: '14.4K Free', estPer1kUsd: 0 },
+    'gemma-4-31b-it': { id: 'gemma-4-31b-it', label: 'Gemma 4 31B (Free 14.4K/d)', provider: 'gemini', freeTier: true, freeQuota: '30 RPM / 14.4K RPD', inputPer1M: 0, outputPer1M: 0, cacheReadPer1M: 0, rpm: '30 Free', rpd: '14.4K Free', estPer1kUsd: 0 },
+    'gemini-3.8-flash': { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', provider: 'gemini', freeTier: true, freeQuota: '5 RPM / 20 RPD', inputPer1M: 0.75, outputPer1M: 3.75, cacheReadPer1M: 0.075, stdInputPer1M: 1.50, stdOutputPer1M: 7.50, stdCacheReadPer1M: 0.15, introUntilUtcMs: Date.UTC(2027, 0, 1), rpm: '5 Free / 1K', rpd: '20 Free', estPer1kUsd: 2.53 },
     'gemini-4-argon': { id: 'gemini-4-argon', label: 'Gemini 4 Argon', provider: 'gemini', inputPer1M: 2.00, outputPer1M: 10.00, cacheReadPer1M: 0.10, stdInputPer1M: 4.00, stdOutputPer1M: 20.00, stdCacheReadPer1M: 0.20, introUntilUtcMs: Date.UTC(2026, 11, 1), rpm: '500', rpd: '5K', estPer1kUsd: 6.50 },
     'deepseek-flash': { id: 'deepseek-flash', label: 'DeepSeek Flash', provider: 'deepseek', offPeakInPer1M: 0.15, offPeakOutPer1M: 0.60, offPeakCachePer1M: 0.003, peakInPer1M: 0.30, peakOutPer1M: 1.20, peakCachePer1M: 0.006, rpm: 'Uncapped', rpd: 'Balance', estPer1kUsd: 0.38 }
   };
@@ -2414,6 +2425,9 @@
   function normalizeModelId(modelId) {
     const raw = String(modelId || '').toLowerCase();
     if (raw.includes('deepseek')) return 'deepseek-flash';
+    if (raw.includes('gemma-4-31b') || raw.includes('gemma-31b')) return 'gemma-4-31b-it';
+    if (raw.includes('gemma-4-26b') || raw.includes('gemma-26b') || raw.includes('gemma')) return 'gemma-4-26b-a4b-it';
+    if (raw.includes('3-flash') || raw.includes('3.0-flash')) return 'gemini-3-flash-preview';
     if (raw.includes('4-argon') || raw.includes('argon')) return 'gemini-4-argon';
     if (raw.includes('3.8-flash') || raw.includes('3.8')) return 'gemini-3.8-flash';
     if (raw.includes('3.1-flash-lite') || raw.includes('3.1')) return 'gemini-3.1-flash-lite';
@@ -3004,6 +3018,7 @@
   function sanitizeOcrSecretText(msg) {
     return String(msg || '')
       .replace(/AIza[0-9A-Za-z_-]{12,}/g, 'AIza***REDACTED***')
+      .replace(/AQ\.[0-9A-Za-z_-]{16,}/g, 'AQ.***REDACTED***')
       .replace(/sk-[0-9A-Za-z_-]{10,}/g, 'sk-***REDACTED***')
       .replace(/(Bearer\s+)[0-9A-Za-z._-]{10,}/gi, '$1***REDACTED***');
   }
@@ -4436,11 +4451,12 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
               <div class="fc-bm-col">
                 <label for="fc-bm-ai-provider">🧠 AI কৌশল:</label>
                 <select id="fc-bm-ai-provider">
-                  <option value="economy" ${savedAiProvider === 'economy' ? 'selected' : ''}>💸 সাশ্রয়ী অটো (DeepSeek Flash মূল → প্রয়োজনে Gemini 3.8)</option>
+                  <option value="gemini_free" ${savedAiProvider === 'gemini_free' ? 'selected' : ''}>🆓 Gemini ফ্রি মোড (3.1 + 3.5 Lite: ১,০০০/দিন + Gemma 4)</option>
+                  <option value="economy" ${savedAiProvider === 'economy' ? 'selected' : ''}>💸 সাশ্রয়ী অটো (DeepSeek Flash মূল → প্রয়োজনে Gemini)</option>
                   <option value="deepseek" ${savedAiProvider === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek Flash (~$0.38/1K Off-Peak)</option>
-                  <option value="gemini_lite" ${savedAiProvider === 'gemini_lite' ? 'selected' : ''}>⚡ Gemini Flash-Lite (~$0.78–$1.11/1K)</option>
+                  <option value="gemini_lite" ${savedAiProvider === 'gemini_lite' ? 'selected' : ''}>⚡ Gemini Flash-Lite (3.1 + 3.5 Lite)</option>
                   <option value="auto" ${savedAiProvider === 'auto' ? 'selected' : ''}>⚖️ ডুয়াল-AI (ডিফল্ট কী → ব্যাকআপ)</option>
-                  <option value="gemini" ${savedAiProvider === 'gemini' ? 'selected' : ''}>💎 Gemini শুধুমাত্র (ডিফল্ট মডেল)</option>
+                  <option value="gemini" ${savedAiProvider === 'gemini' ? 'selected' : ''}>💎 Gemini শুধুমাত্র (নির্বাচিত মডেল)</option>
                 </select>
               </div>
               <div class="fc-bm-col">
@@ -4448,18 +4464,20 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
                 <select id="fc-bm-default-key">
                   <option value="deepseek" ${savedDefaultKeySlot === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek Flash আগে (মূল)</option>
                   <option value="auto" ${savedDefaultKeySlot === 'auto' ? 'selected' : ''}>🤖 স্বয়ংক্রিয়</option>
-                  <option value="gemini" ${savedDefaultKeySlot === 'gemini' ? 'selected' : ''}>✨ Gemini আগে</option>
+                  <option value="gemini" ${savedDefaultKeySlot === 'gemini' ? 'selected' : ''}>✨ Gemini আগে (ফ্রি/পেইড)</option>
                 </select>
               </div>
             </div>
             <div class="fc-bm-row">
               <div class="fc-bm-col">
-                <label for="fc-bm-gemini-model">✨ Gemini মডেল:</label>
+                <label for="fc-bm-gemini-model">✨ Gemini ফ্রি/পে মডেল:</label>
                 <select id="fc-bm-gemini-model">
-                  <option value="gemini-3.5-flash-lite" ${savedGeminiModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>3.5 Lite ($0.30/$2.50)</option>
-                  <option value="gemini-3.8-flash" ${savedGeminiModel === 'gemini-3.8-flash' ? 'selected' : ''}>3.8 Flash ($0.75/$3.75)</option>
-                  <option value="gemini-4-argon" ${savedGeminiModel === 'gemini-4-argon' ? 'selected' : ''}>4 Argon ($2.00/$10.00)</option>
-                  <option value="gemini-3.1-flash-lite" ${savedGeminiModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>3.1 Lite ($0.25/$1.50)</option>
+                  <option value="gemini-3.1-flash-lite" ${savedGeminiModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>🆓 3.1 Lite (৫০০/দিন ফ্রি · দ্রুততম PDF/NID)</option>
+                  <option value="gemini-3.5-flash-lite" ${savedGeminiModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>🆓 3.5 Lite (৫০০/দিন ফ্রি · সহ-মূল)</option>
+                  <option value="gemini-3-flash-preview" ${savedGeminiModel === 'gemini-3-flash-preview' ? 'selected' : ''}>🆓 3 Flash Preview (২০/দিন ফ্রি · জটিল কার্ড)</option>
+                  <option value="gemma-4-26b-a4b-it" ${savedGeminiModel === 'gemma-4-26b-a4b-it' ? 'selected' : ''}>🆓 Gemma 4 26B (১৪.৪K/দিন ফ্রি · সুপারভাইজার)</option>
+                  <option value="gemma-4-31b-it" ${savedGeminiModel === 'gemma-4-31b-it' ? 'selected' : ''}>🆓 Gemma 4 31B (১৪.৪K/দিন ফ্রি · ব্যাকআপ)</option>
+                  <option value="gemini-3.8-flash" ${savedGeminiModel === 'gemini-3.8-flash' ? 'selected' : ''}>3.8 Flash (২০/দিন ফ্রি · $0.75/$3.75)</option>
                 </select>
               </div>
               <div class="fc-bm-col">
@@ -4473,9 +4491,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
             <div id="fc-bm-cost-card" style="background: #f0fdf4; border: 1px solid #86efac; color: #166534; border-radius: 8px; padding: 7px 9px; font-size: 11px; line-height: 1.45;">হিসাব লোড হচ্ছে...</div>
             <div class="fc-bm-row">
               <div class="fc-bm-col">
-                <label for="fc-bm-apikey">⚙️ Gemini API Key:</label>
+                <label for="fc-bm-apikey">⚙️ Gemini API Key (ফ্রি/পেইড):</label>
                 <div class="fc-bm-key-wrap">
-                  <input type="password" id="fc-bm-apikey" placeholder="AIzaSy..." value="${escapeHtml(savedApiKey)}">
+                  <input type="password" id="fc-bm-apikey" placeholder="AIzaSy... বা AQ...." value="${escapeHtml(savedApiKey)}">
                   <button type="button" class="fc-bm-eye-btn" data-toggle-key="fc-bm-apikey" title="দেখুন/লুকান">👁️</button>
                 </div>
               </div>
@@ -4487,7 +4505,15 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
                 </div>
               </div>
             </div>
-            <button id="fc-bm-btn-save-ai" type="button" style="background: #0f766e; color: #fff; border: none; border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">💾 ডিফল্ট কী ও মডেল সেভ করুন</button>
+            <label style="display:flex; align-items:center; gap:6px; font-size:11px; color:#334155; cursor:pointer; margin:2px 0;">
+              <input type="checkbox" id="fc-bm-ephemeral-keys" ${savedEphemeralKeys ? 'checked' : ''} style="width:15px; height:15px; margin:0;">
+              <span>🔒 API Key শুধু এই ট্যাবে রাখুন (ট্যাব বন্ধ হলে অটো মুছে যাবে — শেয়ার্ড পিসির জন্য নিরাপদ)</span>
+            </label>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button id="fc-bm-btn-free-preset" type="button" style="flex:1; background: #0284c7; color: #fff; border: none; border-radius: 8px; padding: 8px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer;">🆓 ফ্রি Gemini প্রিসেট</button>
+              <button id="fc-bm-btn-save-ai" type="button" style="flex:1; background: #0f766e; color: #fff; border: none; border-radius: 8px; padding: 8px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer;">💾 ডিফল্ট কী ও মডেল সেভ করুন</button>
+              <button id="fc-bm-btn-secure-logout" type="button" style="flex:1 1 100%; background: #991b1b; color: #fff; border: none; border-radius: 8px; padding: 7px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer;">🔒 নিরাপদ লগআউট ও সব ক্যাশ/কী মুছুন</button>
+            </div>
           </div>
           <div class="fc-bm-section-card" style="background:#eff6ff; border-color:#93c5fd;">
             <b style="font-size:11.5px; color:#1e3a8a;">💾 NID দিয়ে ব্যাকআপ রিস্টোর (Database Recovery)</b>
@@ -5331,10 +5357,15 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     const dsOut = peak ? 1.20 : 0.60;
     const stats = getSavedCostStats();
     const useDs = strategy === 'deepseek' || (keySlot === 'deepseek' && (strategy === 'economy' || strategy === 'auto'));
+    const isFreeSelected = strategy === 'gemini_free' || gemSpec.estPer1kUsd === 0;
     const activeLine = useDs
       ? `<b>সক্রিয়:</b> DeepSeek Flash (${peak ? '🟠 Peak' : '🟢 Off-Peak'}) • ~$${ds1k.toFixed(2)} (~৳${Math.round(ds1k * BDT_PER_USD)}) / ১,০০০ NID`
-      : `<b>সক্রিয়:</b> ${gemSpec.label} • ~$${gemSpec.estPer1kUsd.toFixed(2)} (~৳${Math.round(gemSpec.estPer1kUsd * BDT_PER_USD)}) / ১,০০০ NID (${gemSpec.rpm} RPM)`;
-    const rateLine = `রেট/1M: ${gemSpec.label} <b>$${gemSpec.inputPer1M}/$${gemSpec.outputPer1M}</b> | DeepSeek <b>$${dsIn}/$${dsOut}</b>`;
+      : (isFreeSelected
+        ? `<b>🆓 ফ্রি মোড (৳০):</b> ${gemSpec.label} (${gemSpec.freeQuota || gemSpec.rpd}) • অটো ফলব্যাক: 3.1 + 3.5 Lite (১,০০০/দিন) → 3 Flash / Gemma 4 (১৪.৪K/দিন)`
+        : `<b>সক্রিয়:</b> ${gemSpec.label} • ~$${gemSpec.estPer1kUsd.toFixed(2)} (~৳${Math.round(gemSpec.estPer1kUsd * BDT_PER_USD)}) / ১,০০০ NID (${gemSpec.rpm} RPM)`);
+    const rateLine = isFreeSelected
+      ? '✨ ফ্রি Gemini API Key (AIza... / AQ....) দিয়ে ইমেজ/PDF OCR ও AI সুপারভাইজার চলবে'
+      : `রেট/1M: ${gemSpec.label} <b>$${gemSpec.inputPer1M}/$${gemSpec.outputPer1M}</b> | DeepSeek <b>$${dsIn}/$${dsOut}</b>`;
     const lastLine = stats.lastUsage
       ? `<br>🧾 শেষ স্ক্যান: <b>$${Number(stats.lastUsage.costUsd || 0).toFixed(5)}</b> (~৳${Number(stats.lastUsage.costBdt || 0).toFixed(3)}) • মোট: <b>$${Number(stats.totalUsd || 0).toFixed(5)}</b> (${stats.totalScans || 0} স্ক্যান)`
       : '';
@@ -6093,18 +6124,32 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   }
 
   function persistAiSettingsOnly() {
+    const elEph = document.getElementById('fc-bm-ephemeral-keys');
+    if (elEph) savedEphemeralKeys = Boolean(elEph.checked);
+    safeSetLocalStorage('fc_bm_ephemeral_keys', savedEphemeralKeys ? '1' : '0');
     savedApiKey = inputApiKey ? inputApiKey.value.trim() : savedApiKey;
     savedDeepSeekKey = inputDeepSeekKey ? inputDeepSeekKey.value.trim() : savedDeepSeekKey;
     savedAiProvider = (selectAiProvider && selectAiProvider.value) || savedAiProvider || 'economy';
     savedDefaultKeySlot = (selectDefaultKey && selectDefaultKey.value) || savedDefaultKeySlot || 'auto';
     savedGeminiModel = (selectGeminiModel && selectGeminiModel.value) || savedGeminiModel || DEFAULT_GEMINI_MODEL;
     savedDeepSeekModel = (selectDeepSeekModel && selectDeepSeekModel.value) || savedDeepSeekModel || 'deepseek-flash';
-    try {
-      localStorage.setItem('fc_gemini_api_key', savedApiKey);
-      localStorage.setItem('fc_deepseek_api_key', savedDeepSeekKey);
-    } catch (_) {
-      safeSetLocalStorage('fc_gemini_api_key', savedApiKey);
-      safeSetLocalStorage('fc_deepseek_api_key', savedDeepSeekKey);
+    if (savedEphemeralKeys) {
+      try {
+        sessionStorage.setItem('fc_gemini_api_key', savedApiKey);
+        sessionStorage.setItem('fc_deepseek_api_key', savedDeepSeekKey);
+        localStorage.removeItem('fc_gemini_api_key');
+        localStorage.removeItem('fc_deepseek_api_key');
+      } catch (_) {}
+    } else {
+      try {
+        localStorage.setItem('fc_gemini_api_key', savedApiKey);
+        localStorage.setItem('fc_deepseek_api_key', savedDeepSeekKey);
+        sessionStorage.removeItem('fc_gemini_api_key');
+        sessionStorage.removeItem('fc_deepseek_api_key');
+      } catch (_) {
+        safeSetLocalStorage('fc_gemini_api_key', savedApiKey);
+        safeSetLocalStorage('fc_deepseek_api_key', savedDeepSeekKey);
+      }
     }
     safeSetLocalStorage('fc_ai_provider', savedAiProvider);
     safeSetLocalStorage('fc_default_key_slot', savedDefaultKeySlot);
@@ -6112,7 +6157,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
     safeSetLocalStorage('fc_deepseek_model', savedDeepSeekModel);
     if (typeof saveBmBrowserKv === 'function') {
       saveBmBrowserKv('fc_ai_settings_v1', {
-        savedApiKey, savedDeepSeekKey, savedAiProvider, savedDefaultKeySlot, savedGeminiModel, savedDeepSeekModel
+        savedApiKey: savedEphemeralKeys ? '' : savedApiKey,
+        savedDeepSeekKey: savedEphemeralKeys ? '' : savedDeepSeekKey,
+        savedAiProvider, savedDefaultKeySlot, savedGeminiModel, savedDeepSeekModel
       }).catch(() => {});
     }
     renderBmCostCard();
@@ -6268,6 +6315,60 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       promptAndRedeemPairingCode();
     });
   }
+  const btnFreePreset = document.getElementById('fc-bm-btn-free-preset');
+  if (btnFreePreset) {
+    btnFreePreset.addEventListener('click', () => {
+      if (selectAiProvider) selectAiProvider.value = 'gemini_free';
+      if (selectDefaultKey) selectDefaultKey.value = 'gemini';
+      if (selectGeminiModel) selectGeminiModel.value = 'gemini-3.1-flash-lite';
+      persistAiSettingsOnly();
+      renderBmCostCard();
+      if (!savedApiKey && inputApiKey) {
+        inputApiKey.focus();
+        showToast('🆓 ফ্রি Gemini মোড চালু হয়েছে — নিচে আপনার ফ্রি Gemini API Key (AIza... বা AQ....) দিয়ে সেভ করুন!');
+      } else {
+        showToast('🆓 ফ্রি Gemini মোড চালু (3.1 + 3.5 Lite: ১,০০০/দিন + Gemma 4: ১৪.৪K/দিন)!');
+      }
+    });
+  }
+  const elEphKeys = document.getElementById('fc-bm-ephemeral-keys');
+  if (elEphKeys) {
+    elEphKeys.addEventListener('change', () => {
+      persistAiSettingsOnly();
+      showToast(elEphKeys.checked ? '🔒 API কী এখন শুধু এই ট্যাবে (sessionStorage) থাকবে!' : '💾 API কী ব্রাউজারে সংরক্ষিত থাকবে।');
+    });
+  }
+  const btnSecureLogout = document.getElementById('fc-bm-btn-secure-logout');
+  if (btnSecureLogout) {
+    btnSecureLogout.addEventListener('click', async () => {
+      try {
+        const hdrs = typeof getBookmarkletApiHeaders === 'function' ? getBookmarkletApiHeaders(roomCode) : {};
+        await fetch('https://familycard-10n.pages.dev/api/auth/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...hdrs },
+          body: JSON.stringify({ room: roomCode })
+        }).catch(() => {});
+      } catch (_) {}
+      savedApiKey = '';
+      savedDeepSeekKey = '';
+      if (inputApiKey) inputApiKey.value = '';
+      if (inputDeepSeekKey) inputDeepSeekKey.value = '';
+      try {
+        const lsKeys = Object.keys(localStorage || {});
+        for (const k of lsKeys) {
+          if (/^(?:fc_device_session_v1:|fc_bm_queue_cache_|fc_queue_cache_|fc_gemini_api_key|fc_deepseek_api_key|fc_active_locked_app|fc_app_v19|fc_pending_submitted_apps|fc_preloaded_members_default)/.test(k)) {
+            localStorage.removeItem(k);
+          }
+        }
+        sessionStorage.removeItem('fc_gemini_api_key');
+        sessionStorage.removeItem('fc_deepseek_api_key');
+      } catch (_) {}
+      if (typeof clearActiveLockedApp === 'function') clearActiveLockedApp();
+      if (typeof saveBmBrowserKv === 'function') saveBmBrowserKv('fc_ai_settings_v1', { savedApiKey: '', savedDeepSeekKey: '' }).catch(() => {});
+      renderBmCostCard();
+      showToast('🔒 নিরাপদ লগআউট সম্পন্ন — সেশন, API কী ও সব ক্যাশ মুছে ফেলা হয়েছে!', 5000);
+    });
+  }
   if (btnSaveAi) {
     btnSaveAi.addEventListener('click', () => {
       persistAiSettingsOnly();
@@ -6276,8 +6377,19 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   }
   renderBmCostCard();
 
+  function hasAuthenticatedEdgeRoomSession() {
+    if (typeof getBookmarkletApiHeaders !== 'function') return false;
+    const h = getBookmarkletApiHeaders(typeof roomCode === 'string' ? roomCode : 'FC-101');
+    return Boolean(h && (h['x-device-session'] || h['x-collector-token']));
+  }
+
   function saveAndValidateApiKeys() {
     persistAiSettingsOnly();
+    // Server-key-first zero-key mode: when paired to a room with a valid device session,
+    // allow OCR via authenticated Cloudflare Edge /api/ocr-nid without requiring raw API keys in fc.bhata.gov.bd storage!
+    if (!savedApiKey && !savedDeepSeekKey && hasAuthenticatedEdgeRoomSession()) {
+      return true;
+    }
 
     if (savedAiProvider === 'deepseek' && !savedDeepSeekKey && !/^sk-/i.test(savedApiKey)) {
       try { switchBmTab('ai'); } catch (_) {}
@@ -6285,15 +6397,15 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       if (inputDeepSeekKey) inputDeepSeekKey.focus();
       return false;
     }
-    if ((savedAiProvider === 'gemini' || savedAiProvider === 'gemini_lite') && (!savedApiKey || /^sk-/i.test(savedApiKey))) {
+    if ((savedAiProvider === 'gemini' || savedAiProvider === 'gemini_lite' || savedAiProvider === 'gemini_free') && (!savedApiKey || /^sk-/i.test(savedApiKey))) {
       try { switchBmTab('ai'); } catch (_) {}
-      alert('অনুগ্রহ করে নিচে সঠিক Gemini API Key দিন।');
+      alert('অনুগ্রহ করে নিচে সঠিক Gemini API Key (AIzaSy... বা AQ....) দিন।');
       if (inputApiKey) inputApiKey.focus();
       return false;
     }
     if (!savedApiKey && !savedDeepSeekKey) {
       try { switchBmTab('ai'); } catch (_) {}
-      alert('অনুগ্রহ করে নিচে আপনার Gemini বা DeepSeek API Key দিন।');
+      alert('অনুগ্রহ করে নিচে আপনার Gemini বা DeepSeek API Key দিন (অথবা রুমে পেয়ার করুন)।');
       if (inputApiKey) inputApiKey.focus();
       return false;
     }
@@ -7009,29 +7121,39 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   function getOrderedGeminiModels(profile = 'accurate', preferredGeminiModel = DEFAULT_GEMINI_MODEL) {
     const pref = normalizeModelId(preferredGeminiModel);
-    const validPref = pref.startsWith('gemini-') ? pref : DEFAULT_GEMINI_MODEL;
+    const validPref = /^(?:gemini-|gemma-)/i.test(pref) ? pref : DEFAULT_GEMINI_MODEL;
     let base;
     if (profile === 'flash38_only') {
-      base = ['gemini-3.8-flash'];
+      base = ['gemini-3.8-flash', 'gemini-3-flash-preview'];
+    } else if (profile === 'free_escalate') {
+      base = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+    } else if (profile === 'free_ocr') {
+      base = [validPref, 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
     } else if (profile === 'lite_only') {
       base = validPref === 'gemini-3.1-flash-lite'
         ? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
         : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
     } else if (profile === 'preferred') {
-      base = [validPref, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+      base = [validPref, 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.8-flash'];
     } else {
       base = validPref === 'gemini-4-argon'
-        ? ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-        : ['gemini-3.8-flash', validPref, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+        ? ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+        : ['gemini-3.8-flash', validPref, 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
     }
     return Array.from(new Set(base));
   }
 
   function buildGeminiAttemptsForModels(models, apiKey, rawBase64, detectedMime, promptText, opts = {}) {
     const { isEscalation = false } = opts;
+    const isPdf = /pdf/i.test(String(detectedMime || ''));
     const attempts = [];
     for (const model of models) {
+      const isGemma = /^gemma-/i.test(model);
+      if (isGemma && isPdf) continue;
       // Browser-origin requests use :generateContent directly because /v1beta/interactions rejects custom Api-Revision header on CORS preflight
+      const gc = isGemma
+        ? { response_mime_type: 'application/json' }
+        : { response_mime_type: 'application/json', responseSchema: OCR_RESPONSE_SCHEMA };
       attempts.push({
         model,
         timeoutMs: isEscalation ? 38000 : 28000,
@@ -7043,7 +7165,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
             parts: [{ text: 'You are a deterministic bilingual (Bangla NFC & English) OCR engine for Bangladeshi NID cards and Birth Registration Certificates. Output 100% verbatim text, strict Visarga (মোঃ/মোছাঃ/মোসাঃ/আঃ), never fabricate unreadable fields, and return valid JSON matching schema.' }]
           },
           contents: [{ parts: [{ text: promptText }, { inline_data: { mime_type: detectedMime, data: rawBase64 } }] }],
-          generationConfig: { response_mime_type: 'application/json', responseSchema: OCR_RESPONSE_SCHEMA }
+          generationConfig: gc
         }
       });
     }
@@ -7297,7 +7419,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function completeBilingualWithGemini(geminiKey, partialData, preferredModel = DEFAULT_GEMINI_MODEL) {
     if (!geminiKey || !partialData || !needsIntelligentCompletion(partialData)) return partialData;
-    const models = [normalizeModelId(preferredModel || DEFAULT_GEMINI_MODEL), 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter((v, i, a) => v && v.startsWith('gemini-') && a.indexOf(v) === i);
+    const models = [normalizeModelId(preferredModel || DEFAULT_GEMINI_MODEL), 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemma-4-26b-a4b-it', 'gemini-3-flash-preview'].filter((v, i, a) => v && /^(?:gemini-|gemma-)/i.test(v) && a.indexOf(v) === i);
     const compPrompt = buildBilingualCompletionPrompt(partialData);
     if (!compPrompt) return partialData;
     for (const model of models) {
@@ -7531,10 +7653,48 @@ ${JSON.stringify(sourceOnly)}`;
       dKey = gKey;
       gKey = '';
     }
-    const mode = ['economy', 'auto', 'gemini', 'gemini_lite', 'deepseek'].includes(aiProvider) ? aiProvider : 'economy';
+    const mode = ['economy', 'auto', 'gemini', 'gemini_lite', 'gemini_free', 'deepseek'].includes(aiProvider) ? aiProvider : 'economy';
     const keySlot = ['auto', 'gemini', 'deepseek'].includes(defaultKeySlot) ? defaultKeySlot : 'deepseek';
     const prefGemRaw = normalizeModelId(geminiModel);
-    const prefGemModel = prefGemRaw.startsWith('gemini-') ? prefGemRaw : DEFAULT_GEMINI_MODEL;
+    const prefGemModel = /^(?:gemini-|gemma-)/i.test(prefGemRaw) ? prefGemRaw : DEFAULT_GEMINI_MODEL;
+
+    // Server-key-first zero-key OCR bridge: when no raw browser key is stored, route through authenticated Edge Worker /api/ocr-nid
+    if (!gKey && !dKey && typeof getBookmarkletApiHeaders === 'function') {
+      const rCode = typeof roomCode === 'string' ? roomCode : 'FC-101';
+      const authHdrs = getBookmarkletApiHeaders(rCode);
+      if (authHdrs['x-device-session'] || authHdrs['x-collector-token']) {
+        emit(38, '🔐 সার্ভার-কী (Edge Worker) দিয়ে নিরাপদ OCR চলছে...');
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const tm = ctrl ? setTimeout(() => ctrl.abort(), 45000) : null;
+        try {
+          const ocrEdgeUrl = 'https://familycard-10n.pages.dev/api/ocr-nid';
+          const edgeRes = await (typeof fetchBookmarkletApi === 'function' ? fetchBookmarkletApi : fetch)(ocrEdgeUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHdrs },
+            body: JSON.stringify({
+              imageBase64: `data:${detectedMime || 'image/jpeg'};base64,${rawBase64}`,
+              mimeType: detectedMime || 'image/jpeg',
+              aiProvider: mode,
+              defaultKeySlot: keySlot,
+              geminiModel: prefGemModel,
+              deepseekModel,
+              docType,
+              room: rCode
+            }),
+            ...(ctrl ? { signal: ctrl.signal } : {})
+          });
+          if (tm) clearTimeout(tm);
+          const edgeJson = await edgeRes.json().catch(() => null);
+          if (edgeRes.ok && edgeJson?.success && edgeJson.data) {
+            return edgeJson.data;
+          }
+          throw new Error(edgeJson?.error || `সার্ভার OCR ত্রুটি (HTTP ${edgeRes.status}) — অথবা AI ট্যাবে নিজের ফ্রি Gemini Key দিন।`);
+        } catch (edgeErr) {
+          if (tm) clearTimeout(tm);
+          throw edgeErr;
+        }
+      }
+    }
 
     const finalizeWithDeepSeekIfNeeded = async (resObj) => {
       let cur = resObj;
@@ -7570,6 +7730,19 @@ ${JSON.stringify(sourceOnly)}`;
           throw new Error(`DeepSeek API সরাসরি ইমেজ OCR (image_url) সাপোর্ট করে না — অনুগ্রহ করে Gemini API Key যুক্ত করুন, তাহলে Gemini ছবি পড়ে DeepSeek-এর বুদ্ধিমত্তায় সম্পূর্ণ বাংলা ও ইংরেজি JSON তৈরি করবে। (${dsErr.message})`);
         }
         throw dsErr;
+      }
+    }
+    if (mode === 'gemini_free') {
+      if (!gKey) throw new Error('ফ্রি Gemini API Key দেওয়া হয়নি!');
+      emit(35, '🆓 Gemini ফ্রি মডেল (3.1 / 3.5 Lite) দিয়ে বিশ্লেষণ চলছে...');
+      const primaryFree = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'free_ocr', prefGemModel, { docType });
+      if (!needsAccurateEscalation(primaryFree, docType)) return await finalizeWithDeepSeekIfNeeded(primaryFree);
+      try {
+        emit(72, '🆓 আরও নিখুঁত করতে Gemini 3 Flash (Free) দিয়ে যাচাই চলছে...');
+        const escFree = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'free_escalate', prefGemModel, { docType, isEscalation: true });
+        return await finalizeWithDeepSeekIfNeeded(mergeOcrResults(primaryFree, escFree, docType));
+      } catch (_) {
+        return await finalizeWithDeepSeekIfNeeded(primaryFree);
       }
     }
     if (mode === 'gemini_lite') {

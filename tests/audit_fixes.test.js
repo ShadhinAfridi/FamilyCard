@@ -265,7 +265,14 @@ test('Security & config checks: capture/PDF inputs, manifest host_permissions, C
   assert.ok(!manifest.host_permissions.some((h) => /firestore\.googleapis\.com|web\.app|firebaseapp\.com/i.test(h)), 'manifest.host_permissions must not retain removed Firebase hosts');
 
   const headersFile = readRepoFile('public/_headers');
-  assert.match(headersFile, /Access-Control-Allow-Origin:\s*\*/);
+  assert.doesNotMatch(headersFile, /Access-Control-Allow-Origin:\s*\*/, 'public/_headers must NOT expose wildcard CORS *');
+  assert.match(headersFile, /Access-Control-Allow-Origin:\s*https:\/\/fc\.bhata\.gov\.bd/);
+  assert.match(headersFile, /Strict-Transport-Security:/);
+  assert.match(headersFile, /Content-Security-Policy:/);
+  assert.match(headersFile, /X-Frame-Options:\s*DENY/);
+  assert.match(headersFile, /X-Content-Type-Options:\s*nosniff/);
+  assert.match(headersFile, /Referrer-Policy:\s*no-referrer/);
+  assert.match(headersFile, /X-Robots-Tag:\s*noindex/);
   assert.match(headersFile, /\/bookmarklet\/\*/);
 
   const bmHtml = readRepoFile('bookmarklet/index.html');
@@ -10598,4 +10605,217 @@ test('Live Portal Auto-Pilot & Per-Page AI Supervisor: outer card tab="0" exclus
   };
   assert.deepEqual({ ...turnSandbox.detectHumanVerificationChallenge(liveTurnstilePanel) }, { required: true, solved: false, type: 'cloudflare' });
   assert.doesNotMatch(bmJs, /(?:captcha-checkbox|manual-captcha)[^;\n]*\.click\(/, 'Must NEVER auto-click CAPTCHA/Turnstile checkboxes');
+});
+
+test('Gemini Free Mode & Verified Free Models across Bookmarklet, Room, Clone App, Worker, Server & Extension', () => {
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+  const wrkJs = readRepoFile('cloudflare/worker.js');
+  const srvJs = readRepoFile('server/server.js');
+  const bgJs = readRepoFile('extension/background.js');
+  const webHtml = readRepoFile('public/index.html');
+  const webJs = readRepoFile('public/app.js');
+  const oaHtml = readRepoFile('public/online-application-family-card/index.html');
+  const oaJs = readRepoFile('public/online-application-family-card/app.js');
+  const popHtml = readRepoFile('extension/popup.html');
+
+  // 1. UI exposes gemini_free strategy, 1-click free preset, and verified free models (3.1/3.5 Lite, 3 Flash Preview, Gemma 4)
+  for (const src of [bmJs, webHtml, oaHtml, popHtml]) {
+    assert.match(src, /value="gemini_free"/);
+    assert.match(src, /value="gemini-3\.1-flash-lite"/);
+    assert.match(src, /value="gemini-3\.5-flash-lite"/);
+    assert.match(src, /value="gemini-3-flash-preview"/);
+    assert.match(src, /value="gemma-4-26b-a4b-it"/);
+    assert.match(src, /value="gemma-4-31b-it"/);
+  }
+  assert.match(bmJs, /id="fc-bm-btn-free-preset"/);
+  assert.match(webHtml, /id="btnFreeGeminiPreset"/);
+  assert.match(webJs, /getElementById\('btnFreeGeminiPreset'\)/);
+  assert.match(oaHtml, /id="oaGeminiModel"/);
+  assert.match(oaHtml, /id="btnOaFreeGeminiPreset"/);
+  assert.match(oaJs, /\$\('oaGeminiModel'\)/);
+
+  // 2. normalizeModelId, getOrderedGeminiModels ('free_ocr' / 'free_escalate'), Gemma PDF skip & AQ. key redaction
+  const bmUnit = extractDeclCode(bmJs, [
+    'DEFAULT_GEMINI_MODEL',
+    'OCR_RESPONSE_SCHEMA',
+    'normalizeModelId',
+    'sanitizeOcrSecretText',
+    'getOrderedGeminiModels',
+    'buildGeminiAttemptsForModels',
+  ]);
+  const ctx = createSandbox();
+  vm.runInContext(bmUnit, ctx);
+  assert.equal(ctx.normalizeModelId('gemma-4-26b-a4b-it'), 'gemma-4-26b-a4b-it');
+  assert.equal(ctx.normalizeModelId('gemma-4-31b-it'), 'gemma-4-31b-it');
+  assert.equal(ctx.normalizeModelId('gemini-3-flash-preview'), 'gemini-3-flash-preview');
+  assert.deepEqual(
+    ctx.getOrderedGeminiModels('free_ocr', 'gemini-3.1-flash-lite'),
+    ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview']
+  );
+  assert.deepEqual(
+    ctx.getOrderedGeminiModels('free_escalate', 'gemini-3.1-flash-lite'),
+    ['gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']
+  );
+
+  // Gemma 4 must be skipped for PDFs and omit responseSchema on images
+  const pdfAttempts = ctx.buildGeminiAttemptsForModels(['gemma-4-26b-a4b-it', 'gemini-3.1-flash-lite'], 'AQ.TestFreeKey1234567890', 'AAAA', 'application/pdf', 'extract');
+  assert.equal(pdfAttempts.length, 1);
+  assert.equal(pdfAttempts[0].model, 'gemini-3.1-flash-lite');
+  const imgAttempts = ctx.buildGeminiAttemptsForModels(['gemma-4-26b-a4b-it'], 'AQ.TestFreeKey1234567890', 'AAAA', 'image/jpeg', 'extract');
+  assert.equal(imgAttempts.length, 1);
+  assert.equal(imgAttempts[0].body.generationConfig.responseSchema, undefined);
+
+  // Redacts both AIza... and AQ.... free API keys
+  assert.match(ctx.sanitizeOcrSecretText('failed with AQ.FakeTestKey1234567890abcdef'), /AQ\.\*\*\*REDACTED\*\*\*/);
+  assert.doesNotMatch(ctx.sanitizeOcrSecretText('failed with AQ.FakeTestKey1234567890abcdef'), /FakeTestKey/);
+
+  // 3. Worker, Server & Extension all accept gemini_free in their provider whitelists & supervisor routing
+  for (const src of [wrkJs, srvJs, bgJs]) {
+    assert.match(src, /['"]gemini_free['"]/);
+    assert.match(src, /free_ocr/);
+    assert.match(src, /gemma-4-26b-a4b-it/);
+  }
+});
+
+test('Security Hardening (Phases 1-3): strict CORS allowlist, security headers/CSP, bookmarklet domain+SHA256 integrity, instant collector revocation, coordinator-only pairing & /api/auth/logout', async () => {
+  const wrkJs = readRepoFile('cloudflare/worker.js');
+  const loaderJs = readRepoFile('public/bookmarklet/loader.min.js');
+  const bmJs = readRepoFile('bookmarklet/bookmarklet.js');
+  const manifestRaw = readRepoFile('public/bookmarklet/manifest.json');
+  const appMinRaw = readRepoFile('public/bookmarklet/app.min.js');
+
+  // 1. Bookmarklet manifest.json SHA-256 matches app.min.js exactly, and loader/bookmarklet enforce domain allowlist + SHA-256
+  const manifest = JSON.parse(manifestRaw);
+  const actualSha = crypto.createHash('sha256').update(appMinRaw, 'utf8').digest('hex');
+  assert.equal(manifest.sha256, actualSha, 'public/bookmarklet/manifest.json sha256 must match app.min.js');
+  assert.match(loaderJs, /fc\\\.bhata\\\.gov\\\.bd/);
+  assert.match(loaderJs, /crypto\.subtle\.digest\('SHA-256'/);
+  assert.match(bmJs, /fc\\\.bhata\\\.gov\\\.bd/);
+  assert.match(bmJs, /id="fc-bm-btn-secure-logout"/);
+  assert.match(bmJs, /id="fc-bm-ephemeral-keys"/);
+
+  // 2. Worker live security tests via sandboxed fetch()
+  const modBody = wrkJs.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = createSandbox({
+    Response, Request, Headers, AbortController, crypto, TextEncoder,
+    fetch: async () => new Response('{}', { status: 404 })
+  });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+
+  const mockR2 = createMockR2Bucket({});
+  const secEnv = {
+    FC_ENVIRONMENT: 'production',
+    FC_ADMIN_TOKEN: 'admin-super-secret-999',
+    FC_COLLECTOR_ROOM_TOKENS: JSON.stringify({ 'FC-101': ['coord-token-101'] }),
+    GEMINI_API_KEY: 'AIzaFakeEnvKeyForTestOnly',
+    FC_MEDIA: mockR2,
+    ASSETS: { fetch: async () => new Response('ok') }
+  };
+
+  // 2a. Disallowed Origin rejected with 403 and NO Access-Control-Allow-Origin header
+  const badCorsRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/info', {
+    method: 'GET',
+    headers: { Origin: 'https://evil-phishing.example' }
+  }), secEnv);
+  assert.equal(badCorsRes.status, 403);
+  assert.equal(badCorsRes.headers.get('Access-Control-Allow-Origin'), null);
+
+  // 2b. Allowed Origin (fc.bhata.gov.bd) gets reflected ACAO + security headers, and public /api/info hides secret flags
+  const goodInfoRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/info', {
+    method: 'GET',
+    headers: { Origin: 'https://fc.bhata.gov.bd' }
+  }), secEnv);
+  assert.equal(goodInfoRes.status, 200);
+  assert.equal(goodInfoRes.headers.get('Access-Control-Allow-Origin'), 'https://fc.bhata.gov.bd');
+  assert.equal(goodInfoRes.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(goodInfoRes.headers.get('Referrer-Policy'), 'no-referrer');
+  const publicInfo = await goodInfoRes.json();
+  assert.equal(publicInfo.hasEnvApiKey, undefined, 'Public /api/info must not expose hasEnvApiKey');
+  assert.equal(publicInfo.hasR2Storage, undefined, 'Public /api/info must not expose hasR2Storage');
+
+  // 2c. Coordinator mints pairing code -> collector redeems -> collector gets device session
+  const pairMintRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/pairing-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-collector-token': 'coord-token-101' },
+    body: JSON.stringify({ room: 'FC-101', collectorName: 'রহিম' })
+  }), secEnv);
+  assert.equal(pairMintRes.status, 200);
+  const { code } = await pairMintRes.json();
+  assert.ok(code && code.length >= 8);
+
+  const pairRedeemRes = await wCtx.__workerExport.fetch(new Request(`https://familycard-10n.pages.dev/api/pairing-code?code=${code}`), secEnv);
+  assert.equal(pairRedeemRes.status, 200);
+  const { sessionToken } = await pairRedeemRes.json();
+  assert.ok(sessionToken);
+
+  // 2d. Regular collector device session CANNOT mint new pairing codes (403)
+  const colMintRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/pairing-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-device-session': sessionToken },
+    body: JSON.stringify({ room: 'FC-101', collectorName: 'অন্যজন' })
+  }), secEnv);
+  assert.equal(colMintRes.status, 403, 'Regular collector device session must not mint pairing codes');
+
+  // 2e. Blocking collector instantly invalidates their active device session (no 8-hour grace window!)
+  await mockR2.put('collector_access/FC-101.json', JSON.stringify({ room_code: 'FC-101', blocked_collectors: ['রহিম'] }));
+  const blockedRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101', {
+    method: 'GET',
+    headers: { 'x-fc-room': 'FC-101', 'x-device-session': sessionToken }
+  }), secEnv);
+  assert.equal(blockedRes.status, 403, 'Blocked collector active session must be rejected immediately');
+
+  // 2f. /api/auth/logout deletes active session immediately
+  const pairMint2 = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/pairing-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-collector-token': 'coord-token-101' },
+    body: JSON.stringify({ room: 'FC-101', collectorName: 'করিম' })
+  }), secEnv);
+  const { code: code2 } = await pairMint2.json();
+  const { sessionToken: tok2 } = await (await wCtx.__workerExport.fetch(new Request(`https://familycard-10n.pages.dev/api/pairing-code?code=${code2}`), secEnv)).json();
+  const logoutRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/auth/logout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-device-session': tok2 },
+    body: JSON.stringify({ room: 'FC-101' })
+  }), secEnv);
+  assert.equal(logoutRes.status, 200);
+  const afterLogoutRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101', {
+    method: 'GET',
+    headers: { 'x-fc-room': 'FC-101', 'x-device-session': tok2 }
+  }), secEnv);
+  assert.equal(afterLogoutRes.status, 403, 'Logged-out session token must be rejected immediately');
+
+  // 2g. Global body size cap rejects >512 KB writes on /api/room-messages with 413
+  const hugeMsgRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/room-messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': String(900 * 1024), 'x-fc-room': 'FC-101', 'x-collector-token': 'coord-token-101' },
+    body: JSON.stringify({ room: 'FC-101', text: 'x' })
+  }), secEnv);
+  assert.equal(hugeMsgRes.status, 413, 'Oversized non-media API payload must be rejected with 413');
+
+  // 2h. Coordinator /api/auth/revoke-room invalidates all existing sessions in that room instantly
+  const pairMint3 = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/pairing-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-collector-token': 'coord-token-101' },
+    body: JSON.stringify({ room: 'FC-101', collectorName: 'সালাম' })
+  }), secEnv);
+  const { code: code3 } = await pairMint3.json();
+  const { sessionToken: tok3 } = await (await wCtx.__workerExport.fetch(new Request(`https://familycard-10n.pages.dev/api/pairing-code?code=${code3}`), secEnv)).json();
+  await new Promise((r) => setTimeout(r, 15));
+  const revokeAllRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/auth/revoke-room', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-collector-token': 'coord-token-101' },
+    body: JSON.stringify({ room: 'FC-101' })
+  }), secEnv);
+  assert.equal(revokeAllRes.status, 200);
+  const afterRevokeAllRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101', {
+    method: 'GET',
+    headers: { 'x-fc-room': 'FC-101', 'x-device-session': tok3 }
+  }), secEnv);
+  assert.equal(afterRevokeAllRes.status, 403, 'Room-wide revocation must immediately reject pre-existing sessions');
+
+  // 3. Server-key-first zero-key bookmarklet OCR bridge & Clone App revoke-all-devices control
+  assert.match(bmJs, /function hasAuthenticatedEdgeRoomSession\(/);
+  assert.match(bmJs, /https:\/\/familycard-10n\.pages\.dev\/api\/ocr-nid/);
+  assert.match(readRepoFile('public/online-application-family-card/index.html'), /id="btnOaRevokeAllRoomDevices"/);
+  assert.match(readRepoFile('public/online-application-family-card/app.js'), /\/api\/auth\/revoke-room/);
 });

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import * as Terser from 'terser';
 
@@ -56,6 +57,13 @@ async function build() {
 
   // 1. Pure minified JS (compact UTF-8 for remote <script src> and mobile loader)
   const rawMinCode = minResult.code;
+  const appSha256 = crypto.createHash('sha256').update(rawMinCode, 'utf8').digest('hex');
+  const manifestJson = JSON.stringify({
+    version: '2.0.0',
+    sha256: appSha256,
+    bytes: Buffer.byteLength(rawMinCode, 'utf8'),
+    builtAt: new Date().toISOString()
+  }, null, 2);
 
   // 2. Full inline bookmarklet (ascii_only pass prevents %E0%A6%... UTF-8 URI inflation on desktop drag & drop)
   const asciiUriMin = await Terser.minify(rawMinCode, {
@@ -65,8 +73,8 @@ async function build() {
   });
   const bookmarkletCode = 'javascript:' + encodeURI((asciiUriMin && asciiUriMin.code) || rawMinCode).replace(/#/g, '%23');
 
-  // 3. Tiny 1-line Mobile Chrome Loader Bookmarklet (Hardened: in-flight lock + visual toast + Cache API / localStorage fallback)
-  const mobileLoaderCode = "javascript:!function(){if(window.__fcOpenModal)return void window.__fcOpenModal();if(window.__fcBmL)return;window.__fcBmL=1;var k='fc_app_v19',u='https://familycard-10n.pages.dev/bookmarklet/app.min.js',c=null,d=document,b=d.body||d.documentElement,ld=d.createElement('div');try{c=localStorage.getItem(k)}catch(e){}ld.textContent='⏳ Family Card সহকারী লোড হচ্ছে...';ld.style.cssText='position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#0f172a;color:#fff;padding:8px 14px;border-radius:999px;font:700 12px/1.3 sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.35)';if(b)try{b.appendChild(ld)}catch(e){}var cl=function(){window.__fcBmL=0;try{if(ld&&ld.parentNode)ld.parentNode.removeChild(ld)}catch(e){}},f=function(url,ms){var ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},ms):0;return fetch(url+'?t='+Date.now(),ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'}).then(function(r){clearTimeout(tm);if(!r.ok)throw 0;return r.text()}).then(function(t){if(!t||t.length<=999||/^\\s*</.test(t))throw 0;return t}).catch(function(e){clearTimeout(tm);throw e})},sv=function(t){try{if(window.caches)caches.open('fc_bm_v19').then(function(ch){ch.put(u,new Response(t,{headers:{'Content-Type':'application/javascript'}}))}).catch(function(){})}catch(e){}try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t)}catch(e){}};f(u,6000).catch(function(){return f(u,4500)}).then(function(t){cl();sv(t);(0,eval)(t)}).catch(function(){if(c&&c.length>999&&!/^\\s*</.test(c)){cl();try{(0,eval)(c);return}catch(e){}}var rn=function(){cl();var s=d.createElement('script');s.src=u+'?t='+Date.now();(d.head||b).appendChild(s)};try{if(window.caches){caches.open('fc_bm_v19').then(function(ch){return ch.match(u)}).then(function(r){return r?r.text():Promise.reject(0)}).then(function(t){cl();(0,eval)(t)}).catch(rn)}else rn()}catch(e){rn()}})}();";
+  // 3. Hardened 1-line Mobile Chrome Loader Bookmarklet (Domain allowlist + SHA-256 integrity verification + in-flight lock + Cache API / localStorage fallback)
+  const mobileLoaderCode = "javascript:!function(){var h=String(location.hostname||'').toLowerCase();if(!/^(?:fc\\.bhata\\.gov\\.bd|familycard-10n\\.pages\\.dev|[a-z0-9-]+\\.familycard-10n\\.pages\\.dev|localhost|127\\.0\\.0\\.1)$/.test(h))return void alert('🔒 Family Card সহকারী শুধু fc.bhata.gov.bd পোর্টালে কাজ করে!');if(window.__fcOpenModal)return void window.__fcOpenModal();if(window.__fcBmL)return;window.__fcBmL=1;var k='fc_app_v19',kh='fc_app_v19_sha',u='https://familycard-10n.pages.dev/bookmarklet/app.min.js',mu='https://familycard-10n.pages.dev/bookmarklet/manifest.json',c=null,chash='',d=document,b=d.body||d.documentElement,ld=d.createElement('div');try{c=localStorage.getItem(k)}catch(e){}try{chash=localStorage.getItem(kh)||''}catch(e){}ld.textContent='⏳ Family Card সহকারী যাচাই ও লোড হচ্ছে...';ld.style.cssText='position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#0f172a;color:#fff;padding:8px 14px;border-radius:999px;font:700 12px/1.3 sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.35)';if(b)try{b.appendChild(ld)}catch(e){}var cl=function(){window.__fcBmL=0;try{if(ld&&ld.parentNode)ld.parentNode.removeChild(ld)}catch(e){}},vh=function(t,exp){if(!exp||!window.crypto||!crypto.subtle||typeof TextEncoder==='undefined')return Promise.resolve(!exp);return crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)).then(function(buf){var got=Array.from(new Uint8Array(buf),function(x){return x.toString(16).padStart(2,'0')}).join('');return got===String(exp).toLowerCase()}).catch(function(){return false})},ft=function(url,ms){var ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},ms):0;return fetch(url+'?t='+Date.now(),ac?{signal:ac.signal,cache:'no-store'}:{cache:'no-store'}).then(function(r){clearTimeout(tm);if(!r.ok)throw 0;return r.text()}).catch(function(e){clearTimeout(tm);throw e})},f=function(ms){return Promise.all([ft(u,ms),ft(mu,ms).then(function(s){return JSON.parse(s)}).catch(function(){return null})]).then(function(res){var t=res[0],m=res[1];if(!t||t.length<=999||/^\\s*</.test(t))throw 0;var exp=m&&m.sha256?m.sha256:'';return vh(t,exp).then(function(ok){if(!ok)throw new Error('integrity_mismatch');return{t:t,sha:exp}})})},sv=function(t,sha){try{if(window.caches)caches.open('fc_bm_v19').then(function(ch){ch.put(u,new Response(t,{headers:{'Content-Type':'application/javascript'}}))}).catch(function(){})}catch(e){}try{localStorage.removeItem('fc_app_v18');localStorage.removeItem('fc_app_v15');localStorage.setItem(k,t);if(sha)localStorage.setItem(kh,sha)}catch(e){}};f(6000).catch(function(){return f(4500)}).then(function(o){cl();sv(o.t,o.sha);(0,eval)(o.t)}).catch(function(){var runCached=function(code){if(!code||code.length<=999||/^\\s*</.test(code))return Promise.reject(0);if(!chash)return Promise.reject(0);return vh(code,chash).then(function(ok){if(!ok)throw 0;cl();(0,eval)(code)})};runCached(c).catch(function(){var rn=function(){cl();alert('⚠️ সার্ভার থেকে নিরাপদ লোড ব্যর্থ হয়েছে — আবার চেষ্টা করুন।')};try{if(window.caches&&chash){caches.open('fc_bm_v19').then(function(ch){return ch.match(u)}).then(function(r){return r?r.text():Promise.reject(0)}).then(runCached).catch(rn)}else rn()}catch(e){rn()}})})}();";
 
   // 4. Tampermonkey / Violentmonkey Userscript for automatic execution on mobile & desktop
   const userScriptHeader = `// ==UserScript==
@@ -88,6 +96,8 @@ async function build() {
 
   const distAppMinPath = path.join(rootDir, 'bookmarklet', 'app.min.js');
   const distLoaderPath = path.join(rootDir, 'bookmarklet', 'loader.min.js');
+  const distManifestPath = path.join(rootDir, 'bookmarklet', 'manifest.json');
+  const publicManifestPath = path.join(rootDir, 'public', 'bookmarklet', 'manifest.json');
   const distUserScriptPath = path.join(rootDir, 'bookmarklet', 'familycard.user.js');
   const srcIndexPath = path.join(rootDir, 'bookmarklet', 'index.html');
   const publicIndexPath = path.join(rootDir, 'public', 'bookmarklet', 'index.html');
@@ -98,6 +108,7 @@ async function build() {
   fs.writeFileSync(distMinPath, bookmarkletCode, 'utf8');
   fs.writeFileSync(distAppMinPath, rawMinCode, 'utf8');
   fs.writeFileSync(distLoaderPath, mobileLoaderCode, 'utf8');
+  fs.writeFileSync(distManifestPath, manifestJson, 'utf8');
   fs.writeFileSync(distUserScriptPath, userScriptCode, 'utf8');
   console.log(`[Build] Written ${distMinPath} (${bookmarkletCode.length} chars)`);
 
@@ -109,6 +120,9 @@ async function build() {
 
   fs.writeFileSync(publicLoaderPath, mobileLoaderCode, 'utf8');
   console.log(`[Build] Written ${publicLoaderPath} (${mobileLoaderCode.length} chars - 1-line mobile loader)`);
+
+  fs.writeFileSync(publicManifestPath, manifestJson, 'utf8');
+  console.log(`[Build] Written ${publicManifestPath} (sha256: ${appSha256.slice(0, 16)}...)`);
 
   fs.writeFileSync(publicUserScriptPath, userScriptCode, 'utf8');
   console.log(`[Build] Written ${publicUserScriptPath} (${userScriptCode.length} chars - Userscript)`);

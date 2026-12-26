@@ -4,10 +4,67 @@
 const PRIMARY_ORIGIN = 'https://familycard-10n.pages.dev';
 
 const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Origin': 'https://familycard-10n.pages.dev',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-device-session, x-fc-room, x-fc-client, x-admin-token, x-migrate-secret'
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-device-session, x-fc-room, x-fc-client, x-admin-token, x-migrate-secret',
+  'Vary': 'Origin'
 };
+
+function isAllowedCorsOrigin(origin, env = {}) {
+  const o = String(origin || '').trim();
+  if (!o) return true;
+  if (o === PRIMARY_ORIGIN || o === 'https://fc.bhata.gov.bd') return true;
+  if (/^https:\/\/[a-z0-9-]+\.familycard-10n\.pages\.dev$/i.test(o)) return true;
+  if (/^chrome-extension:\/\/[a-p]{32}$/i.test(o)) return true;
+  const isDev = String(env?.FC_ENVIRONMENT || '').toLowerCase() === 'development'
+    || String(env?.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV || '').toLowerCase() === 'true';
+  if (isDev && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(o)) return true;
+  const extras = String(env?.FC_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (extras.includes(o)) return true;
+  return false;
+}
+
+function buildSecurityResponseHeaders(baseHeaders, request, env = {}, isBookmarkletAsset = false) {
+  const out = new Headers(baseHeaders || {});
+  const reqOrigin = String(request?.headers?.get?.('Origin') || '').trim();
+  if (reqOrigin) {
+    if (isAllowedCorsOrigin(reqOrigin, env) || (isBookmarkletAsset && reqOrigin === 'https://fc.bhata.gov.bd')) {
+      out.set('Access-Control-Allow-Origin', reqOrigin);
+    } else {
+      out.delete('Access-Control-Allow-Origin');
+    }
+  } else {
+    out.set('Access-Control-Allow-Origin', PRIMARY_ORIGIN);
+  }
+  const prevVary = out.get('Vary') || '';
+  if (!/\borigin\b/i.test(prevVary)) {
+    out.set('Vary', prevVary ? `${prevVary}, Origin` : 'Origin');
+  }
+  out.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  out.set('X-Content-Type-Options', 'nosniff');
+  out.set('Referrer-Policy', 'no-referrer');
+  out.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  if (!isBookmarkletAsset) {
+    out.set('X-Frame-Options', 'DENY');
+  }
+  return out;
+}
+
+async function timingSafeEqualStr(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb) return false;
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(sa)),
+    crypto.subtle.digest('SHA-256', enc.encode(sb))
+  ]);
+  const ua = new Uint8Array(ha);
+  const ub = new Uint8Array(hb);
+  let diff = 0;
+  for (let i = 0; i < ua.length; i++) diff |= (ua[i] ^ ub[i]);
+  return diff === 0;
+}
 
 const R2_HOUSES_INDEX_KEY = 'indexes/houses_compact.json';
 const R2_APPS_INDEX_KEY = 'indexes/apps_summary.json';
@@ -17,6 +74,31 @@ const R2_LOGS_RECENT_KEY = 'indexes/logs_recent.json';
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
 const DEVICE_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const EVENT_TICKET_TTL_MS = 60 * 1000;
+let _lastAuthArtifactSweepMs = 0;
+
+async function sweepExpiredR2AuthArtifacts(env) {
+  const now = Date.now();
+  if ((now - _lastAuthArtifactSweepMs) < 30 * 60 * 1000) return 0;
+  _lastAuthArtifactSweepMs = now;
+  let deleted = 0;
+  try {
+    const bucket = getMediaBucket(env);
+    if (typeof bucket.list !== 'function' || typeof bucket.delete !== 'function') return 0;
+    for (const prefix of ['auth/event-tickets/', 'pairing/', 'auth/sessions/']) {
+      const listing = await bucket.list({ prefix, limit: 40 }).catch(() => null);
+      const objs = Array.isArray(listing?.objects) ? listing.objects : [];
+      for (const obj of objs) {
+        if (!obj?.key) continue;
+        const rec = await r2ReadJson(env, obj.key, null).catch(() => null);
+        if (!rec || (Number(rec.expiresAtMs || 0) > 0 && Number(rec.expiresAtMs) < now) || rec.used === true) {
+          await bucket.delete(obj.key).catch(() => {});
+          deleted++;
+        }
+      }
+    }
+  } catch (_) {}
+  return deleted;
+}
 
 function parseWorkerRoomTokenMap(raw = '') {
   let parsed;
@@ -379,6 +461,8 @@ const AI_MODEL_CATALOG = {
     id: 'gemini-3.1-flash-lite',
     label: 'Gemini 3.1 Flash-Lite',
     provider: 'gemini',
+    freeTier: true,
+    freeQuota: '15 RPM / 500 RPD',
     inputPer1M: 0.25,
     outputPer1M: 1.50,
     cacheReadPer1M: 0.025,
@@ -391,6 +475,8 @@ const AI_MODEL_CATALOG = {
     id: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash-Lite',
     provider: 'gemini',
+    freeTier: true,
+    freeQuota: '15 RPM / 500 RPD',
     inputPer1M: 0.30,
     outputPer1M: 2.50,
     cacheReadPer1M: 0.03,
@@ -399,10 +485,54 @@ const AI_MODEL_CATALOG = {
     rpd: '150K',
     estPer1kUsd: 1.11
   },
+  'gemini-3-flash-preview': {
+    id: 'gemini-3-flash-preview',
+    label: 'Gemini 3 Flash (Free)',
+    provider: 'gemini',
+    freeTier: true,
+    freeQuota: '5 RPM / 20 RPD',
+    inputPer1M: 0.50,
+    outputPer1M: 3.00,
+    cacheReadPer1M: 0.05,
+    rpm: '5 (Free)',
+    tpm: '250K',
+    rpd: '20 (Free)',
+    estPer1kUsd: 1.50
+  },
+  'gemma-4-26b-a4b-it': {
+    id: 'gemma-4-26b-a4b-it',
+    label: 'Gemma 4 26B (Free 14.4K/d)',
+    provider: 'gemini',
+    freeTier: true,
+    freeQuota: '30 RPM / 14.4K RPD',
+    inputPer1M: 0,
+    outputPer1M: 0,
+    cacheReadPer1M: 0,
+    rpm: '30 (Free)',
+    tpm: '16K',
+    rpd: '14.4K (Free)',
+    estPer1kUsd: 0
+  },
+  'gemma-4-31b-it': {
+    id: 'gemma-4-31b-it',
+    label: 'Gemma 4 31B (Free 14.4K/d)',
+    provider: 'gemini',
+    freeTier: true,
+    freeQuota: '30 RPM / 14.4K RPD',
+    inputPer1M: 0,
+    outputPer1M: 0,
+    cacheReadPer1M: 0,
+    rpm: '30 (Free)',
+    tpm: '16K',
+    rpd: '14.4K (Free)',
+    estPer1kUsd: 0
+  },
   'gemini-3.8-flash': {
     id: 'gemini-3.8-flash',
     label: 'Gemini 3.8 Flash',
     provider: 'gemini',
+    freeTier: true,
+    freeQuota: '5 RPM / 20 RPD',
     inputPer1M: 0.75,
     outputPer1M: 3.75,
     cacheReadPer1M: 0.075,
@@ -459,6 +589,9 @@ function isDeepSeekPeakUtc(nowMs = Date.now()) {
 function normalizeModelId(modelId) {
   const raw = String(modelId || '').toLowerCase();
   if (raw.includes('deepseek')) return 'deepseek-flash';
+  if (raw.includes('gemma-4-31b') || raw.includes('gemma-31b')) return 'gemma-4-31b-it';
+  if (raw.includes('gemma-4-26b') || raw.includes('gemma-26b') || raw.includes('gemma')) return 'gemma-4-26b-a4b-it';
+  if (raw.includes('3-flash') || raw.includes('3.0-flash')) return 'gemini-3-flash-preview';
   if (raw.includes('4-argon') || raw.includes('argon')) return 'gemini-4-argon';
   if (raw.includes('3.8-flash') || raw.includes('3.8')) return 'gemini-3.8-flash';
   if (raw.includes('3.1-flash-lite') || raw.includes('3.1')) return 'gemini-3.1-flash-lite';
@@ -3009,14 +3142,23 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
 
   const tryGemini = async () => {
     if (!geminiKey) return null;
-    const gemModels = Array.from(new Set([
-      prefGemModel === 'deepseek-flash' ? DEFAULT_GEMINI_MODEL : prefGemModel,
+    const isFreeMode = prefProvider === 'gemini_free';
+    const gemModels = Array.from(new Set(isFreeMode ? [
+      prefGemModel === 'deepseek-flash' ? 'gemini-3.1-flash-lite' : prefGemModel,
+      'gemini-3.1-flash-lite',
       'gemini-3.5-flash-lite',
-      'gemini-3.8-flash'
+      'gemma-4-26b-a4b-it',
+      'gemini-3-flash-preview'
+    ] : [
+      prefGemModel === 'deepseek-flash' ? DEFAULT_GEMINI_MODEL : prefGemModel,
+      'gemini-3.1-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemma-4-26b-a4b-it',
+      'gemini-3-flash-preview'
     ])).filter(Boolean);
     for (const model of gemModels) {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 4500);
+      const t = setTimeout(() => ctrl.abort(), 5000);
       try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
           method: 'POST',
@@ -3030,7 +3172,7 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
         });
         if (res.ok) {
           const data = await res.json();
-          const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const txt = (data?.candidates?.[0]?.content?.parts || []).filter(p => !p?.thought).map(p => p?.text || '').join('') || '';
           const parsed = parseAiJson(txt);
           if (parsed && typeof parsed === 'object') {
             return { ...parsed, model_used: model };
@@ -3044,7 +3186,7 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
     return null;
   };
 
-  const geminiFirst = prefProvider === 'gemini' || prefProvider === 'gemini_lite';
+  const geminiFirst = prefProvider === 'gemini' || prefProvider === 'gemini_lite' || prefProvider === 'gemini_free';
   if (geminiFirst) {
     return (await tryGemini()) || (await tryDeepSeek());
   }
@@ -3061,7 +3203,7 @@ async function scanHouseWallWithVision(houseImageDataUrl, currentWall = '', env 
   if (!geminiKey || rawImg.length > 2500000) return null;
   const m = rawImg.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
   if (!m) return null;
-  for (const model of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
+  for (const model of ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemma-4-26b-a4b-it', 'gemini-3-flash-preview']) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
@@ -3158,24 +3300,71 @@ async function handleSupervisorReview(payload, context = {}, env = {}) {
   };
 }
 
-export default {
-  async fetch(request, env, ctx) {
+async function handleWorkerFetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
+    const reqOrigin = String(request.headers.get('Origin') || '').trim();
+    const originAllowed = isAllowedCorsOrigin(reqOrigin, env);
 
-    // CORS preflight
+    // CORS preflight (strict origin allowlist)
     if (request.method === 'OPTIONS') {
+      if (reqOrigin && !originAllowed) {
+        return new Response(null, { status: 403 });
+      }
       return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    // Block cross-origin browser API calls from untrusted origins immediately
+    if (path.startsWith('/api/') && reqOrigin && !originAllowed) {
+      return Response.json(
+        { success: false, error: 'Cross-origin API access from this origin is not allowed.' },
+        { status: 403 }
+      );
     }
 
     const protectedPaths = new Set([
       '/api/cards', '/api/sync-card', '/api/houses', '/api/applications',
       '/api/room-messages', '/api/rooms', '/api/survey-timer', '/api/error-logs',
       '/api/events', '/api/events-ticket', '/api/pairing-code', '/api/collectors', '/api/ocr-nid', '/api/extract-nid',
-      '/api/supervisor-review'
+      '/api/supervisor-review', '/api/auth/logout', '/api/auth/revoke-room'
     ]);
     let authRoom = '';
     let authIsAdmin = false;
+    let authMethod = '';
+    let authSessionHash = '';
+    let authSessionCollector = '';
+    let authSessionScopes = [];
+
+    // Collector access control helpers (stored in Cloudflare R2 collector_access/{room}.json)
+    async function getRoomBlockedCollectors(roomCode) {
+      const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
+      try {
+        const doc = await r2ReadJson(env, `collector_access/${cleanRoom}.json`, null);
+        if (doc && Array.isArray(doc.blocked_collectors)) {
+          return doc.blocked_collectors.map((x) => String(x || '').trim()).filter(Boolean);
+        }
+        return [];
+      } catch (err) {
+        console.warn('[CollectorAccess] read warning:', err?.message || err);
+        return [];
+      }
+    }
+
+    async function saveRoomBlockedCollectors(roomCode, list) {
+      const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
+      const unique = Array.from(new Set((list || []).map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 60);
+      try {
+        await r2PutJson(env, `collector_access/${cleanRoom}.json`, {
+          room_code: cleanRoom,
+          blocked_collectors: unique,
+          updated_at_ms: Date.now()
+        });
+        return { ok: true, blocked: unique };
+      } catch (err) {
+        return { ok: false, blocked: unique, error: err?.message || 'collector_access R2 write failure' };
+      }
+    }
+
     if ([...protectedPaths].some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) {
       const isPairingExchange = path === '/api/pairing-code' && request.method === 'GET';
       const adminToken = String(env.FC_ADMIN_TOKEN || '').trim();
@@ -3208,28 +3397,65 @@ export default {
             : (path.startsWith('/api/ocr-nid') || path.startsWith('/api/extract-nid'))
               ? 'ocr'
               : 'room';
-      authIsAdmin = Boolean(adminToken && suppliedAdmin && suppliedAdmin === adminToken);
+      authIsAdmin = Boolean(adminToken && suppliedAdmin && await timingSafeEqualStr(suppliedAdmin, adminToken));
       const localDevelopmentAllowed = String(env.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV || '').toLowerCase() === 'true'
         && String(env.FC_ENVIRONMENT || '').toLowerCase() === 'development';
-      let authorized = isPairingExchange || authIsAdmin || localDevelopmentAllowed;
+      let authorized = false;
+      if (isPairingExchange) { authorized = true; authMethod = 'pairing_exchange'; }
+      else if (authIsAdmin) { authorized = true; authMethod = 'admin'; }
+      else if (localDevelopmentAllowed) { authorized = true; authMethod = 'local_dev'; }
       if (!authorized && supplied && authRoom) {
         if (request.headers.get('x-device-session')) {
           try {
             const tokenHash = await hashWorkerDeviceSessionToken(supplied);
             const session = await r2ReadJson(env, `auth/sessions/${tokenHash}.json`, null);
-            authorized = Boolean(
+            const isLogoutPath = path === '/api/auth/logout';
+            const baseValid = Boolean(
               session
               && normalizeWorkerRoomCode(session.room) === authRoom
               && Number(session.expiresAtMs || 0) > Date.now()
-              && Array.isArray(session.scopes)
-              && session.scopes.includes(requiredScope)
+              && (isLogoutPath || (Array.isArray(session.scopes) && session.scopes.includes(requiredScope)))
             );
+            if (baseValid) {
+              // Enforce room-wide revocation timestamp & instant blocked-collector revocation
+              const revDoc = await r2ReadJson(env, `auth/room_revocations/${authRoom}.json`, null).catch(() => null);
+              const revokedBeforeMs = Number(revDoc?.revokedBeforeMs || 0);
+              const sessionRevokedByRoom = revokedBeforeMs > 0 && Number(session.createdAtMs || 0) < revokedBeforeMs;
+              const sessCol = String(session.collectorName || '').trim();
+              let sessBlocked = false;
+              if (!isLogoutPath && sessCol) {
+                const blockedList = await getRoomBlockedCollectors(authRoom);
+                sessBlocked = blockedList.some((b) => b.toLowerCase() === sessCol.toLowerCase());
+              }
+              if (sessionRevokedByRoom || sessBlocked) {
+                const delRevoked = getMediaBucket(env).delete(`auth/sessions/${tokenHash}.json`).catch(() => {});
+                if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delRevoked);
+                else await delRevoked;
+                return Response.json(
+                  { success: false, error: sessBlocked ? `সহকারী "${sessCol}"-এর অ্যাক্সেস কোঅর্ডিনেটর কর্তৃক স্থগিত করা হয়েছে।` : 'সেশনটি বাতিল করা হয়েছে — অনুগ্রহ করে পুনরায় পেয়ার করুন।' },
+                  { status: 403, headers: CORS_HEADERS }
+                );
+              }
+              authorized = true;
+              authMethod = 'device_session';
+              authSessionHash = tokenHash;
+              authSessionCollector = sessCol;
+              authSessionScopes = Array.isArray(session.scopes) ? session.scopes : [];
+            }
           } catch (_) {
             authorized = false;
           }
         } else {
           const roomTokens = parseWorkerRoomTokenMap(env.FC_COLLECTOR_ROOM_TOKENS).get(authRoom);
-          authorized = Boolean(roomTokens && roomTokens.has(supplied));
+          if (roomTokens) {
+            for (const candidateTok of roomTokens) {
+              if (await timingSafeEqualStr(supplied, candidateTok)) {
+                authorized = true;
+                authMethod = 'collector_token';
+                break;
+              }
+            }
+          }
         }
       }
       if (!authorized && path === '/api/events' && request.method === 'GET' && url.searchParams.get('ticket') && authRoom) {
@@ -3249,6 +3475,7 @@ export default {
             }).catch(() => null);
             authorized = Boolean(consumed);
             if (consumed) {
+              authMethod = 'event_ticket';
               const removeTicket = getMediaBucket(env).delete(ticketKey).catch(() => {});
               if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(removeTicket);
               else await removeTicket;
@@ -3269,42 +3496,67 @@ export default {
       }
     }
 
-    // Collector access control helpers (stored in Cloudflare R2 collector_access/{room}.json)
-    async function getRoomBlockedCollectors(roomCode) {
-      const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
-      try {
-        const doc = await r2ReadJson(env, `collector_access/${cleanRoom}.json`, null);
-        if (doc && Array.isArray(doc.blocked_collectors)) {
-          return doc.blocked_collectors.map((x) => String(x || '').trim()).filter(Boolean);
-        }
-        return [];
-      } catch (err) {
-        console.warn('[CollectorAccess] read warning:', err?.message || err);
-        return [];
+    // Global API write body-size guard (prevents oversized payload memory/R2 abuse)
+    if (path.startsWith('/api/') && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(request.method)) {
+      const contentLen = Number(request.headers.get('content-length') || 0);
+      const isMediaPath = path === '/api/applications' || path === '/api/ocr-nid' || path === '/api/extract-nid' || path === '/api/houses';
+      const maxBodyBytes = isMediaPath ? (6 * 1024 * 1024) : (path === '/api/supervisor-review' ? (3 * 1024 * 1024) : (512 * 1024));
+      if (Number.isFinite(contentLen) && contentLen > maxBodyBytes) {
+        return Response.json(
+          { success: false, error: `Request payload exceeds ${Math.round(maxBodyBytes / 1024)} KB limit.` },
+          { status: 413, headers: CORS_HEADERS }
+        );
       }
     }
 
-    async function saveRoomBlockedCollectors(roomCode, list) {
-      const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
-      const unique = Array.from(new Set((list || []).map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 60);
-      try {
-        await r2PutJson(env, `collector_access/${cleanRoom}.json`, {
-          room_code: cleanRoom,
-          blocked_collectors: unique,
-          updated_at_ms: Date.now()
-        });
-        return { ok: true, blocked: unique };
-      } catch (err) {
-        return { ok: false, blocked: unique, error: err?.message || 'collector_access R2 write failure' };
+    // Immediate session logout (deletes active R2 session token + opportunistic expired-token sweep)
+    if (path === '/api/auth/logout' && request.method === 'POST') {
+      if (authSessionHash) {
+        try { await getMediaBucket(env).delete(`auth/sessions/${authSessionHash}.json`); } catch (_) {}
       }
+      const sweepPromise = sweepExpiredR2AuthArtifacts(env);
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(sweepPromise);
+      return Response.json({ success: true, loggedOut: true }, {
+        headers: { ...CORS_HEADERS, 'Cache-Control': 'no-store, no-cache, must-revalidate' }
+      });
+    }
+
+    // Coordinator/Admin instant room-wide session revocation ("Logout All Devices")
+    if (path === '/api/auth/revoke-room' && request.method === 'POST') {
+      if (!authIsAdmin && authMethod !== 'collector_token' && authMethod !== 'local_dev') {
+        return Response.json({ success: false, error: 'সকল ডিভাইস লগআউট করতে কোঅর্ডিনেটর টোকেন প্রয়োজন।' }, { status: 403, headers: CORS_HEADERS });
+      }
+      const body = await request.json().catch(() => ({}));
+      const targetRoom = normalizeWorkerRoomCode(body.room || body.roomCode || authRoom);
+      if (!authIsAdmin && targetRoom !== authRoom) {
+        return Response.json({ success: false, error: 'অন্য রুমের সেশন বাতিল করার অনুমতি নেই।' }, { status: 403, headers: CORS_HEADERS });
+      }
+      const revokedBeforeMs = Date.now();
+      await r2PutJson(env, `auth/room_revocations/${targetRoom}.json`, { room: targetRoom, revokedBeforeMs });
+      return Response.json({ success: true, room: targetRoom, revokedBeforeMs }, {
+        headers: { ...CORS_HEADERS, 'Cache-Control': 'no-store, no-cache, must-revalidate' }
+      });
     }
 
     if (path === '/api/events-ticket' && request.method === 'POST') {
       try {
-        const body = await request.json();
+        const body = await request.json().catch(() => ({}));
         const requestedRoom = normalizeWorkerRoomCode(body.room || body.roomCode || authRoom);
         if (!authIsAdmin && requestedRoom !== authRoom) {
           return Response.json({ success: false, error: 'এই রুমের ইভেন্ট স্ট্রিম অনুমোদিত নয়।' }, { status: 403, headers: CORS_HEADERS });
+        }
+        if (authMethod !== 'local_dev') {
+          const nowT = Date.now();
+          const ipHashT = await hashWorkerDeviceSessionToken(String(request.headers.get('CF-Connecting-IP') || 'unknown'));
+          const rateT = await r2UpdateJsonWithCas(env, `security/rate/events_ticket/${ipHashT}.json`, () => ({ windowStartMs: nowT, count: 0 }), (cur) => {
+            const ws = Number(cur?.windowStartMs || 0);
+            const cnt = nowT - ws >= 5 * 60 * 1000 ? 0 : Number(cur?.count || 0);
+            if (cnt >= 45) return { abort: true, result: { limited: true } };
+            return { data: { windowStartMs: cnt ? ws : nowT, count: cnt + 1 }, result: { limited: false } };
+          }).catch(() => ({ limited: false }));
+          if (rateT?.limited) {
+            return Response.json({ success: false, error: 'অতিরিক্ত ইভেন্ট সংযোগ অনুরোধ — কিছুক্ষণ পরে চেষ্টা করুন।' }, { status: 429, headers: { ...CORS_HEADERS, 'Retry-After': '300' } });
+          }
         }
         const ticket = generateWorkerDeviceSessionToken();
         const ticketHash = await hashWorkerDeviceSessionToken(ticket);
@@ -3358,7 +3610,7 @@ export default {
             headers: { ...CORS_HEADERS, 'Retry-After': '3600' }
           });
         }
-        const aiProvider = ['economy', 'gemini', 'gemini_lite', 'deepseek', 'auto'].includes(body.aiProvider) ? body.aiProvider : 'economy';
+        const aiProvider = ['economy', 'gemini', 'gemini_lite', 'gemini_free', 'deepseek', 'auto'].includes(body.aiProvider) ? body.aiProvider : 'economy';
         const keySlot = ['auto', 'gemini', 'deepseek'].includes(body.defaultKeySlot) ? body.defaultKeySlot : 'deepseek';
         const rawUserApiKey = String(body.apiKey || '').trim();
         const rawUserDsKey = String(body.deepseekApiKey || '').trim();
@@ -3387,13 +3639,13 @@ export default {
         let gemCompletionAlreadyRan = false;
         const docType = body.docType || 'auto';
         const prefGemRaw = normalizeModelId(body.geminiModel || DEFAULT_GEMINI_MODEL);
-        const prefGemModel = prefGemRaw.startsWith('gemini-') ? prefGemRaw : DEFAULT_GEMINI_MODEL;
+        const prefGemModel = /^(?:gemini-|gemma-)/i.test(prefGemRaw) ? prefGemRaw : DEFAULT_GEMINI_MODEL;
         const prefDsModel = /chat/i.test(String(body.deepseekModel || '')) ? 'deepseek-chat' : DEFAULT_MAIN_MODEL;
 
         if (aiProvider === 'deepseek' && !dKey) {
           return Response.json({ success: false, error: 'DeepSeek API Key প্রয়োজন।' }, { status: 400, headers: CORS_HEADERS });
         }
-        if ((aiProvider === 'gemini' || aiProvider === 'gemini_lite') && !gKey) {
+        if ((aiProvider === 'gemini' || aiProvider === 'gemini_lite' || aiProvider === 'gemini_free') && !gKey) {
           return Response.json({ success: false, error: 'Gemini API Key প্রয়োজন।' }, { status: 400, headers: CORS_HEADERS });
         }
         if (!gKey && !dKey) {
@@ -3520,17 +3772,21 @@ export default {
         function getWorkerGeminiOrder(profile = 'accurate') {
           let base;
           if (profile === 'flash38_only') {
-            base = ['gemini-3.8-flash'];
+            base = ['gemini-3.8-flash', 'gemini-3-flash-preview'];
+          } else if (profile === 'free_escalate') {
+            base = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+          } else if (profile === 'free_ocr') {
+            base = [prefGemModel, 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
           } else if (profile === 'lite_only') {
             base = prefGemModel === 'gemini-3.1-flash-lite'
               ? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
               : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
           } else if (profile === 'preferred') {
-            base = [prefGemModel, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+            base = [prefGemModel, 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.8-flash'];
           } else {
             base = prefGemModel === 'gemini-4-argon'
-              ? ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-              : ['gemini-3.8-flash', prefGemModel, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+              ? ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+              : ['gemini-3.8-flash', prefGemModel, 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
           }
           return Array.from(new Set(base));
         }
@@ -3540,6 +3796,8 @@ export default {
           const isPdf = /pdf/i.test(String(mimeType || ''));
           const attempts = [];
           for (const model of modelsOrder) {
+            const isGemma = /^gemma-/i.test(model);
+            if (isGemma && isPdf) continue;
             if (INTERACTIONS_API_MODELS.has(model) && !isPdf) {
               const useUltraHigh = (model === 'gemini-3.8-flash' || model === 'gemini-4-argon') && (docType === 'birth_certificate' || docType === 'auto' || isEscalation);
               const imageResolution = useUltraHigh ? 'ultra_high' : 'high';
@@ -3562,6 +3820,9 @@ export default {
                 body: ibody
               });
             }
+            const gc = isGemma
+              ? { response_mime_type: 'application/json' }
+              : { response_mime_type: 'application/json', responseSchema: OCR_RESPONSE_SCHEMA };
             attempts.push({
               model,
               timeoutMs: isEscalation ? 38000 : 28000,
@@ -3573,7 +3834,7 @@ export default {
                   parts: [{ text: 'You are a deterministic bilingual (Bangla NFC & English) OCR engine for Bangladeshi NID cards and Birth Registration Certificates. Output 100% verbatim text, strict Visarga (মোঃ/মোছাঃ/মোসাঃ/আঃ), never fabricate unreadable fields, and return valid JSON matching schema.' }]
                 },
                 contents: [{ parts: [{ text: promptText }, { inline_data: { mime_type: mimeType, data: rawBase64 } }] }],
-                generationConfig: { response_mime_type: 'application/json', responseSchema: OCR_RESPONSE_SCHEMA }
+                generationConfig: gc
               }
             });
           }
@@ -3733,7 +3994,7 @@ ${JSON.stringify(sourceOnly)}`;
           gemCompletionAlreadyRan = true;
           const compPrompt = buildWorkerBilingualPrompt(partialData);
           if (!compPrompt) return partialData;
-          const compModels = Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', prefGemModel || DEFAULT_GEMINI_MODEL])).filter(Boolean);
+          const compModels = Array.from(new Set(['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemma-4-26b-a4b-it', 'gemini-3-flash-preview', prefGemModel || DEFAULT_GEMINI_MODEL])).filter(Boolean);
           for (const model of compModels) {
             const remainingMs = ocrDeadlineMs - Date.now();
             if (remainingMs <= 1500) break;
@@ -4019,6 +4280,18 @@ ${JSON.stringify(sourceOnly)}`;
               throw dsErr;
             }
           }
+        } else if (aiProvider === 'gemini_free') {
+          const primaryFree = await runWorkerGemini('free_ocr', false);
+          if (!needsWorkerEscalation(primaryFree)) {
+            parsed = primaryFree;
+          } else {
+            try {
+              const escFree = await runWorkerGemini('free_escalate', true);
+              parsed = mergeWorkerOcrResults(primaryFree, escFree);
+            } catch (_) {
+              parsed = primaryFree;
+            }
+          }
         } else if (aiProvider === 'gemini_lite') {
           parsed = await runWorkerGemini('lite_only', false);
         } else if (aiProvider === 'gemini') {
@@ -4271,6 +4544,19 @@ ${JSON.stringify(sourceOnly)}`;
         }
 
         if (request.method === 'POST') {
+          if (authMethod !== 'local_dev') {
+            const nowRm = Date.now();
+            const ipHashRm = await hashWorkerDeviceSessionToken(String(request.headers.get('CF-Connecting-IP') || authRoom || 'unknown'));
+            const rateRm = await r2UpdateJsonWithCas(env, `security/rate/room_msg/${ipHashRm}.json`, () => ({ windowStartMs: nowRm, count: 0 }), (cur) => {
+              const ws = Number(cur?.windowStartMs || 0);
+              const cnt = nowRm - ws >= 5 * 60 * 1000 ? 0 : Number(cur?.count || 0);
+              if (cnt >= 120) return { abort: true, result: { limited: true } };
+              return { data: { windowStartMs: cnt ? ws : nowRm, count: cnt + 1 }, result: { limited: false } };
+            }).catch(() => ({ limited: false }));
+            if (rateRm?.limited) {
+              return Response.json({ success: false, error: 'অতিরিক্ত বার্তা পাঠানো হয়েছে — কিছুক্ষণ পরে চেষ্টা করুন।' }, { status: 429, headers: { ...ROOM_RESP_HEADERS, 'Retry-After': '300' } });
+            }
+          }
           const body = await request.json();
           const requestedRoom = body.room || url.searchParams.get('room');
           if (!authIsAdmin && requestedRoom && normalizeWorkerRoomCode(requestedRoom) !== authRoom) {
@@ -6236,6 +6522,10 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       if (request.method === 'POST') {
+        const canMintPairing = authIsAdmin || authMethod === 'collector_token' || authMethod === 'local_dev' || authSessionScopes.includes('invite');
+        if (!canMintPairing) {
+          return Response.json({ success: false, error: 'পেয়ারিং কোড তৈরি করতে কোঅর্ডিনেটর রুম টোকেন প্রয়োজন।' }, { status: 403, headers: PAIR_HEADERS });
+        }
         const body = await request.json().catch(() => ({}));
         const requestedRoom = normalizeWorkerRoomCode(body.room || body.roomCode || authRoom);
         if (!authIsAdmin && requestedRoom !== authRoom) {
@@ -6256,6 +6546,8 @@ ${JSON.stringify(sourceOnly)}`;
         if (!putRes) {
           return Response.json({ success: false, error: 'পেয়ারিং কোড সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।' }, { status: 503, headers: PAIR_HEADERS });
         }
+        const sweepP = sweepExpiredR2AuthArtifacts(env);
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(sweepP);
         return Response.json({
           success: true,
           code,
@@ -6312,10 +6604,31 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // AI-Powered Rejection-Prevention Supervisor Review
+    // AI-Powered Rejection-Prevention Supervisor Review (rate-limited & size-capped)
     if (path === '/api/supervisor-review' && request.method === 'POST') {
       try {
-        const body = await request.json().catch(() => ({}));
+        const clSup = Number(request.headers.get('content-length') || 0);
+        if (clSup > 3 * 1024 * 1024) {
+          return Response.json({ success: false, error: 'Supervisor payload exceeds 3 MB limit.' }, { status: 413, headers: CORS_HEADERS });
+        }
+        if (authMethod !== 'local_dev') {
+          const nowS = Date.now();
+          const ipHashS = await hashWorkerDeviceSessionToken(String(request.headers.get('CF-Connecting-IP') || authRoom || 'unknown'));
+          const rateS = await r2UpdateJsonWithCas(env, `security/rate/supervisor/${ipHashS}.json`, () => ({ windowStartMs: nowS, count: 0 }), (cur) => {
+            const ws = Number(cur?.windowStartMs || 0);
+            const cnt = nowS - ws >= 60 * 60 * 1000 ? 0 : Number(cur?.count || 0);
+            if (cnt >= 90) return { abort: true, result: { limited: true } };
+            return { data: { windowStartMs: cnt ? ws : nowS, count: cnt + 1 }, result: { limited: false } };
+          }).catch(() => ({ limited: false }));
+          if (rateS?.limited) {
+            return Response.json({ success: false, error: 'সুপারভাইজার রিভিউ রেট লিমিট অতিক্রম করেছে — পরে চেষ্টা করুন।' }, { status: 429, headers: { ...CORS_HEADERS, 'Retry-After': '1800' } });
+          }
+        }
+        const rawSupText = await request.text();
+        if (rawSupText.length > 3 * 1024 * 1024) {
+          return Response.json({ success: false, error: 'Supervisor payload exceeds 3 MB limit.' }, { status: 413, headers: CORS_HEADERS });
+        }
+        const body = JSON.parse(rawSupText || '{}');
         const payload = (body && typeof body.payload === 'object' && body.payload) ? body.payload : (body || {});
         const context = (body && typeof body.context === 'object' && body.context) ? body.context : {};
         const result = await handleSupervisorReview(payload, context, env);
@@ -6328,8 +6641,11 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // Health check endpoint
+    // Health check endpoint (minimal public surface; secret/storage flags only exposed to authenticated admins)
     if (path === '/api/info') {
+      const infoAdminTok = String(env.FC_ADMIN_TOKEN || '').trim();
+      const infoSupAdmin = String(request.headers.get('x-admin-token') || '').trim();
+      const infoIsAdmin = Boolean(infoAdminTok && infoSupAdmin && await timingSafeEqualStr(infoSupAdmin, infoAdminTok));
       return Response.json({
         status: 'online',
         edge: 'cloudflare-worker',
@@ -6337,14 +6653,16 @@ ${JSON.stringify(sourceOnly)}`;
         storage: 'cloudflare-r2',
         cloneAppVersion: '3.2.0',
         primaryOrigin: PRIMARY_ORIGIN,
-        hasEnvApiKey: Boolean(env.GEMINI_API_KEY),
-        hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY),
-        hasR2Storage: Boolean(env.FC_MEDIA),
-        providers: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-argon', 'gemini-3.1-flash-lite', 'deepseek-flash'],
+        ...(infoIsAdmin ? {
+          hasEnvApiKey: Boolean(env.GEMINI_API_KEY),
+          hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY),
+          hasR2Storage: Boolean(env.FC_MEDIA)
+        } : {}),
+        providers: ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemma-4-26b-a4b-it', 'gemma-4-31b-it', 'gemini-3.8-flash', 'deepseek-flash'],
         bdtPerUsd: BDT_PER_USD,
         deepSeekPeakNow: isDeepSeekPeakUtc(),
         pricing: AI_MODEL_CATALOG,
-        features: ['room_messaging', 'cloud_room_sync', 'realtime_sse', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control', 'cloudflare_r2_storage']
+        features: ['room_messaging', 'cloud_room_sync', 'realtime_sse', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control', 'cloudflare_r2_storage', 'gemini_free_mode']
       }, { headers: CORS_HEADERS });
     }
 
@@ -6377,7 +6695,6 @@ ${JSON.stringify(sourceOnly)}`;
       const assetRes = await env.ASSETS.fetch(assetReq);
       if (assetRes && assetRes.status !== 404) {
         const outHeaders = new Headers(assetRes.headers);
-        outHeaders.set('Access-Control-Allow-Origin', '*');
         if (shouldNoCache) {
           outHeaders.set('Cache-Control', 'no-cache, no-store, must-revalidate');
         }
@@ -6393,5 +6710,18 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     return Response.json({ success: false, error: 'Not Found' }, { status: 404, headers: CORS_HEADERS });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const res = await handleWorkerFetch(request, env, ctx);
+    const url = new URL(request.url);
+    const isBookmarkletAsset = url.pathname.startsWith('/bookmarklet/') || url.pathname === '/bookmarklet.min.js';
+    const secHeaders = buildSecurityResponseHeaders(res.headers, request, env, isBookmarkletAsset);
+    return new Response(res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: secHeaders
+    });
   }
 };

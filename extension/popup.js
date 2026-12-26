@@ -1,9 +1,12 @@
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const MODEL_RATES = {
-  'gemini-3.5-flash-lite': { label: 'Gemini 3.5 Flash-Lite', inM: 0.30, outM: 2.50, est1k: 1.11, rpm: '4K RPM / 150K RPD' },
-  'gemini-3.8-flash': { label: 'Gemini 3.8 Flash', inM: 0.75, outM: 3.75, est1k: 2.53, rpm: '1K RPM / 10K RPD' },
+  'gemini-3.1-flash-lite': { label: 'Gemini 3.1 Flash-Lite', inM: 0.25, outM: 1.50, est1k: 0.78, rpm: '15 RPM / 500 RPD ফ্রি' },
+  'gemini-3.5-flash-lite': { label: 'Gemini 3.5 Flash-Lite', inM: 0.30, outM: 2.50, est1k: 1.11, rpm: '15 RPM / 500 RPD ফ্রি' },
+  'gemini-3-flash-preview': { label: 'Gemini 3 Flash (Free)', inM: 0.50, outM: 3.00, est1k: 1.50, rpm: '5 RPM / 20 RPD ফ্রি' },
+  'gemma-4-26b-a4b-it': { label: 'Gemma 4 26B (Free)', inM: 0, outM: 0, est1k: 0, rpm: '30 RPM / 14.4K RPD ফ্রি' },
+  'gemma-4-31b-it': { label: 'Gemma 4 31B (Free)', inM: 0, outM: 0, est1k: 0, rpm: '30 RPM / 14.4K RPD ফ্রি' },
+  'gemini-3.8-flash': { label: 'Gemini 3.8 Flash', inM: 0.75, outM: 3.75, est1k: 2.53, rpm: '5 RPM / 20 RPD ফ্রি' },
   'gemini-4-argon': { label: 'Gemini 4 Argon', inM: 2.00, outM: 10.00, est1k: 6.50, rpm: '500 RPM / 5K RPD' },
-  'gemini-3.1-flash-lite': { label: 'Gemini 3.1 Flash-Lite', inM: 0.25, outM: 1.50, est1k: 0.78, rpm: '4K RPM / 150K RPD' },
   'deepseek-flash': { label: 'DeepSeek Flash', offIn: 0.15, offOut: 0.60, peakIn: 0.30, peakOut: 1.20 }
 };
 
@@ -48,9 +51,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const ds1k = peak ? 0.76 : 0.38;
 
     const useDeepSeekPrimary = strategy === 'deepseek' || (keySlot === 'deepseek' && (strategy === 'economy' || strategy === 'auto'));
+    const isFreeMode = strategy === 'gemini_free' || gem.est1k === 0;
     const primaryLine = useDeepSeekPrimary
       ? `<b>সক্রিয়:</b> DeepSeek Flash (${peak ? '🟠 Peak' : '🟢 Off-Peak'}) — <b>~$${ds1k.toFixed(2)}</b> (~৳${Math.round(ds1k * 122)}) / ১,০০০ NID`
-      : `<b>সক্রিয়:</b> ${gem.label} — <b>~$${gem.est1k.toFixed(2)}</b> (~৳${Math.round(gem.est1k * 122)}) / ১,০০০ NID (${gem.rpm})`;
+      : (isFreeMode
+        ? `<b>🆓 ফ্রি মোড (৳০):</b> ${gem.label} (${gem.rpm}) • 3.1 + 3.5 Lite (১,০০০/দিন) + Gemma 4`
+        : `<b>সক্রিয়:</b> ${gem.label} — <b>~$${gem.est1k.toFixed(2)}</b> (~৳${Math.round(gem.est1k * 122)}) / ১,০০০ NID (${gem.rpm})`);
 
     const spendLine = stats && stats.totalScans > 0
       ? `<br>💰 মোট খরচ: <b>$${Number(stats.totalUsd || 0).toFixed(5)}</b> (~৳${(Number(stats.totalUsd || 0) * 122).toFixed(2)}) • ${stats.totalScans} স্ক্যান`

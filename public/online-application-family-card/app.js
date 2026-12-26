@@ -6088,6 +6088,26 @@
     if ($('oaGeminiKey')) $('oaGeminiKey').value = localStorage.getItem(STORAGE_KEYS.geminiKey) || '';
     if ($('oaDeepseekKey')) $('oaDeepseekKey').value = localStorage.getItem(STORAGE_KEYS.deepseekKey) || '';
     if ($('oaAiProvider')) $('oaAiProvider').value = localStorage.getItem(STORAGE_KEYS.aiProvider) || 'economy';
+    if ($('oaGeminiModel')) {
+      const savedOaGem = localStorage.getItem(STORAGE_KEYS.geminiModel) || 'gemini-3.1-flash-lite';
+      const hasOpt = Array.from($('oaGeminiModel').options || []).some((o) => o.value === savedOaGem);
+      $('oaGeminiModel').value = hasOpt ? savedOaGem : 'gemini-3.1-flash-lite';
+    }
+    if ($('btnOaFreeGeminiPreset')) {
+      $('btnOaFreeGeminiPreset').addEventListener('click', () => {
+        if ($('oaAiProvider')) $('oaAiProvider').value = 'gemini_free';
+        if ($('oaGeminiModel')) $('oaGeminiModel').value = 'gemini-3.1-flash-lite';
+        localStorage.setItem(STORAGE_KEYS.aiProvider, 'gemini_free');
+        localStorage.setItem(STORAGE_KEYS.geminiModel, 'gemini-3.1-flash-lite');
+        localStorage.setItem(STORAGE_KEYS.geminiKey, ($('oaGeminiKey')?.value || '').trim());
+        if ($('oaPairingHint')) {
+          $('oaPairingHint').textContent = ($('oaGeminiKey')?.value || '').trim()
+            ? '🆓 ফ্রি Gemini মোড সংরক্ষিত (3.1 + 3.5 Lite: ১,০০০/দিন + Gemma 4)!'
+            : '🆓 ফ্রি Gemini মোড সেট হয়েছে — উপরে আপনার ফ্রি Gemini API Key (AIza... বা AQ....) দিয়ে সেভ করুন!';
+        }
+        if ($('oaGeminiKey') && !$('oaGeminiKey').value.trim()) $('oaGeminiKey').focus();
+      });
+    }
     if ($('oaAutoDraftCloudToggle')) {
       $('oaAutoDraftCloudToggle').checked = isCloudAutoDraftEnabled();
       $('oaAutoDraftCloudToggle').addEventListener('change', () => {
@@ -6116,17 +6136,72 @@
         localStorage.setItem(STORAGE_KEYS.geminiKey, ($('oaGeminiKey')?.value || '').trim());
         localStorage.setItem(STORAGE_KEYS.deepseekKey, ($('oaDeepseekKey')?.value || '').trim());
         localStorage.setItem(STORAGE_KEYS.aiProvider, $('oaAiProvider')?.value || 'economy');
+        if ($('oaGeminiModel')) localStorage.setItem(STORAGE_KEYS.geminiModel, $('oaGeminiModel').value || 'gemini-3.1-flash-lite');
         if ($('oaPairingHint')) $('oaPairingHint').textContent = '✅ এই ডিভাইসের AI সেটিংস সংরক্ষিত হয়েছে।';
       });
     }
     if ($('btnConnectThisDevice')) {
       $('btnConnectThisDevice').addEventListener('click', () => { connectCurrentDevice(); });
     }
+    if ($('btnOaSecureLogout')) {
+      $('btnOaSecureLogout').addEventListener('click', async () => {
+        const curRoom = getActiveRoomCode();
+        try {
+          const hdrs = typeof getCloneApiAuthHeaders === 'function' ? getCloneApiAuthHeaders(curRoom) : {};
+          await fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...hdrs },
+            body: JSON.stringify({ room: curRoom })
+          }).catch(() => {});
+        } catch (_) {}
+        if ($('oaGeminiKey')) $('oaGeminiKey').value = '';
+        if ($('oaDeepseekKey')) $('oaDeepseekKey').value = '';
+        if ($('oaCollectorToken')) $('oaCollectorToken').value = '';
+        try {
+          for (const k of Object.keys(localStorage || {})) {
+            if (/^(?:fc_device_session_v1:|fc_gemini_api_key|fc_deepseek_api_key)/.test(k)) {
+              localStorage.removeItem(k);
+            }
+          }
+        } catch (_) {}
+        if ($('oaPairingHint')) $('oaPairingHint').textContent = '🔒 নিরাপদ লগআউট সম্পন্ন — ডিভাইস সেশন ও API কী মুছে ফেলা হয়েছে!';
+        showOaToast('🔒 নিরাপদ লগআউট সম্পন্ন!', 'ok');
+      });
+    }
+    if ($('btnOaRevokeAllRoomDevices')) {
+      $('btnOaRevokeAllRoomDevices').addEventListener('click', async () => {
+        const curRoom = getActiveRoomCode();
+        const coordTok = ($('oaCollectorToken')?.value || '').trim();
+        if (!coordTok) {
+          if ($('oaPairingHint')) $('oaPairingHint').textContent = '🔑 সব ডিভাইস লগআউট করতে উপরে এই রুমের কোঅর্ডিনেটর অ্যাক্সেস টোকেন দিন।';
+          $('oaCollectorToken')?.focus();
+          return;
+        }
+        if (!window.confirm(`রুম ${curRoom}-এর সকল ডিভাইস সেশন তাৎক্ষণিকভাবে বাতিল করবেন?`)) return;
+        try {
+          const res = await fetch('/api/auth/revoke-room', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-fc-room': curRoom, 'x-collector-token': coordTok },
+            body: JSON.stringify({ room: curRoom })
+          });
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok || !j.success) {
+            showOaToast(`❌ ${j.error || 'সেশন বাতিল ব্যর্থ হয়েছে'}`, 'err');
+            return;
+          }
+          if ($('oaPairingHint')) $('oaPairingHint').textContent = `🚫 রুম ${curRoom}-এর সব ডিভাইস সেশন বাতিল করা হয়েছে!`;
+          showOaToast(`🚫 রুম ${curRoom}-এর সব ডিভাইস লগআউট করা হয়েছে!`, 'ok');
+        } catch (err) {
+          showOaToast(`❌ নেটওয়ার্ক ত্রুটি: ${err?.message || ''}`, 'err');
+        }
+      });
+    }
     if ($('btnCopyPairingLink')) {
       $('btnCopyPairingLink').addEventListener('click', async () => {
         localStorage.setItem(STORAGE_KEYS.geminiKey, ($('oaGeminiKey')?.value || '').trim());
         localStorage.setItem(STORAGE_KEYS.deepseekKey, ($('oaDeepseekKey')?.value || '').trim());
         localStorage.setItem(STORAGE_KEYS.aiProvider, $('oaAiProvider')?.value || 'economy');
+        if ($('oaGeminiModel')) localStorage.setItem(STORAGE_KEYS.geminiModel, $('oaGeminiModel').value || 'gemini-3.1-flash-lite');
         const targetCol = ($('oaAssistantInviteName')?.value || '').trim() || $('oaCollectorName').value.trim();
         const pairingRes = await createShortLivedPairingUrl({
           collectorName: targetCol,

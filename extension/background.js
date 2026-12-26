@@ -44,6 +44,45 @@ const AI_MODEL_CATALOG = {
     rpd: '10K',
     estPer1kUsd: 2.53
   },
+  'gemini-3-flash-preview': {
+    id: 'gemini-3-flash-preview',
+    label: 'Gemini 3 Flash (Free)',
+    provider: 'gemini',
+    freeTier: true,
+    inputPer1M: 0.50,
+    outputPer1M: 3.00,
+    cacheReadPer1M: 0.05,
+    rpm: '5 (Free)',
+    tpm: '250K',
+    rpd: '20 (Free)',
+    estPer1kUsd: 1.50
+  },
+  'gemma-4-26b-a4b-it': {
+    id: 'gemma-4-26b-a4b-it',
+    label: 'Gemma 4 26B (Free 14.4K/d)',
+    provider: 'gemini',
+    freeTier: true,
+    inputPer1M: 0,
+    outputPer1M: 0,
+    cacheReadPer1M: 0,
+    rpm: '30 (Free)',
+    tpm: '16K',
+    rpd: '14.4K (Free)',
+    estPer1kUsd: 0
+  },
+  'gemma-4-31b-it': {
+    id: 'gemma-4-31b-it',
+    label: 'Gemma 4 31B (Free 14.4K/d)',
+    provider: 'gemini',
+    freeTier: true,
+    inputPer1M: 0,
+    outputPer1M: 0,
+    cacheReadPer1M: 0,
+    rpm: '30 (Free)',
+    tpm: '16K',
+    rpd: '14.4K (Free)',
+    estPer1kUsd: 0
+  },
   'gemini-4-argon': {
     id: 'gemini-4-argon',
     label: 'Gemini 4 Argon',
@@ -88,6 +127,9 @@ function isDeepSeekPeakUtc(nowMs = Date.now()) {
 function normalizeModelId(modelId) {
   const raw = String(modelId || '').toLowerCase();
   if (raw.includes('deepseek')) return 'deepseek-flash';
+  if (raw.includes('gemma-4-31b') || raw.includes('gemma-31b')) return 'gemma-4-31b-it';
+  if (raw.includes('gemma-4-26b') || raw.includes('gemma-26b') || raw.includes('gemma')) return 'gemma-4-26b-a4b-it';
+  if (raw.includes('3-flash') || raw.includes('3.0-flash')) return 'gemini-3-flash-preview';
   if (raw.includes('4-argon') || raw.includes('argon')) return 'gemini-4-argon';
   if (raw.includes('3.8-flash') || raw.includes('3.8')) return 'gemini-3.8-flash';
   if (raw.includes('3.1-flash-lite') || raw.includes('3.1')) return 'gemini-3.1-flash-lite';
@@ -1007,6 +1049,7 @@ function needsEnglishCompletion(data = {}) {
 function sanitizeOcrSecretText(msg) {
   return String(msg || '')
     .replace(/AIza[0-9A-Za-z_-]{12,}/g, 'AIza***REDACTED***')
+    .replace(/AQ\.[0-9A-Za-z_-]{16,}/g, 'AQ.***REDACTED***')
     .replace(/sk-[0-9A-Za-z_-]{10,}/g, 'sk-***REDACTED***')
     .replace(/(Bearer\s+)[0-9A-Za-z._-]{10,}/gi, '$1***REDACTED***')
     .replace(/([?&]key=)[^&\s]+/gi, '$1***REDACTED***');
@@ -1771,20 +1814,24 @@ function mergeOcrResults(primary, escalated, docTypeHint = 'auto') {
 
 function getOrderedGeminiModels(profile = 'accurate', preferredGeminiModel = DEFAULT_GEMINI_MODEL) {
   const pref = normalizeModelId(preferredGeminiModel);
-  const validPref = pref.startsWith('gemini-') ? pref : DEFAULT_GEMINI_MODEL;
+  const validPref = /^(?:gemini-|gemma-)/i.test(pref) ? pref : DEFAULT_GEMINI_MODEL;
   let base;
   if (profile === 'flash38_only') {
-    base = ['gemini-3.8-flash'];
+    base = ['gemini-3.8-flash', 'gemini-3-flash-preview'];
+  } else if (profile === 'free_escalate') {
+    base = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+  } else if (profile === 'free_ocr') {
+    base = [validPref, 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
   } else if (profile === 'lite_only') {
     base = validPref === 'gemini-3.1-flash-lite'
       ? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
       : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
   } else if (profile === 'preferred') {
-    base = [validPref, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+    base = [validPref, 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.8-flash'];
   } else {
     base = validPref === 'gemini-4-argon'
-      ? ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-      : ['gemini-3.8-flash', validPref, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+      ? ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+      : ['gemini-3.8-flash', validPref, 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
   }
   return Array.from(new Set(base));
 }
@@ -1794,6 +1841,8 @@ function buildGeminiAttemptsForModels(models, apiKey, rawBase64, detectedMime, p
   const isPdf = /pdf/i.test(String(detectedMime || ''));
   const attempts = [];
   for (const model of models) {
+    const isGemma = /^gemma-/i.test(model);
+    if (isGemma && isPdf) continue;
     if (INTERACTIONS_API_MODELS.has(model) && !isPdf) {
       const useUltraHigh = (model === 'gemini-3.8-flash' || model === 'gemini-4-argon') && (docType === 'birth_certificate' || docType === 'auto' || isEscalation);
       const imageResolution = useUltraHigh ? 'ultra_high' : 'high';
@@ -1826,6 +1875,9 @@ function buildGeminiAttemptsForModels(models, apiKey, rawBase64, detectedMime, p
         body
       });
     }
+    const gc = isGemma
+      ? { response_mime_type: 'application/json' }
+      : { response_mime_type: 'application/json', responseSchema: OCR_RESPONSE_SCHEMA };
     attempts.push({
       model,
       timeoutMs: isEscalation ? 38000 : 28000,
@@ -1844,10 +1896,7 @@ function buildGeminiAttemptsForModels(models, apiKey, rawBase64, detectedMime, p
             ]
           }
         ],
-        generationConfig: {
-          response_mime_type: 'application/json',
-          responseSchema: OCR_RESPONSE_SCHEMA
-        }
+        generationConfig: gc
       }
     });
   }
@@ -2372,7 +2421,7 @@ async function runMultiProviderOCR({
     gKey = '';
   }
 
-  const mode = ['economy', 'auto', 'gemini', 'gemini_lite', 'deepseek'].includes(aiProvider) ? aiProvider : 'economy';
+  const mode = ['economy', 'auto', 'gemini', 'gemini_lite', 'gemini_free', 'deepseek'].includes(aiProvider) ? aiProvider : 'economy';
   const keySlot = ['auto', 'gemini', 'deepseek'].includes(defaultKeySlot) ? defaultKeySlot : 'auto';
   const normModel = normalizeModelId(geminiModel);
   const prefGemModel = normModel.startsWith('gemini-') ? normModel : DEFAULT_GEMINI_MODEL;
@@ -2411,6 +2460,20 @@ async function runMultiProviderOCR({
         throw new Error(`DeepSeek API সরাসরি ইমেজ OCR (image_url) সাপোর্ট করে না — অনুগ্রহ করে Gemini API Key যুক্ত করুন, তাহলে Gemini ছবি পড়ে DeepSeek-এর বুদ্ধিমত্তায় সম্পূর্ণ বাংলা ও ইংরেজি JSON তৈরি করবে। (${dsErr.message})`);
       }
       throw dsErr;
+    }
+  }
+
+  if (mode === 'gemini_free') {
+    if (!gKey) throw new Error('ফ্রি Gemini API Key সেট করা নেই।');
+    emit(35, '🆓 Gemini ফ্রি মডেল (3.1 / 3.5 Lite) দিয়ে বিশ্লেষণ চলছে...');
+    const primaryFree = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'free_ocr', prefGemModel, { docType, deadlineMs });
+    if (!needsAccurateEscalation(primaryFree, docType)) return await finalizeWithDeepSeekIfNeeded(primaryFree);
+    try {
+      emit(72, '🆓 আরও নিখুঁত করতে Gemini 3 Flash (Free) দিয়ে যাচাই চলছে...');
+      const escFree = await callGeminiResilientOCR(gKey, rawBase64, detectedMime, promptText, 'free_escalate', prefGemModel, { docType, isEscalation: true, deadlineMs });
+      return await finalizeWithDeepSeekIfNeeded(mergeOcrResults(primaryFree, escFree, docType));
+    } catch (_) {
+      return await finalizeWithDeepSeekIfNeeded(primaryFree);
     }
   }
 

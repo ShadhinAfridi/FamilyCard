@@ -8741,8 +8741,8 @@ ${JSON.stringify(sourceOnly)}`;
     const out = { nameBn: '', nameEn: '', docNumber: '', dob: '', gender: '', docType: 'nid' };
     const items = Array.from(block.querySelectorAll('.halnagad-identity-item'));
     items.forEach((item) => {
-      const labelEl = item.querySelector('.halnagad-identity-label, strong, label, span:first-child');
-      const valEl = item.querySelector('.halnagad-identity-value, span:last-child, div:last-child');
+      const labelEl = item.querySelector('.halnagad-identity-item__label, .halnagad-identity-label, strong, label, span:first-child');
+      const valEl = item.querySelector('.halnagad-identity-item__value, .halnagad-identity-value, span:last-child, div:last-child');
       const rawTxt = String(item.textContent || '').replace(/\s+/g, ' ').trim();
       const lbl = normalizeBn(labelEl ? labelEl.textContent : rawTxt);
       let val = valEl && valEl !== labelEl ? String(valEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
@@ -8753,7 +8753,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (lbl.includes('নাম (বাংলা)') || (lbl.includes('নাম') && lbl.includes('বাংলা'))) out.nameBn = val;
       else if (lbl.includes('নাম (ইংরেজি)') || (lbl.includes('নাম') && lbl.includes('ইংরেজি'))) out.nameEn = val;
       else if (lbl.includes('লিঙ্গ')) out.gender = val;
-      else if (lbl.includes('জন্ম তারিখ')) out.dob = val;
+      else if (lbl.includes('জন্ম তারিখ')) out.dob = (typeof standardizeDate === 'function' ? standardizeDate(val) : '') || val;
       else if (lbl.includes('জন্মনিবন্ধন') || lbl.includes('জন্ম নিবন্ধন')) {
         const d = normalizeDigits(val).replace(/[^0-9]/g, '');
         if (d.length >= 10) { out.docNumber = d; out.docType = 'birth_certificate'; }
@@ -15133,15 +15133,18 @@ ${JSON.stringify(sourceOnly)}`;
       ? Array.from(tab9Root.querySelectorAll('input[type="file"]'))
       : [];
     const inputEl = document.getElementById(inputId) || scopeFileInputs[slotIdx] || null;
+    // Prefer outer media card (.fc-media-col / .v-card) BEFORE inner .col-6 so Migrated (.halnagad) cards find sibling .v-image!
+    const cardWrap = inputEl?.closest?.('.fc-media-col, .v-card') || inputEl?.closest?.('.col, [class*="col-"]') || null;
     const previewEl = (tab9Root && tab9Root.querySelector(previewSelector))
       || document.querySelector(previewSelector)
-      || inputEl?.closest('.v-card, .fc-media-col, .col, [class*="col-"]')?.querySelector('.v-image')
+      || cardWrap?.querySelector?.('.v-image')
       || null;
-    const col = inputEl?.closest('.fc-media-col, .v-card, .col, [class*="col-"]') || previewEl?.closest('.fc-media-col, .v-card, .col, [class*="col-"]') || null;
+    const col = cardWrap || previewEl?.closest?.('.fc-media-col, .v-card') || previewEl?.closest?.('.col, [class*="col-"]') || null;
     const imgDiv = previewEl?.querySelector('.v-image__image') || col?.querySelector('.v-image__image') || previewEl;
+    const styleAttrBg = (imgDiv?.getAttribute?.('style') || '').match(/background-image\s*:\s*url\(["']?([^"')]+)["']?\)/i)?.[1] || '';
     const bg = imgDiv?.style?.backgroundImage || '';
     const urlMatch = bg.match(/url\(["']?([^"')]+)["']?\)/);
-    let url = urlMatch ? urlMatch[1].replace(/&quot;/g, '').trim() : '';
+    let url = ((urlMatch && urlMatch[1].includes('base64,') ? urlMatch[1] : '') || styleAttrBg || (urlMatch ? urlMatch[1] : '')).replace(/&quot;/g, '').trim();
     const isPlaceholderClass = Boolean(
       previewEl?.classList?.contains('fc-signature-preview--placeholder') ||
       previewEl?.classList?.contains('fc-photo-preview--placeholder') ||
@@ -15201,7 +15204,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function inspectSection3Media(tab9Root = null) {
-    const scope = tab9Root || document.querySelector('[data-family-card-tab="9"]');
+    const scope = tab9Root || (typeof getPortalTabPanel === 'function' ? getPortalTabPanel('9') : document.querySelector('[data-family-card-tab="9"]'));
     const photo = inspectMediaSlot(scope, 'photo', 'image', '.fc-photo-preview', 'আবেদনকারীর ছবি');
     const signature = inspectMediaSlot(scope, 'signature', 'signature', '.fc-signature-preview', 'স্বাক্ষর');
     const house = inspectMediaSlot(scope, 'house', 'house_image', '.fc-house-preview', 'বাড়ির ছবি');
@@ -15631,8 +15634,10 @@ ${JSON.stringify(sourceOnly)}`;
   // --- SECTION 4: ADDRESS (যোগাযোগের তথ্য - ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা) ---
   function isNodeBetweenInOrder(node, startNode, endNode, rootScope) {
     if (typeof node.compareDocumentPosition === 'function' && typeof Node !== 'undefined') {
-      const afterStart = (node.compareDocumentPosition(startNode) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
-      const beforeEnd = !endNode || ((node.compareDocumentPosition(endNode) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+      const PRE = Node.DOCUMENT_POSITION_PRECEDING || 2;
+      const FOL = Node.DOCUMENT_POSITION_FOLLOWING || 4;
+      const afterStart = (node.compareDocumentPosition(startNode) & PRE) !== 0;
+      const beforeEnd = !endNode || ((node.compareDocumentPosition(endNode) & FOL) !== 0);
       return afterStart && beforeEnd;
     }
     // Fallback deterministic tree walk (works even on lightweight DOM mocks)
@@ -15650,7 +15655,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function getSection4AddressElements(includeHidden = false) {
-    const tab2 = document.querySelector('[data-family-card-tab="2"]');
+    const tab2 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('2') : document.querySelector('[data-family-card-tab="2"]');
     if (!includeHidden && tab2 && !isPanelActiveVisible(tab2)) {
       return { tab2, isVisible: false, postCodeInput: null, villageInput: null, permSameCheckbox: null, permPostInput: null, permVillageInput: null };
     }
@@ -19561,7 +19566,7 @@ ${JSON.stringify(sourceOnly)}`;
   };
 
   function getSection9MoneyElements() {
-    const panel = document.querySelector('[data-family-card-tab="10"]') ||
+    const panel = (typeof getPortalTabPanel === 'function' ? getPortalTabPanel('10') : document.querySelector('[data-family-card-tab="10"]')) ||
                   Array.from(document.querySelectorAll('.v-expansion-panel')).find(p => {
                     const h3 = p.querySelector('h3, .v-expansion-panel-header');
                     return h3 && (h3.textContent.includes('অর্থ ব্যবহার') || h3.textContent.includes('মোট পরিমাণ ২৫০০'));
@@ -20796,7 +20801,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function inspectSection11Consent() {
-    const panel = document.querySelector('[data-family-card-tab="11"]');
+    const panel = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
     let submitBtn = document.querySelector('.family-card-form-footer__btn--submit');
     if (!submitBtn) {
       const footerBtns = Array.from(document.querySelectorAll('.family-card-form-footer button, .family-card-form-card footer button'));
@@ -21236,8 +21241,8 @@ ${JSON.stringify(sourceOnly)}`;
     const familyId = scrapeFamilyId() || lastExtractedData?.family_id || '';
     const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
     const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
-    const tab2 = document.querySelector('[data-family-card-tab="2"]');
-    const tab9 = document.querySelector('[data-family-card-tab="9"]');
+    const tab2 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('2') : document.querySelector('[data-family-card-tab="2"]');
+    const tab9 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('9') : document.querySelector('[data-family-card-tab="9"]');
 
     const entries0 = tab0 ? collectTabFieldEntries(tab0) : [];
     const entries1 = tab1 ? collectTabFieldEntries(tab1) : [];
@@ -24435,6 +24440,7 @@ ${JSON.stringify(sourceOnly)}`;
           <div style="width:100%; display:flex; flex-direction:column; gap:5px;">
             <span>🔒 <b>লকড আবেদন:</b> ${escapeHtml(activeLockedApp.applicantNameBn || 'নাম নেই')} • ID: <b>${escapeHtml(activeLockedApp.canonicalDocNumber)}</b> • সংগ্রহ: <b>${colLabel}</b> ${activeLockedApp.govFamilyId ? `• Gov ID: <b>${escapeHtml(activeLockedApp.govFamilyId)}</b>` : ''}</span>
             <div style="font-size:10.5px; line-height:1.55;">👪 সদস্য: <b>${counts.total}</b> • পুরুষ: <b>${counts.male}</b> • নারী: <b>${counts.female}</b>${counts.trans !== '০' && counts.trans !== '0' && counts.trans !== '—' ? ` • তৃতীয় লিঙ্গ: <b>${counts.trans}</b>` : ''} • শিশু: <b>${counts.children}</b></div>
+            <div id="fc-tq-ap-live-status" style="display:none; font-size:10.5px; font-weight:700; color:#fef08a; background:rgba(15,23,42,0.45); padding:3px 7px; border-radius:6px; border:1px solid rgba(250,204,21,0.45);"></div>
             <div id="fc-tq-media-thumbs" style="display:flex; flex-wrap:wrap; gap:5px;"></div>
           </div>
           <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
@@ -25049,9 +25055,18 @@ ${JSON.stringify(sourceOnly)}`;
       return false;
     }
 
-    // 2. Check visible NID/BRC input on Step 0 or Step 1 against expectedDoc
+    // 2. Check visible NID/BRC on Migrated (.halnagad-identity-block) OR Step 0 / Step 1 against expectedDoc
     let verifiedDocMatched = false;
-    const checkPanels = ['0', '1'].map((t) => document.querySelector(`[data-family-card-tab="${t}"]`)).filter(Boolean);
+    const halId = typeof scrapeHalnagadIdentityBlock === 'function' ? scrapeHalnagadIdentityBlock() : null;
+    const halDoc = normalizeDigits(halId?.docNumber || '').replace(/[^0-9]/g, '');
+    if (halDoc.length >= 10 && expectedDoc) {
+      if (!docVariantsOverlap(halDoc, halId?.dob || '', expectedDoc, activeLockedApp.dob || '')) {
+        setMismatchMsg(`🚫 মিসম্যাচ সতর্কতা! হালনাগাদ পোর্টালের NID (${halDoc}) এবং সিলেক্ট করা আবেদন "${activeLockedApp.applicantNameBn}" (${expectedDoc}) এক নয়! অটো-ফিল বন্ধ করা হয়েছে।`);
+        return false;
+      }
+      verifiedDocMatched = true;
+    }
+    const checkPanels = ['0', '1'].map((t) => (typeof getPortalTabPanel === 'function' ? getPortalTabPanel(t) : document.querySelector(`[data-family-card-tab="${t}"]`))).filter(Boolean);
     for (const p of checkPanels) {
       const entries = collectTabFieldEntries(p);
       const idEntry = findEntryByKeywords(entries, FC_FIELD_SPECS.docNid) || findEntryByKeywords(entries, FC_FIELD_SPECS.docBrc);
@@ -25544,7 +25559,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 9 (Step 3: Media — re-hydrate media after reload & auto-attach missing slots once)
-      const tab9 = document.querySelector('[data-family-card-tab="9"]');
+      const tab9 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('9') : document.querySelector('[data-family-card-tab="9"]');
       if (tab9 && isPanelActiveVisible(tab9)) {
         if (!activeLockedMedia && !activeMediaFetchAttempted[appId]) {
           const mRes = await callAppsApi(`?id=${encodeURIComponent(appId)}&includeMedia=1`).catch(() => null);
@@ -26031,6 +26046,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   function buildMergedBookmarkletPayload() {
     const bk = typeof extractFullStepsBackupData === 'function' ? extractFullStepsBackupData() : {};
+    const halId = typeof scrapeHalnagadIdentityBlock === 'function' ? scrapeHalnagadIdentityBlock() : null;
     const locked = (typeof activeLockedApp !== 'undefined' && activeLockedApp?.payload) ? activeLockedApp.payload : {};
     const pickObj = (a, b) => {
       const out = { ...(a && typeof a === 'object' ? a : {}) };
@@ -26046,9 +26062,11 @@ ${JSON.stringify(sourceOnly)}`;
       : (Array.isArray(bk.step8_members) ? bk.step8_members : []);
     const s8Elig = pickObj(locked.step8_eligibility, bk.step7?.answers || {});
     const s10Money = pickObj(locked.step10_money, bk.step9_money || {});
+    const halStep1 = halId ? { docNumber: halId.docNumber || '', dob: halId.dob || '', gender: halId.gender || 'নারী' } : {};
+    const halStep2 = halId && halId.nameBn ? { nameBn: halId.nameBn } : {};
     return {
-      step1: pickObj(locked.step1, bk.step1),
-      step2: pickObj(locked.step2, bk.step2),
+      step1: pickObj(pickObj(halStep1, locked.step1), bk.step1),
+      step2: pickObj(pickObj(halStep2, locked.step2), bk.step2),
       step4: pickObj(locked.step4, bk.step4),
       step5: pickObj(locked.step5, bk.step5),
       step6: pickObj(locked.step6, bk.step6),
@@ -26068,17 +26086,29 @@ ${JSON.stringify(sourceOnly)}`;
     const blockers = [];
     const warnings = [];
     const autoFixes = {};
+    const fixDiffs = [];
+    const addFixDiff = (step, label, before, after, reason = '') => {
+      fixDiffs.push({ step, label, before: String(before || 'খালি'), after: String(after || ''), reason });
+    };
     let score = 100;
+    const isMigratedDom = Boolean(typeof document !== 'undefined' && document.querySelector?.('.halnagad-tab-pane, .halnagad-identity-block'));
     const normD = (v) => normalizeDigits(String(v || '')).replace(/[^0-9]/g, '');
     const normTxt = (v) => normalizeBn(String(v || ''));
     const hasBn = (v) => /[\u0980-\u09FF]/.test(String(v || ''));
     const hasEn = (v) => /[A-Za-z]/.test(String(v || ''));
     const isJunk = (v) => /^(n\/a|na|null|undefined|test|abc|\.+|-+)$/i.test(String(v || '').trim());
+    const cleanBdMobile = (v) => {
+      let d = normD(v);
+      if (d.startsWith('8801') && d.length === 13) d = d.slice(2);
+      else if (d.length === 10 && /^1[3-9]\d{8}$/.test(d)) d = '0' + d;
+      return d;
+    };
     const parseAge = (dobStr, fallbackAge) => {
       if (typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.computeAgeYears === 'function') {
         return FC_HOUSEHOLD_DAG.computeAgeYears(dobStr || '', fallbackAge ?? '');
       }
-      const m = normD(dobStr).match(/(19\d\d|20\d\d)/);
+      const rawDob = normalizeDigits(String(dobStr || ''));
+      const m = rawDob.match(/\b(19\d\d|20\d\d)\b/) || normD(dobStr).match(/(19\d\d|20\d\d)$/);
       if (m) return new Date().getFullYear() - Number(m[1]);
       return (fallbackAge !== '' && Number.isFinite(Number(fallbackAge))) ? Number(fallbackAge) : null;
     };
@@ -26110,6 +26140,7 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (s1.gender && !String(s1.gender).includes('নারী')) {
       autoFixes.step1 = { ...(autoFixes.step1 || {}), gender: 'নারী' };
+      addFixDiff(1, 'আবেদনকারীর লিঙ্গ', s1.gender, 'নারী', 'খানাপ্রধান অবশ্যই নারী হতে হবে');
       blockers.push({ id: 'SUP-GENDER-FEMALE', step: 1, text: 'ধাপ ১: আবেদনকারী অবশ্যই "নারী" হতে হবে (পুরুষ হলে রিজেক্ট হবে)।' });
       score -= 25;
     }
@@ -26118,20 +26149,33 @@ ${JSON.stringify(sourceOnly)}`;
       score -= 25;
     }
 
-    // 2. Step 2 Script Purity, Transliteration Leak, Parent Self-Copy, Mobile & Cross-App Duplicate
-    for (const [label, bnV, enV] of [
-      ['আবেদনকারীর নাম', s2.nameBn, s2.nameEn],
-      ['পিতার নাম', s2.fatherBn, s2.fatherEn],
-      ['মাতার নাম', s2.motherBn, s2.motherEn],
-      ['স্বামীর নাম', s2.spouseBn, s2.spouseEn]
+    // 2. Step 2 Script Purity, Transliteration Auto-Fix, Parent Self-Copy, Mobile & Cross-App Duplicate
+    for (const [label, bnKey, enKey, bnV, enV] of [
+      ['আবেদনকারীর নাম', 'nameBn', 'nameEn', s2.nameBn, s2.nameEn],
+      ['পিতার নাম', 'fatherBn', 'fatherEn', s2.fatherBn, s2.fatherEn],
+      ['মাতার নাম', 'motherBn', 'motherEn', s2.motherBn, s2.motherEn],
+      ['স্বামীর নাম', 'spouseBn', 'spouseEn', s2.spouseBn, s2.spouseEn]
     ]) {
       if ((bnV && hasEn(bnV)) || (bnV && isJunk(bnV))) {
         blockers.push({ id: 'SUP-SCRIPT-PURITY', step: 2, text: `ধাপ ২: ${label} (বাংলা)-তে ইংরেজি/অকার্যকর লেখা রয়েছে: "${bnV}"` });
         score -= 8;
       }
       if ((enV && hasBn(enV)) || (enV && isJunk(enV))) {
+        if (bnV && hasBn(bnV) && typeof transliterateBnToEn === 'function') {
+          const fixedEn = String(transliterateBnToEn(bnV) || '').trim().toUpperCase();
+          if (fixedEn && hasEn(fixedEn)) {
+            autoFixes.step2 = { ...(autoFixes.step2 || {}), [enKey]: fixedEn };
+            addFixDiff(2, `${label} (ইংরেজি)`, enV, fixedEn, 'বাংলা লিপি সরিয়ে ইংরেজি ট্রান্সলিটারেশন');
+          }
+        }
         blockers.push({ id: 'SUP-SCRIPT-PURITY', step: 2, text: `ধাপ ২: ${label} (ইংরেজি)-তে বাংলা/অকার্যকর লেখা রয়েছে: "${enV}"` });
         score -= 8;
+      } else if (!enV && bnV && hasBn(bnV) && typeof transliterateBnToEn === 'function') {
+        const autoEn = String(transliterateBnToEn(bnV) || '').trim().toUpperCase();
+        if (autoEn && hasEn(autoEn)) {
+          autoFixes.step2 = { ...(autoFixes.step2 || {}), [enKey]: autoEn };
+          addFixDiff(2, `${label} (ইংরেজি)`, 'খালি', autoEn, 'বাংলা নাম থেকে অটো-ট্রান্সলিটারেশন');
+        }
       }
       if (bnV && enV && hasBn(bnV) && hasEn(enV) && typeof transliterateBnToEn === 'function' && typeof isSamePersonName === 'function') {
         const expectedEn = transliterateBnToEn(bnV);
@@ -26146,22 +26190,34 @@ ${JSON.stringify(sourceOnly)}`;
       score -= 12;
     }
     const appMarital = normTxt(s2.maritalStatus || '');
+    const husbandMemForS2 = s9.find((m) => normTxt(m?.relation || m?.relationship || '') === 'স্বামী' && String(m?.nameBn || '').trim());
     if (appMarital.includes('বিবাহিত') && !appMarital.includes('অবিবাহিত') && !String(s2.spouseBn || '').trim()) {
+      if (husbandMemForS2) {
+        autoFixes.step2 = { ...(autoFixes.step2 || {}), spouseBn: String(husbandMemForS2.nameBn).trim() };
+        addFixDiff(2, 'স্বামীর নাম (বাংলা)', 'খালি', String(husbandMemForS2.nameBn).trim(), 'ধাপ ৯ স্বামী কার্ড থেকে অটো-সিঙ্ক');
+      }
       warnings.push({ id: 'SUP-SPOUSE-MARITAL', step: 2, text: 'ধাপ ২: বৈবাহিক অবস্থা "বিবাহিত" কিন্তু স্বামীর নাম খালি রয়েছে।' });
       score -= 5;
     } else if (appMarital === 'অবিবাহিত' && String(s2.spouseBn || '').trim()) {
       warnings.push({ id: 'SUP-SPOUSE-MARITAL', step: 2, text: 'ধাপ ২: বৈবাহিক অবস্থা "অবিবাহিত" অথচ স্বামীর নাম দেওয়া আছে।' });
       score -= 5;
     }
-    const mob = normD(s2.mobile);
+    const rawMob = normD(s2.mobile);
+    const mob = cleanBdMobile(s2.mobile);
     if (!/^01[3-9]\d{8}$/.test(mob)) {
       blockers.push({ id: 'SUP-MOBILE', step: 2, text: 'ধাপ ২: ১১ ডিজিটের বৈধ মোবাইল নম্বর (013–019) নেই।' });
       score -= 15;
-    } else if (Array.isArray(topQueueApps)) {
-      const dupMob = topQueueApps.find((a) => a && a.appId !== activeLockedApp?.appId && normD(a.mobileNumber || a.payload?.step2?.mobile || '') === mob);
-      if (dupMob) {
-        warnings.push({ id: 'SUP-CROSS-APP-MOBILE', step: 2, text: `ধাপ ২: এই মোবাইল নম্বর (${mob}) কিউয়ের আরেকটি আবেদনেও ("${dupMob.applicantNameBn || dupMob.canonicalDocNumber}") রয়েছে।` });
-        score -= 6;
+    } else {
+      if (rawMob !== mob || /[\u09E6-\u09EF+\-\s]/.test(String(s2.mobile || ''))) {
+        autoFixes.step2 = { ...(autoFixes.step2 || {}), mobile: mob };
+        addFixDiff(2, 'মোবাইল নম্বর', s2.mobile, mob, '১১ ডিজিট ইংরেজি ফরম্যাটে নরমালাইজ');
+      }
+      if (Array.isArray(topQueueApps)) {
+        const dupMob = topQueueApps.find((a) => a && a.appId !== activeLockedApp?.appId && cleanBdMobile(a.mobileNumber || a.payload?.step2?.mobile || '') === mob);
+        if (dupMob) {
+          warnings.push({ id: 'SUP-CROSS-APP-MOBILE', step: 2, text: `ধাপ ২: এই মোবাইল নম্বর (${mob}) কিউয়ের আরেকটি আবেদনেও ("${dupMob.applicantNameBn || dupMob.canonicalDocNumber}") রয়েছে।` });
+          score -= 6;
+        }
       }
     }
 
@@ -26188,39 +26244,72 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // 4. Step 4 Address Completeness
+    // 4. Step 4 Address Completeness & Bangla Postcode Normalization
     const addrMissing = ['division', 'district', 'upazila', 'union', 'ward', 'village'].filter((k) => !String(s4[k] || '').trim());
-    if (addrMissing.length || !/^\d{4}$/.test(normD(s4.postcode))) {
+    const cleanPost = normD(s4.postcode);
+    if (/^\d{4}$/.test(cleanPost) && /[\u09E6-\u09EF\s-]/.test(String(s4.postcode || ''))) {
+      autoFixes.step4 = { ...(autoFixes.step4 || {}), postcode: cleanPost };
+      addFixDiff(4, 'পোস্ট কোড', s4.postcode, cleanPost, 'ইংরেজি ৪ ডিজিটে নরমালাইজ');
+    }
+    if (addrMissing.length || !/^\d{4}$/.test(cleanPost)) {
       warnings.push({ id: 'SUP-ADDRESS-INCOMPLETE', step: 4, text: `ধাপ ৪: ঠিকানার ${addrMissing.join(', ') || 'পোস্ট কোড (৪ ডিজিট)'} সম্পূর্ণ নিশ্চিত করুন।` });
       score -= 6;
     }
 
-    // 5. Step 5 & Step 6 Counts, Abroad, MFS/Bank
+    // 5. Step 5 & Step 6 Counts, Abroad Clamp, Remittance & MFS/Bank Auto-Fix
     const expTotal = 1 + s9.length;
     const mCnt = Number(s5.maleCount || 0);
     const fCnt = Number(s5.femaleCount || 0);
     const tCnt = Number(s5.transCount || 0);
+    const fixedM = [s1, ...s9].filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
+    const fixedT = [s1, ...s9].filter((m) => String(m?.gender || '').includes('হিজ') || String(m?.gender || '').includes('তৃতীয়')).length;
+    const fixedF = Math.max(0, expTotal - fixedM - fixedT);
+    const effM = ((mCnt + fCnt + tCnt) !== expTotal || Number(s5.totalMembers || 0) !== expTotal) ? fixedM : mCnt;
+    const effF = ((mCnt + fCnt + tCnt) !== expTotal || Number(s5.totalMembers || 0) !== expTotal) ? fixedF : fCnt;
+    const effT = ((mCnt + fCnt + tCnt) !== expTotal || Number(s5.totalMembers || 0) !== expTotal) ? fixedT : tCnt;
     if ((mCnt + fCnt + tCnt) !== expTotal || Number(s5.totalMembers || 0) !== expTotal) {
-      const fixedM = [s1, ...s9].filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
-      const fixedT = [s1, ...s9].filter((m) => String(m?.gender || '').includes('হিজ') || String(m?.gender || '').includes('তৃতীয়')).length;
-      const fixedF = Math.max(0, expTotal - fixedM - fixedT);
       const normAT = (s5.abroadTrans !== undefined && s5.abroadTrans !== null && String(s5.abroadTrans).trim() !== '' && String(s5.abroadTrans).trim() !== 'না')
         ? s5.abroadTrans
         : 0;
       autoFixes.step5 = { ...(s5 || {}), totalMembers: expTotal, maleCount: fixedM, femaleCount: fixedF, transCount: fixedT, abroadTrans: normAT };
+      addFixDiff(5, 'সদস্য সংখ্যা', `${toBnDigits(mCnt + fCnt + tCnt)} (প:${toBnDigits(mCnt)}, ন:${toBnDigits(fCnt)})`, `${toBnDigits(expTotal)} (প:${toBnDigits(fixedM)}, ন:${toBnDigits(fixedF)})`, 'সদস্য তালিকার সাথে সিঙ্ক');
       blockers.push({ id: 'SUP-MEMBER-TOTAL', step: 5, text: `ধাপ ৫: মোট সদস্য (${mCnt + fCnt + tCnt}) ও সদস্য তালিকা (${expTotal} জন) মিলছে না।` });
       score -= 15;
     }
-    if (Number(s5.abroadMale || 0) > mCnt || Number(s5.abroadFemale || 0) > fCnt || Number(s5.abroadTrans || 0) > tCnt) {
+    const abrM = Number(s5.abroadMale || 0);
+    const abrF = Number(s5.abroadFemale || 0);
+    const abrT = Number(s5.abroadTrans || 0);
+    if (abrM > mCnt || abrF > fCnt || abrT > tCnt) {
+      const clampedM = Math.min(abrM, effM);
+      const clampedF = Math.min(abrF, effF);
+      const clampedT = Math.min(abrT, effT);
+      autoFixes.step5 = {
+        ...(autoFixes.step5 || s5 || {}),
+        maleCount: effM,
+        femaleCount: effF,
+        transCount: effT,
+        abroadMale: clampedM,
+        abroadFemale: clampedF,
+        abroadTrans: clampedT
+      };
+      addFixDiff(5, 'প্রবাসী সদস্য সংখ্যা', `${toBnDigits(abrM)}/${toBnDigits(abrF)}`, `${toBnDigits(clampedM)}/${toBnDigits(clampedF)}`, 'মোট সদস্যের চেয়ে বেশি হতে পারে না');
       blockers.push({ id: 'SUP-ABROAD-SUBSET', step: 5, text: 'ধাপ ৫: বিদেশে থাকা সদস্য সংখ্যা মোট সদস্যের চেয়ে বেশি হতে পারে না।' });
       score -= 12;
     }
     const acctType = String(s6.accountType || s6.accountTypeText || '');
     if (/এমএফএস|বিকাশ|নগদ|রকেট|mfs/i.test(acctType)) {
-      const mfsNum = normD(s6.accountNumber);
+      const rawMfs = normD(s6.accountNumber);
+      const mfsNum = cleanBdMobile(s6.accountNumber);
       if (!/^01[3-9]\d{8}$/.test(mfsNum)) {
+        if (!rawMfs && /^01[3-9]\d{8}$/.test(mob)) {
+          autoFixes.step6 = { ...(autoFixes.step6 || {}), accountNumber: mob };
+          addFixDiff(6, 'MFS নম্বর', 'খালি', mob, 'আবেদনকারীর বৈধ মোবাইল থেকে প্রস্তাবিত');
+        }
         blockers.push({ id: 'SUP-MFS-BANK', step: 6, text: 'ধাপ ৬: MFS নম্বর অবশ্যই ১১ ডিজিটের বৈধ মোবাইল নম্বর হতে হবে।' });
         score -= 12;
+      } else if (rawMfs !== mfsNum || /[\u09E6-\u09EF+\-\s]/.test(String(s6.accountNumber || ''))) {
+        autoFixes.step6 = { ...(autoFixes.step6 || {}), accountNumber: mfsNum };
+        addFixDiff(6, 'MFS নম্বর', s6.accountNumber, mfsNum, '১১ ডিজিট ইংরেজি ফরম্যাটে নরমালাইজ');
       }
       if (s5.mfsAccount && !/না|প্রযোজ্য/.test(String(s5.mfsAccount)) && !acctType.includes(String(s5.mfsAccount)) && s6.bankName && !s6.bankName.includes(String(s5.mfsAccount))) {
         warnings.push({ id: 'SUP-MFS-BANK', step: 6, text: `ধাপ ৫-এ MFS "${s5.mfsAccount}" কিন্তু ধাপ ৬-এ "${s6.bankName || acctType}" রয়েছে।` });
@@ -26228,17 +26317,58 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // 6. Step 7 Nominee
+    // 6. Step 7 Nominee (Smart Adult Replacement on Self-Nominee for New Applications)
     const nomDoc = normD(s7.docNumber);
     if (appDoc && nomDoc && appDoc === nomDoc) {
+      if (!isMigratedDom && typeof FC_HOUSEHOLD_DAG !== 'undefined' && typeof FC_HOUSEHOLD_DAG.selectBestNominee === 'function') {
+        const bestNom = FC_HOUSEHOLD_DAG.selectBestNominee({ step1: s1, step2: s2, step7_nominee: {}, step9_members: s9 });
+        if (bestNom && bestNom.nameBn && normD(bestNom.docNumber) !== appDoc) {
+          autoFixes.step7_nominee = bestNom;
+          addFixDiff(7, 'নমিনী', `${s7.nameBn || 'আবেদনকারী নিজে'}`, `${bestNom.nameBn} (${bestNom.relation || 'সদস্য'})`, 'আবেদনকারী নিজে নমিনী হতে পারবেন না — প্রাপ্তবয়স্ক সদস্য প্রস্তাবিত');
+        }
+      }
       blockers.push({ id: 'SUP-SELF-NOMINEE', step: 7, text: 'ধাপ ৭: আবেদনকারী নিজেই নমিনী হতে পারবেন না।' });
       score -= 15;
     }
 
-    // 7. Step 9 Members (Religion Lock, Daughter-in-law, Child Marriage Confirm, Private!=Govt, Infant!=Student, Age Gap, Gender-Term, Sanity)
+    // 7. Step 9 Members (20-Option Kinship Relation Fixer, Gender-Relation Lock, Lifecycle Cascade, Religion Lock, Daughter-in-law, Child Marriage Confirm, Private!=Govt, Infant!=Student, Age Gap, Sanity)
     const householdReligion = String(s2.religion || '').trim();
     const seenDocs = new Set(appDoc ? [appDoc] : []);
     const seenNameDob = new Set();
+    if (s2.nameBn && s1.dob) seenNameDob.add(`${normTxt(s2.nameBn)}|${normD(s1.dob)}`);
+
+    // Pre-pass: 20-Option Bangladeshi Kinship Graph Reconciliation (without mutating source payload!)
+    const reconciledRels = [];
+    if (s9.length > 0 && typeof FC_HOUSEHOLD_DAG !== 'undefined') {
+      const appSignals = {
+        nameBn: s2.nameBn || '',
+        nameEn: s2.nameEn || '',
+        fatherBn: s2.fatherBn || '',
+        motherBn: s2.motherBn || '',
+        spouseBn: s2.spouseBn || '',
+        dob: s1.dob || '',
+        gender: s1.gender || 'নারী',
+        maritalStatus: s2.maritalStatus || ''
+      };
+      const workingList = s9.map((m) => ({ ...(m || {}), relationUserEdited: false }));
+      if (workingList.length === 1 && typeof FC_HOUSEHOLD_DAG.inferKinshipRelationGraph === 'function') {
+        const inf = FC_HOUSEHOLD_DAG.inferKinshipRelationGraph(workingList[0], appSignals, []);
+        if (inf) workingList[0].relation = inf;
+      } else if (workingList.length >= 2 && typeof FC_HOUSEHOLD_DAG.reconcileHouseholdRelations === 'function') {
+        FC_HOUSEHOLD_DAG.reconcileHouseholdRelations(workingList, appSignals);
+      }
+      workingList.forEach((wm, wi) => {
+        const canon = typeof FC_HOUSEHOLD_DAG.canonicalizePortalRelation === 'function'
+          ? FC_HOUSEHOLD_DAG.canonicalizePortalRelation(wm.relation || wm.relationship || '')
+          : normTxt(wm.relation || wm.relationship || '');
+        reconciledRels[wi] = canon;
+      });
+    }
+    const MALE_ONLY_RELS = new Set(['স্বামী', 'পুত্র', 'পিতা', 'শ্বশুর', 'দেবর', 'জামাতা', 'নাতি', 'দাদা', 'ভাই']);
+    const FEMALE_ONLY_RELS = new Set(['কন্যা', 'মাতা', 'শ্বাশুড়ি', 'ননদ', 'ছেলের বউ', 'নাতিন', 'দাদী', 'বোন']);
+    const MARRIED_REQUIRED_RELS = new Set(['স্বামী', 'পিতা', 'মাতা', 'শ্বশুর', 'শ্বাশুড়ি', 'ছেলের বউ', 'জামাতা', 'দাদা', 'দাদী']);
+    const REL_TYPO_MAP = { 'নাতনি': 'নাতিন', 'নাতনী': 'নাতিন', 'নাতী': 'নাতি', 'ছেলে': 'পুত্র', 'মেয়ে': 'কন্যা', 'মেয়ে': 'কন্যা', 'শাশুড়ি': 'শ্বাশুড়ি', 'শাশুড়ি': 'শ্বাশুড়ি', 'শ্বাশুড়ি': 'শ্বাশুড়ি', 'শশুর': 'শ্বশুর', 'ভাশুর': 'দেবর', 'ভাসুর': 'দেবর', 'পুত্রবধূ': 'ছেলের বউ', 'বউমা': 'ছেলের বউ' };
+
     const memberFixes = [];
     let hasMemFix = false;
     let husbandCount = 0;
@@ -26250,9 +26380,10 @@ ${JSON.stringify(sourceOnly)}`;
       const mFix = { ...(m || {}) };
       let fixedThis = false;
       const mName = String(m.nameBn || '').trim();
-      const mRel = normTxt(m.relation || m.relationship || '');
-      const mGen = normTxt(m.gender || '');
-      const mMar = normTxt(m.maritalStatus || '');
+      const rawRel = normTxt(m.relation || m.relationship || '');
+      let mRel = REL_TYPO_MAP[rawRel] || rawRel;
+      let mGen = normTxt(m.gender || '');
+      let mMar = normTxt(m.maritalStatus || '');
       const mReligion = String(m.religion || '').trim();
       const mOcc = String(m.occupation || '').trim();
       const mEdu = String(m.education || '').trim();
@@ -26261,6 +26392,41 @@ ${JSON.stringify(sourceOnly)}`;
       const mAge = parseAge(m.dob, m.age);
       const mDoc = normD(m.docNum || m.docNumber);
       const mInc = Number(normD(m.annualIncome)) || 0;
+
+      // 7a. Automatic Kinship Relation Fixer (spelling typo + DAG graph inference)
+      const dagRel = reconciledRels[idx] || '';
+      if (REL_TYPO_MAP[rawRel] && rawRel !== REL_TYPO_MAP[rawRel]) {
+        mFix.relation = REL_TYPO_MAP[rawRel];
+        fixedThis = true;
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" সম্পর্ক`, rawRel, REL_TYPO_MAP[rawRel], 'সরকারি পোর্টালের সঠিক বানান');
+        warnings.push({ id: 'SUP-RELATION-FIX', step: 9, text: `ধাপ ৯: "${mName || (idx + 2)}"-এর সম্পর্ক "${rawRel}" → পোর্টালের সঠিক মান "${REL_TYPO_MAP[rawRel]}" করা যাবে।` });
+        score -= 3;
+      } else if (dagRel && dagRel !== mRel && dagRel !== 'অন্যান্য আত্মীয়' && (!mRel || mRel === 'অন্যান্য আত্মীয়' || mRel === 'অনাত্মীয়' || (mRel === 'ভাই' && dagRel === 'দেবর') || (mRel === 'বোন' && dagRel === 'ননদ') || (mRel === 'পিতা' && dagRel === 'শ্বশুর') || (mRel === 'মাতা' && dagRel === 'শ্বাশুড়ি') || (mRel === 'কন্যা' && dagRel === 'ছেলের বউ') || (mRel === 'পুত্র' && dagRel === 'জামাতা'))) {
+        const prevRel = mRel || 'খালি';
+        mRel = dagRel;
+        mFix.relation = dagRel;
+        fixedThis = true;
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" সম্পর্ক`, prevRel, dagRel, 'পিতা-মাতা/স্বামী/পেশা গ্রাফ অনুযায়ী অটো-সনাক্ত');
+        warnings.push({ id: 'SUP-RELATION-FIX', step: 9, text: `ধাপ ৯: "${mName || (idx + 2)}"-এর সম্পর্ক "${prevRel}" → "${dagRel}" হওয়া উচিত (অটো-ফিক্স প্রস্তুত)।` });
+        score -= 5;
+      }
+
+      // 7b. Relation ↔ Gender Lock
+      if (MALE_ONLY_RELS.has(mRel) && mGen && mGen !== 'পুরুষ') {
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" লিঙ্গ`, mGen, 'পুরুষ', `"${mRel}" সম্পর্ক অবশ্যই পুরুষ`);
+        mGen = 'পুরুষ';
+        mFix.gender = 'পুরুষ';
+        fixedThis = true;
+        blockers.push({ id: 'SUP-RELATION-GENDER', step: 9, text: `ধাপ ৯: "${mName || (idx + 2)}"-এর সম্পর্ক "${mRel}" কিন্তু লিঙ্গ "${m.gender}" দেওয়া (সঠিক: পুরুষ)।` });
+        score -= 12;
+      } else if (FEMALE_ONLY_RELS.has(mRel) && mGen && mGen !== 'নারী') {
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" লিঙ্গ`, mGen, 'নারী', `"${mRel}" সম্পর্ক অবশ্যই নারী`);
+        mGen = 'নারী';
+        mFix.gender = 'নারী';
+        fixedThis = true;
+        blockers.push({ id: 'SUP-RELATION-GENDER', step: 9, text: `ধাপ ৯: "${mName || (idx + 2)}"-এর সম্পর্ক "${mRel}" কিন্তু লিঙ্গ "${m.gender}" দেওয়া (সঠিক: নারী)।` });
+        score -= 12;
+      }
 
       if (mAge !== null && mAge < 18) childCountUnder18++;
       if (mStuYes || (mAge !== null && mAge < 18)) studentOrChildCount++;
@@ -26278,7 +26444,7 @@ ${JSON.stringify(sourceOnly)}`;
       } else if (mName && m.dob) {
         const ndKey = `${normTxt(mName)}|${normD(m.dob)}`;
         if (seenNameDob.has(ndKey)) {
-          blockers.push({ id: 'SUP-MEMBER-SANITY', step: 9, text: `ধাপ ৯: একই নাম ও জন্মতারিখের সদস্য ("${mName}") দুইবার রয়েছে।` });
+          blockers.push({ id: 'SUP-MEMBER-SANITY', step: 9, text: `ধাপ ৯: একই নাম ও জন্মতারিখের সদস্য ("${mName}") দুইবার বা আবেদনকারীর কপি হিসেবে রয়েছে।` });
           score -= 12;
         }
         seenNameDob.add(ndKey);
@@ -26288,6 +26454,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (householdReligion && mReligion && mReligion !== householdReligion) {
         mFix.religion = householdReligion;
         fixedThis = true;
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" ধর্ম`, mReligion, householdReligion, 'পরিবারের ধর্মের সাথে মিল');
         blockers.push({ id: 'SUP-RELIGION-LOCK', step: 9, text: `ধাপ ৯: সদস্য "${mName || (idx + 2)}"-এর ধর্ম (${mReligion}) পরিবারের ধর্ম (${householdReligion})-এর সাথে মিলছে না।` });
         score -= 15;
       } else if (householdReligion && !mReligion) {
@@ -26295,13 +26462,22 @@ ${JSON.stringify(sourceOnly)}`;
         fixedThis = true;
       }
 
-      // Daughter-in-law unmarried guard
+      // Daughter-in-law & Married-by-definition relation guard
       if (mRel === 'ছেলের বউ' && mMar === 'অবিবাহিত') {
         mFix.maritalStatus = 'বিবাহিত';
         mFix.gender = 'নারী';
+        mMar = 'বিবাহিত';
         fixedThis = true;
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" বৈবাহিক অবস্থা`, 'অবিবাহিত', 'বিবাহিত', 'ছেলের বউ অবিবাহিত হতে পারেন না');
         blockers.push({ id: 'SUP-DAUGHTER-IN-LAW', step: 9, text: `ধাপ ৯: ছেলের বউ "${mName || (idx + 2)}" অবিবাহিত হতে পারেন না।` });
         score -= 15;
+      } else if (MARRIED_REQUIRED_RELS.has(mRel) && mMar === 'অবিবাহিত') {
+        mFix.maritalStatus = 'বিবাহিত';
+        mMar = 'বিবাহিত';
+        fixedThis = true;
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" বৈবাহিক অবস্থা`, 'অবিবাহিত', 'বিবাহিত', `"${mRel}" অবিবাহিত হতে পারেন না`);
+        blockers.push({ id: 'SUP-MARRIED-REL-GUARD', step: 9, text: `ধাপ ৯: "${mRel}" ("${mName || (idx + 2)}")-এর বৈবাহিক অবস্থা "অবিবাহিত" হতে পারে না।` });
+        score -= 12;
       }
 
       // Child Marriage Confirm (NOT hard blocker)
@@ -26310,12 +26486,43 @@ ${JSON.stringify(sourceOnly)}`;
         score -= 3;
       }
 
-      // Private job != Govt job
-      if ((m.govtJob === 'হ্যাঁ' || m.govtJob === 'হ্যা') && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য/.test(mOcc)) {
+      // Private job or domestic worker != Govt job
+      if ((m.govtJob === 'হ্যাঁ' || m.govtJob === 'হ্যা') && (mRel === 'বেতনভুক্ত গৃহকর্মী' || /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য|গৃহকর্মী/.test(mOcc))) {
         mFix.govtJob = 'না';
         fixedThis = true;
-        blockers.push({ id: 'SUP-GOVT-JOB-GUARD', step: 9, text: `ধাপ ৯: "${mName || (idx + 2)}"-এর পেশা "${mOcc}" কিন্তু সরকারি চাকরিজীবী "হ্যাঁ" দেওয়া।` });
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" সরকারি চাকরি`, 'হ্যাঁ', 'না', `পেশা "${mOcc || mRel}" সরকারি চাকরি নয়`);
+        blockers.push({ id: 'SUP-GOVT-JOB-GUARD', step: 9, text: `ধাপ ৯: "${mName || (idx + 2)}"-এর পেশা "${mOcc || mRel}" কিন্তু সরকারি চাকরিজীবী "হ্যাঁ" দেওয়া।` });
         score -= 15;
+      }
+
+      // Infant (0-4 yrs) full lifecycle cascade fixer
+      if (mAge !== null && mAge <= 4) {
+        const infantNeedsFix = mStuYes || mInc > 0 || (m.govtJob === 'হ্যাঁ' || m.govtJob === 'হ্যা')
+          || (mEdu && !/প্রতিষ্ঠানে\s*যায়নি|প্রতিষ্ঠানে\s*যায়নি|নিরক্ষর/.test(mEdu))
+          || (mLit && mLit.includes('পড়তে ও লিখতে'))
+          || (mMar && mMar !== 'অবিবাহিত');
+        if (infantNeedsFix) {
+          mFix.isStudent = 'না';
+          mFix.education = 'প্রতিষ্ঠানে যায়নি';
+          mFix.literacy = 'কোনোটিই পারেন না';
+          mFix.occupation = 'প্রযোজ্য নয়';
+          mFix.annualIncome = '0';
+          mFix.govtJob = 'না';
+          mFix.maritalStatus = 'অবিবাহিত';
+          fixedThis = true;
+          addFixDiff(9, `শিশু "${mName || (idx + 2)}" (${toBnDigits(mAge)} বছর)`, 'অসামঞ্জস্যপূর্ণ তথ্য', 'প্রতিষ্ঠানে যায়নি / অবিবাহিত / আয় ০', '০–৪ বছর শিশু ক্যাসকেড ফিক্স');
+        }
+      }
+
+      // School-age student (6-17 yrs) cascade fixer
+      if (mAge !== null && mAge >= 6 && mAge <= 17 && mStuYes) {
+        if ((!mOcc || /কৃষি|দিনমজুর|ব্যবসা|গৃহিণী/.test(mOcc)) || m.govtJob === 'হ্যাঁ' || mInc > 0) {
+          mFix.occupation = 'ছাত্র/ছাত্রী';
+          mFix.govtJob = 'না';
+          mFix.annualIncome = '0';
+          fixedThis = true;
+          addFixDiff(9, `শিক্ষার্থী "${mName || (idx + 2)}"`, mOcc || 'খালি', 'ছাত্র/ছাত্রী (আয় ০)', 'স্কুলগামী শিক্ষার্থী সিঙ্ক');
+        }
       }
 
       // Infant 0-4 / >34 / illiterate != Student
@@ -26331,6 +26538,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (isIllit && (mLit.includes('পড়তে ও লিখতে') || mLit.includes('পড়তে ও লিখতে'))) {
         mFix.literacy = 'কোনোটিই পারেন না';
         fixedThis = true;
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" সাক্ষরতা`, mLit, 'কোনোটিই পারেন না', 'নিরক্ষর/প্রতিষ্ঠানে যায়নি হলে সাক্ষরতা মিলবে');
         warnings.push({ id: 'SUP-LITERACY-EDU', step: 9, text: `ধাপ ৯: "${mName || (idx + 2)}" নিরক্ষর অথচ সাক্ষরতা "পড়তে ও লিখতে পারেন"।` });
         score -= 5;
       }
@@ -26340,12 +26548,14 @@ ${JSON.stringify(sourceOnly)}`;
         if (mMar === 'বিধবা') mFix.maritalStatus = 'বিপত্নীক';
         if (mOcc === 'গৃহিণী') mFix.occupation = 'কর্মহীন';
         fixedThis = true;
+        addFixDiff(9, `পুরুষ সদস্য "${mName || (idx + 2)}"`, mMar === 'বিধবা' ? 'বিধবা' : 'গৃহিণী', mMar === 'বিধবা' ? 'বিপত্নীক' : 'কর্মহীন', 'লিঙ্গ অনুযায়ী সঠিক শব্দ');
         blockers.push({ id: 'SUP-GENDER-TERM', step: 9, text: `ধাপ ৯: পুরুষ সদস্য "${mName || (idx + 2)}"-এর ক্ষেত্রে "${mMar === 'বিধবা' ? 'বিধবা' : 'গৃহিণী'}" লেখা হয়েছে।` });
         score -= 10;
       }
       if (mGen === 'নারী' && mMar === 'বিপত্নীক') {
         mFix.maritalStatus = 'বিধবা';
         fixedThis = true;
+        addFixDiff(9, `নারী সদস্য "${mName || (idx + 2)}"`, 'বিপত্নীক', 'বিধবা', 'নারী সদস্যের ক্ষেত্রে বিধবা প্রযোজ্য');
         blockers.push({ id: 'SUP-GENDER-TERM', step: 9, text: `ধাপ ৯: নারী সদস্য "${mName || (idx + 2)}"-এর ক্ষেত্রে "বিপত্নীক" লেখা (সঠিক: বিধবা)।` });
         score -= 10;
       }
@@ -26355,19 +26565,21 @@ ${JSON.stringify(sourceOnly)}`;
         blockers.push({ id: 'SUP-AGE-GAP', step: 9, text: `ধাপ ৯: আবেদনকারী (${toBnDigits(appAge)}) ও সন্তান "${mName}" (${toBnDigits(mAge)})-এর বয়সের ব্যবধান <১৩ বছর — জন্মতারিখ যাচাই করুন!` });
         score -= 15;
       }
-      if ((mRel === 'নাতি' || mRel === 'নাতনি') && appAge !== null && mAge !== null && (appAge - mAge) < 26) {
-        warnings.push({ id: 'SUP-AGE-GAP', step: 9, text: `ধাপ ৯: আবেদনকারী (${toBnDigits(appAge)}) ও নাতি/নাতনি "${mName}" (${toBnDigits(mAge)})-এর বয়সের ব্যবধান <২৬ বছর।` });
+      if ((mRel === 'নাতি' || mRel === 'নাতিন' || mRel === 'নাতনি') && appAge !== null && mAge !== null && (appAge - mAge) < 26) {
+        warnings.push({ id: 'SUP-AGE-GAP', step: 9, text: `ধাপ ৯: আবেদনকারী (${toBnDigits(appAge)}) ও নাতি/নাতিন "${mName}" (${toBnDigits(mAge)})-এর বয়সের ব্যবধান <২৬ বছর।` });
         score -= 5;
       }
       if (mAge !== null && mAge < 12 && mInc > 0) {
         mFix.annualIncome = '0';
         fixedThis = true;
+        addFixDiff(9, `শিশু "${mName || (idx + 2)}" বার্ষিক আয়`, `৳${toBnDigits(mInc)}`, '৳০', '<১২ বছর শিশুর আয় ০');
         warnings.push({ id: 'SUP-MEMBER-SANITY', step: 9, text: `ধাপ ৯: ${toBnDigits(mAge)} বছরের শিশুর আয় ৳${toBnDigits(mInc)} দেওয়া আছে (০ হওয়া উচিত)।` });
         score -= 5;
       }
       if ((m.disability === 'হ্যাঁ' || m.disability === 'হ্যা') && normTxt(m.healthStatus) === 'কর্মক্ষম') {
         mFix.healthStatus = 'প্রতিবন্ধী';
         fixedThis = true;
+        addFixDiff(9, `সদস্য "${mName || (idx + 2)}" স্বাস্থ্য অবস্থা`, 'কর্মক্ষম', 'প্রতিবন্ধী', 'প্রতিবন্ধী = হ্যাঁ হলে স্বাস্থ্য অবস্থা মিলবে');
         warnings.push({ id: 'SUP-MEMBER-SANITY', step: 9, text: `ধাপ ৯: "${mName || (idx + 2)}" প্রতিবন্ধী = হ্যাঁ কিন্তু স্বাস্থ্য অবস্থা "কর্মক্ষম" দেওয়া।` });
         score -= 5;
       }
@@ -26385,35 +26597,64 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (hasMemFix) autoFixes.step9_members = memberFixes;
 
-    // 8. Step 8 Consistency (Child count, Head age bucket, Roof-Wall, LPG, Electricity, Rooms)
+    // 8. Step 8 Consistency (Child count, Head age bucket auto-fix, Husband edu sync, Foreign remittance sync, Roof-Wall, Rooms)
     const s8ChildDigits = normD(s8.childrenCount || s8.children_count || '');
     if (s8ChildDigits && Number(s8ChildDigits) !== childCountUnder18 && !(childCountUnder18 >= 5 && String(s8.childrenCount || '').includes('৫+'))) {
-      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), childrenCount: childCountUnder18 >= 5 ? '৫+' : toBnDigits(childCountUnder18) };
+      const fixedChildren = childCountUnder18 >= 5 ? '৫+' : toBnDigits(childCountUnder18);
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), childrenCount: fixedChildren };
+      addFixDiff(8, 'খানার শিশু সংখ্যা', s8.childrenCount || '০', fixedChildren, 'ধাপ ৯-এর <১৮ সদস্য সংখ্যার সাথে সিঙ্ক');
       warnings.push({ id: 'SUP-CHILDREN-COUNT', step: 8, text: `ধাপ ৮: খানার শিশু সংখ্যা (${s8.childrenCount || '০'}) ও ধাপ ৯-এর ১৮ বছরের কম সদস্য (${toBnDigits(childCountUnder18)} জন) মিলছে না।` });
       score -= 6;
     }
-    if (appAge !== null && s8.headAge) {
-      const ha = normTxt(s8.headAge);
-      const ageOk = (appAge < 30 && ha.includes('৩০') && !ha.includes('৪৫'))
-        || (appAge >= 30 && appAge <= 45 && ha.includes('৩০') && ha.includes('৪৫'))
-        || (appAge >= 46 && appAge <= 60 && ha.includes('৪৬') && ha.includes('৬০'))
-        || (appAge > 60 && ha.includes('৬০') && ha.includes('বেশী'));
-      if (!ageOk) {
-        warnings.push({ id: 'SUP-HEAD-AGE-BUCKET', step: 8, text: `ধাপ ৮: খানার প্রধানের বয়স (${s8.headAge}) জন্মতারিখের বয়স (${toBnDigits(appAge)} বছর)-এর সাথে মিলছে না।` });
-        score -= 5;
+    if (appAge !== null) {
+      const expectedHeadAge = appAge < 30 ? '৩০ বছরের নিচে' : (appAge <= 45 ? '৩০-৪৫ বছর' : (appAge <= 60 ? '৪৬-৬০ বছর' : '৬০ বছরের বেশী'));
+      if (s8.headAge) {
+        const ha = normTxt(s8.headAge);
+        const ageOk = (appAge < 30 && ha.includes('৩০') && !ha.includes('৪৫'))
+          || (appAge >= 30 && appAge <= 45 && ha.includes('৩০') && ha.includes('৪৫'))
+          || (appAge >= 46 && appAge <= 60 && ha.includes('৪৬') && ha.includes('৬০'))
+          || (appAge > 60 && ha.includes('৬০') && (ha.includes('বেশী') || ha.includes('বেশি') || ha.includes('ঊর্ধ্বে')));
+        if (!ageOk) {
+          autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), headAge: expectedHeadAge };
+          addFixDiff(8, 'খানা প্রধানের বয়স', s8.headAge, expectedHeadAge, `জন্মতারিখ অনুযায়ী বয়স ${toBnDigits(appAge)} বছর`);
+          warnings.push({ id: 'SUP-HEAD-AGE-BUCKET', step: 8, text: `ধাপ ৮: খানার প্রধানের বয়স (${s8.headAge}) জন্মতারিখের বয়স (${toBnDigits(appAge)} বছর)-এর সাথে মিলছে না।` });
+          score -= 5;
+        }
       }
     }
+    if (husbandEdu) {
+      const curSpEdu = String(s8.spouseEducation || s8.spouse_education || '').trim();
+      if (!curSpEdu || normTxt(curSpEdu) !== normTxt(husbandEdu)) {
+        autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), spouseEducation: husbandEdu };
+        addFixDiff(8, 'স্বামীর শিক্ষাগত যোগ্যতা', curSpEdu || 'খালি', husbandEdu, 'ধাপ ৯ স্বামী কার্ডের শিক্ষার সাথে সিঙ্ক');
+        if (curSpEdu) {
+          warnings.push({ id: 'SUP-SPOUSE-EDU-SYNC', step: 8, text: `ধাপ ৮: স্বামীর শিক্ষা ("${curSpEdu}") ও ধাপ ৯ স্বামী কার্ডের শিক্ষা ("${husbandEdu}") মিলছে না।` });
+          score -= 4;
+        }
+      }
+    }
+    const totalAbroad = Math.min(abrM, effM) + Math.min(abrF, effF) + Math.min(abrT, effT);
+    const curRemit = normTxt(s8.foreignRemittance || s8.foreign_remittance || '');
+    if (totalAbroad > 0 && curRemit && curRemit === 'না') {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), foreignRemittance: 'হ্যাঁ' };
+      addFixDiff(8, 'বিদেশে অবস্থানরত সদস্য', 'না', 'হ্যাঁ', `ধাপ ৫-এ ${toBnDigits(totalAbroad)} জন প্রবাসী রয়েছে`);
+      warnings.push({ id: 'SUP-REMITTANCE-SYNC', step: 8, text: `ধাপ ৫-এ প্রবাসী সদস্য (${toBnDigits(totalAbroad)} জন) আছে কিন্তু ধাপ ৮-এ "না" দেওয়া।` });
+      score -= 4;
+    }
     if (/পাকা|ছাদ/.test(String(s8.roofMaterial || '')) && /মাটি|বাঁশ/.test(String(s8.wallMaterial || ''))) {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), wallMaterial: 'ইট/সিমেন্ট' };
+      addFixDiff(8, 'ঘরের দেয়াল', s8.wallMaterial, 'ইট/সিমেন্ট', 'পাকা ছাদের ঘরের দেয়াল মাটি/বাঁশ হতে পারে না');
       warnings.push({ id: 'SUP-ROOF-WALL', step: 8, text: 'ধাপ ৮: পাকা ছাদের ঘরের দেয়াল মাটি/বাঁশ হতে পারে না।' });
       score -= 6;
     }
     if (s8.rooms !== undefined && s8.rooms !== '' && Number(normD(s8.rooms)) < 1) {
       autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), rooms: '1' };
+      addFixDiff(8, 'মোট রুম সংখ্যা', s8.rooms, '1', 'কমপক্ষে ১টি কক্ষ থাকতে হবে');
       warnings.push({ id: 'SUP-ROOMS', step: 8, text: 'ধাপ ৮: মোট রুম/কক্ষ সংখ্যা কমপক্ষে ১ হতে হবে।' });
       score -= 5;
     }
 
-    // 9. Step 10 Money 2500 & Semantic Edu Spend
+    // 9. Step 10 Money 2500 & Semantic Edu Spend Auto-Rebalancer
     const moneyKeys = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other'];
     const mSum = moneyKeys.reduce((acc, k) => acc + (Number(normD(s10[k])) || 0), 0);
     if (mSum !== 2500) {
@@ -26424,10 +26665,18 @@ ${JSON.stringify(sourceOnly)}`;
         income: studentOrChildCount > 0 ? 500 : 800,
         housing: 0, clothing: 0, debt: 0, savings: 0, other: 0
       };
+      addFixDiff(10, 'অর্থ ব্যবহারের যোগফল', `৳${toBnDigits(mSum)}`, '৳২,৫০০', 'অবশ্যই ঠিক ৳২,৫০০ হতে হবে');
       blockers.push({ id: 'SUP-MONEY-2500', step: 10, text: `ধাপ ১০: অর্থ ব্যবহারের যোগফল ৳${toBnDigits(mSum)} (অবশ্যই ঠিক ৳২,৫০০ হতে হবে)।` });
       score -= 15;
     } else if (studentOrChildCount === 0 && Number(normD(s10.education)) > 0) {
-      warnings.push({ id: 'SUP-EDU-MONEY-NO-CHILD', step: 10, text: 'ধাপ ১০: পরিবারে কোনো শিশু/শিক্ষার্থী নেই অথচ "সন্তানের শিক্ষা" খাতে টাকা দেওয়া হয়েছে।' });
+      const eduAmt = Number(normD(s10.education)) || 0;
+      const rebal = {};
+      for (const k of moneyKeys) rebal[k] = Number(normD(s10[k])) || 0;
+      rebal.education = 0;
+      rebal.income = (rebal.income || 0) + eduAmt;
+      autoFixes.step10_money = rebal;
+      addFixDiff(10, 'শিক্ষা → আয়বর্ধক খাত', `শিক্ষা ৳${toBnDigits(eduAmt)}`, `শিক্ষা ৳০, আয়বর্ধক ৳${toBnDigits(rebal.income)}`, 'পরিবারে শিশু/শিক্ষার্থী নেই — মোট ৳২,৫০০ অক্ষুণ্ণ');
+      warnings.push({ id: 'SUP-EDU-MONEY-NO-CHILD', step: 10, text: 'ধাপ ১০: পরিবারে কোনো শিশু/শিক্ষার্থী নেই অথচ "সন্তানের শিক্ষা" খাতে টাকা দেওয়া হয়েছে (অটো-ব্যালেন্স প্রস্তুত)।' });
       score -= 4;
     }
 
@@ -26464,6 +26713,7 @@ ${JSON.stringify(sourceOnly)}`;
       blockers,
       warnings,
       auto_fixes: autoFixes,
+      fix_diffs: fixDiffs,
       payload: p
     };
   }
@@ -26547,6 +26797,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (!auditResult || !stepNum) return auditResult;
     const blockers = (auditResult.blockers || []).filter((b) => Number(b?.step) === stepNum);
     const warnings = (auditResult.warnings || []).filter((w) => Number(w?.step) === stepNum);
+    const fixDiffs = (auditResult.fix_diffs || []).filter((d) => Number(d?.step) === stepNum);
     const autoFixes = scopeBmAutoFixes(auditResult.auto_fixes || {}, stepNum);
     const score = Math.max(0, Math.min(100, 100 - (blockers.length * 18) - (warnings.length * 5)));
     return {
@@ -26555,6 +26806,7 @@ ${JSON.stringify(sourceOnly)}`;
       blockers,
       warnings,
       auto_fixes: autoFixes,
+      fix_diffs: fixDiffs,
       scoped_step: stepNum
     };
   }
@@ -26599,6 +26851,15 @@ ${JSON.stringify(sourceOnly)}`;
           const spE = findEntryByKeywords(entries1, FC_FIELD_SPECS.spouseBn);
           if (spE?.input) { setReactiveValue(spE.input, f2.spouseBn, { ignoreUserGuard: true, noFocus: true }); fixedCount++; }
         }
+        for (const [fKey, spec] of [['nameEn', FC_FIELD_SPECS.nameEn], ['fatherEn', FC_FIELD_SPECS.fatherEn], ['motherEn', FC_FIELD_SPECS.motherEn], ['spouseEn', FC_FIELD_SPECS.spouseEn]]) {
+          if (f2[fKey]) {
+            const enE = findEntryByKeywords(entries1, spec);
+            if (enE?.input && !enE.input.disabled && !enE.input.readOnly) {
+              setReactiveValue(enE.input, String(f2[fKey]).toUpperCase(), { ignoreUserGuard: true, noFocus: true });
+              fixedCount++;
+            }
+          }
+        }
         if (f2.religion && typeof selectDropdown === 'function') {
           await selectDropdown(FC_FIELD_SPECS.religion, f2.religion, tab1, { respectNonEmpty: false, ignoreUserGuard: true });
           fixedCount++;
@@ -26606,7 +26867,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
     if (stepNum === 4 && scopedFixes.step4) {
-      const tab2 = document.querySelector('[data-family-card-tab="2"]');
+      const tab2 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('2') : document.querySelector('[data-family-card-tab="2"]');
       const f4 = scopedFixes.step4;
       if (tab2 && typeof getSection4AddressElements === 'function') {
         const els4 = getSection4AddressElements(false);
@@ -26622,13 +26883,15 @@ ${JSON.stringify(sourceOnly)}`;
           male: scopedFixes.step5.maleCount,
           female: scopedFixes.step5.femaleCount,
           trans: scopedFixes.step5.transCount,
+          ...(scopedFixes.step5.abroadMale !== undefined ? { abroadMale: scopedFixes.step5.abroadMale } : {}),
+          ...(scopedFixes.step5.abroadFemale !== undefined ? { abroadFemale: scopedFixes.step5.abroadFemale } : {}),
           abroadTrans: (rawAT === undefined || rawAT === null || rawAT === '' || rawAT === 'না') ? '0' : rawAT
         }
       });
       fixedCount++;
     }
     if (stepNum === 6 && scopedFixes.step6) {
-      const tab4 = document.querySelector('[data-family-card-tab="4"]');
+      const tab4 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('4') : document.querySelector('[data-family-card-tab="4"]');
       const f6 = scopedFixes.step6;
       if (tab4) {
         const entries4 = collectTabFieldEntries(tab4);
@@ -26643,14 +26906,15 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
     if (stepNum === 7 && scopedFixes.step7_nominee && typeof applyActiveAppNominee === 'function') {
-      const tab8 = document.querySelector('[data-family-card-tab="8"]');
+      const tab8 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('8') : document.querySelector('[data-family-card-tab="8"]');
       if (tab8 && await applyActiveAppNominee(tab8, scopedFixes.step7_nominee, { force: true })) fixedCount++;
     }
     if (stepNum === 8 && scopedFixes.step8_eligibility) {
-      const tab5 = document.querySelector('[data-family-card-tab="5"]');
+      const tab5 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('5') : document.querySelector('[data-family-card-tab="5"]');
       const f8 = scopedFixes.step8_eligibility;
       if (tab5) {
         const dropFixPairs = [
+          [['খানা প্রধানের বয়স', 'খানার প্রধানের বয়স', 'প্রধানের বয়স'], f8.headAge || f8.head_age],
           [['ছাদ'], f8.roofMaterial || f8.roof_material],
           [['দেয়াল', 'দেওয়াল'], f8.wallMaterial || f8.wall_material],
           [['খানার শিশু সংখ্যা', 'শিশু সংখ্যা'], f8.childrenCount || f8.children_count],
@@ -26678,7 +26942,8 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
     if (stepNum === 9 && Array.isArray(scopedFixes.step9_members) && typeof fillMemberCard === 'function') {
-      const allCards = Array.from(document.querySelectorAll('.fm-members-stack .fm-member-card, [data-family-card-tab="6"] .fm-member-card'));
+      const tab6 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('6') : document.querySelector('[data-family-card-tab="6"]');
+      const allCards = Array.from((tab6 || document).querySelectorAll('.fm-members-stack .fm-member-card, .fm-member-card'));
       const depCards = allCards.filter((c, i) => !(i === 0 || c.classList?.contains('fm-member-card--self') || (normalizeBn(c.textContent).includes('সদস্য - ১') && normalizeBn(c.textContent).includes('নিজ'))));
       const matchedCards = new Set();
       for (let idx = 0; idx < scopedFixes.step9_members.length; idx++) {
@@ -26698,9 +26963,11 @@ ${JSON.stringify(sourceOnly)}`;
         if (!card) continue;
         matchedCards.add(card);
         await fillMemberCard(card, {
+          relation: mf.relation || mf.relationship || '',
           gender: mf.gender || '',
           marital_status: mf.maritalStatus || '',
           religion: mf.religion || '',
+          education: mf.education || '',
           literacy: mf.literacy || '',
           is_student: mf.isStudent || '',
           health_status: mf.healthStatus || '',
@@ -26719,7 +26986,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
     if (stepNum === 11) {
-      const tab11 = document.querySelector('[data-family-card-tab="11"]');
+      const tab11 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
       if (tab11) {
         tab11.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
           if (!cb.checked && !cb.disabled) { cb.click(); cb.dispatchEvent(new Event('change', { bubbles: true })); fixedCount++; }
@@ -26835,15 +27102,20 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     const fixCount = Object.keys(mergedFixes).length;
+    const activeDiffs = Array.isArray(localAudit.fix_diffs) ? localAudit.fix_diffs : [];
     if (btnAutoFixEl) {
-      if (targetStep && fixCount > 0) {
+      if (fixCount > 0) {
         btnAutoFixEl.style.display = '';
-        btnAutoFixEl.textContent = `✨ ধাপ ${toBnDigits(targetStep)} পোর্টাল ফিক্স (${toBnDigits(fixCount)})`;
+        btnAutoFixEl.textContent = targetStep
+          ? `✨ ধাপ ${toBnDigits(targetStep)} পোর্টাল ফিক্স (${toBnDigits(Math.max(fixCount, activeDiffs.length))})`
+          : `✨ বর্তমান ধাপ পোর্টাল ফিক্স (${toBnDigits(fixCount)})`;
         btnAutoFixEl.onclick = async () => {
           btnAutoFixEl.disabled = true;
           try {
-            const cnt = await applyBmPageAutoFixToPortal(targetStep, mergedFixes);
-            showToast(cnt > 0 ? `✨ ধাপ ${toBnDigits(targetStep)}-এর পোর্টাল ফর্ম ফিক্স হয়েছে! (ডাটাবেজ লকড)` : '⚠️ পোর্টাল পাতা খোলা থাকলে অটো-ফিক্স প্রযোজ্য হবে।');
+            const applyStep = targetStep || activePortalStep;
+            const stepScoped = scopeBmAutoFixes(mergedFixes, applyStep);
+            const cnt = await applyBmPageAutoFixToPortal(applyStep, stepScoped);
+            showToast(cnt > 0 ? `✨ ধাপ ${toBnDigits(applyStep)}-এর পোর্টাল ফর্ম অটো-ফিক্স হয়েছে! (ডাটাবেজ লকড)` : `⚠️ ধাপ ${toBnDigits(applyStep)} খোলা থাকলে অটো-ফিক্স প্রযোজ্য হবে।`);
             renderBmSupervisorTab(false);
           } finally {
             btnAutoFixEl.disabled = false;
@@ -26870,6 +27142,9 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (effectiveAiResults?.detected_wall_material && (!targetStep || targetStep === 3 || targetStep === 8)) {
       parts.push(`<div style="background:#eff6ff; border:1px solid #93c5fd; color:#1e40af; padding:5px 8px; border-radius:6px; margin-bottom:5px;">🏠 ঘরের ছবি Vision AI: <b>${escapeHtml(effectiveAiResults.detected_wall_material)}</b></div>`);
+    }
+    if (activeDiffs.length) {
+      parts.push(`<div style="background:#f0f9ff; border:1px solid #7dd3fc; color:#0c4a6e; padding:6px 8px; border-radius:7px; margin-bottom:5px;"><b>✨ অটো-ফিক্স প্রিভিউ — আগে → পরে (${toBnDigits(activeDiffs.length)}টি):</b><ul style="margin:3px 0 0 15px; padding:0; font-size:11px;">${activeDiffs.slice(0, 12).map((d) => `<li><b>${escapeHtml(d.label)}:</b> <span style="text-decoration:line-through; color:#b91c1c;">${escapeHtml(d.before)}</span> → <b style="color:#15803d;">${escapeHtml(d.after)}</b>${d.reason ? ` <small style="opacity:0.8;">(${escapeHtml(d.reason)})</small>` : ''}</li>`).join('')}</ul></div>`);
     }
     if (mergedBlockers.length) {
       parts.push(`<div style="background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; padding:6px 8px; border-radius:7px; margin-bottom:5px;"><b>⛔ ব্লকার (${toBnDigits(mergedBlockers.length)}):</b><ul style="margin:3px 0 0 15px; padding:0;">${mergedBlockers.map((b) => `<li>${escapeHtml(b.text)}</li>`).join('')}</ul></div>`);
@@ -27175,6 +27450,7 @@ ${JSON.stringify(sourceOnly)}`;
               context: {
                 mode: 'autopilot',
                 step: targetStep || null,
+                isMigrated: Boolean(typeof document !== 'undefined' && document.querySelector?.('.halnagad-tab-pane, .halnagad-identity-block')),
                 aiProvider: typeof savedAiProvider !== 'undefined' ? savedAiProvider : 'economy',
                 geminiModel: typeof savedGeminiModel !== 'undefined' ? savedGeminiModel : '',
                 deepseekModel: typeof savedDeepSeekModel !== 'undefined' ? savedDeepSeekModel : '',
@@ -27247,15 +27523,15 @@ ${JSON.stringify(sourceOnly)}`;
       ? isPortalButtonClickable(b)
       : Boolean(b && !b.disabled && b.getAttribute?.('aria-disabled') !== 'true' && !b.classList?.contains?.('v-btn--disabled')));
     const isStep0Panel = Boolean(panel && panel.getAttribute?.('data-family-card-tab') === '0');
-    // 1. Step 0 Verify Button (.verify-btn / #verify-button)
+    // 1. Step 0 Verify Button (.verify-btn / #verify-button) when present & enabled
     const verifyBtn = panel?.querySelector?.('.verify-btn, #verify-button')
       || (isStep0Panel && typeof document !== 'undefined' ? document.querySelector('.family-card-form-card .verify-btn, .verify-btn, #verify-button') : null);
     if (canClick(verifyBtn)) {
       verifyBtn.click();
       return true;
     }
-    // 2. Live portal Steps 2-10 Footer Next Button (.family-card-form-footer__btn--next — lives OUTSIDE the tab panel!)
-    if (!isStep0Panel && typeof document !== 'undefined') {
+    // 2. Live portal Footer Next Button (.family-card-form-footer__btn--next — works on Steps 2-10 AND already-verified Step 0!)
+    if (typeof document !== 'undefined') {
       const footerNext = document.querySelector('.family-card-form-footer__btn--next');
       if (canClick(footerNext)) {
         footerNext.click();
@@ -27287,7 +27563,7 @@ ${JSON.stringify(sourceOnly)}`;
     const canClick = (b) => (typeof isPortalButtonClickable === 'function'
       ? isPortalButtonClickable(b)
       : Boolean(b && !b.disabled && b.getAttribute?.('aria-disabled') !== 'true' && !b.classList?.contains?.('v-btn--disabled')));
-    // 1. Live portal Step 11 Footer Submit Button (.family-card-form-footer__btn--submit — lives OUTSIDE tab 11!)
+    // 1. Live portal Step 11 Footer Submit Button (.family-card-form-footer__btn--submit — New "সাবমিট করুন" & Migrated "জমা দিন")
     if (typeof document !== 'undefined') {
       const footerSubmit = document.querySelector('.family-card-form-footer__btn--submit');
       if (canClick(footerSubmit)) {
@@ -27297,7 +27573,8 @@ ${JSON.stringify(sourceOnly)}`;
       const footerBtns = Array.from(document.querySelectorAll('.family-card-form-footer button, .family-card-form-footer [role="button"]')).filter((b) => {
         if (!canClick(b)) return false;
         const t = String(b.textContent || '').trim();
-        return /সাবমিট|আবেদন জমা|জমা দিন|Submit/i.test(t) && !/খসড়া|ড্রাফট|বাতিল|পূর্ববর্তী|Previous|Back|Cancel/i.test(t);
+        // Exclude "সংরক্ষণ" (Save Draft on Migrated forms!), "খসড়া", "বাতিল", "পূর্ববর্তী", "পিডিএফ"
+        return /সাবমিট|আবেদন জমা|জমা দিন|Submit/i.test(t) && !/খসড়া|ড্রাফট|সংরক্ষণ|পিডিএফ|বাতিল|পূর্ববর্তী|Previous|Back|Cancel/i.test(t);
       });
       if (footerBtns.length) {
         footerBtns[footerBtns.length - 1].click();
@@ -27308,7 +27585,7 @@ ${JSON.stringify(sourceOnly)}`;
     const btns = Array.from(panel.querySelectorAll('button, [role="button"]')).filter((b) => {
       if (!canClick(b)) return false;
       const t = String(b.textContent || '').trim();
-      return /সাবমিট|আবেদন জমা|জমা দিন|সংরক্ষণ|Submit/i.test(t) && !/খসড়া|ড্রাফট|বাতিল|পূর্ববর্তী|Previous|Back|Cancel/i.test(t);
+      return /সাবমিট|আবেদন জমা|জমা দিন|Submit/i.test(t) && !/খসড়া|ড্রাফট|সংরক্ষণ|পিডিএফ|বাতিল|পূর্ববর্তী|Previous|Back|Cancel/i.test(t);
     });
     if (!btns.length) return false;
     btns[btns.length - 1].click();
@@ -27372,7 +27649,8 @@ ${JSON.stringify(sourceOnly)}`;
         showToast('⚠️ পোর্টালে সাবমিট ত্রুটি/ভ্যালিডেশন আটকে গেছে — অনুগ্রহ করে দেখে পুনরায় সাবমিট করুন।', 6000);
         return;
       }
-      const hasSuccessUi = Boolean(document.querySelector('.swal2-success, .swal2-icon-success, .Vue-Toastification__toast--success'));
+      const successToastEl = document.querySelector('.swal2-success, .swal2-icon-success, .Vue-Toastification__toast--success, .v-snack--active .v-snack__wrapper.success, .v-alert.success');
+      const hasSuccessUi = Boolean(successToastEl && !successToastEl.closest?.('[id^="fc-"]'));
       const leftAddRoute = Boolean(prePath && window.location?.pathname && window.location.pathname !== prePath);
       const panel11Dismissed = Boolean(panel11 && !isPanelActiveVisible(panel11));
       const newFid = scrapeFamilyId() || '';
@@ -27517,27 +27795,44 @@ ${JSON.stringify(sourceOnly)}`;
         }
         return;
       }
-      if (!scrapeFamilyId()) {
-        clickPortalStepNext(tab0);
-        // Wait up to 6s for NID server verification & transition to Step 2 without dropping autoPilotActive
-        for (let t = 0; t < 24; t++) {
-          await new Promise(r => setTimeout(r, 250));
-          if (hasVisiblePortalErrorModalOrAlert(tab0)) {
-            setAutoPilotActiveState(false);
-            renderTopQueueBar();
-            showToast('⚠️ ধাপ ১ যাচাইয়ে পোর্টাল ত্রুটি দেখা দিয়েছে — অনুগ্রহ করে NID/জন্ম তারিখ দেখে নিন।', 6500);
-            return;
-          }
-          if (!isPanelActiveVisible(tab0) || scrapeFamilyId() || getActivePortalTabAttr() !== '0') break;
-        }
-        if (isPanelActiveVisible(tab0) && !scrapeFamilyId() && getActivePortalTabAttr() === '0') {
-          showToast('🧩 ধাপ ১ যাচাই শেষ হলে "জাতীয় পরিচয়পত্র যাচাই করুন" চাপুন — পরের ধাপগুলো অটো-পাইলট পূরণ করবে!');
+      const hadPreFid = Boolean(scrapeFamilyId());
+      clickPortalStepNext(tab0);
+      // Wait up to 6s for NID server verification (or already-verified footer Next) & transition to Step 2 without dropping autoPilotActive
+      for (let t = 0; t < 24; t++) {
+        await new Promise(r => setTimeout(r, 250));
+        if (hasVisiblePortalErrorModalOrAlert(tab0)) {
+          setAutoPilotActiveState(false);
+          renderTopQueueBar();
+          showToast('⚠️ ধাপ ১ যাচাইয়ে পোর্টাল ত্রুটি দেখা দিয়েছে — অনুগ্রহ করে NID/জন্ম তারিখ দেখে নিন।', 6500);
           return;
         }
+        if (!isPanelActiveVisible(tab0) || getActivePortalTabAttr() !== '0' || (!hadPreFid && scrapeFamilyId())) break;
+      }
+      if (isPanelActiveVisible(tab0) && getActivePortalTabAttr() === '0') {
+        showToast(hadPreFid
+          ? '🧩 ধাপ ১ থেকে "পরবর্তী ধাপ" কাজ করেনি — অনুগ্রহ করে ধাপ ১ যাচাই করুন।'
+          : '🧩 ধাপ ১ যাচাই শেষ হলে "জাতীয় পরিচয়পত্র যাচাই করুন" চাপুন — পরের ধাপগুলো অটো-পাইলট পূরণ করবে!');
+        return;
       }
     }
 
     isRunningAutoPilot = true;
+    const isMigratedPortal = Boolean(typeof document !== 'undefined' && document.querySelector?.('.halnagad-tab-pane, .halnagad-identity-block'));
+    const modeTag = isMigratedPortal ? 'হালনাগাদ' : 'নতুন';
+    const autoFixedSteps = new Set();
+    const setApLiveStatus = (text) => {
+      try {
+        const el = typeof document !== 'undefined' ? document.getElementById?.('fc-tq-ap-live-status') : null;
+        if (!el) return;
+        if (!text) {
+          el.style.display = 'none';
+          el.textContent = '';
+        } else {
+          el.style.display = 'block';
+          el.textContent = text;
+        }
+      } catch (_) {}
+    };
     try {
       const waitTab9MediaReady = async (panel9, maxChecks = 12) => {
         if (!panel9 || typeof inspectSection3Media !== 'function') return true;
@@ -27591,6 +27886,8 @@ ${JSON.stringify(sourceOnly)}`;
         }
 
         const stepNo = (typeof BM_PORTAL_TAB_TO_STEP !== 'undefined' && BM_PORTAL_TAB_TO_STEP[activeTab]) || Number(activeTab) || 1;
+        const fixSummary = autoFixedSteps.size ? ` • ✨ ঠিক: ধাপ ${Array.from(autoFixedSteps).map(toBnDigits).join(',')}` : '';
+        setApLiveStatus(`🤖 অটো-পাইলট [${modeTag}] • ধাপ ${toBnDigits(stepNo)}/১১ যাচাই চলছে...${fixSummary}`);
         if (activeTab === '11') {
           const panel11 = panel;
           panel11.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
@@ -27603,9 +27900,10 @@ ${JSON.stringify(sourceOnly)}`;
             try { panel11.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
           }
           showToast('🤖 AI সুপারভাইজার চূড়ান্ত ধাপ যাচাই করছে...');
-          const sup = await runBookmarkletAiSupervisorCheck(11);
+          const sup = await runBookmarkletAiSupervisorCheck(11).catch(() => null);
           if (sup?.auto_fixes && Object.keys(sup.auto_fixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
             await applyBmPageAutoFixToPortal(11, sup.auto_fixes).catch(() => {});
+            autoFixedSteps.add(11);
           }
           const finalPostFix = typeof runBookmarkletFullHumanAudit === 'function'
             ? scopeBmAuditToStep(runBookmarkletFullHumanAudit(), 11)
@@ -27644,8 +27942,15 @@ ${JSON.stringify(sourceOnly)}`;
             break;
           }
           if (autoPilotAutoSubmit && (!finalChallenge.required || finalChallenge.solved)) {
-            showToast(`⚡ AI সুপারভাইজার পাস${scoreTxt} — অটো-সাবমিট ও নিশ্চিতকরণ হচ্ছে...`);
-            await new Promise(r => setTimeout(r, 300));
+            const fixedNote = autoFixedSteps.size ? ` • অটো-ঠিক: ধাপ ${Array.from(autoFixedSteps).map(toBnDigits).join(',')}` : '';
+            setApLiveStatus(`⚡ অটো-পাইলট [${modeTag}] • ধাপ ১১/১১ পাস${scoreTxt}${fixedNote} — সাবমিট হচ্ছে...`);
+            showToast(`⚡ AI সুপারভাইজার পাস${scoreTxt}${fixedNote} — অটো-সাবমিট ও নিশ্চিতকরণ হচ্ছে...`);
+            // Wait up to 1.2s for Vue to enable .family-card-form-footer__btn--submit (e.g. Migrated "জমা দিন") after ticking consent checkbox
+            for (let sw = 0; sw < 10; sw++) {
+              const sBtn = document.querySelector('.family-card-form-footer__btn--submit');
+              if (!sBtn || isPortalButtonClickable(sBtn)) break;
+              await new Promise(r => setTimeout(r, 120));
+            }
             const preFid = scrapeFamilyId() || '';
             const clicked = clickPortalFinalSubmit(panel);
             if (clicked) {
@@ -27685,6 +27990,7 @@ ${JSON.stringify(sourceOnly)}`;
           }
           if (stepFixes && Object.keys(stepFixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
             await applyBmPageAutoFixToPortal(stepNo, stepFixes).catch(() => {});
+            autoFixedSteps.add(stepNo);
             const postFixLocal = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
             supBlockers = postFixLocal.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
           }
@@ -27720,6 +28026,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     } finally {
       isRunningAutoPilot = false;
+      setApLiveStatus('');
       renderTopQueueBar();
     }
   }

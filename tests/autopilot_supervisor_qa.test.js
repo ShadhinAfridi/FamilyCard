@@ -1,0 +1,1108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { performance } from 'node:perf_hooks';
+import * as acorn from 'acorn';
+
+const ROOT = process.cwd();
+const bmSrc = fs.readFileSync(path.join(ROOT, 'bookmarklet', 'bookmarklet.js'), 'utf8');
+const workerSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'worker.js'), 'utf8');
+const bmAst = acorn.parse(bmSrc, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true });
+
+function walkAst(node, visitor) {
+  if (!node || typeof node !== 'object') return;
+  visitor(node);
+  for (const key of Object.keys(node)) {
+    const val = node[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (item && typeof item.type === 'string') walkAst(item, visitor);
+      }
+    } else if (val && typeof val.type === 'string') {
+      walkAst(val, visitor);
+    }
+  }
+}
+
+function extractDeclCode(source, targetNames) {
+  const ast = source === bmSrc
+    ? bmAst
+    : acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true });
+  const wanted = new Set(targetNames);
+  const found = new Map();
+  walkAst(ast, (node) => {
+    if (node.type === 'FunctionDeclaration' && node.id && wanted.has(node.id.name)) {
+      if (!found.has(node.id.name)) found.set(node.id.name, { start: node.start, code: source.slice(node.start, node.end) });
+    } else if (node.type === 'VariableDeclaration') {
+      if (node.declarations.length === 1) {
+        const d = node.declarations[0];
+        if (d.id && d.id.type === 'Identifier' && wanted.has(d.id.name) && !found.has(d.id.name)) {
+          found.set(d.id.name, { start: node.start, code: source.slice(node.start, node.end).replace(/^(const|let)\s+/, 'var ') });
+        }
+      } else {
+        for (const d of node.declarations) {
+          if (d.id && d.id.type === 'Identifier' && wanted.has(d.id.name) && !found.has(d.id.name)) {
+            found.set(d.id.name, { start: node.start, code: 'var ' + source.slice(d.start, d.end) + ';' });
+          }
+        }
+      }
+    }
+  });
+  const missing = [...wanted].filter((n) => !found.has(n));
+  if (missing.length) throw new Error(`Missing declarations: ${missing.join(', ')}`);
+  return [...found.values()].sort((a, b) => a.start - b.start).map((e) => e.code).join('\n\n');
+}
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    contains: (c) => set.has(c),
+    add: (c) => set.add(c),
+    remove: (c) => set.delete(c),
+    toggle: (c, f) => (f === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : (f ? set.add(c) : set.delete(c))),
+  };
+}
+
+function createSandbox(overrides = {}) {
+  const ctx = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Map,
+    Set,
+    Promise,
+    Error,
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    decodeURIComponent,
+    window: { location: { pathname: '/online-application-family-card', search: '', hostname: 'fc.bhata.gov.bd' } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    ...overrides,
+  };
+  return vm.createContext(ctx);
+}
+
+// ============================================================================
+// PART 1: UNIT TESTS — NEW & MIGRATED APPLICATIONS (AUTO-PILOT + AI SUPERVISOR)
+// ============================================================================
+
+test('[UNIT] Migrated (.halnagad-tab-pane) & New (data-family-card-tab) tab mapping, outer-card exclusion & active step detection', () => {
+  const code = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'TAB_STEP_TITLE_MAP',
+    'HALNAGAD_HEADING_TO_TAB',
+    'syncHalnagadTabAttributes',
+    'isPanelActiveVisible',
+    'getPortalTabPanel',
+    'BM_PORTAL_TAB_TO_STEP',
+    'getActivePortalTabAttr',
+    'getActivePortalStepNumber',
+  ]);
+
+  // A. Migrated Application: 10 real .halnagad-tab-pane panels from migrated applicatio.txt
+  const migratedSpecs = [
+    { heading: 'ছবি *', fileCount: 3, expectedTab: '9', expectedStep: 3 },
+    { heading: 'ব্যক্তিগত তথ্য', fileCount: 0, expectedTab: '1', expectedStep: 2 },
+    { heading: 'যোগাযোগের তথ্য', fileCount: 0, expectedTab: '2', expectedStep: 4 },
+    { heading: 'ফ্যামিলি কার্ড তথ্য', fileCount: 0, expectedTab: '3', expectedStep: 5 },
+    { heading: 'ব্যাংক তথ্য', fileCount: 0, expectedTab: '4', expectedStep: 6 },
+    { heading: 'নমিনীর তথ্য', fileCount: 0, expectedTab: '8', expectedStep: 7 },
+    { heading: 'যোগ্যতার অন্যান্য তথ্য', fileCount: 0, expectedTab: '5', expectedStep: 8 },
+    { heading: 'ফ্যামিলি সদস্য', fileCount: 0, expectedTab: '6', expectedStep: 9 },
+    { heading: 'অর্থ ব্যবহার', fileCount: 0, expectedTab: '10', expectedStep: 10 },
+    { heading: 'সম্মতি ও ঘোষণা', fileCount: 0, expectedTab: '11', expectedStep: 11 },
+  ];
+
+  const migPanes = migratedSpecs.map((sp) => {
+    const attrs = {};
+    return {
+      _spec: sp,
+      classList: makeClassList(['halnagad-tab-pane']),
+      style: { display: 'none' },
+      hidden: false,
+      isConnected: true,
+      textContent: sp.heading,
+      hasAttribute: (k) => k in attrs,
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      querySelector: (sel) => (sel.includes('h3') ? { textContent: sp.heading } : null),
+      querySelectorAll: (sel) => (sel === 'input[type="file"]' ? new Array(sp.fileCount).fill({}) : []),
+    };
+  });
+
+  const migCtx = createSandbox({
+    document: {
+      querySelectorAll: (sel) => {
+        if (sel === '.halnagad-tab-pane') return migPanes;
+        const m = sel.match(/data-family-card-tab="([^"]+)"/);
+        if (m) return migPanes.filter((p) => p.getAttribute('data-family-card-tab') === m[1]);
+        return [];
+      },
+      querySelector: () => null,
+    },
+  });
+  vm.runInContext(code, migCtx);
+
+  const mappedFirst = migCtx.syncHalnagadTabAttributes();
+  assert.equal(mappedFirst, 10, 'All 10 Migrated .halnagad-tab-pane panels must map to canonical tabs');
+  assert.equal(migCtx.syncHalnagadTabAttributes(), 0, 'Second sync must be idempotent (0 remapped)');
+
+  for (let i = 0; i < migPanes.length; i++) {
+    migPanes.forEach((p, j) => { p.style.display = i === j ? '' : 'none'; });
+    assert.equal(migCtx.getActivePortalTabAttr(), migratedSpecs[i].expectedTab, `Migrated pane[${i}] tab mismatch`);
+    assert.equal(migCtx.getActivePortalStepNumber(), migratedSpecs[i].expectedStep, `Migrated pane[${i}] step mismatch`);
+  }
+
+  // B. New Application: outer .family-card-form-card ALSO carries data-family-card-tab="0"
+  const newTabOrder = ['0', '1', '9', '2', '3', '4', '8', '5', '6', '10', '7', '11'];
+  const outerCard = {
+    classList: makeClassList(['family-card-form-card', 'v-card']),
+    style: { display: '' },
+    hidden: false,
+    isConnected: true,
+    getAttribute: (k) => (k === 'data-family-card-tab' ? '0' : null),
+    querySelector: (s) => (s === '[data-family-card-tab]' ? {} : null),
+  };
+  const newPanels = newTabOrder.map((t) => ({
+    _tab: t,
+    classList: makeClassList(['v-expansion-panel']),
+    style: { display: 'none' },
+    hidden: false,
+    isConnected: true,
+    getAttribute: (k) => (k === 'data-family-card-tab' ? t : null),
+    querySelector: () => null,
+  }));
+  const newCtx = createSandbox({
+    document: {
+      querySelectorAll: (sel) => {
+        if (sel === '.halnagad-tab-pane') return [];
+        const m = sel.match(/data-family-card-tab="([^"]+)"/);
+        if (!m) return [];
+        const hits = newPanels.filter((p) => p._tab === m[1]);
+        return m[1] === '0' ? [outerCard, ...hits] : hits;
+      },
+      querySelector: () => null,
+    },
+  });
+  vm.runInContext(code, newCtx);
+
+  for (let i = 0; i < newPanels.length; i++) {
+    newPanels.forEach((p, j) => { p.style.display = i === j ? '' : 'none'; });
+    const tab = newTabOrder[i];
+    assert.equal(newCtx.getActivePortalTabAttr(), tab, `New App tab="${tab}" detection failed`);
+    assert.equal(newCtx.getActivePortalStepNumber(), newCtx.BM_PORTAL_TAB_TO_STEP[tab]);
+  }
+});
+
+test('[UNIT] Migrated .halnagad-identity-block scraper & .v-card Step 3 media slot inspection', () => {
+  const code = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'toBnDigits',
+    'isValidCalendarDate',
+    'standardizeDate',
+    'scrapeHalnagadIdentityBlock',
+    'inspectMediaSlot',
+    'inspectSection3Media',
+  ]);
+
+  // Live DOM replica from migrated applicatio.txt (BEM classes + Bangla date "০২ জানু ১৯৩৭" + Bangla NID "৫৫১২৯১২২৮৭")
+  const mkIdItem = (label, val) => ({
+    textContent: `${label} ${val}`,
+    querySelector: (sel) => {
+      if (sel.includes('.halnagad-identity-item__label')) return { textContent: label };
+      if (sel.includes('.halnagad-identity-item__value')) return { textContent: val };
+      return null;
+    },
+  });
+  const idBlock = {
+    querySelectorAll: (sel) => (sel === '.halnagad-identity-item' ? [
+      mkIdItem('নাম (বাংলা)', 'মোছাঃ ছাকিরন নেছা'),
+      mkIdItem('নাম (ইংরেজি)', 'MST. SAKIRON NESA'),
+      mkIdItem('লিঙ্গ', 'নারী'),
+      mkIdItem('এনআইডি নম্বর', '৫৫১২৯১২২৮৭'),
+      mkIdItem('জন্ম তারিখ', '০২ জানু ১৯৩৭'),
+    ] : []),
+  };
+
+  // Live Migrated pane[0] media cards: input inside .col-6, sibling .v-image inside parent .v-card!
+  const mkMigratedMediaCard = (inputId, dataImg) => {
+    const imgDiv = { style: { backgroundImage: `url("${dataImg}")` } };
+    const vImage = {
+      classList: makeClassList(['v-image']),
+      querySelector: (s) => (s === '.v-image__image' ? imgDiv : null),
+    };
+    const vCard = {
+      querySelector: (s) => {
+        if (s === '.v-image') return vImage;
+        if (s === '.v-image__image') return imgDiv;
+        return null;
+      },
+    };
+    const innerCol6 = {
+      querySelector: () => null, // NO .v-image inside col-6!
+    };
+    const input = {
+      id: inputId,
+      files: [],
+      closest: (sel) => {
+        if (sel.includes('.v-card')) return vCard;
+        if (sel.includes('.col')) return innerCol6;
+        return null;
+      },
+    };
+    return input;
+  };
+  const migMediaInputs = [
+    mkMigratedMediaCard('input-1928', 'data:image/jpeg;base64,/9j/PHOTO'),
+    mkMigratedMediaCard('input-1936', 'data:image/jpeg;base64,/9j/SIGN'),
+    mkMigratedMediaCard('input-1942', 'data:image/jpeg;base64,/9j/HOUSE'),
+  ];
+  const migTab9 = {
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === 'input[type="file"]' ? migMediaInputs : []),
+  };
+
+  const ctx = createSandbox({
+    document: {
+      getElementById: () => null,
+      querySelector: (sel) => (sel === '.halnagad-identity-block' ? idBlock : null),
+    },
+  });
+  vm.runInContext(code, ctx);
+
+  const id = ctx.scrapeHalnagadIdentityBlock();
+  assert.equal(id.nameBn, 'মোছাঃ ছাকিরন নেছা');
+  assert.equal(id.nameEn, 'MST. SAKIRON NESA');
+  assert.equal(id.gender, 'নারী');
+  assert.equal(id.docNumber, '5512912287');
+  assert.equal(id.dob, '02/01/1937', 'Bangla date ০২ জানু ১৯৩৭ must normalize to 02/01/1937');
+
+  // Verify Migrated .halnagad-identity-block cross-applicant NID match & mismatch guard
+  const verifyCode = extractDeclCode(bmSrc, ['normalizeDigits', 'normalizeBn', 'isValidCalendarDate', 'standardizeDate', 'scrapeHalnagadIdentityBlock', 'verifyPortalMatchesActiveApp']);
+  let lastMismatch = '';
+  const mkVerifyCtx = (portalNid, lockedNid) => {
+    const c = createSandbox({
+      document: {
+        querySelector: (sel) => (sel === '.halnagad-identity-block' ? {
+          querySelectorAll: () => [
+            { querySelector: (s) => (s.includes('label') ? { textContent: 'এনআইডি নম্বর' } : { textContent: portalNid }) },
+            { querySelector: (s) => (s.includes('label') ? { textContent: 'জন্ম তারিখ' } : { textContent: '০২ জানু ১৯৩৭' }) },
+          ],
+          textContent: `এনআইডি নম্বর ${portalNid}`,
+        } : null),
+      },
+      activeLockedApp: { appId: 'mig-1', canonicalDocNumber: lockedNid, applicantNameBn: 'মোছাঃ ছাকিরন নেছা', dob: '02/01/1937', govFamilyId: '' },
+      activeAppMismatchMsg: '',
+      scrapeFamilyId: () => '9001122334',
+      getPortalTabPanel: () => null,
+      collectTabFieldEntries: () => [],
+      findEntryByKeywords: () => null,
+      docVariantsOverlap: (a, _da, b) => a === b,
+      renderTopQueueBar: () => { lastMismatch = c.activeAppMismatchMsg; },
+      saveActiveLockedApp: () => {},
+      lastExtractedData: null,
+      callAppsApi: () => Promise.resolve({ ok: true }),
+    });
+    vm.runInContext(verifyCode, c);
+    return c;
+  };
+  const vMatch = mkVerifyCtx('৫৫১২৯১২২৮৭', '5512912287');
+  assert.equal(vMatch.verifyPortalMatchesActiveApp(), true, 'Matching Migrated .halnagad-identity-block NID must pass even when URL Family ID is present');
+  const vMismatch = mkVerifyCtx('৯৯৯৯৯৯৯৯৯৯', '5512912287');
+  assert.equal(vMismatch.verifyPortalMatchesActiveApp(), false, 'Mismatched Migrated .halnagad-identity-block NID must immediately block auto-fill/auto-pilot');
+  assert.ok(lastMismatch.includes('মিসম্যাচ'), 'Mismatch banner must warn user');
+
+  const mediaState = ctx.inspectSection3Media(migTab9);
+  assert.equal(mediaState.completedCount, 3, 'All 3 Migrated .v-card media slots must be detected as uploaded');
+  assert.equal(mediaState.allValid, true);
+  assert.equal(mediaState.photo.status, 'ok');
+  assert.equal(mediaState.signature.status, 'ok');
+  assert.equal(mediaState.house.status, 'ok');
+});
+
+test('[UNIT] Portal action clickers: Migrated Draft (সংরক্ষণ) never mistaken for Submit (জমা দিন) & already-verified Step 0 Next button', () => {
+  const code = extractDeclCode(bmSrc, [
+    'normalizeBn',
+    'isPortalButtonClickable',
+    'clickPortalStepNext',
+    'clickPortalFinalSubmit',
+    'clickPortalSubmitConfirmDialog',
+  ]);
+
+  let draftClicked = false;
+  let submitClicked = false;
+  let nextClicked = false;
+  const mkBtn = (txt, classes, disabled, onClick) => ({
+    textContent: txt,
+    disabled,
+    hidden: false,
+    style: {},
+    classList: makeClassList(classes),
+    getAttribute(a) { return (a === 'aria-disabled' && this.disabled) ? 'true' : null; },
+    closest: () => null,
+    click: onClick,
+  });
+
+  // Scenario A: Migrated Snap #9 before consent checkbox — "সংরক্ষণ" enabled, "জমা দিন" DISABLED
+  const draftBtn = mkBtn('সংরক্ষণ', ['family-card-form-footer__btn', 'primary--text'], false, () => { draftClicked = true; });
+  const migSubmitBtn = mkBtn('জমা দিন', ['family-card-form-footer__btn--submit', 'v-btn--disabled'], true, () => { submitClicked = true; });
+  const cancelBtn = mkBtn('বাতিল', ['family-card-form-footer__btn'], false, () => {});
+  const footerNextBtn = mkBtn('পরবর্তী ধাপ', ['family-card-form-footer__btn--next', 'primary'], false, () => { nextClicked = true; });
+
+  const ctx = createSandbox({
+    document: {
+      querySelector: (sel) => {
+        if (sel === '.family-card-form-footer__btn--submit') return migSubmitBtn;
+        if (sel === '.family-card-form-footer__btn--next') return footerNextBtn;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel.includes('.family-card-form-footer') ? [draftBtn, migSubmitBtn, cancelBtn] : []),
+    },
+  });
+  vm.runInContext(code, ctx);
+
+  // Disabled submit must NOT fall back to clicking "সংরক্ষণ" (Save Draft)
+  assert.equal(ctx.clickPortalFinalSubmit({ querySelectorAll: () => [draftBtn, migSubmitBtn] }), false);
+  assert.equal(draftClicked, false, 'Must NEVER click সংরক্ষণ (Save Draft) as Final Submit');
+  assert.equal(submitClicked, false);
+
+  // Once consent checkbox enables "জমা দিন", clickPortalFinalSubmit clicks it cleanly
+  migSubmitBtn.disabled = false;
+  migSubmitBtn.classList.remove('v-btn--disabled');
+  assert.equal(ctx.clickPortalFinalSubmit({ querySelectorAll: () => [] }), true);
+  assert.equal(submitClicked, true);
+  assert.equal(draftClicked, false);
+
+  // Scenario B: New App Snap #1 where NID is ALREADY verified (no .verify-btn, only footer পরবর্তী ধাপ)
+  assert.equal(ctx.clickPortalStepNext({ getAttribute: () => '0', querySelector: () => null, querySelectorAll: () => [] }), true);
+  assert.equal(nextClicked, true, 'Already-verified Step 0 must click footer পরবর্তী ধাপ');
+});
+
+test('[UNIT] AI-Powered Supervisor: deterministic rules, page scoping, auto-fix generation & Worker handleSupervisorReview parity', async () => {
+  // 1. Bookmarklet local supervisor + scoping
+  const bmUnit = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'BM_SUP_STEP_FIX_KEYS',
+    'parseBmStepNum',
+    'scopeBmAutoFixes',
+    'scopeBmAuditToStep',
+    'runBookmarkletFullHumanAudit',
+  ]);
+  const bCtx = createSandbox({
+    buildMergedBookmarkletPayload: () => ({}),
+    activeLockedApp: { appId: 'app-qa-1' },
+    activeLockedMedia: { photoData: 'data:image/jpeg;base64,A', signatureData: 'data:image/jpeg;base64,B', houseData: 'data:image/jpeg;base64,C' },
+    topQueueApps: [],
+    dbMemberProtectState: { conflicts: [] },
+    dbMatchedDraftState: { memberMatch: null },
+  });
+  vm.runInContext(bmUnit, bCtx);
+
+  const flawedPayload = {
+    step1: { docType: 'nid', docNumber: '5512912287', dob: '02/01/1980', gender: 'পুরুষ' }, // blocker: must be নারী
+    step2: { nameBn: 'মোছাঃ ছাকিরন নেছা', nameEn: 'MST. SAKIRON NESA', fatherBn: 'মোঃ রহিম', motherBn: 'মোছাঃ সালেহা', mobile: '01712345678', maritalStatus: 'বিবাহিত', spouseBn: 'মোঃ করিম' },
+    step4: { division: 'ঢাকা', district: 'রাজবাড়ী', upazila: 'পাংশা', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' },
+    step5: { totalMembers: 1, maleCount: 0, femaleCount: 1, transCount: 0 }, // blocker: mismatch with 2 total (self + 1 member)
+    step6: { accountType: 'ব্যাংক অ্যাকাউন্ট', accountNumber: '01712345678' },
+    step8_eligibility: { wallMaterial: 'ইট/সিমেন্ট', roofMaterial: 'টিন/কাঠ', rooms: '2' },
+    step9_members: [{ nameBn: 'মোঃ করিম', relation: 'স্বামী', gender: 'পুরুষ', dob: '01/01/1975', maritalStatus: 'বিবাহিত', docNumber: '1234567890' }],
+    step10_money: { food: 1000, health: 500, education: 0, income: 500, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 }, // sum=2000 != 2500
+    step11: { entryMobile: '01712345678' },
+  };
+  const full = bCtx.runBookmarkletFullHumanAudit(flawedPayload);
+  assert.ok(full.blockers.some((b) => b.id === 'SUP-GENDER-FEMALE' && b.step === 1));
+  assert.ok(full.blockers.some((b) => b.id === 'SUP-MEMBER-TOTAL' && b.step === 5));
+  assert.ok(full.blockers.some((b) => b.id === 'SUP-MONEY-2500' && b.step === 10));
+  assert.equal(full.auto_fixes.step1.gender, 'নারী');
+  assert.equal(full.auto_fixes.step5.totalMembers, 2);
+  const fixedMoneySum = Object.values(full.auto_fixes.step10_money).reduce((a, b) => a + Number(b || 0), 0);
+  assert.equal(fixedMoneySum, 2500, 'Step 10 auto-fix must balance exactly to 2500');
+
+  // Verify strict per-page scoping (Step 5 audit ONLY contains Step 5 blockers & Step 5 auto_fixes!)
+  const step5Scoped = bCtx.scopeBmAuditToStep(full, 5);
+  assert.equal(step5Scoped.scoped_step, 5);
+  assert.ok(step5Scoped.blockers.every((b) => b.step === 5));
+  assert.deepEqual(Object.keys(step5Scoped.auto_fixes), ['step5']);
+
+  // 2. Worker AI Supervisor endpoint (page-scoped deterministic + mocked Gemini free model)
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const aiUrlsCalled = [];
+  const wCtx = createSandbox({
+    Response, Request, Headers, AbortController, crypto: globalThis.crypto, TextEncoder,
+    fetch: async (url) => {
+      aiUrlsCalled.push(String(url));
+      return new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ approval_score: 92, risk_level: 'low', summary_bn: 'ধাপ ১০ অটো-ব্যালেন্স হয়েছে', blockers: [], warnings: [], auto_fixes: {} }) }] } }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', GEMINI_API_KEY: 'AIzaFakeKey', FC_MEDIA: { get: async () => null, put: async () => ({ etag: 'e1' }) } };
+  const supRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/supervisor-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({ payload: flawedPayload, context: { step: 10, aiProvider: 'gemini_free', geminiModel: 'gemini-3.1-flash-lite' } })
+  }), wEnv);
+  assert.equal(supRes.status, 200);
+  const supJson = await supRes.json();
+  assert.equal(supJson.success, true);
+  assert.ok(aiUrlsCalled.some((u) => u.includes('gemini-3.1-flash-lite')), 'Worker supervisor in gemini_free mode must route to gemini-3.1-flash-lite first');
+  assert.ok(supJson.auto_fixes?.step10_money, 'Worker supervisor must return Step 10 auto_fix');
+
+  // Migrated mode (context.isMigrated = true) must suppress hidden Step 7 empty-nominee warning
+  const migSupRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/supervisor-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101' },
+    body: JSON.stringify({ payload: flawedPayload, context: { isMigrated: true, aiProvider: 'gemini_free', geminiModel: 'gemini-3.1-flash-lite' } })
+  }), wEnv);
+  assert.equal(migSupRes.status, 200);
+  const migSupJson = await migSupRes.json();
+  assert.equal(migSupJson.warnings.some((w) => Number(w.step) === 7), false, 'Migrated mode must not emit empty-nominee warning for hidden Step 7');
+});
+
+// ============================================================================
+// PART 2: FUNCTIONAL END-TO-END FLOW TESTS (NEW & MIGRATED APPLICATIONS)
+// ============================================================================
+
+function createAutoPilotHarness({ mode = 'new', unsolvedTurnstile = false, alreadyVerifiedStep0 = false, unfixableStep2Blocker = false, autoSubmit = true, continuous = true, aiSupervisorFail = false, stuckOnTab = '' } = {}) {
+  const stepOrder = mode === 'migrated'
+    ? ['1', '2', '9', '3', '4', '5', '6', '10', '11'] // Exact live Migrated order (skips hidden tab 8, no tab 0 or 7!)
+    : ['0', '1', '9', '2', '3', '4', '5', '6', '10', '7', '11']; // Exact live New App order (skips hidden tab 8!)
+
+  let activeIdx = 0;
+  let onSuccessPage = false;
+  let confirmDialogOpen = false;
+  let confirmDialogClicked = false;
+  let submitClicked = false;
+  let draftClicked = false;
+  let captchaClicked = false;
+  let newSurveyLinkClicked = false;
+  let completedWith = null;
+  let consentChecked = false;
+  let moneyFixed = false;
+  const visitedTabs = [];
+  const toasts = [];
+  const autoFixesApplied = [];
+
+  const outerCard = mode === 'new' ? {
+    classList: makeClassList(['family-card-form-card', 'v-card']),
+    style: { display: '' }, hidden: false, isConnected: true,
+    getAttribute: (k) => (k === 'data-family-card-tab' ? '0' : null),
+    querySelector: (s) => (s === '[data-family-card-tab]' ? {} : null),
+  } : null;
+
+  const panels = stepOrder.map((tab) => {
+    const attrs = mode === 'new' ? { 'data-family-card-tab': tab } : {};
+    const headingsMap = {
+      '9': 'ছবি *', '1': 'ব্যক্তিগত তথ্য', '2': 'যোগাযোগের তথ্য', '3': 'ফ্যামিলি কার্ড তথ্য',
+      '4': 'ব্যাংক তথ্য', '5': 'যোগ্যতার অন্যান্য তথ্য', '6': 'ফ্যামিলি সদস্য',
+      '10': 'অর্থ ব্যবহার', '11': 'সম্মতি ও ঘোষণা',
+    };
+    const consentCb = {
+      type: 'checkbox',
+      checked: false,
+      disabled: false,
+      closest: () => null,
+      click() { this.checked = true; consentChecked = true; },
+      dispatchEvent() {},
+    };
+    const captchaEl = {
+      classList: makeClassList(['manual-captcha']),
+      scrollIntoView() {},
+      click() { captchaClicked = true; },
+    };
+    const turnstileInp = { value: unsolvedTurnstile ? '' : '0.valid_turnstile_token_xyz_12345' };
+    return {
+      _tab: tab,
+      classList: makeClassList(mode === 'migrated' ? ['halnagad-tab-pane'] : ['v-expansion-panel']),
+      style: { display: 'none' },
+      hidden: false,
+      isConnected: true,
+      textContent: headingsMap[tab] || '',
+      hasAttribute: (k) => k in attrs,
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      scrollIntoView() {},
+      querySelector: (sel) => {
+        if (sel.includes('h3') && headingsMap[tab]) return { textContent: headingsMap[tab] };
+        if (tab === '0') {
+          if (sel.includes('verified') || sel.includes('checked')) return null;
+          if (sel.includes('cf-turnstile-response')) return turnstileInp;
+          if (sel.includes('.captcha--turnstile') || sel.includes('.manual-captcha') || sel.includes('.cf-turnstile')) return captchaEl;
+          if (sel.includes('.verify-btn')) return alreadyVerifiedStep0 ? null : verifyBtn;
+        }
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === 'input[type="checkbox"]' && tab === '11') return [consentCb];
+        if (sel === 'input[type="file"]' && tab === '9') return [{}, {}, {}];
+        return [];
+      },
+    };
+  });
+
+  const syncDisplay = () => {
+    panels.forEach((p, i) => { p.style.display = (!onSuccessPage && i === activeIdx) ? '' : 'none'; });
+  };
+  syncDisplay();
+
+  const advanceTab = () => {
+    const curTab = stepOrder[activeIdx];
+    if (stuckOnTab && curTab === stuckOnTab) return; // simulate portal validation stuck!
+    if (activeIdx < stepOrder.length - 1) {
+      activeIdx++;
+      syncDisplay();
+    }
+  };
+
+  const verifyBtn = {
+    textContent: 'জাতীয় পরিচয়পত্র যাচাই করুন',
+    get disabled() { return unsolvedTurnstile; },
+    hidden: false,
+    style: {},
+    classList: { contains: (c) => (c === 'v-btn--disabled' ? unsolvedTurnstile : c === 'verify-btn') },
+    getAttribute: (a) => (a === 'aria-disabled' && unsolvedTurnstile ? 'true' : null),
+    closest: () => null,
+    click() { advanceTab(); },
+  };
+  const footerNextBtn = {
+    textContent: 'পরবর্তী ধাপ',
+    disabled: false, hidden: false, style: {},
+    classList: makeClassList(['family-card-form-footer__btn--next', 'primary']),
+    getAttribute: () => null,
+    closest: () => null,
+    click() { advanceTab(); },
+  };
+  const footerDraftBtn = {
+    textContent: 'সংরক্ষণ',
+    disabled: false, hidden: false, style: {},
+    classList: makeClassList(['family-card-form-footer__btn', 'primary--text']),
+    getAttribute: () => null,
+    closest: () => null,
+    click() { draftClicked = true; },
+  };
+  const footerSubmitBtn = {
+    textContent: mode === 'migrated' ? 'জমা দিন' : 'সাবমিট করুন',
+    get disabled() { return mode === 'migrated' ? !consentChecked : false; },
+    hidden: false, style: {},
+    classList: { contains: (c) => (c === 'v-btn--disabled' ? (mode === 'migrated' && !consentChecked) : c === 'family-card-form-footer__btn--submit') },
+    getAttribute: () => null,
+    closest: () => null,
+    click() {
+      submitClicked = true;
+      if (mode === 'new') confirmDialogOpen = true;
+      else { onSuccessPage = true; syncDisplay(); }
+    },
+  };
+  const confirmOkBtn = {
+    textContent: 'নিশ্চিত করুন',
+    disabled: false, hidden: false, style: {},
+    classList: makeClassList(['primary']),
+    getAttribute: () => null,
+    closest: () => null,
+    click() {
+      confirmDialogClicked = true;
+      confirmDialogOpen = false;
+      onSuccessPage = true;
+      syncDisplay();
+    },
+  };
+  const confirmDialogEl = {
+    style: { display: '' },
+    textContent: 'ফর্ম জমা দেওয়ার নিশ্চিতকরণ আপনি কি নিশ্চিত? বাতিল করুন নিশ্চিত করুন',
+    closest: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [confirmOkBtn],
+  };
+  const newSurveyLink = {
+    getAttribute: (a) => (a === 'href' ? '/online-application-family-card' : null),
+    textContent: 'নতুন শুমারি তৈরি করুন',
+    closest: () => null,
+    click() { newSurveyLinkClicked = true; },
+  };
+  const successRoot = {
+    hidden: false,
+    style: { display: '' },
+    closest: () => null,
+    textContent: 'ফ্যামিলি কার্ড শুমারি সফলভাবে জমা হয়েছে পরিবার আইডি ৬৪৭৫৮৮১৮৮০',
+    querySelector: (sel) => (sel === '.fc-success-id-box' ? { textContent: 'পরিবার আইডি ৬৪৭৫৮৮১৮৮০', querySelector: () => ({ textContent: '৬৪৭৫৮৮১৮৮০' }) } : null),
+    querySelectorAll: () => [newSurveyLink],
+  };
+
+  const doc = {
+    getElementById: (id) => (id === 'family-card-success' && onSuccessPage ? successRoot : null),
+    querySelector: (sel) => {
+      if (sel === '.fc-success-card' && onSuccessPage) return successRoot;
+      if (sel.includes('.verify-btn') && stepOrder[activeIdx] === '0') return verifyBtn;
+      if (sel === '.family-card-form-footer__btn--next' && stepOrder[activeIdx] !== '11' && !onSuccessPage) return footerNextBtn;
+      if (sel === '.family-card-form-footer__btn--submit' && stepOrder[activeIdx] === '11' && !onSuccessPage) return footerSubmitBtn;
+      if (sel.includes('.v-messages.error--text') && stuckOnTab && stepOrder[activeIdx] === stuckOnTab) return {};
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === '.halnagad-tab-pane') return mode === 'migrated' ? panels : [];
+      const m = sel.match(/data-family-card-tab="([^"]+)"/);
+      if (m) {
+        const hits = panels.filter((p) => p.getAttribute('data-family-card-tab') === m[1]);
+        return (mode === 'new' && m[1] === '0' && outerCard) ? [outerCard, ...hits] : hits;
+      }
+      if (sel.includes('.v-dialog--active')) return confirmDialogOpen ? [confirmDialogEl] : [];
+      if (sel.includes('.family-card-form-footer')) {
+        return stepOrder[activeIdx] === '11' ? [footerDraftBtn, footerSubmitBtn] : [footerDraftBtn, footerNextBtn];
+      }
+      return [];
+    },
+  };
+
+  const originalPayload = {
+    step1: { docType: 'nid', docNumber: '5512912287', dob: '02/01/1980', gender: 'নারী' },
+    step2: { nameBn: 'মোছাঃ ছাকিরন নেছা', mobile: unfixableStep2Blocker ? '12345' : '01712345678' },
+    step4: { division: 'ঢাকা', district: 'রাজবাড়ী', upazila: 'পাংশা', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' },
+    step5: { totalMembers: 1, maleCount: 0, femaleCount: 1, transCount: 0 },
+    step6: { accountType: 'ব্যাংক অ্যাকাউন্ট', accountNumber: '01712345678' },
+    step8_eligibility: { wallMaterial: 'ইট/সিমেন্ট', roofMaterial: 'টিন/কাঠ', rooms: '2' },
+    step9_members: [],
+    step10_money: { food: 1000, health: 500, education: 0, income: 500 }, // intentionally 2000 -> auto-fixed by supervisor!
+    step11: { entryMobile: '01712345678' },
+  };
+  const payloadSnapshotBefore = JSON.stringify(originalPayload);
+
+  const timers = [];
+  const fastSetTimeout = (fn, ms) => {
+    const id = setTimeout(fn, Math.min(ms || 0, 5));
+    timers.push(id);
+    return id;
+  };
+  const fastSetInterval = (fn, ms) => {
+    const id = setInterval(fn, Math.min(ms || 20, 20));
+    timers.push(id);
+    return id;
+  };
+
+  const sandbox = createSandbox({
+    document: doc,
+    setTimeout: fastSetTimeout,
+    setInterval: fastSetInterval,
+    Event: class MockEvent { constructor(t) { this.type = t; } },
+    activeLockedApp: { appId: 'app-e2e-1', canonicalDocNumber: '5512912287', applicantNameBn: 'মোছাঃ ছাকিরন নেছা', payload: originalPayload },
+    activeLockedMedia: { photoData: 'data:image/jpeg;base64,A', signatureData: 'data:image/jpeg;base64,B', houseData: 'data:image/jpeg;base64,C' },
+    autoPilotActive: true,
+    autoPilotAutoSubmit: autoSubmit,
+    continuousAutoPilot: continuous,
+    isApplyingActiveStep: false,
+    topQueueApps: [],
+    dbMemberProtectState: { conflicts: [] },
+    dbMatchedDraftState: { memberMatch: null },
+    setAutoPilotActiveState(v) { sandbox.autoPilotActive = Boolean(v); },
+    verifyPortalMatchesActiveApp: () => true,
+    isUserActivelyInteracting: () => false,
+    renderTopQueueBar: () => {},
+    showToast: (msg) => toasts.push(String(msg)),
+    scrapeFamilyId: () => (onSuccessPage ? '6475881880' : ((alreadyVerifiedStep0 || activeIdx > 0) ? '9001122334' : '')),
+    applyActiveAppForVisibleTabs: async () => { visitedTabs.push(stepOrder[activeIdx]); },
+    attachActiveAppMediaToTab9: async () => 3,
+    inspectSection3Media: () => ({ photo: { status: 'ok', ok: true }, signature: { status: 'ok', ok: true }, house: { status: 'ok', ok: true }, allValid: true }),
+    buildMergedBookmarkletPayload: () => ({
+      ...originalPayload,
+      step10_money: moneyFixed
+        ? { food: 1200, health: 500, education: 0, income: 800, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 }
+        : originalPayload.step10_money,
+    }),
+    applyBmPageAutoFixToPortal: async (stepNo, fixes) => {
+      autoFixesApplied.push({ stepNo, fixes });
+      if (stepNo === 10 && fixes.step10_money) moneyFixed = true;
+      return 1;
+    },
+    runBookmarkletAiSupervisorCheck: async (stepNo) => {
+      if (aiSupervisorFail) throw new Error('Simulated 503');
+      return { success: true, scoped_step: stepNo, approval_score: 98, blockers: [], warnings: [], auto_fixes: {}, model_used: 'gemini-3.1-flash-lite' };
+    },
+    showBmPreSubmitConfirmModal: () => {},
+    completeActiveLockedApp: (reason, opts) => {
+      completedWith = { reason, govFamilyId: opts?.govFamilyId || '' };
+      if (continuous && onSuccessPage) newSurveyLink.click();
+    },
+  });
+
+  const code = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'TAB_STEP_TITLE_MAP',
+    'HALNAGAD_HEADING_TO_TAB',
+    'syncHalnagadTabAttributes',
+    'isPanelActiveVisible',
+    'getPortalTabPanel',
+    'detectPortalSuccessPage',
+    'BM_PORTAL_TAB_TO_STEP',
+    'BM_SUP_STEP_FIX_KEYS',
+    'getActivePortalTabAttr',
+    'getActivePortalStepNumber',
+    'mergeScopedAutoFixes',
+    'parseBmStepNum',
+    'scopeBmAutoFixes',
+    'scopeBmAuditToStep',
+    'runBookmarkletFullHumanAudit',
+    'detectHumanVerificationChallenge',
+    'isPortalButtonClickable',
+    'clickPortalStepNext',
+    'clickPortalFinalSubmit',
+    'clickPortalSubmitConfirmDialog',
+    'hasVisiblePortalErrorModalOrAlert',
+    'schedulePostSubmitCompletionCheck',
+    'isRunningAutoPilot',
+    'turnstileResumeTimer',
+    'keyboardResumeTimer',
+    'waitForApplyingStepIdle',
+    'runGuidedAutoPilot',
+  ]);
+  vm.runInContext(code, sandbox);
+
+  return {
+    sandbox,
+    cleanup: () => { timers.forEach((id) => { clearTimeout(id); clearInterval(id); }); },
+    getState: () => ({
+      activeTab: stepOrder[activeIdx],
+      visitedTabs,
+      onSuccessPage,
+      confirmDialogClicked,
+      submitClicked,
+      draftClicked,
+      captchaClicked,
+      newSurveyLinkClicked,
+      completedWith,
+      autoFixesApplied,
+      toasts,
+      autoPilotActive: sandbox.autoPilotActive,
+      payloadMutated: JSON.stringify(originalPayload) !== payloadSnapshotBefore,
+    }),
+  };
+}
+
+test('[FUNCTIONAL] New Application End-to-End Auto-Pilot + Per-Page AI Supervisor (Steps 1→11 → Auto-Fix Step 10 → Submit → Confirm → #family-card-success → Next Survey)', async () => {
+  const h = createAutoPilotHarness({ mode: 'new', unsolvedTurnstile: false, autoSubmit: true, continuous: true });
+  try {
+    await h.sandbox.runGuidedAutoPilot();
+    await new Promise((r) => setTimeout(r, 60));
+    const st = h.getState();
+    assert.deepEqual(st.visitedTabs, ['0', '1', '9', '2', '3', '4', '5', '6', '10', '7', '11'], 'Must traverse all 11 visible New App steps dynamically (skipping hidden tab 8)');
+    assert.ok(st.autoFixesApplied.some((f) => f.stepNo === 10), 'Per-page AI Supervisor must auto-fix Step 10 money imbalance');
+    assert.equal(st.submitClicked, true, 'Must click সাবমিট করুন on Step 11');
+    assert.equal(st.confirmDialogClicked, true, 'Must click নিশ্চিত করুন in confirmation dialog');
+    assert.equal(st.onSuccessPage, true, 'Must reach #family-card-success');
+    assert.equal(st.completedWith?.govFamilyId, '6475881880', 'Must extract real Gov Family ID ৬৪৭৫৮৮১৮৮০');
+    assert.equal(st.newSurveyLinkClicked, true, 'Continuous Auto-Pilot must click নতুন শুমারি তৈরি করুন');
+    assert.equal(st.captchaClicked, false, 'Must NEVER auto-click CAPTCHA');
+    assert.equal(st.payloadMutated, false, 'Read-only data lock: must NEVER mutate activeLockedApp.payload');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('[FUNCTIONAL] Migrated Application End-to-End Auto-Pilot + Per-Page AI Supervisor (All 9 Halnagad Panes → Consent → জমা দিন → Complete)', async () => {
+  const h = createAutoPilotHarness({ mode: 'migrated', autoSubmit: true, continuous: false });
+  try {
+    await h.sandbox.runGuidedAutoPilot();
+    await new Promise((r) => setTimeout(r, 60));
+    const st = h.getState();
+    assert.deepEqual(st.visitedTabs, ['1', '2', '9', '3', '4', '5', '6', '10', '11'], 'Must traverse exact 9-step Migrated Halnagad order (including pane[0] media at position 3)');
+    assert.ok(st.autoFixesApplied.some((f) => f.stepNo === 10), 'Per-page AI Supervisor must auto-fix Step 10 on Migrated form too');
+    assert.equal(st.draftClicked, false, 'Must NEVER click সংরক্ষণ (Save Draft) instead of জমা দিন');
+    assert.equal(st.submitClicked, true, 'Must wait for consent checkbox to enable জমা দিন and click it');
+    assert.equal(st.completedWith?.govFamilyId, '6475881880');
+    assert.equal(st.payloadMutated, false, 'Read-only data lock must hold on Migrated apps');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('[FUNCTIONAL] Step 0 Cloudflare Turnstile pause-for-human & AI Supervisor blocker halt', async () => {
+  // 1. Unsolved Turnstile -> pauses cleanly without clicking CAPTCHA
+  const hCap = createAutoPilotHarness({ mode: 'new', unsolvedTurnstile: true });
+  try {
+    await hCap.sandbox.runGuidedAutoPilot();
+    const st = hCap.getState();
+    assert.equal(st.activeTab, '0', 'Must stay on Step 0 until human completes Turnstile');
+    assert.equal(st.captchaClicked, false, 'CRITICAL SAFETY: must NEVER auto-click .manual-captcha');
+    assert.equal(st.autoPilotActive, true, 'Must stay armed to auto-resume once human solves Turnstile');
+  } finally {
+    hCap.cleanup();
+  }
+
+  // 2. Unfixable Step 2 blocker (bad mobile) -> halts Auto-Pilot immediately on Step 2
+  const hBlk = createAutoPilotHarness({ mode: 'migrated', unfixableStep2Blocker: true });
+  try {
+    await hBlk.sandbox.runGuidedAutoPilot();
+    const st = hBlk.getState();
+    assert.equal(st.activeTab, '1', 'Must halt immediately on Step 2 (tab 1) when unfixable mobile blocker exists');
+    assert.equal(st.autoPilotActive, false, 'Auto-Pilot must deactivate on unfixable blocker');
+    assert.equal(st.submitClicked, false);
+  } finally {
+    hBlk.cleanup();
+  }
+
+  // 3. Already-verified Step 0 (new application.txt Snap #1: scrapeFamilyId() already present, .verify-btn hidden, footer পরবর্তী ধাপ visible)
+  const hPreVer = createAutoPilotHarness({ mode: 'new', alreadyVerifiedStep0: true, unsolvedTurnstile: false, autoSubmit: true, continuous: false });
+  try {
+    await hPreVer.sandbox.runGuidedAutoPilot();
+    await new Promise((r) => setTimeout(r, 60));
+    const st = hPreVer.getState();
+    assert.deepEqual(st.visitedTabs, ['0', '1', '9', '2', '3', '4', '5', '6', '10', '7', '11'], 'Already-verified Step 0 must click পরবর্তী ধাপ and traverse all 11 tabs without stalling');
+    assert.equal(st.submitClicked, true);
+    assert.equal(st.onSuccessPage, true);
+  } finally {
+    hPreVer.cleanup();
+  }
+});
+
+// ============================================================================
+// PART 3: NON-FUNCTIONAL TESTS (PERFORMANCE, RESILIENCE, LOOP-GUARD, SECURITY)
+// ============================================================================
+
+test('[NON-FUNCTIONAL] Performance & Zero-Freeze Benchmarks (Active-Step Detection, 500x Full Human Audits, Lossless Media Bypass)', async (t) => {
+  const perfCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'TAB_STEP_TITLE_MAP',
+    'HALNAGAD_HEADING_TO_TAB',
+    'syncHalnagadTabAttributes',
+    'isPanelActiveVisible',
+    'getPortalTabPanel',
+    'BM_PORTAL_TAB_TO_STEP',
+    'getActivePortalTabAttr',
+    'getActivePortalStepNumber',
+    'runBookmarkletFullHumanAudit',
+    'scopeBmAuditToStep',
+    'BM_SUP_STEP_FIX_KEYS',
+    'parseBmStepNum',
+    'scopeBmAutoFixes',
+    'fitDataUrlForPortalSlot',
+  ]);
+
+  const panel5 = { classList: makeClassList(['v-expansion-panel']), style: { display: '' }, hidden: false, isConnected: true, getAttribute: () => '5', querySelector: () => null };
+  const pCtx = createSandbox({
+    document: {
+      querySelectorAll: (sel) => (sel.includes('data-family-card-tab="5"') ? [panel5] : []),
+      querySelector: () => null,
+      createElement: () => { throw new Error('Canvas must not be touched for lossless server media'); },
+    },
+    activeLockedApp: { appId: 'perf-1' },
+    activeLockedMedia: { photoData: 'data:image/jpeg;base64,A', signatureData: 'data:image/jpeg;base64,B', houseData: 'data:image/jpeg;base64,C' },
+    topQueueApps: [],
+    dbMemberProtectState: { conflicts: [] },
+    dbMatchedDraftState: { memberMatch: null },
+  });
+  vm.runInContext(perfCode, pCtx);
+
+  // 1. 1,000x getActivePortalStepNumber calls < 150ms (zero-reflow)
+  const t0 = performance.now();
+  for (let i = 0; i < 1000; i++) {
+    assert.equal(pCtx.getActivePortalStepNumber(), 8);
+  }
+  const stepDetectMs = performance.now() - t0;
+  assert.ok(stepDetectMs < 150, `1,000x step detection took ${stepDetectMs.toFixed(1)}ms (budget < 150ms)`);
+
+  // 2. 500x full 11-step audit (6 family members, including 02/01/1980 DOB boundary regression check) < 500ms (< 1ms per audit)
+  const bigPayload = {
+    step1: { docType: 'nid', docNumber: '5512912287', dob: '02/01/1980', gender: 'নারী' },
+    step2: { nameBn: 'মোছাঃ আমেনা বেগম', nameEn: 'MST. AMENA BEGUM', fatherBn: 'মোঃ কাদের', motherBn: 'মোছাঃ সখিনা', mobile: '01712345678', maritalStatus: 'বিবাহিত', spouseBn: 'মোঃ জসিম' },
+    step4: { division: 'ঢাকা', district: 'রাজবাড়ী', upazila: 'পাংশা', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' },
+    step5: { totalMembers: 6, maleCount: 3, femaleCount: 3, transCount: 0 },
+    step6: { accountType: 'ব্যাংক অ্যাকাউন্ট', accountNumber: '01712345678' },
+    step8_eligibility: { wallMaterial: 'ইট/সিমেন্ট', roofMaterial: 'টিন/কাঠ', rooms: '3' },
+    step9_members: [
+      { nameBn: 'মোঃ জসিম', relation: 'স্বামী', gender: 'পুরুষ', dob: '01/01/1976', maritalStatus: 'বিবাহিত', docNumber: '1234567890', annualIncome: '60000' },
+      { nameBn: 'মোঃ রাকিব', relation: 'পুত্র', gender: 'পুরুষ', dob: '01/01/2012', maritalStatus: 'অবিবাহিত', isStudent: 'হ্যাঁ', education: 'প্রাথমিক', docNumber: '20121234567890123', annualIncome: '0' },
+      { nameBn: 'মোছাঃ মিথিলা', relation: 'কন্যা', gender: 'নারী', dob: '01/01/2015', maritalStatus: 'অবিবাহিত', isStudent: 'হ্যাঁ', education: 'প্রাথমিক', docNumber: '20151234567890123', annualIncome: '0' },
+      { nameBn: 'মোঃ করিম', relation: 'দেবর', gender: 'পুরুষ', dob: '01/01/1984', maritalStatus: 'অবিবাহিত', docNumber: '1234567891', annualIncome: '30000' },
+      { nameBn: 'মোছাঃ রুবিনা', relation: 'ননদ', gender: 'নারী', dob: '01/01/1987', maritalStatus: 'অবিবাহিত', docNumber: '1234567892', annualIncome: '0' },
+    ],
+    step10_money: { food: 1000, health: 500, education: 500, income: 500, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 },
+    step11: { entryMobile: '01712345678' },
+  };
+  const t1 = performance.now();
+  for (let i = 0; i < 500; i++) {
+    const r = pCtx.scopeBmAuditToStep(pCtx.runBookmarkletFullHumanAudit(bigPayload), 9);
+    assert.equal(r.blockers.length, 0);
+  }
+  const auditMs = performance.now() - t1;
+  assert.ok(auditMs < 500, `500x 6-member audits took ${auditMs.toFixed(1)}ms (budget < 500ms)`);
+
+  // 3. 100x lossless server image passthrough < 50ms & ZERO canvas creation
+  const sampleJpg = `data:image/jpeg;base64,${'ABCD'.repeat(2000)}`;
+  const t2 = performance.now();
+  for (let i = 0; i < 100; i++) {
+    const out = await pCtx.fitDataUrlForPortalSlot(sampleJpg, 1000, 1000, 198 * 1024, { preserveQuality: true });
+    assert.equal(out, sampleJpg);
+  }
+  const mediaMs = performance.now() - t2;
+  assert.ok(mediaMs < 50, `100x lossless media passthrough took ${mediaMs.toFixed(1)}ms (budget < 50ms)`);
+  t.diagnostic(`Benchmarks: 1000x stepDetect=${stepDetectMs.toFixed(2)}ms | 500x 6-member audit=${auditMs.toFixed(2)}ms (${(auditMs / 500).toFixed(3)}ms/audit) | 100x lossless media=${mediaMs.toFixed(2)}ms`);
+});
+
+test('[NON-FUNCTIONAL] Resilience: Remote AI 503 Graceful Degradation & Infinite-Loop Guard on Stuck Portal Tab', async () => {
+  // 1. Remote AI Supervisor fails (503) -> Auto-Pilot still completes cleanly using local deterministic supervisor
+  const hFail = createAutoPilotHarness({ mode: 'migrated', aiSupervisorFail: true, autoSubmit: true, continuous: false });
+  try {
+    await hFail.sandbox.runGuidedAutoPilot();
+    await new Promise((r) => setTimeout(r, 60));
+    const st = hFail.getState();
+    assert.equal(st.submitClicked, true, 'Auto-Pilot must degrade gracefully and still complete if remote AI returns 503');
+  } finally {
+    hFail.cleanup();
+  }
+
+  // 2. Portal validation blocks transition on tab="4" -> Auto-Pilot halts cleanly (no infinite loop!)
+  const hStuck = createAutoPilotHarness({ mode: 'new', stuckOnTab: '4', autoSubmit: true });
+  try {
+    await hStuck.sandbox.runGuidedAutoPilot();
+    const st = hStuck.getState();
+    assert.equal(st.activeTab, '4');
+    assert.equal(st.autoPilotActive, false, 'Auto-Pilot must halt cleanly on stuck portal tab');
+    assert.equal(st.submitClicked, false);
+    assert.ok(st.visitedTabs.filter((t) => t === '4').length <= 2, 'Must never loop infinitely on a stuck tab');
+  } finally {
+    hStuck.cleanup();
+  }
+});
+
+test('[UNIT] Upgraded AI-Powered Supervisor Auto-Fixers (Relation Fixer, Gender Lock, Lifecycle Cascade, Cross-Step Sync, Nominee, Semantic Money & Fix Diffs)', async () => {
+  const dagSrc = fs.readFileSync(path.join(ROOT, 'shared/household_dag.js'), 'utf8');
+  const code = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'isValidCalendarDate',
+    'standardizeDate',
+    'BM_PORTAL_TAB_TO_STEP',
+    'BM_STEP_TO_PORTAL_TAB',
+    'BM_SUP_STEP_FIX_KEYS',
+    'parseBmStepNum',
+    'scopeBmAutoFixes',
+    'scopeBmAuditToStep',
+    'runBookmarkletFullHumanAudit',
+    'applyBmPageAutoFixToPortal',
+  ]);
+
+  const filledMemberPayloads = [];
+  const ctx = createSandbox({
+    window: {},
+    document: {
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel.includes('fm-member-card') ? [
+        { classList: makeClassList(['fm-member-card', 'fm-member-card--self']), textContent: 'সদস্য - ১ (নিজ)' },
+        { classList: makeClassList(['fm-member-card']), textContent: 'সদস্য - ২' },
+      ] : []),
+    },
+    transliterateBnToEn: (bn) => (bn.includes('আব্দুল') ? 'MD. ABDUL KARIM' : 'MST. FATEMA BEGUM'),
+    isSamePersonName: () => true,
+    activeLockedApp: { appId: 'fix-suite-1' },
+    activeLockedMedia: null,
+    topQueueApps: [],
+    dbMemberProtectState: { conflicts: [] },
+    dbMatchedDraftState: { memberMatch: null },
+    getPortalTabPanel: () => null,
+    fillMemberCard: async (_card, payload) => { filledMemberPayloads.push(payload); },
+  });
+  vm.runInContext(dagSrc, ctx, { filename: 'shared/household_dag.js' });
+  ctx.FC_HOUSEHOLD_DAG = ctx.window.FC_HOUSEHOLD_DAG || ctx.FC_HOUSEHOLD_DAG;
+  vm.runInContext(code, ctx);
+
+  const testPayload = {
+    step1: { docType: 'nid', docNumber: '5512912287', dob: '02/01/1980', gender: 'নারী' },
+    step2: {
+      nameBn: 'মোছাঃ ফাতেমা বেগম',
+      nameEn: 'ফাতেমা', // Bangla leaked into English field!
+      fatherBn: 'মোঃ আব্দুল করিম',
+      fatherEn: '', // Missing English father name!
+      motherBn: 'মোছাঃ রহিমা',
+      motherEn: 'MST. RAHIMA',
+      maritalStatus: 'বিবাহিত',
+      spouseBn: '', // Missing spouseBn — should sync from Step 9 স্বামী!
+      mobile: '+8801712-345678', // Needs 11-digit normalization!
+      religion: 'ইসলাম',
+    },
+    step4: { division: 'ঢাকা', district: 'রাজবাড়ী', upazila: 'পাংশা', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '৭৭২১', village: 'বসাকুষ্টিয়া' },
+    step5: { totalMembers: 5, maleCount: 3, femaleCount: 2, transCount: 0, abroadMale: 4, abroadFemale: 0, abroadTrans: 0 }, // abroadMale > maleCount!
+    step6: { accountType: 'বিকাশ (MFS)', accountNumber: '' }, // Empty MFS -> suggest valid Step 2 mobile!
+    step7_nominee: { nameBn: 'মোছাঃ ফাতেমা বেগম', docNumber: '5512912287' }, // Self-nominee -> suggest adult স্বামী!
+    step8_eligibility: { headAge: '৩০ বছরের নিচে', spouseEducation: 'নিরক্ষর', foreignRemittance: 'না', roofMaterial: 'পাকা/ছাদ', wallMaterial: 'বাঁশ/মাটি', rooms: '0' },
+    step9_members: [
+      { nameBn: 'মোঃ রফিকুল ইসলাম', fatherBn: 'মোঃ শামসুল হক', motherBn: 'মোছাঃ আনোয়ারা বেগম', spouseBn: 'মোছাঃ ফাতেমা বেগম', relation: 'স্বামী', gender: 'নারী', dob: '01/01/1975', maritalStatus: 'অবিবাহিত', education: 'এসএসসি/সমমান', religion: 'ইসলাম', docNumber: '1234567890' },
+      { nameBn: 'মোঃ সোহেল', fatherBn: 'মোঃ শামসুল হক', motherBn: 'মোছাঃ আনোয়ারা বেগম', relation: 'ভাই', gender: 'পুরুষ', dob: '01/01/1986', maritalStatus: 'অবিবাহিত', religion: 'ইসলাম', docNumber: '1234567891' }, // Husband's brother wrongly tagged ভাই -> must fix to দেবর!
+      { nameBn: 'মোছাঃ নুসরাত', relation: 'নাতনি', gender: 'নারী', dob: '01/01/2023', maritalStatus: 'বিবাহিত', isStudent: 'হ্যাঁ', education: 'প্রাথমিক', annualIncome: '3000', govtJob: 'হ্যাঁ', religion: 'ইসলাম', docNumber: '20231234567890123' }, // Typo নাতনি -> নাতিন + infant 0-4 cascade!
+    ],
+    step10_money: { food: 1000, health: 500, education: 500, income: 500, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 },
+    step11: { entryMobile: '01712345678' },
+  };
+
+  const audit = ctx.runBookmarkletFullHumanAudit(testPayload);
+
+  // 1. Relation Auto-Fixer + Typo Fixer + Gender Lock + Married Guard + Infant Cascade
+  assert.ok(Array.isArray(audit.auto_fixes.step9_members), 'Must generate step9_members auto-fixes');
+  assert.equal(audit.auto_fixes.step9_members[0].gender, 'পুরুষ', 'স্বামী relation must lock gender to পুরুষ');
+  assert.equal(audit.auto_fixes.step9_members[0].maritalStatus, 'বিবাহিত', 'স্বামী cannot be অবিবাহিত');
+  assert.equal(audit.auto_fixes.step9_members[1].relation, 'দেবর', 'Husband brother (parents match husband) wrongly marked ভাই must auto-fix to দেবর');
+  assert.equal(audit.auto_fixes.step9_members[2].relation, 'নাতিন', 'Portal typo নাতনি must auto-fix to নাতিন');
+  assert.equal(audit.auto_fixes.step9_members[2].education, 'প্রতিষ্ঠানে যায়নি', 'Infant 0-4 cascade must fix education');
+  assert.equal(audit.auto_fixes.step9_members[2].isStudent, 'না', 'Infant 0-4 cascade must fix isStudent');
+  assert.equal(audit.auto_fixes.step9_members[2].annualIncome, '0', 'Infant 0-4 cascade must fix annualIncome');
+
+  // 2. Step 2 auto-fixes (English translit + spouse sync from স্বামী + mobile normalization)
+  assert.equal(audit.auto_fixes.step2.nameEn, 'MST. FATEMA BEGUM');
+  assert.equal(audit.auto_fixes.step2.fatherEn, 'MD. ABDUL KARIM');
+  assert.equal(audit.auto_fixes.step2.spouseBn, 'মোঃ রফিকুল ইসলাম');
+  assert.equal(audit.auto_fixes.step2.mobile, '01712345678');
+
+  // 3. Step 4 Bangla postcode normalization
+  assert.equal(audit.auto_fixes.step4.postcode, '7721');
+
+  // 4. Step 5 abroad clamp + Step 6 MFS fallback + Step 7 smart adult nominee replacement
+  assert.ok(audit.auto_fixes.step5.abroadMale <= audit.auto_fixes.step5.maleCount, 'Abroad male must be clamped to <= total male');
+  assert.equal(audit.auto_fixes.step6.accountNumber, '01712345678', 'Empty MFS account should suggest valid Step 2 mobile');
+  assert.equal(audit.auto_fixes.step7_nominee?.nameBn, 'মোঃ রফিকুল ইসলাম', 'Self-nominee must auto-suggest adult স্বামী');
+
+  // 5. Step 8 headAge bucket + spouseEducation sync + foreignRemittance sync + roof/wall fix + rooms=1
+  assert.equal(audit.auto_fixes.step8_eligibility.headAge, '৪৬-৬০ বছর');
+  assert.equal(audit.auto_fixes.step8_eligibility.spouseEducation, 'এসএসসি/সমমান');
+  assert.equal(audit.auto_fixes.step8_eligibility.foreignRemittance, 'হ্যাঁ');
+  assert.equal(audit.auto_fixes.step8_eligibility.wallMaterial, 'ইট/সিমেন্ট');
+  assert.equal(audit.auto_fixes.step8_eligibility.rooms, '1');
+
+  // 6. Step 10 semantic money rebalancer when 0 children/students
+  const noChildAudit = ctx.runBookmarkletFullHumanAudit({
+    ...testPayload,
+    step9_members: [testPayload.step9_members[0]], // only adult স্বামী -> 0 children/students
+  });
+  assert.equal(noChildAudit.auto_fixes.step10_money.education, 0, '0 children/students must zero out education spend');
+  assert.equal(noChildAudit.auto_fixes.step10_money.income, 1000, 'Moved 500 from education -> income keeping exact 2500');
+
+  // 7. Visual Before -> After fix_diffs populated & properly page-scoped
+  assert.ok(Array.isArray(audit.fix_diffs) && audit.fix_diffs.length >= 10, `Expected >=10 fix diffs, got ${audit.fix_diffs?.length}`);
+  const scoped9 = ctx.scopeBmAuditToStep(audit, 9);
+  assert.ok(scoped9.fix_diffs.every((d) => d.step === 9), 'Scoped fix_diffs must contain only Step 9 diffs');
+
+  // 8. applyBmPageAutoFixToPortal(9) passes BOTH relation and education to fillMemberCard!
+  const appliedCnt = await ctx.applyBmPageAutoFixToPortal(9, { step9_members: [audit.auto_fixes.step9_members[1]] });
+  assert.equal(appliedCnt, 1);
+  assert.equal(filledMemberPayloads[0].relation, 'দেবর', 'applyBmPageAutoFixToPortal(9) must pass relation to fillMemberCard');
+});

@@ -3032,6 +3032,7 @@ app.post('/api/supervisor-review', async (req, res) => {
     const roof = String(pickS8('roofMaterial', 'roof_material'));
     const wall = String(pickS8('wallMaterial', 'wall_material'));
     if (/পাকা|ছাদ/.test(roof) && /মাটি|বাঁশ/.test(wall)) {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), wallMaterial: 'ইট/সিমেন্ট', wall_material: 'ইট/সিমেন্ট' };
       warnings.push({ step: 8, field: 'wallMaterial', reason_bn: 'ছাদ পাকা/কংক্রিট অথচ ঘরের দেয়াল মাটি/বাঁশ দেওয়া।' });
       score -= 6;
     }
@@ -3048,7 +3049,7 @@ app.post('/api/supervisor-review', async (req, res) => {
       warnings.push({ step: 8, field: 'rooms', reason_bn: 'খানায় মোট রুম/কক্ষ সংখ্যা কমপক্ষে ১ হতে হবে।' });
       score -= 5;
     }
-    if (!String(s7.nameBn || '').trim() && s9.length > 0) {
+    if (!context?.isMigrated && !String(s7.nameBn || '').trim() && s9.length > 0) {
       warnings.push({ step: 7, field: 'nominee', reason_bn: 'নমিনীর তথ্য খালি রয়েছে।' });
       score -= 5;
     }
@@ -3109,9 +3110,11 @@ app.post('/api/supervisor-review', async (req, res) => {
         const prefDsModel = /deepseek-chat/i.test(String(context?.deepseekModel || '')) ? 'deepseek-chat' : 'deepseek-flash';
         const stepLabels = { 1: 'প্রাথমিক যাচাইকরণ', 2: 'ব্যক্তিগত তথ্য', 3: 'ছবি ও স্বাক্ষর', 4: 'ঠিকানা', 5: 'সদস্য সংখ্যা', 6: 'ব্যাংক/এমএফএস', 7: 'নমিনী', 8: 'যোগ্যতা ও বাড়ির তথ্য', 9: 'সদস্য তালিকা', 10: 'অর্থ ব্যবহার', 11: 'এন্ট্রি ও সম্মতি' };
         const scopeInstr = targetStep ? `STRICT PAGE SCOPE: Supervise ONLY Step ${targetStep} (${stepLabels[targetStep] || ''}).` : '';
+        const migratedInstr = context?.isMigrated ? 'PORTAL MODE: Migrated Application Update (হালনাগাদ) — Step 0, Step 7 Nominee, and Step 11 Entry User are portal-managed.' : '';
         const sysP = [
           'You are an expert Bangladesh DSS Family Card Data Consistency Supervisor AI.',
           'Catch DATA ERRORS and INCONSISTENCIES only (never judge poverty eligibility).',
+          ...(migratedInstr ? [migratedInstr] : []),
           ...(scopeInstr ? [scopeInstr] : []),
           'Return ONLY valid JSON: { "approval_score": number(0-100), "risk_level": "low"|"medium"|"high"|"critical", "summary_bn": "short Bangla summary", "extra_warnings": [{"step": number, "reason_bn": "..."}] }'
         ].join('\n');

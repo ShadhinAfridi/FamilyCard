@@ -2849,17 +2849,41 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     score -= 5;
   }
 
-  // 5. Household Data Consistency Rules (Religion Lock, Daughter-in-law, Child Marriage Confirm, Private!=Govt, Infant!=Student)
+  // 5. Household Data Consistency Rules (Kinship Typo/Gender Lock, Married Guard, Infant Cascade, Religion Lock, Daughter-in-law, Child Marriage Confirm, Private!=Govt, Infant!=Student)
   const householdReligion = String(s2.religion || '').trim();
+  const REL_TYPO_MAP_SRV = { 'নাতনি': 'নাতিন', 'নাতনী': 'নাতিন', 'নাতী': 'নাতি', 'ছেলে': 'পুত্র', 'মেয়ে': 'কন্যা', 'মেয়ে': 'কন্যা', 'শাশুড়ি': 'শ্বাশুড়ি', 'শাশুড়ি': 'শ্বাশুড়ি', 'শ্বাশুড়ি': 'শ্বাশুড়ি', 'শশুর': 'শ্বশুর', 'ভাশুর': 'দেবর', 'ভাসুর': 'দেবর', 'পুত্রবধূ': 'ছেলের বউ', 'বউমা': 'ছেলের বউ' };
+  const MALE_RELS_SRV = new Set(['স্বামী', 'পুত্র', 'পিতা', 'শ্বশুর', 'দেবর', 'জামাতা', 'নাতি', 'দাদা', 'ভাই']);
+  const FEMALE_RELS_SRV = new Set(['কন্যা', 'মাতা', 'শ্বাশুড়ি', 'ননদ', 'ছেলের বউ', 'নাতিন', 'দাদী', 'বোন']);
+  const MARRIED_RELS_SRV = new Set(['স্বামী', 'পিতা', 'মাতা', 'শ্বশুর', 'শ্বাশুড়ি', 'ছেলের বউ', 'জামাতা', 'দাদা', 'দাদী']);
   const memberFixes = [];
   let hasMemberFix = false;
+  let husbandEduSrv = '';
   const currentYear = new Date().getFullYear();
 
   for (let idx = 0; idx < s9.length; idx++) {
     const m = s9[idx] || {};
     const mFix = { ...m };
     let fixedThis = false;
-    const rel = String(m.relation || m.relationship || '').trim();
+    const rawRel = String(m.relation || m.relationship || '').trim();
+    const rel = REL_TYPO_MAP_SRV[rawRel] || rawRel;
+    if (REL_TYPO_MAP_SRV[rawRel] && rawRel !== rel) {
+      mFix.relation = rel;
+      fixedThis = true;
+      warnings.push({ step: 9, field: `member_${idx}_relation`, _pts: 3, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর সম্পর্ক "${rawRel}" → "${rel}" করা উচিত।` });
+      score -= 3;
+    }
+    const mGenSrv = String(m.gender || '').trim();
+    if (MALE_RELS_SRV.has(rel) && mGenSrv && mGenSrv !== 'পুরুষ') {
+      mFix.gender = 'পুরুষ';
+      fixedThis = true;
+      blockers.push({ step: 9, field: `member_${idx}_gender`, _pts: 12, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর সম্পর্ক "${rel}" কিন্তু লিঙ্গ "${mGenSrv}" (সঠিক: পুরুষ)।`, fix_hint_bn: 'অটো-ফিক্স দিয়ে "পুরুষ" সেট করুন।' });
+      score -= 12;
+    } else if (FEMALE_RELS_SRV.has(rel) && mGenSrv && mGenSrv !== 'নারী') {
+      mFix.gender = 'নারী';
+      fixedThis = true;
+      blockers.push({ step: 9, field: `member_${idx}_gender`, _pts: 12, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর সম্পর্ক "${rel}" কিন্তু লিঙ্গ "${mGenSrv}" (সঠিক: নারী)।`, fix_hint_bn: 'অটো-ফিক্স দিয়ে "নারী" সেট করুন।' });
+      score -= 12;
+    }
     const marital = String(m.maritalStatus || '').trim();
     const mRel = String(m.religion || '').trim();
     const occ = String(m.occupation || '').trim();
@@ -2868,6 +2892,7 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     const stuYes = m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা';
     const yrM = m.dob ? normalizeSupervisorDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
     const mAge = yrM ? (currentYear - Number(yrM[1])) : (Number.isFinite(Number(m.age)) && m.age !== '' ? Number(m.age) : null);
+    if (rel === 'স্বামী' && edu) husbandEduSrv = edu;
 
     // 5a. Religion Lock (Hindu family -> all Hindu, Muslim family -> all Muslim)
     if (householdReligion && mRel && mRel !== householdReligion) {
@@ -2880,13 +2905,18 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
       fixedThis = true;
     }
 
-    // 5b. Daughter-in-law (ছেলের বউ) cannot be unmarried
+    // 5b. Daughter-in-law & married-by-definition relations cannot be unmarried
     if (rel === 'ছেলের বউ' && marital === 'অবিবাহিত') {
       mFix.maritalStatus = 'বিবাহিত';
       mFix.gender = 'নারী';
       fixedThis = true;
       blockers.push({ step: 9, field: `member_${idx}_marital`, _pts: 15, reason_bn: `ছেলের বউ "${m.nameBn || (idx + 2)}" কখনো "অবিবাহিত" হতে পারেন না।`, fix_hint_bn: 'অটো-ফিক্স দিয়ে "বিবাহিত" সেট করুন।' });
       score -= 15;
+    } else if (MARRIED_RELS_SRV.has(rel) && marital === 'অবিবাহিত') {
+      mFix.maritalStatus = 'বিবাহিত';
+      fixedThis = true;
+      blockers.push({ step: 9, field: `member_${idx}_marital`, _pts: 12, reason_bn: `"${rel}" ("${m.nameBn || (idx + 2)}") কখনো "অবিবাহিত" হতে পারেন না।`, fix_hint_bn: 'অটো-ফিক্স দিয়ে "বিবাহিত" সেট করুন।' });
+      score -= 12;
     }
 
     // 5c. Child marriage (<18 & বিবাহিত): DO NOT auto-reject — require confirmation
@@ -2957,8 +2987,15 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
   const roof = String(pickS8('roofMaterial', 'roof_material'));
   const wall = String(pickS8('wallMaterial', 'wall_material'));
   if (/পাকা|ছাদ/.test(roof) && /মাটি|বাঁশ/.test(wall)) {
+    autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), wallMaterial: 'ইট/সিমেন্ট', wall_material: 'ইট/সিমেন্ট' };
     warnings.push({ step: 8, field: 'wallMaterial', _pts: 6, reason_bn: 'ছাদ পাকা/কংক্রিট অথচ ঘরের দেয়াল মাটি/বাঁশ দেওয়া — ঘরের ছবি অনুযায়ী দেয়াল যাচাই করুন।' });
     score -= 6;
+  }
+  if (husbandEduSrv) {
+    const curSpEduSrv = String(pickS8('spouseEducation', 'spouse_education')).trim();
+    if (!curSpEduSrv || curSpEduSrv !== husbandEduSrv) {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), spouseEducation: husbandEduSrv, spouse_education: husbandEduSrv };
+    }
   }
   const fuel = String(pickS8('cookingFuel', 'cooking_fuel'));
   const lpgAmt = normalizeSupervisorDigits(pickS8('lpgUsage', 'lpg_usage')).replace(/[^0-9]/g, '');
@@ -2974,8 +3011,8 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     score -= 5;
   }
 
-  // 6. Nominee & Bank/MFS completeness
-  if (!String(s7.nameBn || '').trim() && s9.length > 0) {
+  // 6. Nominee & Bank/MFS completeness (skip empty-nominee warning on Migrated হালনাগাদ forms where Nominee tab is hidden)
+  if (!context?.isMigrated && !String(s7.nameBn || '').trim() && s9.length > 0) {
     warnings.push({ step: 7, field: 'nominee', _pts: 5, reason_bn: 'নমিনীর তথ্য খালি রয়েছে; পরিবারের প্রাপ্তবয়স্ক সদস্যকে নমিনী হিসেবে যোগ করা নিরাপদ।' });
     score -= 5;
   }
@@ -3072,6 +3109,9 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
   const scopeInstruction = targetStep
     ? `STRICT PAGE SCOPE: You are supervising ONLY Step ${targetStep} (${SUPERVISOR_STEP_LABELS_BN[targetStep] || ''}). Inspect and report ONLY issues belonging to Step ${targetStep}. Do NOT mention or flag missing fields or errors from any other step. Every item in extra_warnings MUST have "step": ${targetStep}.`
     : '';
+  const migratedInstruction = context?.isMigrated
+    ? 'PORTAL MODE: Migrated Application Update (পরিবার কার্ড তথ্য হালনাগাদ). Step 0 (NID Verify), Step 7 (Nominee), and Step 11 Entry User are portal-managed/omitted — do NOT warn about missing nominee or entry user.'
+    : '';
   const systemPrompt = [
     'You are an expert Bangladesh DSS Family Card (ফ্যামিলি কার্ড) Data Consistency Supervisor AI.',
     'IMPORTANT: Do NOT judge who is eligible or poor enough to receive a Family Card (do NOT warn about land, vehicle, pension, or govt job eligibility). The authority decides eligibility.',
@@ -3083,6 +3123,7 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
     '5. Private job (বেসরকারি চাকরি), business, labor, housewife, or student must NEVER have সরকারি চাকরিজীবী = হ্যাঁ.',
     '6. Children age 0-4 or age >34 or illiterate must NOT have বর্তমান শিক্ষার্থী = হ্যাঁ.',
     '7. Names (Bangla + English), parent/husband names, DOB, 10/13/17 NID / 17 BRC, 11-digit mobile, physical house wall/roof consistency, and 2500 BDT sum must all match.',
+    ...(migratedInstruction ? [migratedInstruction] : []),
     ...(scopeInstruction ? [scopeInstruction] : []),
     'Return ONLY valid JSON: { "approval_score": number(0-100), "risk_level": "low"|"medium"|"high"|"critical", "summary_bn": "short Bangla summary (max 2 sentences)", "extra_warnings": [{"step": number, "reason_bn": "..."}] }'
   ].join('\n');

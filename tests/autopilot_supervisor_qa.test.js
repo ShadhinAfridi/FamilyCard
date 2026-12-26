@@ -1081,8 +1081,8 @@ test('[UNIT] Upgraded AI-Powered Supervisor Auto-Fixers (Relation Fixer, Gender 
   assert.equal(audit.auto_fixes.step6.accountNumber, '01712345678', 'Empty MFS account should suggest valid Step 2 mobile');
   assert.equal(audit.auto_fixes.step7_nominee?.nameBn, 'মোঃ রফিকুল ইসলাম', 'Self-nominee must auto-suggest adult স্বামী');
 
-  // 5. Step 8 headAge bucket + spouseEducation sync + foreignRemittance sync + roof/wall fix + rooms=1
-  assert.equal(audit.auto_fixes.step8_eligibility.headAge, '৪৬-৬০ বছর');
+  // 5. Step 8 headAge bucket (live portal bands: ১৮-৪০ / ৪১-৫৯ / ৬০ বছরের বেশী) + spouseEducation sync + foreignRemittance sync + roof/wall fix + rooms=1
+  assert.equal(audit.auto_fixes.step8_eligibility.headAge, '৪১-৫৯ বছর');
   assert.equal(audit.auto_fixes.step8_eligibility.spouseEducation, 'এসএসসি/সমমান');
   assert.equal(audit.auto_fixes.step8_eligibility.foreignRemittance, 'হ্যাঁ');
   assert.equal(audit.auto_fixes.step8_eligibility.wallMaterial, 'ইট/সিমেন্ট');
@@ -1105,4 +1105,74 @@ test('[UNIT] Upgraded AI-Powered Supervisor Auto-Fixers (Relation Fixer, Gender 
   const appliedCnt = await ctx.applyBmPageAutoFixToPortal(9, { step9_members: [audit.auto_fixes.step9_members[1]] });
   assert.equal(appliedCnt, 1);
   assert.equal(filledMemberPayloads[0].relation, 'দেবর', 'applyBmPageAutoFixToPortal(9) must pass relation to fillMemberCard');
+});
+
+test('[UNIT] Clone App Cross-Check: Land Tiers, Daily/Monthly/Yearly Income Calculator & প্রবাসী → Abroad/Remittance + Real-Server অন্যান্য Mapping', () => {
+  const cloneHtml = fs.readFileSync(path.join(ROOT, 'public/online-application-family-card/index.html'), 'utf8');
+  const cloneAppJs = fs.readFileSync(path.join(ROOT, 'public/online-application-family-card/app.js'), 'utf8');
+  const dagSrc = fs.readFileSync(path.join(ROOT, 'shared/household_dag.js'), 'utf8');
+
+  // 1. Verify updated DSS Land tiers in Clone App index.html
+  for (const landOpt of ['০.৫০ একর বা তার কম', 'ভূমিহীন (০.০০ একর)', '০.৫১ থেকে ১.০০ একর', '১.০১ থেকে ২.৫০ একর', '২.৫১ থেকে ৫.০০ একর', '৫.০০ একরের বেশি']) {
+    assert.ok(cloneHtml.includes(landOpt), `Clone App #s8TotalLand must include "${landOpt}"`);
+  }
+
+  // 2. Verify Clone App income calculator (daily × 360, monthly × 12, yearly × 1)
+  const incCode = extractDeclCode(cloneAppJs, ['normalizeDigits', 'toBnDigits', 'isProbashiOccupation', 'computeAnnualIncome', 'formatIncomeCalcHint']);
+  const incCtx = createSandbox({});
+  vm.runInContext(incCode, incCtx);
+  assert.equal(incCtx.computeAnnualIncome('500', 'daily'), 180000, 'Daily 500 BDT -> 180,000 BDT/year');
+  assert.equal(incCtx.computeAnnualIncome('১৫০০০', 'monthly'), 180000, 'Monthly ১৫০০০ BDT -> 180,000 BDT/year');
+  assert.equal(incCtx.computeAnnualIncome('240000', 'yearly'), 240000, 'Yearly 240,000 -> 240,000');
+  assert.ok(incCtx.formatIncomeCalcHint('500', 'daily', 180000).includes('১৮০০০০'));
+  assert.equal(incCtx.isProbashiOccupation('প্রবাসী'), true);
+  assert.equal(incCtx.isProbashiOccupation('প্রবাসি'), true);
+
+  // 3. Verify DAG: প্রবাসী counts abroadMale / abroadFemale / abroadTrans by gender, sets foreign_remittance = হ্যাঁ, and maps real-server occupation -> অন্যান্য!
+  const dagCtx = createSandbox({ window: {} });
+  vm.runInContext(dagSrc, dagCtx);
+  const DAG = dagCtx.window.FC_HOUSEHOLD_DAG;
+  assert.deepEqual(Array.from(DAG.expandOptionAliases('occupation', 'প্রবাসী')), ['অন্যান্য'], 'Real portal occupation for প্রবাসী MUST select অন্যান্য');
+  assert.deepEqual(Array.from(DAG.expandOptionAliases('occupation', 'প্রবাসি')), ['অন্যান্য'], 'Spelling variant প্রবাসি MUST also select অন্যান্য on real portal');
+
+  const derived = DAG.deriveHouseholdProjections({
+    step1: { docType: 'nid', docNumber: '5512912287', dob: '02/01/1980', gender: 'নারী' },
+    step2: { nameBn: 'মোছাঃ আমেনা', maritalStatus: 'বিবাহিত', mobile: '01712345678' },
+    step5: { mfsAccount: 'বিকাশ' },
+    step8_eligibility: { foreign_remittance: 'না' },
+    members: [
+      { nameBn: 'মোঃ রফিক', relation: 'স্বামী', gender: 'পুরুষ', dob: '01/01/1976', occupation: 'প্রবাসী', annualIncome: '360000' },
+      { nameBn: 'মোছাঃ মিম', relation: 'কন্যা', gender: 'নারী', dob: '01/01/2001', occupation: 'প্রবাসী', annualIncome: '240000' },
+      { nameBn: 'আকাশ', relation: 'অন্যান্য আত্মীয়', gender: 'হিজড়া', dob: '01/01/1995', occupation: 'প্রবাসি', annualIncome: '180000' },
+    ],
+  });
+  assert.equal(derived.step5.abroadMale, 1, 'Male প্রবাসী must increment abroadMale');
+  assert.equal(derived.step5.abroadFemale, 1, 'Female প্রবাসী must increment abroadFemale');
+  assert.equal(derived.step5.abroadTrans, 1, 'Third-gender প্রবাসী must increment abroadTrans');
+  assert.equal(derived.step8_eligibility.foreign_remittance, 'হ্যাঁ', 'Any প্রবাসী member must auto-set foreign_remittance = হ্যাঁ');
+
+  // 4. Verify Bookmarklet Supervisor detects & auto-fixes Step 5 প্রবাসী counts & Step 8 foreignRemittance = হ্যাঁ
+  const supCode = extractDeclCode(bmSrc, ['normalizeDigits', 'toBnDigits', 'normalizeBn', 'isValidCalendarDate', 'standardizeDate', 'runBookmarkletFullHumanAudit']);
+  const supCtx = createSandbox({
+    document: { querySelector: () => null },
+    activeLockedApp: null, activeLockedMedia: null, topQueueApps: [],
+    dbMemberProtectState: { conflicts: [] }, dbMatchedDraftState: { memberMatch: null },
+  });
+  vm.runInContext(supCode, supCtx);
+  const probAudit = supCtx.runBookmarkletFullHumanAudit({
+    step1: { docType: 'nid', docNumber: '5512912287', dob: '02/01/1980', gender: 'নারী' },
+    step2: { nameBn: 'মোছাঃ আমেনা', mobile: '01712345678', maritalStatus: 'বিবাহিত', spouseBn: 'মোঃ রফিক' },
+    step4: { division: 'ঢাকা', district: 'রাজবাড়ী', upazila: 'পাংশা', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' },
+    step5: { totalMembers: 3, maleCount: 1, femaleCount: 2, transCount: 0, abroadMale: 0, abroadFemale: 0, abroadTrans: 0 },
+    step8_eligibility: { foreignRemittance: 'না', rooms: '2' },
+    step9_members: [
+      { nameBn: 'মোঃ রফিক', relation: 'স্বামী', gender: 'পুরুষ', dob: '01/01/1976', maritalStatus: 'বিবাহিত', occupation: 'প্রবাসী', govtJob: 'হ্যাঁ', docNumber: '1234567890' },
+      { nameBn: 'মোছাঃ মিম', relation: 'কন্যা', gender: 'নারী', dob: '01/01/2001', maritalStatus: 'অবিবাহিত', occupation: 'প্রবাসী', docNumber: '1234567891' },
+    ],
+    step10_money: { food: 1200, health: 500, education: 0, income: 800, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 },
+  });
+  assert.equal(probAudit.auto_fixes.step5.abroadMale, 1, 'Supervisor must auto-fix Step 5 abroadMale from প্রবাসী member');
+  assert.equal(probAudit.auto_fixes.step5.abroadFemale, 1, 'Supervisor must auto-fix Step 5 abroadFemale from প্রবাসী member');
+  assert.equal(probAudit.auto_fixes.step8_eligibility.foreignRemittance, 'হ্যাঁ', 'Supervisor must auto-fix Step 8 foreignRemittance = হ্যাঁ');
+  assert.equal(probAudit.auto_fixes.step9_members[0].govtJob, 'না', 'প্রবাসী must never have govtJob = হ্যাঁ');
 });

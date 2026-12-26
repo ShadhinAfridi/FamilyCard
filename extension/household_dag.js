@@ -292,9 +292,10 @@
       return [rawVal];
     }
     if (kind === 'occupation') {
+      if (/প্রবাসী|প্রবাসি|expat|abroad/i.test(n)) return ['অন্যান্য'];
       if (n === 'ছাত্র' || n === 'ছাত্রী' || n === 'ছাত্র/ছাত্রী' || n === 'শিক্ষার্থী') return ['ছাত্র/ছাত্রী', 'শিক্ষার্থী', 'ছাত্র', 'ছাত্রী'];
       if (n === 'গৃহিণী' || n === 'গৃহিনী') return ['গৃহিণী', 'গৃহিনী', 'গৃহস্থালি'];
-      if (n === 'কৃষি' || n === 'কৃষক') return ['কৃষি', 'কৃষক', 'কৃষি কাজ'];
+      if (n === 'কৃষি' || n === 'কৃষক' || n.includes('কৃষিকাজ')) return ['কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)', 'কৃষি', 'কৃষক', 'কৃষি কাজ'];
       if (n === 'দিনমজুর' || n === 'শ্রমজীবী') return ['দিনমজুর', 'শ্রমজীবী', 'অকৃষি শ্রমিক'];
       if (n === 'শিশু' || n.includes('শিশুদের ক্ষেত্রে')) return ['প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)', 'প্রযোজ্য নয় (শিশুদের ক্ষেত্রে)', 'প্রযোজ্য নয়', 'শিশু'];
       if (n.includes('অক্ষম') || n.includes('অসুস্থ') || n === 'কর্মহীন') return ['বয়স্ক/অক্ষম/অসুস্থ', 'বয়স্ক/অক্ষম/অসুস্থ', 'কর্মহীন', 'অন্যান্য'];
@@ -987,9 +988,9 @@
 
     for (const m of allMembers) {
       const g = _dagNormalizeBn(m.gender || '');
-      const abroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা';
+      const abroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(m.occupation || ''));
       if (g.includes('পুরুষ')) { maleCount++; if (abroad) abroadMale++; }
-      else if (g.includes('হিজ') || g.includes('তৃতীয়') || g.includes('তৃতীয়')) { transCount++; if (abroad) abroadTrans++; }
+      else if (g.includes('হিজ') || g.includes('তৃতীয়') || g.includes('তৃতীয়') || g === 'অন্যান্য') { transCount++; if (abroad) abroadTrans++; }
       else { femaleCount++; if (abroad) abroadFemale++; }
 
       const age = computeAgeYears(m.dob || '', m.age ?? '');

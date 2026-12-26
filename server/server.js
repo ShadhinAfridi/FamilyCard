@@ -2980,7 +2980,7 @@ app.post('/api/supervisor-review', async (req, res) => {
         warnings.push({ step: 9, field: `member_${idx}_child_marriage`, confirm_required: true, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর বয়স ${mAge} বছর (<১৮) এবং বৈবাহিক অবস্থা "বিবাহিত" — বাল্যবিবাহ সত্যি হলে যাচাই করে কনফার্ম করুন, নতুবা "অবিবাহিত" করুন।` });
         score -= 4;
       }
-      if (isYes(m.govtJob) && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য/.test(occ)) {
+      if (isYes(m.govtJob) && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য|প্রবাসী|প্রবাসি|রিকশা|কর্মহীন/.test(occ)) {
         mFix.govtJob = 'না';
         fixedThis = true;
         blockers.push({ step: 9, field: `member_${idx}_govtJob`, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর পেশা "${occ}" (সরকারি চাকরি নয়), কিন্তু সরকারি চাকরিজীবী "হ্যাঁ" দেওয়া আছে।` });

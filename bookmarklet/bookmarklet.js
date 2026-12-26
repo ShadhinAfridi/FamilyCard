@@ -329,9 +329,10 @@
         return [rawVal];
       }
       if (kind === 'occupation') {
+        if (/প্রবাসী|প্রবাসি|expat|abroad/i.test(n)) return ['অন্যান্য'];
         if (n === 'ছাত্র' || n === 'ছাত্রী' || n === 'ছাত্র/ছাত্রী' || n === 'শিক্ষার্থী') return ['ছাত্র/ছাত্রী', 'শিক্ষার্থী', 'ছাত্র', 'ছাত্রী'];
         if (n === 'গৃহিণী' || n === 'গৃহিনী') return ['গৃহিণী', 'গৃহিনী', 'গৃহস্থালি'];
-        if (n === 'কৃষি' || n === 'কৃষক') return ['কৃষি', 'কৃষক', 'কৃষি কাজ'];
+        if (n === 'কৃষি' || n === 'কৃষক' || n.includes('কৃষিকাজ')) return ['কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)', 'কৃষি', 'কৃষক', 'কৃষি কাজ'];
         if (n === 'দিনমজুর' || n === 'শ্রমজীবী') return ['দিনমজুর', 'শ্রমজীবী', 'অকৃষি শ্রমিক'];
         if (n === 'শিশু' || n.includes('শিশুদের ক্ষেত্রে')) return ['প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)', 'প্রযোজ্য নয় (শিশুদের ক্ষেত্রে)', 'প্রযোজ্য নয়', 'শিশু'];
         if (n.includes('অক্ষম') || n.includes('অসুস্থ') || n === 'কর্মহীন') return ['বয়স্ক/অক্ষম/অসুস্থ', 'বয়স্ক/অক্ষম/অসুস্থ', 'কর্মহীন', 'অন্যান্য'];
@@ -1024,9 +1025,9 @@
   
       for (const m of allMembers) {
         const g = _dagNormalizeBn(m.gender || '');
-        const abroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা';
+        const abroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(m.occupation || ''));
         if (g.includes('পুরুষ')) { maleCount++; if (abroad) abroadMale++; }
-        else if (g.includes('হিজ') || g.includes('তৃতীয়') || g.includes('তৃতীয়')) { transCount++; if (abroad) abroadTrans++; }
+        else if (g.includes('হিজ') || g.includes('তৃতীয়') || g.includes('তৃতীয়') || g === 'অন্যান্য') { transCount++; if (abroad) abroadTrans++; }
         else { femaleCount++; if (abroad) abroadFemale++; }
   
         const age = computeAgeYears(m.dob || '', m.age ?? '');
@@ -11959,9 +11960,10 @@ ${JSON.stringify(sourceOnly)}`;
         return [rawVal];
       }
       if (kind === 'occupation') {
+        if (/প্রবাসী|প্রবাসি|expat|abroad/i.test(n)) return ['অন্যান্য'];
         if (n === 'ছাত্র' || n === 'ছাত্রী' || n === 'ছাত্র/ছাত্রী' || n === 'শিক্ষার্থী') return ['ছাত্র/ছাত্রী', 'শিক্ষার্থী', 'ছাত্র', 'ছাত্রী'];
         if (n === 'গৃহিণী' || n === 'গৃহিনী') return ['গৃহিণী', 'গৃহিনী', 'গৃহস্থালি'];
-        if (n === 'কৃষি' || n === 'কৃষক') return ['কৃষি', 'কৃষক', 'কৃষি কাজ'];
+        if (n === 'কৃষি' || n === 'কৃষক' || n.includes('কৃষিকাজ')) return ['কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)', 'কৃষি', 'কৃষক', 'কৃষি কাজ'];
         if (n === 'দিনমজুর' || n === 'শ্রমজীবী') return ['দিনমজুর', 'শ্রমজীবী', 'অকৃষি শ্রমিক'];
         return [rawVal];
       }
@@ -25675,6 +25677,20 @@ ${JSON.stringify(sourceOnly)}`;
         const addOv = (k, val) => {
           if (val !== undefined && val !== null && String(val).trim() !== '') s5Ov[k] = val;
         };
+        const allMemsForAbroad = [
+          ...(p.selfMember ? [p.selfMember] : []),
+          ...(Array.isArray(p.step9_members) ? p.step9_members : [])
+        ];
+        let derAbrM = 0, derAbrF = 0, derAbrT = 0;
+        for (const am of allMemsForAbroad) {
+          if (!am) continue;
+          const isAbr = am.livingAbroad === 'হ্যাঁ' || am.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(am.occupation || ''));
+          if (!isAbr) continue;
+          const ag = normalizeBn(am.gender || '');
+          if (ag.includes('পুরুষ')) derAbrM++;
+          else if (ag.includes('হিজ') || ag.includes('তৃতীয়') || ag.includes('তৃতীয়') || ag === 'অন্যান্য') derAbrT++;
+          else derAbrF++;
+        }
         if (p.step5) {
           addOv('male', p.step5.maleCount);
           addOv('female', p.step5.femaleCount);
@@ -25685,6 +25701,9 @@ ${JSON.stringify(sourceOnly)}`;
           addOv('mfs', p.step5.mfsAccount);
           addOv('training', p.step5.socialTraining);
         }
+        if (derAbrM > Number(s5Ov.abroadMale || 0)) s5Ov.abroadMale = derAbrM;
+        if (derAbrF > Number(s5Ov.abroadFemale || 0)) s5Ov.abroadFemale = derAbrF;
+        if (derAbrT > Number(s5Ov.abroadTrans || 0)) s5Ov.abroadTrans = derAbrT;
         if (typeof autoFillSection5Defaults === 'function') {
           await autoFillSection5Defaults({
             force: true,
@@ -25800,7 +25819,11 @@ ${JSON.stringify(sourceOnly)}`;
           [['পায়খানা', 'পায়খানা', 'টয়লেট'], s8.toilet_type || s8.toiletType],
           [['বিদ্যুৎ লাইনের উৎস'], s8.electricity_source || s8.electricitySource],
           [['মোট জমির পরিমাণ'], s8.total_land || s8.totalLand],
-          [['বিদেশে অবস্থানরত'], s8.foreign_remittance || s8.foreignRemittance],
+          [['বিদেশে অবস্থানরত'], (() => {
+            const hasProbashiMem = [p.selfMember, ...(Array.isArray(p.step9_members) ? p.step9_members : [])].some((m) => m && (m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(m.occupation || ''))));
+            const s5AbrSum = Number(p.step5?.abroadMale || 0) + Number(p.step5?.abroadFemale || 0) + Number(p.step5?.abroadTrans || 0);
+            return (hasProbashiMem || s5AbrSum > 0) ? 'হ্যাঁ' : (s8.foreign_remittance || s8.foreignRemittance);
+          })()],
           [['শ্রমিক হিসেবে'], s8.labor_sector || s8.laborSector],
           [['ডিজেল ব্যবহার'], s8.diesel_usage || s8.dieselUsage],
           [['সরকারি চাকরি', 'চাকরি'], s8.govt_job || s8.govtJob],
@@ -25820,7 +25843,16 @@ ${JSON.stringify(sourceOnly)}`;
           'প্রযোজ্য নয়': ['স্বামী নেই/ প্রযোজ্য নয়', 'প্রযোজ্য নয়'],
           'স্বামী নেই/ প্রযোজ্য নয়': ['স্বামী নেই/ প্রযোজ্য নয়', 'প্রযোজ্য নয়'],
           'কাঁচা/অস্বাস্থ্যকর': ['কাঁচা/অস্বাস্থ্যকর', 'পিট/গর্ত'],
+          'পাকা/ছাদ': ['ইট/সিমেন্ট', 'পাকা/ছাদ', 'সিমেন্ট/কংক্রিট'],
+          'মাটি/বাঁশ/বেড়া': ['মাটি/বাঁশ/বেড়া', 'মাটি/বাঁশ/ছন', 'মাটি/বাঁশ'],
+          'স্যানিটারি/ উন্নত ল্যাট্রিন': ['স্যানিটারি/ উন্নত ল্যাট্রিন', 'স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)', 'স্যানিটারি ল্যাট্রিন (ফ্লাশযুক্ত)'],
           'ভূমিহীন (০.০০ একর)': ['ভূমিহীন (০.০০ একর)', '০.৫০ একর বা তার কম'],
+          'ভূমিহীন': ['ভূমিহীন (০.০০ একর)', '০.৫০ একর বা তার কম'],
+          '০.৫১ থেকে ১.০০ একর': ['০.৫১ থেকে ১.০০ একর', '০.৫১ - ১.০০ একর', '০.৫১-১.০০ একর'],
+          '০.৫১ - ১.০০ একর': ['০.৫১ থেকে ১.০০ একর', '০.৫১ - ১.০০ একর'],
+          '১.০১ থেকে ২.৫০ একর': ['১.০১ থেকে ২.৫০ একর', '১.০১ - ২.৫০ একর', '১.০১ একর বা তদূর্ধ্ব'],
+          '২.৫১ থেকে ৫.০০ একর': ['২.৫১ থেকে ৫.০০ একর', '২.৫১ - ৫.০০ একর', '১.০১ একর বা তদূর্ধ্ব'],
+          '৫.০০ একরের বেশি': ['৫.০০ একরের বেশি', '৫.০১ একর বা তদূর্ধ্ব', '১.০১ একর বা তদূর্ধ্ব'],
           'টিউবওয়েল': ['টিউবওয়েল', 'টিউবওয়েল'],
           'জাতীয় গ্রিড': ['জাতীয় গ্রিড', 'জাতীয় গ্রিড'],
           'খড়/পাতা/তুষ/ভূষি': ['খড়/পাতা/তুষ/ভূষি', 'খড়/পাতা/তুষ/ভূষি'],
@@ -26486,8 +26518,8 @@ ${JSON.stringify(sourceOnly)}`;
         score -= 3;
       }
 
-      // Private job or domestic worker != Govt job
-      if ((m.govtJob === 'হ্যাঁ' || m.govtJob === 'হ্যা') && (mRel === 'বেতনভুক্ত গৃহকর্মী' || /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য|গৃহকর্মী/.test(mOcc))) {
+      // Private job, probashi, or domestic worker != Govt job
+      if ((m.govtJob === 'হ্যাঁ' || m.govtJob === 'হ্যা') && (mRel === 'বেতনভুক্ত গৃহকর্মী' || /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য|গৃহকর্মী|প্রবাসী|প্রবাসি|রিকশা|কর্মহীন/.test(mOcc))) {
         mFix.govtJob = 'না';
         fixedThis = true;
         addFixDiff(9, `সদস্য "${mName || (idx + 2)}" সরকারি চাকরি`, 'হ্যাঁ', 'না', `পেশা "${mOcc || mRel}" সরকারি চাকরি নয়`);
@@ -26607,13 +26639,12 @@ ${JSON.stringify(sourceOnly)}`;
       score -= 6;
     }
     if (appAge !== null) {
-      const expectedHeadAge = appAge < 30 ? '৩০ বছরের নিচে' : (appAge <= 45 ? '৩০-৪৫ বছর' : (appAge <= 60 ? '৪৬-৬০ বছর' : '৬০ বছরের বেশী'));
+      const expectedHeadAge = appAge <= 40 ? '১৮-৪০ বছর' : (appAge <= 59 ? '৪১-৫৯ বছর' : '৬০ বছরের বেশী');
       if (s8.headAge) {
         const ha = normTxt(s8.headAge);
-        const ageOk = (appAge < 30 && ha.includes('৩০') && !ha.includes('৪৫'))
-          || (appAge >= 30 && appAge <= 45 && ha.includes('৩০') && ha.includes('৪৫'))
-          || (appAge >= 46 && appAge <= 60 && ha.includes('৪৬') && ha.includes('৬০'))
-          || (appAge > 60 && ha.includes('৬০') && (ha.includes('বেশী') || ha.includes('বেশি') || ha.includes('ঊর্ধ্বে')));
+        const ageOk = (appAge <= 40 && (ha.includes('১৮') || (ha.includes('৩০') && !ha.includes('৪৫'))))
+          || (appAge >= 41 && appAge <= 59 && (ha.includes('৪১') || ha.includes('৪৬')))
+          || (appAge >= 60 && ha.includes('৬০') && (ha.includes('বেশী') || ha.includes('বেশি') || ha.includes('ঊর্ধ্বে')));
         if (!ageOk) {
           autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), headAge: expectedHeadAge };
           addFixDiff(8, 'খানা প্রধানের বয়স', s8.headAge, expectedHeadAge, `জন্মতারিখ অনুযায়ী বয়স ${toBnDigits(appAge)} বছর`);
@@ -26633,12 +26664,40 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
     }
-    const totalAbroad = Math.min(abrM, effM) + Math.min(abrF, effF) + Math.min(abrT, effT);
+    // Count প্রবাসী / livingAbroad members by gender and sync Step 5 abroad counts + Step 8 foreignRemittance
+    let probashiM = 0, probashiF = 0, probashiT = 0;
+    for (const pm of [p.selfMember, ...s9]) {
+      if (!pm) continue;
+      if (pm.livingAbroad === 'হ্যাঁ' || pm.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(pm.occupation || ''))) {
+        const pg = normTxt(pm.gender || '');
+        if (pg.includes('পুরুষ')) probashiM++;
+        else if (pg.includes('হিজ') || pg.includes('তৃতীয়') || pg.includes('তৃতীয়') || pg === 'অন্যান্য') probashiT++;
+        else probashiF++;
+      }
+    }
+    if (probashiM > abrM || probashiF > abrF || probashiT > abrT) {
+      const nextAbrM = Math.min(Math.max(abrM, probashiM), effM);
+      const nextAbrF = Math.min(Math.max(abrF, probashiF), effF);
+      const nextAbrT = Math.min(Math.max(abrT, probashiT), effT);
+      autoFixes.step5 = {
+        ...(autoFixes.step5 || s5 || {}),
+        maleCount: effM,
+        femaleCount: effF,
+        transCount: effT,
+        abroadMale: nextAbrM,
+        abroadFemale: nextAbrF,
+        abroadTrans: nextAbrT
+      };
+      addFixDiff(5, 'প্রবাসী সদস্য গণনা', `${toBnDigits(abrM)}/${toBnDigits(abrF)}/${toBnDigits(abrT)}`, `${toBnDigits(nextAbrM)}/${toBnDigits(nextAbrF)}/${toBnDigits(nextAbrT)}`, 'প্রবাসী সদস্যের লিঙ্গ অনুযায়ী অটো-গণনা');
+      warnings.push({ id: 'SUP-PROBASHI-COUNT', step: 5, text: `ধাপ ৫: প্রবাসী সদস্য অনুযায়ী বিদেশে থাকা সদস্য (পুরুষ:${toBnDigits(nextAbrM)}, মহিলা:${toBnDigits(nextAbrF)}) আপডেট করা যাবে।` });
+      score -= 4;
+    }
+    const totalAbroad = Math.max(Math.min(abrM, effM) + Math.min(abrF, effF) + Math.min(abrT, effT), probashiM + probashiF + probashiT);
     const curRemit = normTxt(s8.foreignRemittance || s8.foreign_remittance || '');
-    if (totalAbroad > 0 && curRemit && curRemit === 'না') {
+    if (totalAbroad > 0 && (!curRemit || curRemit === 'না')) {
       autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), foreignRemittance: 'হ্যাঁ' };
-      addFixDiff(8, 'বিদেশে অবস্থানরত সদস্য', 'না', 'হ্যাঁ', `ধাপ ৫-এ ${toBnDigits(totalAbroad)} জন প্রবাসী রয়েছে`);
-      warnings.push({ id: 'SUP-REMITTANCE-SYNC', step: 8, text: `ধাপ ৫-এ প্রবাসী সদস্য (${toBnDigits(totalAbroad)} জন) আছে কিন্তু ধাপ ৮-এ "না" দেওয়া।` });
+      addFixDiff(8, 'বিদেশে অবস্থানরত সদস্য হতে অর্থ গ্রহণ', curRemit || 'না', 'হ্যাঁ', `${toBnDigits(totalAbroad)} জন প্রবাসী সদস্য রয়েছে`);
+      warnings.push({ id: 'SUP-REMITTANCE-SYNC', step: 8, text: `ধাপ ৫/৯-এ প্রবাসী সদস্য (${toBnDigits(totalAbroad)} জন) আছে কিন্তু ধাপ ৮-এ "না" দেওয়া — "হ্যাঁ" করা যাবে।` });
       score -= 4;
     }
     if (/পাকা|ছাদ/.test(String(s8.roofMaterial || '')) && /মাটি|বাঁশ/.test(String(s8.wallMaterial || ''))) {

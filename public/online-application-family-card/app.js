@@ -92,10 +92,29 @@
   let membersList = [];
   let selfMemberOverrides = {};
   const PORTAL_OCCUPATION_OPTIONS = [
-    'গৃহিণী', 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)', 'কৃষি', 'দিনমজুর', 'ছাত্র/ছাত্রী', 'ব্যবসা',
-    'বেসরকারি চাকরি', 'সরকারি চাকরি', 'প্রবাসী',
-    'বয়স্ক/অক্ষম/অসুস্থ', 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)', 'অন্যান্য'
+    'গৃহিণী', 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)', 'দিনমজুর', 'ছাত্র/ছাত্রী', 'ব্যবসা',
+    'বেসরকারি চাকরি', 'সরকারি চাকরি', 'রিকশা/ভ্যান/গাড়ি চালক',
+    'প্রবাসী',
+    'বয়স্ক/অক্ষম/অসুস্থ', 'কর্মহীন', 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)', 'অন্যান্য'
   ];
+  function isProbashiOccupation(occ) {
+    return /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(occ || '').trim());
+  }
+  function computeAnnualIncome(rawAmount, period = 'yearly') {
+    const cleaned = normalizeDigits(String(rawAmount ?? '0')).replace(/[^0-9.]/g, '');
+    const n = Number(cleaned);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    if (period === 'daily') return Math.round(n * 30 * 12);
+    if (period === 'monthly') return Math.round(n * 12);
+    return Math.round(n);
+  }
+  function formatIncomeCalcHint(rawAmount, period, annualVal) {
+    const rawNum = Number(normalizeDigits(String(rawAmount ?? '0')).replace(/[^0-9.]/g, '')) || 0;
+    const annNum = Number(normalizeDigits(String(annualVal ?? '0')).replace(/[^0-9.]/g, '')) || 0;
+    if (period === 'daily' && rawNum > 0) return `📅 বার্ষিক: ৳${toBnDigits(annNum)} (দৈনিক ৳${toBnDigits(rawNum)} × ৩৬০)`;
+    if (period === 'monthly' && rawNum > 0) return `📅 বার্ষিক: ৳${toBnDigits(annNum)} (মাসিক ৳${toBnDigits(rawNum)} × ১২)`;
+    return `📅 বার্ষিক: ৳${toBnDigits(annNum)}`;
+  }
   const PORTAL_EDUCATION_OPTIONS = [
     'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি',
     'প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক',
@@ -2906,6 +2925,9 @@
         ? 'ছাত্র/ছাত্রী'
         : (selfMemberOverrides.occupation || existing.occupation || (gender === 'পুরুষ' ? 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)' : 'গৃহিণী')),
       annualIncome: isSelfStu === 'হ্যাঁ' ? '0' : (selfMemberOverrides.annualIncome ?? existing.annualIncome ?? '0'),
+      incomePeriod: selfMemberOverrides.incomePeriod || existing.incomePeriod || 'yearly',
+      incomeRawAmount: isSelfStu === 'হ্যাঁ' ? '0' : (selfMemberOverrides.incomeRawAmount ?? selfMemberOverrides.annualIncome ?? existing.incomeRawAmount ?? existing.annualIncome ?? '0'),
+      livingAbroad: (selfMemberOverrides.livingAbroad || existing.livingAbroad || (/প্রবাসী|প্রবাসি|expat|abroad/i.test(String(selfMemberOverrides.occupation || existing.occupation || '')) ? 'হ্যাঁ' : 'না')),
       govtJob: isSelfStu === 'হ্যাঁ' ? 'না' : (selfMemberOverrides.govtJob || existing.govtJob || 'না'),
       disability: selfMemberOverrides.disability || existing.disability || 'না',
       safetyNet: selfMemberOverrides.safetyNet || existing.safetyNet || 'না',
@@ -3038,7 +3060,7 @@
           <div class="oa-field">
             <label>নিজের পেশা</label>
             <select data-self-field="occupation">
-              ${selfOccOpts.map((o) => `<option value="${escapeHtml(o)}" ${selfMem.occupation === o ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}
+              ${selfOccOpts.map((o) => `<option value="${escapeHtml(o)}" ${selfMem.occupation === o ? 'selected' : ''}>${escapeHtml(o === 'প্রবাসী' ? '✈️ প্রবাসী (অটো প্রবাসী গণনা)' : o)}</option>`).join('')}
             </select>
           </div>
           <div class="oa-field">
@@ -3049,8 +3071,17 @@
             </select>
           </div>
           <div class="oa-field">
-            <label>নিজের বাৎসরিক আয় (৳)</label>
-            <input type="number" min="0" step="100" inputmode="numeric" data-self-field="annualIncome" value="${escapeHtml(normalizeDigits(String(selfMem.annualIncome ?? '0')))}" ${selfMem.isStudent === 'হ্যাঁ' ? 'disabled' : ''}>
+            <label>আয়ের ধরন ও পরিমাণ (৳ → বার্ষিক অটো)</label>
+            <div style="display:flex; gap:4px;">
+              <select data-self-field="incomePeriod" style="flex:0 0 92px; padding:4px;" ${selfMem.isStudent === 'হ্যাঁ' ? 'disabled' : ''}>
+                <option value="yearly" ${(selfMem.incomePeriod || 'yearly') === 'yearly' ? 'selected' : ''}>বার্ষিক</option>
+                <option value="monthly" ${selfMem.incomePeriod === 'monthly' ? 'selected' : ''}>মাসিক (×১২)</option>
+                <option value="daily" ${selfMem.incomePeriod === 'daily' ? 'selected' : ''}>দৈনিক (×৩৬০)</option>
+              </select>
+              <input type="number" min="0" step="50" inputmode="numeric" data-self-field="incomeRawAmount" value="${escapeHtml(normalizeDigits(String(selfMem.incomeRawAmount ?? selfMem.annualIncome ?? '0')))}" ${selfMem.isStudent === 'হ্যাঁ' ? 'disabled' : ''} style="flex:1; min-width:72px;">
+              <input type="hidden" data-self-field="annualIncome" value="${escapeHtml(normalizeDigits(String(selfMem.annualIncome ?? '0')))}">
+            </div>
+            <small data-self-income-hint style="font-size:0.7rem; color:#0f766e; font-weight:700; display:block; margin-top:2px;">${escapeHtml(formatIncomeCalcHint(selfMem.incomeRawAmount ?? selfMem.annualIncome ?? '0', selfMem.incomePeriod || 'yearly', selfMem.annualIncome ?? '0'))}</small>
           </div>
           <div class="oa-field">
             <label>নিজের স্বাস্থ্য অবস্থা</label>
@@ -3226,10 +3257,10 @@
                 <label>জীবিকা / পেশা*</label>
                 <select data-m-field="occupation" data-midx="${idx}">
                   ${(() => {
-                    const occVal = m.occupation === 'ছাত্র' ? 'ছাত্র/ছাত্রী' : (m.occupation === 'শিশু' ? 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)' : (m.occupation || ''));
+                    const occVal = m.occupation === 'ছাত্র' ? 'ছাত্র/ছাত্রী' : (m.occupation === 'শিশু' ? 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)' : (m.occupation === 'কৃষি' ? 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)' : (m.occupation || '')));
                     const opts = ['', ...PORTAL_OCCUPATION_OPTIONS];
                     if (occVal && !opts.includes(occVal)) opts.push(occVal);
-                    return opts.map((o) => `<option value="${escapeHtml(o)}" ${occVal === o ? 'selected' : ''}>${escapeHtml(o || 'নির্বাচন করুন')}</option>`).join('');
+                    return opts.map((o) => `<option value="${escapeHtml(o)}" ${occVal === o ? 'selected' : ''}>${escapeHtml(o === 'প্রবাসী' ? '✈️ প্রবাসী (অটো প্রবাসী গণনা)' : (o || 'নির্বাচন করুন'))}</option>`).join('');
                   })()}
                 </select>
               </div>
@@ -3267,8 +3298,16 @@
             </div>
             <div class="oa-row-3">
               <div class="oa-field">
-                <label>বাৎসরিক আয় (৳)</label>
-                <input type="number" data-m-field="annualIncome" data-midx="${idx}" value="${escapeHtml(m.annualIncome ?? '')}" min="0" placeholder="0">
+                <label>আয় — দৈনিক / মাসিক / বার্ষিক (৳)</label>
+                <div style="display:flex; gap:4px;">
+                  <select data-m-field="incomePeriod" data-midx="${idx}" style="flex:0 0 90px; padding:4px;">
+                    <option value="yearly" ${(m.incomePeriod || 'yearly') === 'yearly' ? 'selected' : ''}>বার্ষিক</option>
+                    <option value="monthly" ${m.incomePeriod === 'monthly' ? 'selected' : ''}>মাসিক (×১২)</option>
+                    <option value="daily" ${m.incomePeriod === 'daily' ? 'selected' : ''}>দৈনিক (×৩৬০)</option>
+                  </select>
+                  <input type="number" data-m-field="incomeRawAmount" data-midx="${idx}" value="${escapeHtml(m.incomeRawAmount ?? m.annualIncome ?? '')}" min="0" placeholder="0" style="flex:1; min-width:68px;">
+                </div>
+                <small data-m-income-hint="${idx}" style="font-size:0.7rem; color:#0f766e; font-weight:700; display:block; margin-top:2px;">${escapeHtml(formatIncomeCalcHint(m.incomeRawAmount ?? m.annualIncome ?? '0', m.incomePeriod || 'yearly', m.annualIncome ?? '0'))}</small>
               </div>
               <div class="oa-field">
                 <label>সরকারি চাকুরিজীবী/MPO?</label>
@@ -3431,7 +3470,17 @@
       }
     }
     if (changedField === 'occupation') {
-      if (/বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|কৃষি|প্রযোজ্য/.test(String(m.occupation || '')) && m.govtJob === 'হ্যাঁ') {
+      if (isProbashiOccupation(m.occupation)) {
+        m.livingAbroad = 'হ্যাঁ';
+        m._abroadFromProbashi = true;
+        m.govtJob = 'না';
+        reRender = true;
+      } else if (m._abroadFromProbashi) {
+        m.livingAbroad = 'না';
+        m._abroadFromProbashi = false;
+        reRender = true;
+      }
+      if (/বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|কৃষি|প্রযোজ্য|প্রবাসী|প্রবাসি|রিকশা|কর্মহীন/.test(String(m.occupation || '')) && m.govtJob === 'হ্যাঁ') {
         m.govtJob = 'না';
         reRender = true;
       }
@@ -3440,13 +3489,20 @@
         m.occupation = 'ছাত্র/ছাত্রী';
         m.healthStatus = (m.disability === 'হ্যাঁ' || normalizeBn(m.healthStatus || '') === 'প্রতিবন্ধী') ? 'প্রতিবন্ধী' : 'কর্মক্ষম';
         m.annualIncome = '0';
+        m.incomeRawAmount = '0';
         m.govtJob = 'না';
         m.literacy = 'পড়তে ও লিখতে পারেন';
         reRender = true;
       } else if (['গৃহিণী', 'শিশু', 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)', 'কর্মহীন'].includes(m.occupation) && !m.annualIncome) {
         m.annualIncome = '0';
+        m.incomeRawAmount = '0';
         reRender = true;
       }
+    }
+    if (changedField === 'incomePeriod' || changedField === 'incomeRawAmount') {
+      const period = m.incomePeriod || 'yearly';
+      const rawAmt = m.incomeRawAmount ?? m.annualIncome ?? '0';
+      m.annualIncome = String(computeAnnualIncome(rawAmt, period));
     }
     if (changedField === 'disability') {
       if (m.disability === 'হ্যাঁ') {
@@ -3504,10 +3560,10 @@
     let anyTraining = false;
     let anySafety = false;
     for (const m of allMembers) {
-      const isAbroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা';
+      const isAbroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || isProbashiOccupation(m.occupation);
       const gNorm = normalizeBn(m.gender || '');
       if (gNorm === 'পুরুষ') { male++; if (isAbroad) abroadMale++; }
-      else if (gNorm === normalizeBn('হিজড়া')) { trans++; if (isAbroad) abroadTrans++; }
+      else if (gNorm === normalizeBn('হিজড়া') || gNorm.includes('তৃতীয়') || gNorm.includes('তৃতীয়') || gNorm === 'অন্যান্য') { trans++; if (isAbroad) abroadTrans++; }
       else { female++; if (isAbroad) abroadFemale++; }
       if (m.socialTraining === 'হ্যাঁ' || m.socialTraining === 'হ্যা' || normalizeBn(m.govCardType || '').includes('সমাজসেবা ভাতা কার্ড')) anyTraining = true;
       if (m.safetyNet === 'হ্যাঁ' || m.safetyNet === 'হ্যা' || Boolean(String(m.govCardType || '').trim())) anySafety = true;
@@ -6616,12 +6672,40 @@
     }
     if ($('s8Ownership')) $('s8Ownership').addEventListener('change', () => { updateStep8Badge(); syncStep10IfAuto(); });
     if ($('oaSelfMemberAutoCard')) {
+      $('oaSelfMemberAutoCard').addEventListener('input', (e) => {
+        const f = e.target?.getAttribute?.('data-self-field');
+        if (f !== 'incomeRawAmount') return;
+        const raw = normalizeDigits(e.target.value).replace(/[^0-9.]/g, '') || '0';
+        const period = selfMemberOverrides.incomePeriod || 'yearly';
+        selfMemberOverrides.incomeRawAmount = raw;
+        selfMemberOverrides.annualIncome = String(computeAnnualIncome(raw, period));
+        const hidAnn = $('oaSelfMemberAutoCard').querySelector('input[type="hidden"][data-self-field="annualIncome"]');
+        if (hidAnn) hidAnn.value = selfMemberOverrides.annualIncome;
+        const hint = $('oaSelfMemberAutoCard').querySelector('[data-self-income-hint]');
+        if (hint) hint.textContent = formatIncomeCalcHint(raw, period, selfMemberOverrides.annualIncome);
+      });
       $('oaSelfMemberAutoCard').addEventListener('change', (e) => {
         const f = e.target?.getAttribute?.('data-self-field');
         if (!f) return;
-        selfMemberOverrides[f] = f === 'annualIncome'
-          ? (normalizeDigits(e.target.value).replace(/[^0-9]/g, '') || '0')
-          : e.target.value;
+        if (f === 'incomeRawAmount' || f === 'incomePeriod' || f === 'annualIncome') {
+          if (f === 'incomePeriod') selfMemberOverrides.incomePeriod = e.target.value || 'yearly';
+          else selfMemberOverrides.incomeRawAmount = normalizeDigits(e.target.value).replace(/[^0-9.]/g, '') || '0';
+          const period = selfMemberOverrides.incomePeriod || 'yearly';
+          const raw = selfMemberOverrides.incomeRawAmount ?? selfMemberOverrides.annualIncome ?? '0';
+          selfMemberOverrides.annualIncome = String(computeAnnualIncome(raw, period));
+        } else {
+          selfMemberOverrides[f] = e.target.value;
+        }
+        if (f === 'occupation') {
+          if (isProbashiOccupation(e.target.value)) {
+            selfMemberOverrides.livingAbroad = 'হ্যাঁ';
+            selfMemberOverrides._abroadFromProbashi = true;
+            selfMemberOverrides.govtJob = 'না';
+          } else if (selfMemberOverrides._abroadFromProbashi) {
+            selfMemberOverrides.livingAbroad = 'না';
+            selfMemberOverrides._abroadFromProbashi = false;
+          }
+        }
         if (f === 'isStudent') {
           if (e.target.value === 'হ্যাঁ') {
             selfMemberOverrides.annualIncome = '0';
@@ -6784,6 +6868,14 @@
             if (ageInp) ageInp.value = age;
           }
         }
+        if (field === 'incomeRawAmount' || field === 'incomePeriod') {
+          const period = membersList[idx].incomePeriod || 'yearly';
+          const rawAmt = membersList[idx].incomeRawAmount ?? membersList[idx].annualIncome ?? '0';
+          membersList[idx].annualIncome = String(computeAnnualIncome(rawAmt, period));
+          const card = e.target.closest('.oa-member-card');
+          const hintEl = card?.querySelector(`[data-m-income-hint="${idx}"]`);
+          if (hintEl) hintEl.textContent = formatIncomeCalcHint(rawAmt, period, membersList[idx].annualIncome);
+        }
         if (field === 'docNum' || field === 'dob' || field === 'docType') {
           const card = e.target.closest('.oa-member-card');
           const warnEl = card?.querySelector(`[data-brc-warn="${idx}"]`);
@@ -6812,6 +6904,11 @@
           }
         }
         let needRender = smartSyncMemberEntry(membersList[idx], field);
+        if (field === 'incomePeriod' || field === 'incomeRawAmount') {
+          const card = e.target.closest('.oa-member-card');
+          const hintEl = card?.querySelector(`[data-m-income-hint="${idx}"]`);
+          if (hintEl) hintEl.textContent = formatIncomeCalcHint(membersList[idx].incomeRawAmount ?? membersList[idx].annualIncome ?? '0', membersList[idx].incomePeriod || 'yearly', membersList[idx].annualIncome ?? '0');
+        }
         if (field === 'docType') needRender = true;
         if (normalizeBn(membersList[idx].relation) === 'স্বামী') {
           if (field === 'education') {

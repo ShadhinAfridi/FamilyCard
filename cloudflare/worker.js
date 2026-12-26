@@ -2925,8 +2925,8 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
       score -= 4;
     }
 
-    // 5d. Private job / non-govt occupation must NEVER set govtJob = হ্যাঁ
-    if (isSupervisorAffirmative(m.govtJob) && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য/.test(occ)) {
+    // 5d. Private job / probashi / non-govt occupation must NEVER set govtJob = হ্যাঁ
+    if (isSupervisorAffirmative(m.govtJob) && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য|প্রবাসী|প্রবাসি|রিকশা|কর্মহীন/.test(occ)) {
       mFix.govtJob = 'না';
       fixedThis = true;
       blockers.push({ step: 9, field: `member_${idx}_govtJob`, _pts: 15, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর পেশা "${occ}" (সরকারি চাকরি নয়), কিন্তু সরকারি চাকরিজীবী "হ্যাঁ" দেওয়া আছে।`, fix_hint_bn: 'অটো-ফিক্স দিয়ে "না" করুন।' });
@@ -2996,6 +2996,11 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     if (!curSpEduSrv || curSpEduSrv !== husbandEduSrv) {
       autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), spouseEducation: husbandEduSrv, spouse_education: husbandEduSrv };
     }
+  }
+  const hasProbashiMemberSrv = s9.some((m) => m && (m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(m.occupation || ''))));
+  const abroadTotalSrv = Number(s5.abroadMale || 0) + Number(s5.abroadFemale || 0) + Number(s5.abroadTrans || 0);
+  if ((hasProbashiMemberSrv || abroadTotalSrv > 0) && String(pickS8('foreignRemittance', 'foreign_remittance')).trim() !== 'হ্যাঁ') {
+    autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), foreignRemittance: 'হ্যাঁ', foreign_remittance: 'হ্যাঁ' };
   }
   const fuel = String(pickS8('cookingFuel', 'cooking_fuel'));
   const lpgAmt = normalizeSupervisorDigits(pickS8('lpgUsage', 'lpg_usage')).replace(/[^0-9]/g, '');

@@ -460,6 +460,7 @@
             <button type="button" id="btnToggleMapPinMode" class="btn btn-outline btn-sm" aria-pressed="false" title="ম্যাপে ট্যাপ করে ম্যানুয়াল পিন বসানোর মোড চালু/বন্ধ">📌 পিন মোড</button>
             <button type="button" id="btnCenterMyLocation" class="btn btn-outline btn-sm" title="আমার বর্তমান অবস্থানে যান">🎯 অবস্থান</button>
             <button type="button" id="btnLiveGpsTrack" class="btn btn-outline btn-sm" title="চলমান লাইভ জিপিএস ট্র্যাকিং চালু/বন্ধ">📡 লাইভ ট্র্যাক</button>
+            <button type="button" id="btnMapAutoFollow" class="btn btn-outline btn-sm" aria-pressed="true" title="হাঁটার সাথে সাথে ম্যাপ আপনার অবস্থান অনুসরণ করবে">🧲 অটো-ফলো</button>
             <button type="button" id="btnToggleSatellite" class="btn btn-outline btn-sm" title="স্যাটেলাইট / সাধারণ ম্যাপ সুইচ">🛰️ স্যাটেলাইট</button>
             <button type="button" id="btnRefreshHouses" class="btn btn-outline btn-sm" title="রিফ্রেশ" aria-label="বাড়ির তালিকা রিফ্রেশ করুন">🔄</button>
           </div>
@@ -478,6 +479,7 @@
         <!-- Live Map Canvas -->
         <div class="map-wrapper">
           <div id="surveyMap" class="survey-map-canvas"></div>
+          <div id="mapLiveAtHouseHud" class="map-live-house-hud" style="display:none;" aria-live="polite"></div>
         </div>
         <div class="map-legend" aria-label="ম্যাপ রঙ নির্দেশিকা">
           <span>🟢 সম্পন্ন</span>

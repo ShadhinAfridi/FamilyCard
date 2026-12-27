@@ -3518,6 +3518,16 @@ let nearbyLastRenderPos = null;
 let nearbyLastRenderAtMs = 0;
 const nearbyVibratedIds = new Set();
 let nearbyWakeLock = null;
+let mapAutoFollowEnabled = true;
+
+function syncMapAutoFollowBtnUI() {
+  const btn = document.getElementById('btnMapAutoFollow');
+  if (!btn) return;
+  btn.classList.toggle('btn-primary', mapAutoFollowEnabled);
+  btn.classList.toggle('btn-outline', !mapAutoFollowEnabled);
+  btn.setAttribute('aria-pressed', mapAutoFollowEnabled ? 'true' : 'false');
+  btn.textContent = mapAutoFollowEnabled ? '🧲 অটো-ফলো চালু' : '🧲 অটো-ফলো';
+}
 
 // DOM Elements for Navigation & View
 const navTabScanner = document.getElementById('navTabScanner');
@@ -3784,6 +3794,8 @@ function startLiveGpsTracking() {
   }
   if (liveGpsWatchId !== null) return true;
   isLiveGpsTracking = true;
+  mapAutoFollowEnabled = true;
+  syncMapAutoFollowBtnUI();
   syncNearbyRadarButtonsUI();
   acquireNearbyWakeLock();
   showMapToast('📡 লাইভ জিপিএস ও কাছাকাছি রাডার চালু হয়েছে...');
@@ -3805,6 +3817,9 @@ function startLiveGpsTracking() {
       }
       currentLiveGps = sample;
       renderMyLocationMarker(sample);
+      if (leafletMap && mapAutoFollowEnabled && viewMap && viewMap.style.display !== 'none') {
+        leafletMap.panTo([sample.lat, sample.lng], { animate: true, duration: 0.45 });
+      }
       const movedM = nearbyLastRenderPos
         ? calculateDistanceMeters(nearbyLastRenderPos.lat, nearbyLastRenderPos.lng, sample.lat, sample.lng)
         : 999;
@@ -3814,7 +3829,7 @@ function startLiveGpsTracking() {
         nearbyLastRenderAtMs = Date.now();
         renderLiveNearbyRadar({ fromLiveWatch: true });
         if (leafletMap && viewMap && viewMap.style.display !== 'none') {
-          if (activeHouseSort === 'nearest') renderMapHouses({ skipNearbyRadar: true });
+          renderMapHouses({ skipNearbyRadar: true });
         }
       } else {
         updateNearbyGpsHeader(sample);
@@ -4093,6 +4108,13 @@ function initLeafletMap() {
   // Long-press / right-click drops a manual pin directly anytime
   leafletMap.on('contextmenu', (e) => {
     dropManualPinAtLatLng(e.latlng);
+  });
+  // Pause auto-follow when user drags the map manually so the map never fights user panning
+  leafletMap.on('dragstart', () => {
+    if (mapAutoFollowEnabled) {
+      mapAutoFollowEnabled = false;
+      syncMapAutoFollowBtnUI();
+    }
   });
 
   const handleResize = () => {
@@ -4404,13 +4426,36 @@ function renderMapHouses(opts = {}) {
   const validGeoHouses = [];
 
   // Add markers to map when Leaflet is ready
+  const livePos = (typeof currentLiveGps !== 'undefined' && currentLiveGps && !currentLiveGps.isFallback && isValidLatLng(currentLiveGps.lat, currentLiveGps.lng))
+    ? currentLiveGps
+    : null;
+  const innerR = (livePos && typeof getAdaptiveAtHouseRadius === 'function') ? getAdaptiveAtHouseRadius(livePos.accuracy) : 25;
+  const outerR = Math.max(innerR, (typeof nearbyRadarRadiusMeters !== 'undefined' ? Number(nearbyRadarRadiusMeters) : 50) || 50);
+  const trackingActive = typeof isLiveGpsTracking !== 'undefined' && Boolean(isLiveGpsTracking);
+
   if (canRenderMapLayers) {
     filtered.forEach(h => {
       if (isValidLatLng(h.lat, h.lng)) {
         validGeoHouses.push(h);
+        const distM = (livePos && typeof calculateDistanceMeters === 'function') ? calculateDistanceMeters(livePos.lat, livePos.lng, h.lat, h.lng) : null;
+        const insideRadar = !livePos || (distM !== null && distM <= outerR);
+        const atHouse = Boolean(livePos && distM !== null && distM <= innerR);
         const icon = createHouseMarkerIcon(h);
-        const marker = L.marker([h.lat, h.lng], { icon });
+        const marker = L.marker([h.lat, h.lng], {
+          icon,
+          opacity: (livePos && trackingActive && !insideRadar) ? 0.48 : 1,
+          zIndexOffset: atHouse ? 380 : (insideRadar && livePos ? 200 : 0)
+        });
         marker.bindPopup(buildHousePopupHtml(h));
+        if (livePos && distM !== null && distM <= outerR && typeof formatDistanceBn === 'function') {
+          const shortName = String(h.ladyName || '').trim().split(/\s+/).slice(0, 2).join(' ') || 'বাড়ি';
+          marker.bindTooltip(`${shortName} • ${formatDistanceBn(distM)}`, {
+            permanent: atHouse || distM <= 45,
+            direction: 'top',
+            offset: [0, -38],
+            className: 'fc-map-near-lbl'
+          });
+        }
         leafletMarkersLayer.addLayer(marker);
         if (typeof houseMarkersById !== 'undefined' && houseMarkersById && h.docId) {
           houseMarkersById.set(h.docId, marker);
@@ -6019,7 +6064,8 @@ function renderLiveNearbyRadar(opts = {}) {
     }
   }
 
-  // Render Auto-Surfacing "At This House" Panel
+  // Render Auto-Surfacing "At This House" Panel + Floating Live Map HUD
+  const mapHudEl = document.getElementById('mapLiveAtHouseHud');
   if (atHouseItems.length > 0) {
     atHouseBox.style.display = 'block';
     const submittedCnt = atHouseItems.filter((r) => classifyNearbyRecordBucket(r).bucket === 'submitted').length;
@@ -6033,9 +6079,32 @@ function renderLiveNearbyRadar(opts = {}) {
         ${atHouseItems.map((r) => buildNearbyRecordCardHtml(r, true)).join('')}
       </div>
     `;
+    if (mapHudEl) {
+      const first = atHouseItems[0];
+      const preview = atHouseItems.slice(0, 2).map((x) => `${x.name} (${classifyNearbyRecordBucket(x).label})`).join(' • ');
+      const extra = atHouseItems.length > 2 ? ` +${toBnDigits(atHouseItems.length - 2)}` : '';
+      const formUrl = first.appId ? `/online-application-family-card?edit=${encodeURIComponent(first.appId)}` : '';
+      mapHudEl.style.display = 'block';
+      mapHudEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div style="min-width:0;flex:1;">
+            <strong>🏠 এখন এই বাড়িতে (≤${toBnDigits(innerR)}মি. • ${toBnDigits(atHouseItems.length)} পরিবার)</strong>
+            <div style="color:#0f172a;font-size:0.74rem;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(preview)}${escapeHtml(extra)}</div>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            ${formUrl ? `<a href="${formUrl}" class="btn btn-primary btn-sm" style="min-height:28px;padding:3px 9px;font-size:0.72rem;text-decoration:none;">📝 ফর্ম</a>` : ''}
+            <button type="button" class="btn btn-outline btn-sm" id="btnHudScrollToRadar" style="min-height:28px;padding:3px 9px;font-size:0.72rem;">📋 বিস্তারিত</button>
+          </div>
+        </div>
+      `;
+    }
   } else {
     atHouseBox.style.display = 'none';
     atHouseBox.innerHTML = '';
+    if (mapHudEl) {
+      mapHudEl.style.display = 'none';
+      mapHudEl.innerHTML = '';
+    }
   }
 
   // Render Summary Bar
@@ -6287,6 +6356,25 @@ function setupSurveyMapEventListeners() {
 
   if (btnLiveGpsTrack) {
     btnLiveGpsTrack.addEventListener('click', toggleLiveGpsTracking);
+  }
+  const btnMapAutoFollow = document.getElementById('btnMapAutoFollow');
+  if (btnMapAutoFollow) {
+    syncMapAutoFollowBtnUI();
+    btnMapAutoFollow.addEventListener('click', () => {
+      mapAutoFollowEnabled = !mapAutoFollowEnabled;
+      syncMapAutoFollowBtnUI();
+      if (mapAutoFollowEnabled && currentLiveGps && !currentLiveGps.isFallback && leafletMap) {
+        leafletMap.setView([currentLiveGps.lat, currentLiveGps.lng], Math.max(leafletMap.getZoom(), 18), { animate: true });
+      }
+    });
+  }
+  const mapLiveAtHouseHud = document.getElementById('mapLiveAtHouseHud');
+  if (mapLiveAtHouseHud) {
+    mapLiveAtHouseHud.addEventListener('click', (e) => {
+      if (e.target.closest('#btnHudScrollToRadar')) {
+        document.getElementById('liveNearbyRadarCard')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      }
+    });
   }
 
   // Live Nearby Radar Controls & Delegated Actions

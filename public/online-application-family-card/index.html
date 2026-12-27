@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <link rel="stylesheet" href="/online-application-family-card/style.css?v=3.2.0">
 </head>
 <body>
@@ -215,6 +216,26 @@
           <label><input type="checkbox" id="chkOaNearbyHideOffice" checked> <span>🏢 অফিস পিন (≥১০টি) লুকান <b id="oaNearbyHiddenOfficeCnt"></b></span></label>
           <label><input type="checkbox" id="chkOaNearbyVibrate"> <span>📳 কাছে এলে ভাইব্রেট</span></label>
         </div>
+      </div>
+
+      <!-- Interactive Live Map Canvas inside Clone App -->
+      <div class="oa-nearby-map-toolbar">
+        <button type="button" id="btnOaMapCenter" class="oa-btn oa-btn-outline oa-btn-sm">🎯 আমার অবস্থান</button>
+        <button type="button" id="btnOaMapAutoFollow" class="oa-btn oa-btn-primary oa-btn-sm" aria-pressed="true">🧲 অটো-ফলো চালু</button>
+        <button type="button" id="btnOaMapSatellite" class="oa-btn oa-btn-outline oa-btn-sm">🛰️ স্যাটেলাইট</button>
+        <button type="button" id="btnOaMapScope" class="oa-btn oa-btn-outline oa-btn-sm" title="ম্যাপে সব বাড়ি অথবা শুধু নির্বাচিত ব্যাসার্ধের বাড়ি দেখান">🗺️ সব পিন</button>
+      </div>
+      <div id="oaNearbyMapWrap" class="oa-nearby-map-wrap">
+        <div id="oaNearbyMap" class="oa-nearby-map-canvas"></div>
+        <div id="oaMapLiveHud" class="oa-map-live-hud" style="display:none;" aria-live="polite"></div>
+      </div>
+      <div class="oa-nearby-map-legend">
+        <span>🟢 সাবমিট</span>
+        <span>🔵 কিউ/চলমান</span>
+        <span>🟠 ম্যাপ পিন</span>
+        <span>🔴 সংশোধন/ব্লকড</span>
+        <span>⭕ সবুজ: বাড়িতে (২৫মি.)</span>
+        <span>🔵 নীল: রাডার</span>
       </div>
 
       <div id="oaNearbyAtHouseBox" class="oa-nearby-at-house" style="display:none;" aria-live="polite"></div>
@@ -1149,6 +1170,7 @@
     </div>
   </dialog>
 
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/online-application-family-card/household_dag.js?v=2.0.0"></script>
   <script src="/online-application-family-card/app.js?v=3.2.0"></script>
 </body>

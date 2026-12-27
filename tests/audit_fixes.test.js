@@ -11441,19 +11441,20 @@ test('Live Nearby Applications & House Info Radar works in both Main App and Clo
   const cloneCss = readRepoFile('public/online-application-family-card/style.css');
 
   // 1. Main App UI, CSS, and JS hooks
-  for (const id of ['liveNearbyRadarCard', 'btnNearbyToggleRadar', 'btnNearbyLocateNow', 'nearbyRadiusGroup', 'nearbyStatusGroup', 'chkNearbyHideOffice', 'chkNearbyVibrate', 'nearbyAtHouseBox', 'nearbySurroundingFeed']) {
+  for (const id of ['liveNearbyRadarCard', 'btnNearbyToggleRadar', 'btnNearbyLocateNow', 'nearbyRadiusGroup', 'nearbyStatusGroup', 'chkNearbyHideOffice', 'chkNearbyVibrate', 'nearbyAtHouseBox', 'nearbySurroundingFeed', 'btnMapAutoFollow', 'mapLiveAtHouseHud']) {
     assert.ok(mainHtml.includes(`id="${id}"`), `Main index.html missing #${id}`);
   }
-  assert.ok(mainCss.includes('.nearby-radar-card') && mainCss.includes('.nearby-at-house-box'), 'Main style.css missing nearby radar styles');
-  assert.ok(mainJs.includes('myLocationInnerRadarCircle') && mainJs.includes('myLocationOuterRadarCircle'), 'Main app.js must draw inner/outer Leaflet radar rings');
+  assert.ok(mainCss.includes('.nearby-radar-card') && mainCss.includes('.nearby-at-house-box') && mainCss.includes('.map-live-house-hud'), 'Main style.css missing nearby radar & live map HUD styles');
+  assert.ok(mainJs.includes('myLocationInnerRadarCircle') && mainJs.includes('myLocationOuterRadarCircle') && mainJs.includes('mapAutoFollowEnabled'), 'Main app.js must draw inner/outer Leaflet radar rings and support auto-follow');
   assert.ok(mainJs.includes('__repinNearbyRecordToLiveGps') && mainJs.includes('NEARBY_SPATIAL_CACHE_KEY'), 'Main app.js missing repin & offline cache');
 
-  // 2. Clone App UI, CSS, and JS hooks
-  for (const id of ['btnToggleNearbyRadar', 'oaLiveAtHouseBar', 'oaNearbyPanel', 'btnOaNearbyLiveToggle', 'btnOaNearbyLocateNow', 'oaNearbyRadiusGroup', 'oaNearbyStatusGroup', 'chkOaNearbyHideOffice', 'oaNearbyAtHouseBox', 'oaNearbyFeed', 'btnWizardOpenNearby']) {
+  // 2. Clone App UI, CSS, and JS hooks (including embedded Leaflet Live Map)
+  assert.ok(cloneHtml.includes('leaflet@1.9.4/dist/leaflet.css') && cloneHtml.includes('leaflet@1.9.4/dist/leaflet.js'), 'Clone index.html must load Leaflet 1.9.4');
+  for (const id of ['btnToggleNearbyRadar', 'oaLiveAtHouseBar', 'oaNearbyPanel', 'btnOaNearbyLiveToggle', 'btnOaNearbyLocateNow', 'oaNearbyRadiusGroup', 'oaNearbyStatusGroup', 'chkOaNearbyHideOffice', 'oaNearbyAtHouseBox', 'oaNearbyFeed', 'btnWizardOpenNearby', 'oaNearbyMap', 'oaMapLiveHud', 'btnOaMapAutoFollow', 'btnOaMapSatellite', 'btnOaMapScope']) {
     assert.ok(cloneHtml.includes(`id="${id}"`), `Clone index.html missing #${id}`);
   }
-  assert.ok(cloneCss.includes('.oa-nearby-panel') && cloneCss.includes('.oa-live-house-bar'), 'Clone style.css missing nearby radar styles');
-  assert.ok(cloneJs.includes('fetchCloneNearbySpatialData') && cloneJs.includes('repinOaNearbyHouseToLiveGps') && cloneJs.includes('OA_NEARBY_CACHE_KEY'), 'Clone app.js missing nearby spatial fetch, repin & offline cache');
+  assert.ok(cloneCss.includes('.oa-nearby-panel') && cloneCss.includes('.oa-live-house-bar') && cloneCss.includes('.oa-nearby-map-canvas'), 'Clone style.css missing nearby radar & live map styles');
+  assert.ok(cloneJs.includes('fetchCloneNearbySpatialData') && cloneJs.includes('repinOaNearbyHouseToLiveGps') && cloneJs.includes('OA_NEARBY_CACHE_KEY') && cloneJs.includes('renderOaNearbyMap'), 'Clone app.js missing nearby spatial fetch, live map, repin & offline cache');
 
   // 3. Functional math & cluster checks via extracted helpers from app.js
   const sandbox = {};

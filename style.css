@@ -2917,6 +2917,39 @@ textarea {
   gap: 4px;
 }
 
+/* Floating Live At-House HUD & Nearby Pin Distance Labels on Main Live Map */
+.map-wrapper {
+  position: relative;
+}
+.map-live-house-hud {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 500;
+  background: rgba(236, 253, 245, 0.96);
+  border: 2px solid #10b981;
+  border-radius: 11px;
+  padding: 9px 11px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+  font-size: 0.78rem;
+  color: #065f46;
+  backdrop-filter: blur(4px);
+}
+.fc-map-near-lbl {
+  background: rgba(15, 23, 42, 0.88) !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.35) !important;
+  border-radius: 999px !important;
+  padding: 1px 7px !important;
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28) !important;
+}
+.fc-map-near-lbl::before {
+  display: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -24186,8 +24186,8 @@ ${JSON.stringify(sourceOnly)}`;
         e.preventDefault();
         e.stopPropagation();
         if (typeof collectNotSubmitted18PlusApps === 'function' && typeof buildNotSubmitted18PlusCsv === 'function') {
-          const allApps = (portalTableServerCache.apps && portalTableServerCache.apps.length >= topQueueApps.length) ? portalTableServerCache.apps : topQueueApps;
-          const items = collectNotSubmitted18PlusApps(allApps, portalTableServerCache.houses || [], portalTableServerCache.cards || [], portalScrapedListsCache);
+          const snap = typeof getPortalTableServerSnapshot === 'function' ? getPortalTableServerSnapshot() : { apps: topQueueApps, houses: [], cards: [] };
+          const items = collectNotSubmitted18PlusApps(snap.apps, snap.houses, snap.cards, portalScrapedListsCache);
           if (!items.length) { showToast('⚠️ জমা বাকি কোনো ১৮+ বৈধ NID পাওয়া যায়নি।'); return; }
           const dt = new Date().toISOString().slice(0, 10);
           triggerCsvFileDownload(buildNotSubmitted18PlusCsv(items), `familycard_not_submitted_18plus_${items.length}_${dt}.csv`);
@@ -24465,17 +24465,17 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    const ns18AllApps = (typeof portalTableServerCache !== 'undefined' && Array.isArray(portalTableServerCache.apps) && portalTableServerCache.apps.length >= topQueueApps.length)
-      ? portalTableServerCache.apps
-      : topQueueApps;
-    const ns18List = (typeof collectNotSubmitted18PlusApps === 'function')
-      ? collectNotSubmitted18PlusApps(
-          ns18AllApps,
-          typeof portalTableServerCache !== 'undefined' ? (portalTableServerCache.houses || []) : [],
-          typeof portalTableServerCache !== 'undefined' ? (portalTableServerCache.cards || []) : [],
-          typeof portalScrapedListsCache !== 'undefined' ? portalScrapedListsCache : {}
-        )
-      : [];
+    let ns18List = [];
+    try {
+      if (typeof collectNotSubmitted18PlusApps === 'function') {
+        const snap = typeof getPortalTableServerSnapshot === 'function'
+          ? getPortalTableServerSnapshot()
+          : { apps: topQueueApps || [], houses: [], cards: [] };
+        ns18List = collectNotSubmitted18PlusApps(snap.apps, snap.houses, snap.cards, portalScrapedListsCache || {});
+      }
+    } catch (_) {
+      ns18List = [];
+    }
 
     bar.querySelectorAll('[data-tq-filter]').forEach((b) => {
       const fKey = b.getAttribute('data-tq-filter');
@@ -28571,19 +28571,6 @@ ${JSON.stringify(sourceOnly)}`;
     } catch (_) {}
   }
 
-  injectTopQueueBar();
-  loadQueueCacheFromBrowser(roomCode);
-  renderTopQueueBar();
-  hydrateBmBrowserStorageOnBoot();
-  fetchTopQueueApplications(true);
-  setInterval(() => fetchTopQueueApplications(false), 10000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) fetchTopQueueApplications(true);
-  });
-  window.addEventListener('online', () => {
-    flushPendingSubmittedApps().then(() => fetchTopQueueApplications(true));
-  });
-
   let isRunningPortalAutomations = false;
   const FC_BM_MODAL_IDS = [
     'fc-s3-cam-modal',
@@ -29008,7 +28995,20 @@ ${JSON.stringify(sourceOnly)}`;
     const mobileNumber = String(app?.mobileNumber || app?.payload?.step2?.mobile || house?.contact_phone || house?.mobile_number || card?.mobile_number || '').trim();
     const queueStatus = String(app?.queueStatus || '').trim();
     const surveyStatus = String(house?.survey_status || card?.survey_status || '').trim();
-    const govFamilyId = normalizeDigits(app?.govFamilyId || house?.family_id || card?.family_id || '').replace(/[^0-9]/g, '');
+    const isRowNidValue = (cand) => {
+      const c = normalizeDigits(cand || '').replace(/[^0-9]/g, '');
+      if (!c) return true;
+      return docCands.some((dk) => dk === c || (dk.length === 17 && dk.slice(4) === c) || (c.length === 17 && c.slice(4) === dk));
+    };
+    const pickValidGovId = (...cands) => {
+      for (const raw of cands) {
+        const c = normalizeDigits(raw || '').replace(/[^0-9]/g, '');
+        if (c.length >= 6 && !isRowNidValue(c)) return c;
+      }
+      return '';
+    };
+    const appOwnGovId = pickValidGovId(app?.govFamilyId, app?.gov_family_id);
+    const govFamilyId = pickValidGovId(app?.govFamilyId, app?.gov_family_id, house?.family_id, card?.family_id);
     const memberCount = Number(app?.memberCount || 0) || 0;
     const readinessPct = Number(app?.readinessPct || card?.summary_readiness_pct || 0) || 0;
     const photoFlags = String(app?.photoFlags || '').trim();
@@ -29024,8 +29024,8 @@ ${JSON.stringify(sourceOnly)}`;
 
     const isSubmittedList = listType === 'applied' || listType === 'migrated';
     const needsSubmittedSync = Boolean(app && isSubmittedList && queueStatus !== 'submitted');
-    const needsGovIdLink = Boolean(app && rowData.portalId && !govFamilyId);
-    const govIdMismatch = Boolean(app && rowData.portalId && govFamilyId && govFamilyId !== rowData.portalId);
+    const needsGovIdLink = Boolean(app && rowData.portalId && !appOwnGovId);
+    const govIdMismatch = Boolean(app && rowData.portalId && appOwnGovId && appOwnGovId !== rowData.portalId);
 
     return {
       matched,
@@ -29652,10 +29652,8 @@ ${JSON.stringify(sourceOnly)}`;
     const renderBody = () => {
       const body = modal.querySelector('#fc-bm-ns18-body');
       if (!body) return;
-      const allApps = (portalTableServerCache.apps && portalTableServerCache.apps.length >= topQueueApps.length)
-        ? portalTableServerCache.apps
-        : topQueueApps;
-      const entries = collectNotSubmitted18PlusApps(allApps, portalTableServerCache.houses || [], portalTableServerCache.cards || [], portalScrapedListsCache);
+      const snap = getPortalTableServerSnapshot();
+      const entries = collectNotSubmitted18PlusApps(snap.apps, snap.houses, snap.cards, portalScrapedListsCache);
       const q = normalizeDigits(searchTerm).toLowerCase();
       const filtered = entries.filter((it) => {
         if (filterMode === 'has_loc' && !it.hasLocation) return false;
@@ -29976,8 +29974,9 @@ ${JSON.stringify(sourceOnly)}`;
       if (!srvSearch || !srvResults) return;
       const q = normalizeDigits(srvSearch.value || '').trim().toLowerCase();
       if (!q || q.length < 2) { srvResults.style.display = 'none'; srvResults.innerHTML = ''; return; }
-      const apps = (portalTableServerCache.apps && portalTableServerCache.apps.length >= topQueueApps.length) ? portalTableServerCache.apps : topQueueApps;
-      const houses = portalTableServerCache.houses || [];
+      const snap = getPortalTableServerSnapshot();
+      const apps = snap.apps;
+      const houses = snap.houses;
       const matches = [];
       for (const a of apps) {
         if (!a) continue;
@@ -30522,6 +30521,14 @@ ${JSON.stringify(sourceOnly)}`;
 
   let portalTableHousesCache = { houses: [], cards: [], room: '', fetchedAtMs: 0 };
   let portalTableAllAppsCache = { apps: [], room: '', fetchedAtMs: 0 };
+  function getPortalTableServerSnapshot() {
+    const apps = (portalTableAllAppsCache && Array.isArray(portalTableAllAppsCache.apps) && portalTableAllAppsCache.apps.length >= (topQueueApps || []).length)
+      ? portalTableAllAppsCache.apps
+      : (topQueueApps || []);
+    const houses = (portalTableHousesCache && Array.isArray(portalTableHousesCache.houses)) ? portalTableHousesCache.houses : [];
+    const cards = (portalTableHousesCache && Array.isArray(portalTableHousesCache.cards)) ? portalTableHousesCache.cards : [];
+    return { apps, houses, cards };
+  }
   let portalTableHousesPromise = null;
   let portalTableLookupIndex = null;
   let portalTableIndexVersion = 0;
@@ -30920,7 +30927,11 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   async function syncAllVisiblePortalRowsToServer() {
-    const targets = portalTableLastRowsData.filter((item) => item?.info?.app && (item.info.needsSubmittedSync || item.info.needsGovIdLink));
+    const targets = portalTableLastRowsData.filter((item) => {
+      if (!item?.info?.app) return false;
+      const isSub = item.rowData?.listType === 'applied' || item.rowData?.listType === 'migrated';
+      return item.info.needsSubmittedSync || item.info.needsGovIdLink || (isSub && item.info.govIdMismatch);
+    });
     if (targets.length === 0) {
       showToast('✅ এই পেজের সব ম্যাচ হওয়া আবেদন ইতিমধ্যেই সার্ভারে সিঙ্ক করা আছে।');
       return;
@@ -31196,6 +31207,20 @@ ${JSON.stringify(sourceOnly)}`;
     }, { passive: true, capture: true });
   }
   syncBmModalBodyLock();
+
+  // Boot Top Queue Tray & Live Sync AFTER all Section 12A/12B/12C declarations (prevents TDZ ReferenceErrors)
+  injectTopQueueBar();
+  loadQueueCacheFromBrowser(roomCode);
+  renderTopQueueBar();
+  hydrateBmBrowserStorageOnBoot();
+  fetchTopQueueApplications(true);
+  setInterval(() => fetchTopQueueApplications(false), 10000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) fetchTopQueueApplications(true);
+  });
+  window.addEventListener('online', () => {
+    flushPendingSubmittedApps().then(() => fetchTopQueueApplications(true));
+  });
 
   // Global Escape key handler to close topmost Bookmarklet modal cleanly
   document.addEventListener('keydown', (e) => {

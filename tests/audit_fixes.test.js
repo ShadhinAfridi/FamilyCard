@@ -11336,4 +11336,98 @@ test('Multi-Page & Per-Status CSV Export Center: Formula-Injection Guard, Pagina
   assert.match(extSrc, /function enhanceExtNotListedDialog\(/);
   assert.match(extSrc, /function fillExtNotListedEntryDialog\(/);
   assert.match(extSrc, /#family-card-not-listed-list/);
+
+  // 6. QA Regression: card.family_id === NID must NEVER pollute govFamilyId or hide needsGovIdLink
+  const qaIdx = nsCtx.buildServerPortalLookupIndex(
+    [{ appId: 'APP_8256316079', canonicalDocNumber: '8256316079', applicantNameBn: 'মোছাঃ শিমা খাতুন', queueStatus: 'submitted', govFamilyId: '' }],
+    [{ docId: 'nid_8256316079', nid_number: '8256316079', family_id: '8256316079', lat: 23.77, lng: 89.33 }],
+    [{ family_id: '8256316079', nid_number: '8256316079' }]
+  );
+  const qaRow = { portalId: '4592355773', docNumber: '8256316079', canonicalDocNumber: '8256316079', nameBn: 'মোছাঃ শিমা খাতুন', listType: 'applied' };
+  const qaInfo = nsCtx.resolvePortalRowServerInfo(qaRow, qaIdx, 'applied');
+  assert.equal(qaInfo.govFamilyId, '', 'Must reject fallback house/card family_id that equals the applicant NID');
+  assert.equal(qaInfo.needsGovIdLink, true, 'Must still flag needsGovIdLink when app.govFamilyId is empty even if card.family_id equals NID');
+  assert.match(extSrc, /pickExtGovId/);
+  assert.match(extSrc, /fresh\.setSelectionRange\(pos, pos\)/);
+
+  // 7. Regression: Zero stale portalTableServerCache refs & zero TDZ boot crashes
+  assert.doesNotMatch(bmSrc, /\bportalTableServerCache\b/, 'Must never reference undefined portalTableServerCache');
+  const bmBootIdx = bmSrc.indexOf('// Boot Top Queue Tray & Live Sync AFTER all Section 12A/12B/12C declarations');
+  assert.ok(bmBootIdx > bmSrc.indexOf('let portalScrapedListsCache = {};'), 'Bookmarklet boot must run after portalScrapedListsCache declaration');
+  assert.ok(bmBootIdx > bmSrc.indexOf('let portalTableHousesCache ='), 'Bookmarklet boot must run after portalTableHousesCache declaration');
+  assert.ok(bmBootIdx > bmSrc.indexOf('let portalTableAllAppsCache ='), 'Bookmarklet boot must run after portalTableAllAppsCache declaration');
+  assert.ok(bmBootIdx > bmSrc.indexOf('const PORTAL_BN_MONTH_MAP ='), 'Bookmarklet boot must run after PORTAL_BN_MONTH_MAP declaration');
+
+  const extBootIdx = extSrc.indexOf('// Boot Extension Top Queue Tray AFTER all Portal Table');
+  assert.ok(extBootIdx > extSrc.indexOf('let extScrapedListsCache = {};'), 'Extension boot must run after extScrapedListsCache declaration');
+  assert.ok(extBootIdx > extSrc.indexOf('let extPortalHousesCache ='), 'Extension boot must run after extPortalHousesCache declaration');
+  assert.ok(extBootIdx > extSrc.indexOf('const EXT_PORTAL_BN_MONTHS ='), 'Extension boot must run after EXT_PORTAL_BN_MONTHS declaration');
+
+  // Execute full bookmarklet.js in a minimal DOM sandbox to guarantee zero boot-time ReferenceError/TDZ
+  const elById = new Map();
+  const makeEl = (tag = 'div') => {
+    const attrs = new Map();
+    const children = [];
+    return {
+      tagName: tag.toUpperCase(), id: '', className: '', style: { cssText: '' }, dataset: {}, value: '', textContent: '', _innerHTML: '',
+      get innerHTML() { return this._innerHTML; },
+      set innerHTML(v) {
+        this._innerHTML = String(v || '');
+        const re = /\bid="([^"]+)"/g;
+        let m;
+        while ((m = re.exec(this._innerHTML)) !== null) {
+          if (!elById.has(m[1])) { const st = makeEl('div'); st.id = m[1]; elById.set(m[1], st); }
+        }
+      },
+      children, childNodes: children, parentNode: null, isConnected: true,
+      classList: { _s: new Set(), add(...a) { a.forEach((x) => this._s.add(x)); }, remove(...a) { a.forEach((x) => this._s.delete(x)); }, toggle(x, f) { if (f === undefined) { if (this._s.has(x)) this._s.delete(x); else this._s.add(x); } else if (f) this._s.add(x); else this._s.delete(x); }, contains(x) { return this._s.has(x); } },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'id') this.id = String(v); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(c) { if (c) { c.parentNode = this; children.push(c); if (c.id) elById.set(c.id, c); } return c; },
+      append(...cs) { cs.forEach((c) => this.appendChild(c)); },
+      insertBefore(c) { return this.appendChild(c); },
+      remove() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
+      querySelector(sel) { if (sel?.startsWith('#')) { const id = sel.slice(1).split(/[\s.:[]/)[0]; if (elById.has(id)) return elById.get(id); const s = makeEl('div'); s.id = id; elById.set(id, s); return s; } return null; },
+      querySelectorAll() { return []; }, closest() { return null; },
+      getBoundingClientRect() { return { top: 0, left: 0, width: 100, height: 40, right: 100, bottom: 40 }; },
+      focus() {}, blur() {}, click() {}
+    };
+  };
+  const head = makeEl('head');
+  const body = makeEl('body');
+  const docEl = makeEl('html');
+  docEl.appendChild(head); docEl.appendChild(body);
+  const mkStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), key: (i) => Array.from(m.keys())[i] ?? null, get length() { return m.size; } }; };
+  const bootFetches = [];
+  const bootDoc = { head, body, documentElement: docEl, hidden: false, readyState: 'complete', createElement: makeEl, createTextNode: (t) => ({ textContent: String(t) }), getElementById: (id) => elById.get(id) || null, querySelector: (sel) => (sel?.startsWith('#') ? (elById.get(sel.slice(1)) || null) : null), querySelectorAll: () => [], addEventListener() {}, removeEventListener() {} };
+  const bootWin = {
+    document: bootDoc,
+    location: { href: 'https://fc.bhata.gov.bd/online-application-family-card/applied', hostname: 'fc.bhata.gov.bd', pathname: '/online-application-family-card/applied', origin: 'https://fc.bhata.gov.bd', search: '' },
+    history: { pushState() {}, replaceState() {} },
+    navigator: { userAgent: 'Mozilla/5.0', onLine: true, clipboard: { writeText: async () => {} } },
+    localStorage: mkStore(), sessionStorage: mkStore(),
+    addEventListener() {}, removeEventListener() {},
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} disconnect() {} },
+    Event: class { constructor(t) { this.type = t; } },
+    CustomEvent: class { constructor(t, d) { this.type = t; this.detail = d?.detail; } },
+    Blob, URL, FormData, Headers, AbortController, Response, Request,
+    fetch: async (url) => {
+      bootFetches.push(String(url));
+      return new Response(JSON.stringify({ success: true, applications: [], houses: [], cards: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    console: { log() {}, warn() {}, error() {}, info() {} }
+  };
+  bootWin.window = bootWin; bootWin.self = bootWin; bootWin.globalThis = bootWin;
+  vm.runInContext(bmSrc, vm.createContext(bootWin), { filename: 'bookmarklet_full_boot.js' });
+  assert.equal(bootWin.__familyCardAssistantLoaded, true, 'Full bookmarklet boot must reach completion without TDZ/ReferenceError');
+  assert.ok(elById.has('fc-bm-top-queue-bar'), 'Top queue bar must mount on boot');
+  assert.ok(bootFetches.some((u) => u.includes('/api/applications')), 'Bookmarklet must immediately fetch /api/applications on boot');
 });

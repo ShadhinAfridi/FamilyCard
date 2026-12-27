@@ -15388,17 +15388,6 @@
     }
   }
 
-  injectExtTopQueueBar();
-  renderExtTopQueueBar();
-  fetchExtTopQueueApplications(true);
-  setInterval(() => fetchExtTopQueueApplications(false), 10000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) fetchExtTopQueueApplications(true);
-  });
-  window.addEventListener('online', () => {
-    flushExtPendingSubmittedApps().then(() => fetchExtTopQueueApplications(true));
-  });
-
   // ==========================================================================
   // 📋 PORTAL LIST TABLES — SERVER INFO & LOCATIONS INSPECTOR (Extension Parity)
   // ==========================================================================
@@ -15966,9 +15955,22 @@
       const ward = String(app?.ward || s4.ward || house?.ward || card?.ward || '').trim();
       const union = String(app?.union || s4.union || house?.union || card?.union || '').trim();
       const addrLine = [village, ward, union].filter(Boolean).join(', ');
-      const govId = normalizeDigits(app?.govFamilyId || house?.family_id || card?.family_id || '').replace(/[^0-9]/g, '');
+      const isExtRowNid = (cand) => {
+        const c = normalizeDigits(cand || '').replace(/[^0-9]/g, '');
+        if (!c) return true;
+        return [canonDoc, docNumber, docNumber.length === 17 ? docNumber.slice(4) : ''].filter(Boolean).some((dk) => dk === c || (c.length === 17 && c.slice(4) === dk));
+      };
+      const pickExtGovId = (...cands) => {
+        for (const raw of cands) {
+          const c = normalizeDigits(raw || '').replace(/[^0-9]/g, '');
+          if (c.length >= 6 && !isExtRowNid(c)) return c;
+        }
+        return '';
+      };
+      const appOwnGovId = pickExtGovId(app?.govFamilyId, app?.gov_family_id);
+      const govId = pickExtGovId(app?.govFamilyId, app?.gov_family_id, house?.family_id, card?.family_id);
       const needsSubSync = Boolean(app && isSubList && app.queueStatus !== 'submitted');
-      const needsGidLink = Boolean(app && portalId && !govId);
+      const needsGidLink = Boolean(app && portalId && (!appOwnGovId || (isSubList && appOwnGovId !== portalId)));
       const mobile = String(app?.mobileNumber || house?.contact_phone || card?.mobile_number || '').trim();
       const collector = String(app?.collectorName || house?.collector_name || '').trim();
 
@@ -16804,7 +16806,15 @@
         </div>
       `;
       const qi = body.querySelector('#fc-ext-ns18-q');
-      if (qi) qi.oninput = (ev) => { searchTerm = ev.target.value || ''; render(); };
+      if (qi) {
+        qi.oninput = (ev) => {
+          searchTerm = ev.target.value || '';
+          const pos = ev.target.selectionStart || searchTerm.length;
+          render();
+          const fresh = modal.querySelector('#fc-ext-ns18-q');
+          if (fresh) { fresh.focus(); try { fresh.setSelectionRange(pos, pos); } catch (_) {} }
+        };
+      }
       body.onclick = async (ev) => {
         const ld = ev.target.closest('[data-ext-ns-load]');
         if (ld) { modal.style.display = 'none'; selectAndClaimExtApplication(ld.getAttribute('data-ext-ns-load')); return; }
@@ -16823,6 +16833,18 @@
     modal.style.display = 'flex';
     fetchExtPortalTableServerData(false).then(() => { if (modal.style.display === 'flex') render(); }).catch(() => {});
   }
+
+  // Boot Extension Top Queue Tray AFTER all Portal Table / Export / 18+ / Not-Listed declarations (zero TDZ)
+  injectExtTopQueueBar();
+  renderExtTopQueueBar();
+  fetchExtTopQueueApplications(true);
+  setInterval(() => fetchExtTopQueueApplications(false), 10000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) fetchExtTopQueueApplications(true);
+  });
+  window.addEventListener('online', () => {
+    flushExtPendingSubmittedApps().then(() => fetchExtTopQueueApplications(true));
+  });
 
   // Auto-fill Step 1/2 and Sections 3-11 safely with debounced MutationObserver
   function setupStepObserver() {

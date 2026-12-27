@@ -4071,6 +4071,20 @@
 
         showModalOcrWarnings(warnings);
 
+        const activeExtNlDlg = typeof getActiveExtNotListedDialog === 'function' ? getActiveExtNotListedDialog() : null;
+        if (activeExtNlDlg) {
+          data._scanned_from_image = true;
+          lastExtractedData = data;
+          closeScannerModal();
+          updateWidgetPreview(data);
+          const filledNl = fillExtNotListedEntryDialog(data, activeExtNlDlg, { overwriteExisting: true });
+          if (typeof setScanTarget === 'function') setScanTarget('self');
+          showToast(filledNl > 0
+            ? `✅ বাদ পড়া তালিকার ফর্মে ${toBnDigits(filledNl)}টি তথ্য বসানো হয়েছে (${data.name_bn || data.doc_number || ''})!${costTag ? ` ${costTag}` : ''}`
+            : `⚠️ স্ক্যান সম্পন্ন হয়েছে, কিন্তু ডায়ালগ ফিল্ড পূরণ করা যায়নি।`);
+          return;
+        }
+
         if (activeScanTarget.type === 'member') {
           const isExplicitPreTarget = typeof activeScanTarget.index === 'string' && activeScanTarget.index.startsWith('pre_');
           const explicitPreIdx = isExplicitPreTarget
@@ -5860,6 +5874,11 @@
     let filledCount = 0;
 
     try {
+      const activeExtNlDlg = typeof getActiveExtNotListedDialog === 'function' ? getActiveExtNotListedDialog() : null;
+      if (activeExtNlDlg) {
+        const nlCount = fillExtNotListedEntryDialog(data, activeExtNlDlg, { overwriteExisting });
+        return nlCount > 0;
+      }
       const tab0 = document.querySelector('[data-family-card-tab="0"]');
       const tab1 = document.querySelector('[data-family-card-tab="1"]');
       const hasPortalTabs = Boolean(document.querySelector('[data-family-card-tab], #tab0, #tab1, #tab6, #tab8'));
@@ -6711,6 +6730,11 @@
   function getPrimaryApplicantNid(backupData = null) {
     let domNid = '';
     try {
+      const activeExtNlDlg = typeof getActiveExtNotListedDialog === 'function' ? getActiveExtNotListedDialog() : null;
+      if (activeExtNlDlg) {
+        const nlCount = fillExtNotListedEntryDialog(data, activeExtNlDlg, { overwriteExisting });
+        return nlCount > 0;
+      }
       const tab0 = document.querySelector('[data-family-card-tab="0"]');
       if (tab0) {
         const entries = collectTabFieldEntries(tab0);
@@ -14767,6 +14791,7 @@
           <span id="fc-etq-mini" style="font-size:10.5px; color:#bbf7d0;"></span>
         </div>
         <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+          <button type="button" class="fc-etq-btn" data-etq-filter="not_submitted_18" title="সার্ভারে আছে কিন্তু এখনো জমা হয়নি (বৈধ NID ও ১৮+ বয়স + লোকেশন)">⏳ জমা বাকি (১৮+)</button>
           <button type="button" class="fc-etq-btn" data-etq-filter="queued">⏳ নতুন</button>
           <button type="button" class="fc-etq-btn" data-etq-filter="in_progress">✍️ চলমান</button>
           <button type="button" class="fc-etq-btn" data-etq-filter="all">সব</button>
@@ -14797,10 +14822,16 @@
     bar.querySelectorAll('[data-etq-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         extTopQueueFilter = btn.getAttribute('data-etq-filter') || 'queued';
+        if (extTopQueueFilter === 'not_submitted_18' && typeof fetchExtPortalTableServerData === 'function') {
+          fetchExtPortalTableServerData(false).then(() => renderExtTopQueueBar()).catch(() => {});
+        }
         renderExtTopQueueBar();
       });
     });
     bar.querySelector('#fc-etq-chips').addEventListener('click', (e) => {
+      const openNsBtn = e.target.closest('[data-etq-open-ns18]');
+      if (openNsBtn) { e.preventDefault(); e.stopPropagation(); if (typeof openExtNotSubmitted18PlusModal === 'function') openExtNotSubmitted18PlusModal(); return; }
+      if (e.target.closest('a[data-etq-map]')) { e.stopPropagation(); return; }
       const chip = e.target.closest('[data-etq-appid]');
       if (!chip) return;
       selectAndClaimExtApplication(chip.getAttribute('data-etq-appid'));
@@ -14904,6 +14935,24 @@
     }
 
     const qNorm = normalizeDigits(extTopQueueSearch);
+    if (extTopQueueFilter === 'not_submitted_18' && chipsWrap && typeof collectExtNotSubmitted18PlusApps === 'function') {
+      const nsItems = collectExtNotSubmitted18PlusApps().filter((it) => {
+        if (!qNorm) return true;
+        return normalizeDigits(`${it.nameBn} ${it.nameEn} ${it.nid} ${it.addressLine} ${it.mobile} ${it.collectorName}`).toLowerCase().includes(qNorm);
+      });
+      const nsHtml = `<button type="button" class="fc-etq-btn primary" data-etq-open-ns18="1">📋 পূর্ণ তালিকা ও লোকেশন (${toBnDigits(nsItems.length)})</button>` +
+        (nsItems.length === 0
+          ? `<span style="opacity:0.8;">🎉 জমা বাকি কোনো ১৮+ বৈধ NID নেই।</span>`
+          : nsItems.slice(0, 30).map((it) => {
+            const loc = it.addressLine || (it.hasLocation ? `${it.lat.toFixed(4)},${it.lng.toFixed(4)}` : 'লোকেশন নেই');
+            return `<button type="button" class="fc-etq-chip" data-etq-appid="${escapeHtml(it.appId)}" title="NID: ${escapeHtml(it.nid)} • ${escapeHtml(loc)}"><span>⏳</span><span><b>${escapeHtml(it.nameBn || it.nameEn)}</b> (${it.age !== null ? toBnDigits(it.age) : '১৮+'})</span><span style="font-family:monospace;">${escapeHtml(it.nid)}</span><span style="color:#fde68a;">📍 ${escapeHtml(loc)}</span>${it.hasLocation ? `<a href="${escapeHtml(it.mapsUrl)}" target="_blank" rel="noopener noreferrer" data-etq-map="1" style="color:#7dd3fc;">🗺️</a>` : ''}</button>`;
+          }).join(''));
+      if (chipsWrap.dataset.lastHtml !== nsHtml) {
+        chipsWrap.dataset.lastHtml = nsHtml;
+        chipsWrap.innerHTML = nsHtml;
+      }
+      return;
+    }
     const list = extTopQueueApps.filter((a) => {
       if (extTopQueueFilter !== 'all' && a.queueStatus !== extTopQueueFilter) return false;
       if (!qNorm) return true;
@@ -14957,6 +15006,7 @@
       renderExtTopQueueBar();
       if (typeof markExtPortalTableIndexDirty === 'function') markExtPortalTableIndexDirty();
       if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(false);
+      if (typeof enhanceExtNotListedDialog === 'function') enhanceExtNotListedDialog();
       return;
     }
   }
@@ -15399,7 +15449,7 @@
       { sel: '#family-card-halnagad-draft-list', listType: 'migration_drafts', title: 'খসড়া স্থানান্তরিত তালিকা', isSubmittedList: false, isMigratedList: true },
       { sel: '#family-card-applied-list', listType: 'applied', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', isSubmittedList: true, isMigratedList: false },
       { sel: '#family-card-migrated-list', listType: 'migrated', title: 'জমাকৃত স্থানান্তরিত তালিকা', isSubmittedList: true, isMigratedList: true },
-      { sel: '#family-card-not-listed', listType: 'not_listed', title: 'তালিকাভুক্ত নয় তালিকা', isSubmittedList: false, isMigratedList: false }
+      { sel: '#family-card-not-listed-list, #family-card-not-listed', listType: 'not_listed', title: 'তালিকাভুক্ত নয় তালিকা', isSubmittedList: false, isMigratedList: false }
     ];
     for (const r of roots) {
       const rootEl = doc.querySelector(r.sel);
@@ -16018,6 +16068,8 @@
           showToast(`✅ ${toBnDigits(ok)}/${toBnDigits(targets.length)}টি আবেদন সার্ভারে সিঙ্ক হয়েছে!`);
         } else if (act === 'csv') {
           openExtPortalCsvExportModal();
+        } else if (act === 'not_submitted_18') {
+          openExtNotSubmitted18PlusModal();
         }
       });
     }
@@ -16043,6 +16095,7 @@
           ${fs.map(([k, l]) => `<button type="button" class="fc-ext-tbl-fbtn ${extPortalTableFilter === k ? 'active' : ''}" data-fc-ext-filter="${k}">${l}</button>`).join('')}
           ${unsyncedRows > 0 ? `<button type="button" class="fc-ext-tbl-fbtn sync-all" data-fc-ext-bar="sync_all">⚡ সব সিঙ্ক (${toBnDigits(unsyncedRows)})</button>` : ''}
           <button type="button" class="fc-ext-tbl-fbtn action" data-fc-ext-bar="refresh">🔄 রিফ্রেশ</button>
+          <button type="button" class="fc-ext-tbl-fbtn sync-all" data-fc-ext-bar="not_submitted_18">⏳ জমা বাকি (১৮+)</button>
           <button type="button" class="fc-ext-tbl-fbtn" data-fc-ext-bar="csv">📥 CSV এক্সপোর্ট</button>
         </div>
       `;
@@ -16055,7 +16108,7 @@
     { key: 'migration_drafts', href: '/online-application-family-card/migration-drafts', rootSel: '#family-card-halnagad-draft-list', title: 'খসড়া স্থানান্তরিত তালিকা', slug: 'portal_migration_drafts' },
     { key: 'applied', href: '/online-application-family-card/applied', rootSel: '#family-card-applied-list', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', slug: 'portal_applied' },
     { key: 'migrated', href: '/online-application-family-card/migrated', rootSel: '#family-card-migrated-list', title: 'জমাকৃত স্থানান্তরিত তালিকা', slug: 'portal_migrated' },
-    { key: 'not_listed', href: '/online-application-family-card/not-listed', rootSel: '#family-card-not-listed', title: 'তালিকাভুক্ত নয় তালিকা', slug: 'portal_not_listed' }
+    { key: 'not_listed', href: '/online-application-family-card/not-listed', rootSel: '#family-card-not-listed-list, #family-card-not-listed', title: 'তালিকাভুক্ত নয় তালিকা', slug: 'portal_not_listed' }
   ];
   const EXT_SERVER_STATUS_SPECS = [
     { key: 'submitted', label: '✅ সাবমিট সম্পন্ন', slug: 'server_submitted' },
@@ -16455,10 +16508,326 @@
     fetchExtPortalTableServerData(false).then(() => { if (modal.style.display === 'flex') render(); }).catch(() => {});
   }
 
+  const EXT_NOT_LISTED_REASONS = [
+    'সিম নিজের এনআইডিতে নয়',
+    'এনআইডি নেই / বয়স ১৮-এর কম',
+    'অন্যত্র বসবাস / স্থানান্তরিত',
+    'তালিকাভুক্তিতে অনিচ্ছুক',
+    'ডুপ্লিকেট / অন্য পরিবারে যুক্ত',
+    'তথ্য অসম্পূর্ণ'
+  ];
+
+  function getActiveExtNotListedDialog(doc = document) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    const pathStr = String((typeof location !== 'undefined' && location.pathname) || '').toLowerCase();
+    const isNlPage = Boolean(doc.querySelector('#family-card-not-listed-list, #family-card-not-listed')) || pathStr.includes('/not-listed');
+    const dialogs = Array.from(doc.querySelectorAll('.v-dialog__content--active .v-dialog--active, .v-dialog.v-dialog--active'));
+    for (const dlg of dialogs) {
+      const form = dlg?.querySelector?.('form.v-form, form');
+      if (!form) continue;
+      const labels = Array.from(form.querySelectorAll('label.v-label, label')).map((l) => normalizeBn(l.textContent || ''));
+      const hasNameBn = labels.some((t) => t.includes('নাম') && t.includes('বাংলা'));
+      const hasNid = labels.some((t) => t.includes('এনআইডি') || t.includes('nid'));
+      const hasReason = labels.some((t) => t.includes('মন্তব্য') || t.includes('কারণ'));
+      if (hasNameBn && (hasReason || (isNlPage && hasNid))) return dlg;
+    }
+    return null;
+  }
+
+  function collectExtNotListedDialogInputs(dlg) {
+    const out = {};
+    const form = dlg?.querySelector?.('form.v-form, form') || dlg;
+    if (!form) return out;
+    for (const wrap of Array.from(form.querySelectorAll('.v-input'))) {
+      const lblEl = wrap.querySelector('label.v-label, label');
+      const ctrl = wrap.querySelector('textarea, input:not([type="hidden"])');
+      if (!lblEl || !ctrl || ctrl.disabled || ctrl.readOnly) continue;
+      const lbl = normalizeBn(lblEl.textContent || '');
+      if (!out.fatherBn && lbl.includes('পিতার নাম')) out.fatherBn = ctrl;
+      else if (!out.motherBn && lbl.includes('মাতার নাম')) out.motherBn = ctrl;
+      else if (!out.spouseBn && (lbl.includes('স্বামীর নাম') || lbl.includes('স্বামী'))) out.spouseBn = ctrl;
+      else if (!out.nameBn && lbl.includes('নাম') && lbl.includes('বাংলা')) out.nameBn = ctrl;
+      else if (!out.nid && (lbl.includes('এনআইডি') || lbl.includes('nid'))) out.nid = ctrl;
+      else if (!out.dob && (lbl.includes('জন্ম তারিখ') || lbl.includes('dob'))) out.dob = ctrl;
+      else if (!out.mobile && (lbl.includes('মোবাইল') || lbl.includes('mobile'))) out.mobile = ctrl;
+      else if (!out.members && lbl.includes('পরিবারের সদস্য সংখ্যা')) out.members = ctrl;
+      else if (!out.detailAddress && lbl.includes('বিস্তারিত ঠিকানা')) out.detailAddress = ctrl;
+      else if (!out.reason && (lbl.includes('মন্তব্য') || lbl.includes('কারণ'))) out.reason = ctrl;
+    }
+    return out;
+  }
+
+  function fillExtNotListedEntryDialog(rawData, dialogEl = null, opts = {}) {
+    const dlg = dialogEl || getActiveExtNotListedDialog();
+    if (!dlg || !rawData) return 0;
+    const data = typeof normalizeApplicantPayload === 'function' ? normalizeApplicantPayload(rawData) : rawData;
+    const fields = collectExtNotListedDialogInputs(dlg);
+    const valOpts = opts.overwriteExisting !== false ? { ignoreUserGuard: true } : { respectNonEmpty: true };
+    let count = 0;
+    const setF = (inp, val, o = valOpts) => {
+      const s = String(val ?? '').trim();
+      if (!inp || !s) return false;
+      if (setReactiveValue(inp, s, o)) { count++; return true; }
+      return false;
+    };
+    const nameBn = String(data.name_bn || rawData.applicantNameBn || rawData.ladyName || '').trim()
+      || (data.name_en && typeof transliterateEnToBn === 'function' ? transliterateEnToBn(data.name_en) : '');
+    setF(fields.nameBn, nameBn);
+    let fatherBn = String(data.father_name_bn || rawData.fatherNameBn || '').trim();
+    let spouseBn = String(data.spouse_name_bn || rawData.spouseNameBn || '').trim();
+    if (!spouseBn && fatherBn && /^(?:স্বামী|husband)\s*[:：\-]/i.test(fatherBn)) {
+      spouseBn = fatherBn.replace(/^(?:স্বামী|husband)\s*[:：\-]\s*/i, '').trim();
+      fatherBn = '';
+    }
+    setF(fields.fatherBn, fatherBn);
+    setF(fields.motherBn, String(data.mother_name_bn || rawData.motherNameBn || '').trim());
+    setF(fields.spouseBn, spouseBn);
+    const resolvedDoc = typeof resolveDocNumberAndType === 'function' ? resolveDocNumberAndType(data) : { docNumber: '' };
+    const nidDigits = normalizeDigits(String(resolvedDoc.docNumber || data.nid_number || data.doc_number || rawData.canonicalDocNumber || '')).replace(/[^0-9]/g, '');
+    setF(fields.nid, nidDigits);
+    const rawDob = String(data.dob || rawData.dob || '').trim();
+    setF(fields.dob, parseExtBnPortalDate(rawDob) || rawDob);
+    const mob = normalizeDigits(String(data.mobile_number || rawData.mobileNumber || rawData.mobile_number || '')).replace(/[^0-9]/g, '');
+    setF(fields.mobile, mob);
+    const memNum = Number(rawData.memberCount ?? rawData.member_count ?? 0);
+    if (Number.isFinite(memNum) && memNum > 0) setF(fields.members, String(Math.round(memNum)));
+    const addr = String(rawData.detailAddress || rawData.address || data.address_bn || rawData.village || '').trim();
+    setF(fields.detailAddress, addr, { respectNonEmpty: true });
+    const reason = String(rawData.reason || rawData.fixNote || rawData.notes || '').trim();
+    if (reason) setF(fields.reason, reason, { respectNonEmpty: true });
+    return count;
+  }
+
+  function enhanceExtNotListedDialog() {
+    const dlg = getActiveExtNotListedDialog();
+    if (!dlg) return false;
+    const form = dlg.querySelector('form.v-form, form');
+    if (!form || form.querySelector('#fc-ext-not-listed-toolbar')) return Boolean(form);
+    const bar = document.createElement('div');
+    bar.id = 'fc-ext-not-listed-toolbar';
+    bar.style.cssText = 'margin-bottom:14px;padding:10px 12px;border-radius:10px;background:linear-gradient(135deg,#ecfeff 0%,#eff6ff 100%);border:1.5px solid #38bdf8;display:flex;flex-direction:column;gap:7px;font-size:12px;color:#0f172a;';
+    bar.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+        <strong style="color:#0c4a6e;">📸 বাদ পড়া তালিকা — NID স্ক্যান ও অটো-ফিল</strong>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button type="button" data-ext-nl="scan" style="background:linear-gradient(135deg,#0f766e,#0284c7);color:#fff;border:none;border-radius:7px;padding:5px 10px;font-size:11.5px;font-weight:800;cursor:pointer;">📷 ক্যামেরা / AI স্ক্যান</button>
+          <button type="button" data-ext-nl="last" style="background:#fff;color:#0f766e;border:1.5px solid #0f766e;border-radius:7px;padding:5px 9px;font-size:11px;font-weight:800;cursor:pointer;">⚡ শেষ স্ক্যান বসান</button>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+        <span style="font-size:10.5px;font-weight:800;color:#475569;">দ্রুত কারণ:</span>
+        ${EXT_NOT_LISTED_REASONS.map((r) => `<button type="button" data-ext-nl-reason="${escapeHtml(r)}" style="background:#fff;color:#334155;border:1px solid #cbd5e1;border-radius:999px;padding:2px 8px;font-size:10.5px;font-weight:700;cursor:pointer;">+ ${escapeHtml(r)}</button>`).join('')}
+      </div>
+    `;
+    form.insertBefore(bar, form.firstChild);
+    bar.addEventListener('click', (e) => {
+      const rb = e.target.closest('[data-ext-nl-reason]');
+      if (rb) {
+        const reason = rb.getAttribute('data-ext-nl-reason') || '';
+        const f = collectExtNotListedDialogInputs(dlg);
+        if (f.reason && reason) {
+          const cur = String(f.reason.value || '').trim();
+          setReactiveValue(f.reason, cur && !cur.includes(reason) ? `${cur}; ${reason}` : reason, { ignoreUserGuard: true });
+        }
+        return;
+      }
+      const ab = e.target.closest('[data-ext-nl]');
+      if (!ab) return;
+      const act = ab.getAttribute('data-ext-nl');
+      if (act === 'scan') {
+        if (typeof setScanTarget === 'function') setScanTarget('self');
+        if (typeof openScannerModal === 'function') openScannerModal({ targetType: 'self' });
+      } else if (act === 'last') {
+        if (!lastExtractedData) { showToast('⚠️ কোনো স্ক্যানকৃত ডাটা নেই — আগে স্ক্যান করুন।'); return; }
+        const n = fillExtNotListedEntryDialog(lastExtractedData, dlg, { overwriteExisting: true });
+        showToast(`✅ শেষ স্ক্যান থেকে ${toBnDigits(n)}টি তথ্য বসানো হয়েছে!`);
+      }
+    });
+    return true;
+  }
+
+  function validateExtAdultNid18Plus(rawDoc = '', rawDob = '', asOfDate = new Date()) {
+    const nid = normalizeDigits(String(rawDoc || '')).replace(/[^0-9]/g, '');
+    if (!nid || /^179\d{10,}$/.test(nid)) return { valid: false, nid, nidKind: '', age: null, dobIso: '' };
+    const refDate = asOfDate instanceof Date && !Number.isNaN(asOfDate.getTime()) ? asOfDate : new Date();
+    const refYear = refDate.getUTCFullYear();
+    let nidKind = '';
+    let prefixYear = null;
+    if (nid.length === 10) nidKind = 'smart_10';
+    else if (nid.length === 13) nidKind = 'old_13';
+    else if (nid.length === 17) {
+      prefixYear = Number(nid.slice(0, 4));
+      if (!Number.isFinite(prefixYear) || prefixYear < 1900 || prefixYear > refYear - 18) return { valid: false, nid, nidKind: 'brc_17', age: null, dobIso: '' };
+      nidKind = 'old_17';
+    } else return { valid: false, nid, nidKind: '', age: null, dobIso: '' };
+
+    const iso = parseExtBnPortalDate(rawDob);
+    let dobDate = null;
+    let dobIso = '';
+    if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      const [y, m, d] = iso.split('-').map(Number);
+      dobDate = new Date(Date.UTC(y, m - 1, d));
+      dobIso = iso;
+    } else {
+      const c = normalizeDigits(String(rawDob || '')).trim();
+      const m1 = c.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+      const m2 = c.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+      if (m1) { dobDate = new Date(Date.UTC(+m1[1], +m1[2] - 1, +m1[3])); dobIso = `${m1[1]}-${String(m1[2]).padStart(2, '0')}-${String(m1[3]).padStart(2, '0')}`; }
+      else if (m2) { dobDate = new Date(Date.UTC(+m2[3], +m2[2] - 1, +m2[1])); dobIso = `${m2[3]}-${String(m2[2]).padStart(2, '0')}-${String(m2[1]).padStart(2, '0')}`; }
+    }
+    let age = null;
+    if (dobDate && !Number.isNaN(dobDate.getTime())) {
+      age = refYear - dobDate.getUTCFullYear();
+      const md = refDate.getUTCMonth() - dobDate.getUTCMonth();
+      if (md < 0 || (md === 0 && refDate.getUTCDate() < dobDate.getUTCDate())) age -= 1;
+      if (age < 18) return { valid: false, nid, nidKind, age, dobIso };
+    } else if (prefixYear !== null) {
+      age = refYear - prefixYear;
+      if (age < 18) return { valid: false, nid, nidKind, age, dobIso: '' };
+    }
+    return { valid: true, nid, nidKind, age, dobIso };
+  }
+
+  function collectExtNotSubmitted18PlusApps(asOfDate = new Date()) {
+    const apps = (extPortalAllAppsCache.apps && extPortalAllAppsCache.apps.length >= extTopQueueApps.length) ? extPortalAllAppsCache.apps : extTopQueueApps;
+    const houses = extPortalHousesCache.houses || [];
+    const houseByNid = new Map();
+    for (const h of houses) {
+      const d = normalizeDigits(h?.nid_number || h?.nid || String(h?.docId || '').replace(/^nid_/, '')).replace(/[^0-9]/g, '');
+      if (d) { houseByNid.set(d, h); if (d.length === 17) houseByNid.set(d.slice(-13), h); }
+    }
+    const subNids = new Set();
+    const draftByNid = new Map();
+    const addKey = (col, d, v) => {
+      const c = normalizeDigits(d || '').replace(/[^0-9]/g, '');
+      if (!c) return;
+      if (col instanceof Set) { col.add(c); if (c.length === 17) col.add(c.slice(-13)); }
+      else { if (!col.has(c)) col.set(c, v); if (c.length === 17 && !col.has(c.slice(-13))) col.set(c.slice(-13), v); }
+    };
+    const hasKey = (col, c) => (col instanceof Set ? (col.has(c) || (c.length === 17 && col.has(c.slice(-13)))) : (col.get(c) || (c.length === 17 ? col.get(c.slice(-13)) : null)));
+
+    for (const a of apps) {
+      const gid = normalizeDigits(a?.govFamilyId || '').replace(/[^0-9]/g, '');
+      if (a?.queueStatus === 'submitted' && gid.length >= 4) addKey(subNids, a.canonicalDocNumber || a.payload?.step1?.docNumber);
+    }
+    for (const lk of ['applied', 'migrated']) {
+      for (const r of (extScrapedListsCache[lk]?.rows || [])) addKey(subNids, r.docNumber);
+    }
+    for (const lk of ['drafts', 'migration_drafts']) {
+      for (const r of (extScrapedListsCache[lk]?.rows || [])) addKey(draftByNid, r.docNumber, lk === 'migration_drafts' ? 'স্থানান্তরিত ড্রাফট' : 'নতুন ড্রাফট');
+    }
+
+    const out = [];
+    const seen = new Set();
+    for (const a of apps) {
+      if (!a || typeof a !== 'object') continue;
+      const rawDoc = a.canonicalDocNumber || a.payload?.step1?.docNumber || String(a.appId || '').replace(/^APP_/, '');
+      const chk = validateExtAdultNid18Plus(rawDoc, a.dob || a.payload?.step1?.dob || '', asOfDate);
+      if (!chk.valid) continue;
+      const nameBn = String(a.applicantNameBn || a.payload?.step2?.nameBn || '').trim();
+      const nameEn = String(a.applicantNameEn || a.payload?.step2?.nameEn || '').trim();
+      if (!nameBn && !nameEn) continue;
+      if (hasKey(subNids, chk.nid) || hasKey(seen, chk.nid)) continue;
+      addKey(seen, chk.nid);
+      const h = hasKey(houseByNid, chk.nid);
+      const s4 = a.payload?.step4 || {};
+      const lat = isValidExtTableCoord(a.lat, a.lng) ? Number(a.lat) : (isValidExtTableCoord(h?.lat, h?.lng) ? Number(h.lat) : null);
+      const lng = isValidExtTableCoord(a.lat, a.lng) ? Number(a.lng) : (isValidExtTableCoord(h?.lat, h?.lng) ? Number(h.lng) : null);
+      const hasLocation = lat !== null && lng !== null;
+      const village = String(a.village || s4.village || h?.village || '').trim();
+      const ward = String(a.ward || s4.ward || h?.ward || '').trim();
+      const union = String(a.union || s4.union || h?.union || '').trim();
+      out.push({
+        appId: a.appId || '', nid: chk.nid, nidKind: chk.nidKind, age: chk.age, dobIso: chk.dobIso,
+        nameBn, nameEn, mobile: String(a.mobileNumber || a.payload?.step2?.mobile || '').trim(),
+        queueStatus: String(a.queueStatus || 'queued'), collectorName: String(a.collectorName || '').trim(),
+        village, ward, union, addressLine: [village, ward, union].filter(Boolean).join(', '),
+        hasLocation, lat, lng, plusCode: String(a.plusCode || h?.plusCode || '').trim(),
+        mapsUrl: hasLocation ? `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}` : '',
+        portalDraftLabel: hasKey(draftByNid, chk.nid) || ''
+      });
+    }
+    return out;
+  }
+
+  function buildExtNotSubmitted18PlusCsv(entries = []) {
+    const hdr = ['#', 'নাম (বাংলা)', 'নাম (ইংরেজি)', 'বৈধ NID', 'বয়স', 'জন্ম তারিখ', 'মোবাইল', 'সার্ভার অবস্থা', 'পোর্টাল ড্রাফট', 'সংগ্রহকারী', 'ঠিকানা', 'Latitude', 'Longitude', 'Plus Code', 'Google Maps'];
+    const lines = [hdr.map(extCsvSafeCell).join(',')];
+    entries.forEach((it, i) => {
+      lines.push([i + 1, it.nameBn, it.nameEn, it.nid, it.age ?? '18+', it.dobIso, it.mobile, it.queueStatus, it.portalDraftLabel, it.collectorName, it.addressLine, it.hasLocation ? it.lat.toFixed(6) : '', it.hasLocation ? it.lng.toFixed(6) : '', it.plusCode, it.mapsUrl].map(extCsvSafeCell).join(','));
+    });
+    return '\uFEFF' + lines.join('\r\n');
+  }
+
+  function openExtNotSubmitted18PlusModal() {
+    ensureExtPortalTableStyles();
+    let modal = document.getElementById('fc-ext-not-submitted-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'fc-ext-not-submitted-modal';
+      modal.className = 'fc-ext-tbl-modal';
+      modal.innerHTML = `<div class="fc-ext-tbl-card" style="max-width:920px;"><div class="fc-ext-tbl-hdr" style="background:linear-gradient(135deg,#b45309,#0f766e);"><span>⏳ জমা বাকি তালিকা (বৈধ NID ও ১৮+ বয়স • নাম, আইডি ও লোকেশনসহ)</span><button type="button" id="fc-ext-ns18-close" style="background:rgba(255,255,255,.2);color:#fff;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;font-weight:800;">✕</button></div><div class="fc-ext-tbl-body" id="fc-ext-ns18-body"></div></div>`;
+      modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
+      modal.querySelector('#fc-ext-ns18-close').onclick = () => { modal.style.display = 'none'; };
+      document.body.appendChild(modal);
+    }
+    let searchTerm = '';
+    let crawling = false;
+    const render = () => {
+      const body = modal.querySelector('#fc-ext-ns18-body');
+      if (!body) return;
+      const all = collectExtNotSubmitted18PlusApps();
+      const q = normalizeDigits(searchTerm).toLowerCase();
+      const items = all.filter((it) => !q || normalizeDigits(`${it.nameBn} ${it.nameEn} ${it.nid} ${it.addressLine} ${it.mobile} ${it.collectorName}`).toLowerCase().includes(q));
+      body.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-weight:800;color:#92400e;">⏳ মোট জমা বাকি (১৮+ বৈধ NID): ${toBnDigits(items.length)}টি • 📍 GPS: ${toBnDigits(items.filter((x) => x.hasLocation).length)}</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="fc-ext-tbl-fbtn action" data-ext-ns="verify" ${crawling ? 'disabled' : ''}>${crawling ? '⏳ স্ক্যান চলছে...' : '🔄 পোর্টাল মিলিয়ে দেখুন'}</button>
+            <button type="button" class="fc-ext-tbl-fbtn sync-all" data-ext-ns="csv" ${items.length === 0 ? 'disabled' : ''}>📥 CSV (${toBnDigits(items.length)})</button>
+          </div>
+        </div>
+        <input type="text" id="fc-ext-ns18-q" value="${escapeHtml(searchTerm)}" placeholder="🔍 নাম, NID বা গ্রাম খুঁজুন..." style="width:100%;padding:6px 9px;border:1px solid #cbd5e1;border-radius:7px;margin-bottom:8px;">
+        <div style="max-height:54vh;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;">
+          <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+            <thead style="background:#f1f5f9;"><tr><th style="padding:5px 7px;text-align:left;">#</th><th style="padding:5px 7px;text-align:left;">নাম ও বয়স</th><th style="padding:5px 7px;text-align:left;">বৈধ NID</th><th style="padding:5px 7px;text-align:left;">📍 লোকেশন ও GPS</th><th style="padding:5px 7px;text-align:left;">অ্যাকশন</th></tr></thead>
+            <tbody>
+              ${items.map((it, i) => `<tr style="border-bottom:1px solid #f1f5f9;">
+                <td style="padding:5px 7px;">${toBnDigits(i + 1)}</td>
+                <td style="padding:5px 7px;"><b>${escapeHtml(it.nameBn || it.nameEn)}</b><div style="font-size:10px;color:#0f766e;">🎂 ${it.age !== null ? `${toBnDigits(it.age)} বছর` : '১৮+'}${it.dobIso ? ` (${escapeHtml(it.dobIso)})` : ''}</div></td>
+                <td style="padding:5px 7px;font-family:monospace;font-weight:800;">${escapeHtml(it.nid)}</td>
+                <td style="padding:5px 7px;"><div>📍 ${escapeHtml(it.addressLine || 'ঠিকানা নেই')}</div>${it.hasLocation ? `<a href="${escapeHtml(it.mapsUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0369a1;font-weight:700;">🗺️ ${it.lat.toFixed(5)}, ${it.lng.toFixed(5)}</a>` : '<span style="color:#d97706;">GPS নেই</span>'}</td>
+                <td style="padding:5px 7px;"><button type="button" class="fc-ext-tbl-btn pri" data-ext-ns-load="${escapeHtml(it.appId)}">⚡ লোড</button></td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+      const qi = body.querySelector('#fc-ext-ns18-q');
+      if (qi) qi.oninput = (ev) => { searchTerm = ev.target.value || ''; render(); };
+      body.onclick = async (ev) => {
+        const ld = ev.target.closest('[data-ext-ns-load]');
+        if (ld) { modal.style.display = 'none'; selectAndClaimExtApplication(ld.getAttribute('data-ext-ns-load')); return; }
+        const ab = ev.target.closest('[data-ext-ns]');
+        if (!ab) return;
+        const a = ab.getAttribute('data-ext-ns');
+        if (a === 'csv') {
+          extDownloadCsvFile(buildExtNotSubmitted18PlusCsv(items), `familycard_not_submitted_18plus_${items.length}_${new Date().toISOString().slice(0, 10)}.csv`);
+        } else if (a === 'verify' && !crawling) {
+          crawling = true; render();
+          try { await fetchExtPortalTableServerData(true); await scrapeExtAllPortalLists(() => {}); } finally { crawling = false; render(); }
+        }
+      };
+    };
+    render();
+    modal.style.display = 'flex';
+    fetchExtPortalTableServerData(false).then(() => { if (modal.style.display === 'flex') render(); }).catch(() => {});
+  }
+
   // Auto-fill Step 1/2 and Sections 3-11 safely with debounced MutationObserver
   function setupStepObserver() {
     let isRunningExtAutomations = false;
-    const FC_EXT_MODAL_IDS = ['fc-s3-cam-modal', 'fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal', 'fc-ext-tbl-detail-modal', 'fc-ext-tbl-gps-modal', 'fc-ext-tbl-export-modal'];
+    const FC_EXT_MODAL_IDS = ['fc-s3-cam-modal', 'fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal', 'fc-ext-tbl-detail-modal', 'fc-ext-tbl-gps-modal', 'fc-ext-tbl-export-modal', 'fc-ext-not-submitted-modal'];
     function isExtModalVisible() {
       return FC_EXT_MODAL_IDS.some((id) => {
         const el = document.getElementById(id);
@@ -16545,6 +16914,7 @@
       try {
 
       if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(false);
+      if (typeof enhanceExtNotListedDialog === 'function') enhanceExtNotListedDialog();
 
       if (activeLockedApp) {
         if (!verifyExtPortalMatchesActiveApp()) {

@@ -8464,6 +8464,24 @@ ${JSON.stringify(sourceOnly)}`;
       }
       showModalOcrWarnings(bmWarnings);
 
+      const activeNotListedDlg = typeof getActiveNotListedDialog === 'function' ? getActiveNotListedDialog() : null;
+      if (activeNotListedDlg) {
+        data._scanned_from_image = true;
+        const normMobNl = normalizeMobileNumber(document.getElementById('fc-bm-mobile')?.value?.trim() || data.mobile_number || '');
+        if (normMobNl) data.mobile_number = normMobNl;
+        lastExtractedData = data;
+        renderLastScanPreview(data);
+        modal.style.display = 'none';
+        if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
+        const filledNl = fillNotListedEntryDialog(data, activeNotListedDlg, { overwriteExisting: true });
+        if (typeof setScanTarget === 'function') setScanTarget('self');
+        if (typeof playFcFeedbackTone === 'function') playFcFeedbackTone(bmWarnings.length > 0 ? 'warn' : 'ok');
+        showToast(filledNl > 0
+          ? `✅ বাদ পড়া তালিকার ফর্মে ${toBnDigits(filledNl)}টি তথ্য বসানো হয়েছে (${data.name_bn || data.doc_number || ''})!${costTag ? ` ${costTag}` : ''}`
+          : `⚠️ স্ক্যান সম্পন্ন হয়েছে, কিন্তু ডায়ালগ ফিল্ড পূরণ করা যায়নি।`);
+        return;
+      }
+
       if (activeScanTarget.type === 'member') {
         const isExplicitPreTarget = typeof activeScanTarget.index === 'string' && activeScanTarget.index.startsWith('pre_');
         const explicitPreIdx = isExplicitPreTarget
@@ -13744,6 +13762,11 @@ ${JSON.stringify(sourceOnly)}`;
     let filledCount = 0;
     const runFill = (async () => {
     try {
+      const activeNotListedDlg = typeof getActiveNotListedDialog === 'function' ? getActiveNotListedDialog() : null;
+      if (activeNotListedDlg) {
+        const nlCount = fillNotListedEntryDialog(data, activeNotListedDlg, { overwriteExisting, respectUserOnly });
+        return nlCount > 0;
+      }
       const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
       const tab1 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('1') : document.querySelector('[data-family-card-tab="1"]');
       const hasPortalTabs = Boolean(document.querySelector('[data-family-card-tab], #tab0, #tab1, #tab6, #tab8'));
@@ -24039,6 +24062,7 @@ ${JSON.stringify(sourceOnly)}`;
       </div>
       <div class="fc-tq-body">
         <div class="fc-tq-controls-row">
+          <button type="button" class="fc-tq-btn" data-tq-filter="not_submitted_18" title="সার্ভারে আছে কিন্তু এখনো জমা হয়নি (বৈধ NID ও ১৮+ বয়স + লোকেশনসহ)">⏳ জমা বাকি (১৮+)</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="queued">⏳ নতুন</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="in_progress">✍️ চলমান</button>
           <button type="button" class="fc-tq-btn" data-tq-filter="submitted">✅ সাবমিট</button>
@@ -24143,10 +24167,39 @@ ${JSON.stringify(sourceOnly)}`;
     bar.querySelectorAll('[data-tq-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         topQueueFilter = btn.getAttribute('data-tq-filter') || 'queued';
+        if (topQueueFilter === 'not_submitted_18' && typeof fetchPortalTableServerData === 'function') {
+          fetchPortalTableServerData(false).then(() => renderTopQueueBar({ skipSupervisorAudit: true })).catch(() => {});
+        }
         renderTopQueueBar();
       });
     });
     bar.querySelector('#fc-tq-chips').addEventListener('click', async (e) => {
+      const openNsModalBtn = e.target.closest('[data-tq-open-ns18-modal]');
+      if (openNsModalBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof openNotSubmitted18PlusModal === 'function') openNotSubmitted18PlusModal();
+        return;
+      }
+      const dlNsCsvBtn = e.target.closest('[data-tq-dl-ns18-csv]');
+      if (dlNsCsvBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof collectNotSubmitted18PlusApps === 'function' && typeof buildNotSubmitted18PlusCsv === 'function') {
+          const allApps = (portalTableServerCache.apps && portalTableServerCache.apps.length >= topQueueApps.length) ? portalTableServerCache.apps : topQueueApps;
+          const items = collectNotSubmitted18PlusApps(allApps, portalTableServerCache.houses || [], portalTableServerCache.cards || [], portalScrapedListsCache);
+          if (!items.length) { showToast('⚠️ জমা বাকি কোনো ১৮+ বৈধ NID পাওয়া যায়নি।'); return; }
+          const dt = new Date().toISOString().slice(0, 10);
+          triggerCsvFileDownload(buildNotSubmitted18PlusCsv(items), `familycard_not_submitted_18plus_${items.length}_${dt}.csv`);
+          showToast(`📥 ${toBnDigits(items.length)}টি জমা বাকি (১৮+) আবেদনের CSV ডাউনলোড হয়েছে!`);
+        }
+        return;
+      }
+      const mapAnchor = e.target.closest('a[data-tq-map-link]');
+      if (mapAnchor) {
+        e.stopPropagation();
+        return;
+      }
       const retryBtn = e.target.closest('[data-tq-retry-submitted]');
       if (retryBtn) {
         e.preventDefault();
@@ -24412,10 +24465,26 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    const ns18AllApps = (typeof portalTableServerCache !== 'undefined' && Array.isArray(portalTableServerCache.apps) && portalTableServerCache.apps.length >= topQueueApps.length)
+      ? portalTableServerCache.apps
+      : topQueueApps;
+    const ns18List = (typeof collectNotSubmitted18PlusApps === 'function')
+      ? collectNotSubmitted18PlusApps(
+          ns18AllApps,
+          typeof portalTableServerCache !== 'undefined' ? (portalTableServerCache.houses || []) : [],
+          typeof portalTableServerCache !== 'undefined' ? (portalTableServerCache.cards || []) : [],
+          typeof portalScrapedListsCache !== 'undefined' ? portalScrapedListsCache : {}
+        )
+      : [];
+
     bar.querySelectorAll('[data-tq-filter]').forEach((b) => {
       const fKey = b.getAttribute('data-tq-filter');
       b.classList.toggle('primary', fKey === topQueueFilter);
-      if (fKey === 'submitted_no_gid') {
+      if (fKey === 'not_submitted_18') {
+        const nsCnt = ns18List.length;
+        b.textContent = nsCnt > 0 ? `⏳ জমা বাকি ১৮+ (${toBnDigits(nsCnt)})` : '⏳ জমা বাকি (১৮+)';
+        b.classList.toggle('warn', nsCnt > 0 && fKey !== topQueueFilter);
+      } else if (fKey === 'submitted_no_gid') {
         const noGidCnt = topQueueApps.filter((a) => a && a.queueStatus === 'submitted' && !String(a.govFamilyId || '').trim()).length;
         b.textContent = noGidCnt > 0 ? `🔖 Gov ID নেই (${toBnDigits(noGidCnt)})` : '🔖 Gov ID নেই';
         b.classList.toggle('warn', noGidCnt > 0 && fKey !== topQueueFilter);
@@ -24546,6 +24615,49 @@ ${JSON.stringify(sourceOnly)}`;
 
     const qNorm = normalizeDigits(topQueueSearch);
     const pendingSubmitted = new Map(getPendingSubmittedApps().map((item) => [item.appId, item]));
+    if (topQueueFilter === 'not_submitted_18' && chipsWrap) {
+      const nsFiltered = ns18List.filter((item) => {
+        if (topQueueCollectorFilter !== 'all' && String(item.collectorName || '').trim() !== topQueueCollectorFilter) return false;
+        if (!qNorm) return true;
+        return normalizeDigits(`${item.nameBn} ${item.nameEn} ${item.nid} ${item.collectorName} ${item.mobile} ${item.addressLine} ${item.plusCode}`).toLowerCase().includes(qNorm);
+      });
+      const gpsCnt = nsFiltered.filter((x) => x.hasLocation).length;
+      const nsHeader = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:5px 7px;border-radius:7px;background:rgba(15,23,42,0.55);border:1px solid rgba(251,191,36,0.45);margin-bottom:4px;font-size:11px;">
+        <span>⏳ <b>জমা বাকি (বৈধ NID ও ১৮+):</b> ${toBnDigits(nsFiltered.length)}টি • 📍 GPS: <b>${toBnDigits(gpsCnt)}</b></span>
+        <span style="display:flex;gap:4px;flex-wrap:wrap;">
+          <button type="button" class="fc-tq-btn primary" data-tq-open-ns18-modal="1" style="min-height:26px;padding:2px 7px;font-size:10.5px;">📋 পূর্ণ তালিকা ও লোকেশন</button>
+          <button type="button" class="fc-tq-btn" data-tq-dl-ns18-csv="1" style="min-height:26px;padding:2px 7px;font-size:10.5px;">📥 CSV</button>
+        </span>
+      </div>`;
+      const nsBody = nsFiltered.length === 0
+        ? `<span style="opacity:0.85;">🎉 বৈধ NID ও ১৮+ বয়সের কোনো জমা বাকি আবেদন পাওয়া যায়নি।</span>`
+        : nsFiltered.slice(0, 40).map((item, idx) => {
+          const isCur = activeLockedApp && activeLockedApp.appId === item.appId;
+          const locText = item.addressLine || (item.hasLocation ? `${item.lat.toFixed(4)}, ${item.lng.toFixed(4)}` : 'লোকেশন নেই');
+          const ageBadge = item.age !== null ? `${toBnDigits(item.age)} বছর` : '১৮+';
+          return `<div style="display:flex;align-items:stretch;gap:4px;">
+            <button type="button" class="fc-tq-chip ${isCur ? 'active' : (item.queueStatus === 'submitted' ? 'warn' : '')}" data-tq-appid="${escapeHtml(item.appId)}" title="NID: ${escapeHtml(item.nid)} • বয়স: ${escapeHtml(ageBadge)} • লোকেশন: ${escapeHtml(locText)}">
+              <span style="min-width:20px;opacity:0.85;">${toBnDigits(idx + 1)}.</span>
+              <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;">
+                <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.nameBn || item.nameEn || 'নাম নেই')} <span style="font-weight:600;opacity:0.85;font-size:10px;">(${escapeHtml(ageBadge)})</span></b>
+                <small style="opacity:0.9;font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🪪 ${escapeHtml(item.nid)} · 👤 ${escapeHtml(item.collectorName || 'টিম')}</small>
+                <small style="color:#fde68a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📍 ${escapeHtml(locText)}${item.portalDraftLabel ? ` • 📝 ${escapeHtml(item.portalDraftLabel)}` : ''}${item.duplicateMobileHint ? ' • ⚠️ মোবাইল মিল' : ''}</small>
+              </span>
+              <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;text-align:right;white-space:nowrap;">
+                <small style="font-size:9px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,0.14);">${escapeHtml(item.statusLabelBn)}</small>
+                ${item.hasLocation ? `<a href="${escapeHtml(item.mapsUrl)}" target="_blank" rel="noopener noreferrer" data-tq-map-link="1" style="font-size:10px;color:#7dd3fc;text-decoration:underline;font-weight:700;">🗺️ ম্যাপ</a>` : '<small style="opacity:0.65;font-size:9px;">GPS নেই</small>'}
+              </span>
+            </button>
+          </div>`;
+        }).join('') + (nsFiltered.length > 40 ? `<small style="opacity:0.8;text-align:center;">আরও ${toBnDigits(nsFiltered.length - 40)}টি দেখতে "📋 পূর্ণ তালিকা ও লোকেশন" চাপুন।</small>` : '');
+      const fullNsHtml = nsHeader + nsBody;
+      if (chipsWrap.dataset.lastRenderHtml !== fullNsHtml) {
+        chipsWrap.dataset.lastRenderHtml = fullNsHtml;
+        chipsWrap.innerHTML = fullNsHtml;
+      }
+      return;
+    }
+
     const list = topQueueApps.filter((a) => {
       const pendingSync = pendingSubmitted.get(a.appId);
       if (topQueueFilter === 'sync_pending' && !pendingSync) return false;
@@ -28479,6 +28591,7 @@ ${JSON.stringify(sourceOnly)}`;
     'fc-bm-tbl-detail-modal',
     'fc-bm-tbl-gps-modal',
     'fc-bm-tbl-export-modal',
+    'fc-bm-not-submitted-modal',
     'fc-bm-house-modal',
     'fc-bm-members-modal',
     'fc-bm-timer-modal',
@@ -28538,7 +28651,7 @@ ${JSON.stringify(sourceOnly)}`;
       { sel: '#family-card-halnagad-draft-list', listType: 'migration_drafts', title: 'খসড়া স্থানান্তরিত তালিকা', isSubmittedList: false, isMigratedList: true },
       { sel: '#family-card-applied-list', listType: 'applied', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', isSubmittedList: true, isMigratedList: false },
       { sel: '#family-card-migrated-list', listType: 'migrated', title: 'জমাকৃত স্থানান্তরিত তালিকা', isSubmittedList: true, isMigratedList: true },
-      { sel: '#family-card-not-listed', listType: 'not_listed', title: 'তালিকাভুক্ত নয় তালিকা', isSubmittedList: false, isMigratedList: false }
+      { sel: '#family-card-not-listed-list, #family-card-not-listed', listType: 'not_listed', title: 'তালিকাভুক্ত নয় তালিকা', isSubmittedList: false, isMigratedList: false }
     ];
     for (const r of roots) {
       const rootEl = doc.querySelector(r.sel);
@@ -29069,7 +29182,7 @@ ${JSON.stringify(sourceOnly)}`;
     { key: 'migration_drafts', href: '/online-application-family-card/migration-drafts', rootSel: '#family-card-halnagad-draft-list', title: 'খসড়া স্থানান্তরিত তালিকা', slug: 'portal_migration_drafts' },
     { key: 'applied', href: '/online-application-family-card/applied', rootSel: '#family-card-applied-list', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', slug: 'portal_applied' },
     { key: 'migrated', href: '/online-application-family-card/migrated', rootSel: '#family-card-migrated-list', title: 'জমাকৃত স্থানান্তরিত তালিকা', slug: 'portal_migrated' },
-    { key: 'not_listed', href: '/online-application-family-card/not-listed', rootSel: '#family-card-not-listed', title: 'তালিকাভুক্ত নয় তালিকা', slug: 'portal_not_listed' }
+    { key: 'not_listed', href: '/online-application-family-card/not-listed', rootSel: '#family-card-not-listed-list, #family-card-not-listed', title: 'তালিকাভুক্ত নয় তালিকা', slug: 'portal_not_listed' }
   ];
 
   const SERVER_APP_STATUS_SPECS = [
@@ -29247,6 +29360,729 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
     return { byListType, byVerifyStatus, byServerStatus };
+  }
+
+  function parseFlexibleDobToUtcDate(rawDob = '') {
+    const iso = parseBnPortalDateToIso(rawDob);
+    if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      const [y, m, d] = iso.split('-').map(Number);
+      if (y >= 1900 && y <= 2030 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return { date: new Date(Date.UTC(y, m - 1, d)), iso };
+      }
+    }
+    const clean = normalizeDigits(String(rawDob || '')).trim();
+    const m1 = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (m1) {
+      const y = Number(m1[1]), mo = Number(m1[2]), da = Number(m1[3]);
+      if (y >= 1900 && y <= 2030 && mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+        return { date: new Date(Date.UTC(y, mo - 1, da)), iso: `${y}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}` };
+      }
+    }
+    const m2 = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+    if (m2) {
+      const da = Number(m2[1]), mo = Number(m2[2]), y = Number(m2[3]);
+      if (y >= 1900 && y <= 2030 && mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+        return { date: new Date(Date.UTC(y, mo - 1, da)), iso: `${y}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}` };
+      }
+    }
+    return { date: null, iso: '' };
+  }
+
+  function validateAdultNid18Plus(rawDoc = '', rawDob = '', asOfDate = new Date()) {
+    const nid = normalizeDigits(String(rawDoc || '')).replace(/[^0-9]/g, '');
+    if (!nid) return { valid: false, reason: 'empty', nid: '', nidKind: '', age: null, dobIso: '' };
+    if (/^179\d{10,}$/.test(nid)) return { valid: false, reason: 'timestamp_draft_id', nid, nidKind: '', age: null, dobIso: '' };
+
+    const refDate = asOfDate instanceof Date && !Number.isNaN(asOfDate.getTime()) ? asOfDate : new Date();
+    const refYear = refDate.getUTCFullYear();
+    let nidKind = '';
+    let prefixYear = null;
+
+    if (nid.length === 10) {
+      nidKind = 'smart_10';
+    } else if (nid.length === 13) {
+      nidKind = 'old_13';
+    } else if (nid.length === 17) {
+      prefixYear = Number(nid.slice(0, 4));
+      if (!Number.isFinite(prefixYear) || prefixYear < 1900 || prefixYear > refYear) {
+        return { valid: false, reason: 'invalid_17_year_prefix', nid, nidKind: '', age: null, dobIso: '' };
+      }
+      // 17-digit IDs starting with birth year < 18 years ago are child BRCs, not 18+ adult NIDs
+      if (prefixYear > refYear - 18) {
+        return { valid: false, reason: 'child_brc_under_18', nid, nidKind: 'brc_17', age: refYear - prefixYear, dobIso: '' };
+      }
+      nidKind = 'old_17';
+    } else {
+      return { valid: false, reason: `invalid_len_${nid.length}`, nid, nidKind: '', age: null, dobIso: '' };
+    }
+
+    const parsedDob = parseFlexibleDobToUtcDate(rawDob);
+    let age = null;
+    if (parsedDob.date) {
+      age = refDate.getUTCFullYear() - parsedDob.date.getUTCFullYear();
+      const mDiff = refDate.getUTCMonth() - parsedDob.date.getUTCMonth();
+      if (mDiff < 0 || (mDiff === 0 && refDate.getUTCDate() < parsedDob.date.getUTCDate())) age -= 1;
+      if (age < 18) {
+        return { valid: false, reason: 'under_18', nid, nidKind, age, dobIso: parsedDob.iso };
+      }
+    } else if (prefixYear !== null) {
+      age = refYear - prefixYear;
+      if (age < 18) {
+        return { valid: false, reason: 'under_18', nid, nidKind, age, dobIso: '' };
+      }
+    }
+
+    return { valid: true, reason: 'ok', nid, nidKind, age, dobIso: parsedDob.iso };
+  }
+
+  function collectNotSubmitted18PlusApps(appsList = [], housesList = [], cardsList = [], scrapedCache = {}, asOfDate = new Date()) {
+    const apps = Array.isArray(appsList) ? appsList : [];
+    const idx = buildServerPortalLookupIndex([], housesList, cardsList);
+
+    const submittedNids = new Set();
+    const submittedMobiles = new Map();
+    const portalDraftByNid = new Map();
+
+    const addNidKey = (setOrMap, doc, val) => {
+      const d = normalizeDigits(String(doc || '')).replace(/[^0-9]/g, '');
+      if (!d) return;
+      if (setOrMap instanceof Set) {
+        setOrMap.add(d);
+        if (d.length === 17) setOrMap.add(d.slice(-13));
+      } else {
+        if (!setOrMap.has(d)) setOrMap.set(d, val);
+        if (d.length === 17 && !setOrMap.has(d.slice(-13))) setOrMap.set(d.slice(-13), val);
+      }
+    };
+    const hasNidKey = (setOrMap, doc) => {
+      const d = normalizeDigits(String(doc || '')).replace(/[^0-9]/g, '');
+      if (!d) return false;
+      if (setOrMap instanceof Set) return setOrMap.has(d) || (d.length === 17 && setOrMap.has(d.slice(-13)));
+      return setOrMap.get(d) || (d.length === 17 ? setOrMap.get(d.slice(-13)) : null) || null;
+    };
+
+    // 1. Confirmed submitted from server (submitted + valid Gov Family ID)
+    for (const a of apps) {
+      if (!a || typeof a !== 'object') continue;
+      const gid = normalizeDigits(a.govFamilyId || '').replace(/[^0-9]/g, '');
+      const doc = normalizeDigits(a.canonicalDocNumber || a.payload?.step1?.docNumber || '').replace(/[^0-9]/g, '');
+      const mob = normalizeDigits(a.mobileNumber || a.payload?.step2?.mobile || '').replace(/[^0-9]/g, '');
+      if (a.queueStatus === 'submitted' && gid.length >= 4) {
+        addNidKey(submittedNids, doc);
+        if (mob.length === 11 && !submittedMobiles.has(mob)) {
+          submittedMobiles.set(mob, { nid: doc, nameBn: a.applicantNameBn || '', govFamilyId: gid });
+        }
+      }
+    }
+
+    // 2. Live scraped portal lists (if crawled in this session)
+    if (scrapedCache && typeof scrapedCache === 'object') {
+      for (const listKey of ['applied', 'migrated']) {
+        const entry = scrapedCache[listKey];
+        if (!entry || !Array.isArray(entry.rows)) continue;
+        for (const item of entry.rows) {
+          const r = item?.rowData || {};
+          addNidKey(submittedNids, r.canonicalDocNumber || r.docNumber);
+          const mob = normalizeDigits(item?.info?.mobileNumber || '').replace(/[^0-9]/g, '');
+          if (mob.length === 11 && !submittedMobiles.has(mob)) {
+            submittedMobiles.set(mob, { nid: r.canonicalDocNumber || r.docNumber, nameBn: r.nameBn || '', govFamilyId: r.portalId || '' });
+          }
+        }
+      }
+      for (const listKey of ['drafts', 'migration_drafts']) {
+        const entry = scrapedCache[listKey];
+        if (!entry || !Array.isArray(entry.rows)) continue;
+        for (const item of entry.rows) {
+          const r = item?.rowData || {};
+          const lbl = `${listKey === 'migration_drafts' ? 'স্থানান্তরিত ড্রাফট' : 'নতুন ড্রাফট'}${r.progressText ? ` (${r.progressText})` : ''}`;
+          addNidKey(portalDraftByNid, r.canonicalDocNumber || r.docNumber, lbl);
+        }
+      }
+    }
+
+    const statusLabelMap = {
+      queued: '⏳ কিউতে বাকি',
+      in_progress: '✍️ এন্ট্রি চলছে',
+      needs_fix: '⚠️ সংশোধন বাকি',
+      draft: '📝 সার্ভার ড্রাফট',
+      submitted: '🔖 সাবমিট (Gov ID নেই)'
+    };
+
+    const out = [];
+    const seenNids = new Set();
+    for (const a of apps) {
+      if (!a || typeof a !== 'object') continue;
+      const rawDoc = a.canonicalDocNumber || a.payload?.step1?.docNumber || String(a.appId || '').replace(/^APP_/, '');
+      const rawDob = a.dob || a.payload?.step1?.dob || '';
+      const check = validateAdultNid18Plus(rawDoc, rawDob, asOfDate);
+      if (!check.valid) continue;
+
+      const nameBn = String(a.applicantNameBn || a.payload?.step2?.nameBn || '').trim();
+      const nameEn = String(a.applicantNameEn || a.payload?.step2?.nameEn || '').trim();
+      if (!nameBn && !nameEn) continue;
+
+      if (hasNidKey(submittedNids, check.nid)) continue;
+      if (hasNidKey(seenNids, check.nid)) continue;
+      addNidKey(seenNids, check.nid);
+
+      const fakeRow = {
+        portalId: normalizeDigits(a.govFamilyId || '').replace(/[^0-9]/g, ''),
+        docNumber: check.nid,
+        canonicalDocNumber: check.nid,
+        nameBn,
+        nameEn,
+        dobIso: check.dobIso
+      };
+      const locInfo = resolvePortalRowServerInfo(fakeRow, {
+        ...idx,
+        byDoc: new Map([...idx.byDoc, [check.nid, { ...(idx.byDoc.get(check.nid) || {}), app: a }]])
+      }, 'generic');
+
+      const mob = normalizeDigits(locInfo.mobileNumber || a.mobileNumber || a.payload?.step2?.mobile || '').replace(/[^0-9]/g, '');
+      const dupMob = mob.length === 11 ? submittedMobiles.get(mob) : null;
+      const portalDraftLabel = hasNidKey(portalDraftByNid, check.nid) || '';
+      const st = String(a.queueStatus || 'queued');
+
+      out.push({
+        appId: a.appId || '',
+        nid: check.nid,
+        nidKind: check.nidKind,
+        age: check.age,
+        dobIso: check.dobIso || String(rawDob || ''),
+        nameBn,
+        nameEn,
+        mobile: mob,
+        queueStatus: st,
+        statusLabelBn: statusLabelMap[st] || st,
+        collectorName: String(a.collectorName || '').trim(),
+        readinessPct: Number(a.readinessPct || 0) || 0,
+        fixNote: String(a.fixNote || '').trim(),
+        village: locInfo.village || '',
+        ward: locInfo.ward || '',
+        union: locInfo.union || '',
+        upazila: locInfo.upazila || '',
+        postcode: locInfo.postcode || '',
+        addressLine: locInfo.addressLine || '',
+        hasLocation: Boolean(locInfo.hasLocation),
+        lat: locInfo.lat,
+        lng: locInfo.lng,
+        accuracy: locInfo.accuracy || null,
+        plusCode: locInfo.plusCode || '',
+        mapsUrl: locInfo.mapsUrl || '',
+        houseNotes: locInfo.houseNotes || '',
+        portalDraftLabel,
+        duplicateMobileHint: dupMob ? `একই মোবাইল (${mob}) সাবমিট: ${dupMob.nameBn || dupMob.nid} (Gov ID: ${dupMob.govFamilyId || '-'})` : '',
+        updatedAtMs: Number(a.updatedAtMs || a.createdAtMs || 0) || 0
+      });
+    }
+
+    // Sort: priority queued/in_progress/needs_fix/draft before submitted-without-gid, then newest first
+    const rank = { queued: 0, in_progress: 1, needs_fix: 2, draft: 3, submitted: 4 };
+    out.sort((a, b) => {
+      const ra = rank[a.queueStatus] ?? 5;
+      const rb = rank[b.queueStatus] ?? 5;
+      if (ra !== rb) return ra - rb;
+      return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+    });
+    return out;
+  }
+
+  function buildNotSubmitted18PlusCsv(entries = []) {
+    const headers = [
+      '#', 'আবেদনকারীর নাম (বাংলা)', 'নাম (ইংরেজি)', 'বৈধ NID নম্বর', 'NID ধরন',
+      'বয়স', 'জন্ম তারিখ', 'মোবাইল', 'সার্ভার অবস্থা', 'পোর্টাল ড্রাফট অবস্থা',
+      'সংগ্রহকারী', 'গ্রাম', 'ওয়ার্ড', 'ইউনিয়ন', 'উপজেলা', 'পোস্টকোড',
+      'Latitude', 'Longitude', 'GPS Accuracy (m)', 'Plus Code', 'Google Maps লিংক', 'নোট / সতর্কতা'
+    ];
+    const lines = [headers.map(csvSafeCell).join(',')];
+    (Array.isArray(entries) ? entries : []).forEach((it, idx) => {
+      const notes = [it.duplicateMobileHint, it.fixNote, it.houseNotes && it.houseNotes !== it.fixNote ? it.houseNotes : ''].filter(Boolean).join(' | ');
+      lines.push([
+        String(idx + 1),
+        it.nameBn || '',
+        it.nameEn || '',
+        it.nid || '',
+        it.nidKind === 'smart_10' ? '১০-ডিজিট স্মার্ট NID' : (it.nidKind === 'old_13' ? '১৩-ডিজিট NID' : '১৭-ডিজিট NID'),
+        it.age !== null && it.age !== undefined ? String(it.age) : '১৮+',
+        it.dobIso || '',
+        it.mobile || '',
+        it.statusLabelBn || it.queueStatus || '',
+        it.portalDraftLabel || '',
+        it.collectorName || '',
+        it.village || '',
+        it.ward || '',
+        it.union || '',
+        it.upazila || '',
+        it.postcode || '',
+        it.hasLocation ? it.lat.toFixed(6) : '',
+        it.hasLocation ? it.lng.toFixed(6) : '',
+        it.accuracy || '',
+        it.plusCode || '',
+        it.mapsUrl || '',
+        notes
+      ].map(csvSafeCell).join(','));
+    });
+    return '\uFEFF' + lines.join('\r\n');
+  }
+
+  function openNotSubmitted18PlusModal() {
+    ensurePortalTableStyles();
+    let modal = document.getElementById('fc-bm-not-submitted-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'fc-bm-not-submitted-modal';
+      modal.className = 'fc-bm-tbl-modal-ov';
+      modal.innerHTML = `<div class="fc-bm-tbl-modal-card" style="max-width:960px;">
+        <div class="fc-bm-tbl-modal-hdr" style="background:linear-gradient(135deg,#b45309,#0f766e);">
+          <span>⏳ জমা বাকি তালিকা (বৈধ NID ও ১৮+ বয়স • নাম, আইডি ও লোকেশনসহ)</span>
+          <button type="button" id="fc-bm-ns18-close" style="background:rgba(255,255,255,0.2);color:#fff;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;font-weight:800;">✕</button>
+        </div>
+        <div class="fc-bm-tbl-modal-body" id="fc-bm-ns18-body"></div>
+      </div>`;
+      modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
+      modal.querySelector('#fc-bm-ns18-close').onclick = () => { modal.style.display = 'none'; };
+      document.body.appendChild(modal);
+    }
+
+    let filterMode = 'all';
+    let searchTerm = '';
+    let crawling = false;
+    let statusMsg = '';
+
+    const renderBody = () => {
+      const body = modal.querySelector('#fc-bm-ns18-body');
+      if (!body) return;
+      const allApps = (portalTableServerCache.apps && portalTableServerCache.apps.length >= topQueueApps.length)
+        ? portalTableServerCache.apps
+        : topQueueApps;
+      const entries = collectNotSubmitted18PlusApps(allApps, portalTableServerCache.houses || [], portalTableServerCache.cards || [], portalScrapedListsCache);
+      const q = normalizeDigits(searchTerm).toLowerCase();
+      const filtered = entries.filter((it) => {
+        if (filterMode === 'has_loc' && !it.hasLocation) return false;
+        if (filterMode === 'no_loc' && it.hasLocation) return false;
+        if (filterMode === 'in_draft' && !it.portalDraftLabel) return false;
+        if (filterMode === 'no_dup' && it.duplicateMobileHint) return false;
+        if (!q) return true;
+        return normalizeDigits(`${it.nameBn} ${it.nameEn} ${it.nid} ${it.mobile} ${it.collectorName} ${it.addressLine} ${it.plusCode} ${it.portalDraftLabel}`).toLowerCase().includes(q);
+      });
+      const gpsCnt = entries.filter((x) => x.hasLocation).length;
+      const draftCnt = entries.filter((x) => x.portalDraftLabel).length;
+      const dupCnt = entries.filter((x) => x.duplicateMobileHint).length;
+      const portalVerifiedCount = (portalScrapedListsCache.applied?.rows?.length || 0) + (portalScrapedListsCache.migrated?.rows?.length || 0);
+
+      body.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:8px 10px;margin-bottom:8px;">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;">
+            <span class="fc-bm-tbl-stat-chip warn">⏳ মোট জমা বাকি (১৮+): ${toBnDigits(entries.length)}</span>
+            <span class="fc-bm-tbl-stat-chip loc">📍 GPS আছে: ${toBnDigits(gpsCnt)}</span>
+            <span class="fc-bm-tbl-stat-chip">⚠️ GPS নেই: ${toBnDigits(entries.length - gpsCnt)}</span>
+            ${draftCnt > 0 ? `<span class="fc-bm-tbl-stat-chip ok">📝 পোর্টাল ড্রাফটে: ${toBnDigits(draftCnt)}</span>` : ''}
+            ${dupCnt > 0 ? `<span class="fc-bm-tbl-stat-chip warn">🔁 মোবাইল মিল: ${toBnDigits(dupCnt)}</span>` : ''}
+            ${portalVerifiedCount > 0 ? `<span class="fc-bm-tbl-stat-chip ok">✅ পোর্টাল মিলানো: ${toBnDigits(portalVerifiedCount)}টি</span>` : ''}
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">
+            <button type="button" class="fc-bm-tbl-fbtn action" data-ns18-act="verify_portal" ${crawling ? 'disabled' : ''}>${crawling ? '⏳ পোর্টাল স্ক্যান চলছে...' : '🔄 পোর্টালের সব তালিকা মিলিয়ে দেখুন'}</button>
+            <button type="button" class="fc-bm-tbl-fbtn sync-all" data-ns18-act="export_csv" ${filtered.length === 0 ? 'disabled' : ''}>📥 CSV (${toBnDigits(filtered.length)})</button>
+          </div>
+        </div>
+        ${statusMsg ? `<div style="font-size:11.5px;color:#0369a1;background:#e0f2fe;border:1px solid #7dd3fc;border-radius:7px;padding:5px 9px;margin-bottom:8px;font-weight:700;">${escapeHtml(statusMsg)}</div>` : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
+          <input type="text" id="fc-bm-ns18-search" value="${escapeHtml(searchTerm)}" placeholder="🔍 নাম, NID, গ্রাম, মোবাইল বা সংগ্রহকারী খুঁজুন..." style="flex:1 1 200px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;">
+          <button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'all' ? 'active' : ''}" data-ns18-flt="all">সব (${toBnDigits(entries.length)})</button>
+          <button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'has_loc' ? 'active' : ''}" data-ns18-flt="has_loc">📍 GPS আছে (${toBnDigits(gpsCnt)})</button>
+          <button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'no_loc' ? 'active' : ''}" data-ns18-flt="no_loc">⚠️ GPS নেই (${toBnDigits(entries.length - gpsCnt)})</button>
+          ${draftCnt > 0 ? `<button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'in_draft' ? 'active' : ''}" data-ns18-flt="in_draft">📝 ড্রাফটে (${toBnDigits(draftCnt)})</button>` : ''}
+          ${dupCnt > 0 ? `<button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'no_dup' ? 'active' : ''}" data-ns18-flt="no_dup">✨ ডুপ্লিকেট বাদে</button>` : ''}
+        </div>
+        ${filtered.length === 0
+          ? `<div style="padding:20px;text-align:center;color:#64748b;font-weight:700;">এই ফিল্টারে কোনো জমা বাকি ১৮+ বৈধ NID পাওয়া যায়নি।</div>`
+          : `<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;max-height:54vh;overflow-y:auto;">
+              <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+                <thead style="position:sticky;top:0;background:#f1f5f9;z-index:1;">
+                  <tr>
+                    <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;text-align:left;">#</th>
+                    <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;text-align:left;">নাম ও বয়স (১৮+)</th>
+                    <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;text-align:left;">বৈধ NID নম্বর</th>
+                    <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;text-align:left;">📍 লোকেশন ও GPS</th>
+                    <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;text-align:left;">অবস্থা ও সংগ্রহকারী</th>
+                    <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;text-align:left;">অ্যাকশন</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filtered.map((it, i) => `
+                    <tr style="border-bottom:1px solid #f1f5f9;background:${i % 2 ? '#fafafa' : '#fff'};">
+                      <td style="padding:6px 8px;font-weight:700;color:#475569;">${toBnDigits(i + 1)}</td>
+                      <td style="padding:6px 8px;">
+                        <div style="font-weight:800;color:#0f172a;">${escapeHtml(it.nameBn || it.nameEn)}</div>
+                        ${it.nameEn && it.nameBn ? `<div style="font-size:10.5px;color:#64748b;">${escapeHtml(it.nameEn)}</div>` : ''}
+                        <div style="font-size:10.5px;color:#0f766e;font-weight:700;">🎂 বয়স: ${it.age !== null ? `${toBnDigits(it.age)} বছর` : '১৮+'}${it.dobIso ? ` (${escapeHtml(it.dobIso)})` : ''}</div>
+                        ${it.mobile ? `<div style="font-size:10.5px;color:#475569;">📱 ${escapeHtml(it.mobile)}</div>` : ''}
+                      </td>
+                      <td style="padding:6px 8px;">
+                        <div style="display:flex;align-items:center;gap:4px;">
+                          <code style="font-weight:800;color:#1e293b;background:#f1f5f9;padding:2px 5px;border-radius:4px;">${escapeHtml(it.nid)}</code>
+                          <button type="button" class="fc-bm-tbl-btn" data-ns18-copy="${escapeHtml(it.nid)}" title="NID কপি করুন">📋</button>
+                        </div>
+                        <div style="font-size:10px;color:#64748b;margin-top:2px;">${it.nidKind === 'smart_10' ? '১০-ডিজিট স্মার্ট NID' : (it.nidKind === 'old_13' ? '১৩-ডিজিট NID' : '১৭-ডিজিট NID')}</div>
+                      </td>
+                      <td style="padding:6px 8px;">
+                        ${it.addressLine ? `<div style="font-weight:700;color:#1e293b;">📍 ${escapeHtml(it.addressLine)}</div>` : '<div style="color:#94a3b8;font-style:italic;">ঠিকানা নেই</div>'}
+                        ${it.hasLocation
+                          ? `<div style="font-family:monospace;font-size:10.5px;"><a href="${escapeHtml(it.mapsUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0369a1;font-weight:700;">🗺️ ${it.lat.toFixed(5)}, ${it.lng.toFixed(5)}</a>${it.accuracy ? ` (±${toBnDigits(it.accuracy)}m)` : ''}</div>
+                             ${it.plusCode ? `<div style="font-size:10px;color:#0f766e;font-weight:700;">Plus: ${escapeHtml(it.plusCode)}</div>` : ''}`
+                          : '<div style="font-size:10.5px;color:#d97706;">⚠️ GPS সংরক্ষিত নেই</div>'}
+                        ${it.houseNotes ? `<div style="font-size:10px;color:#475569;margin-top:2px;">📝 ${escapeHtml(it.houseNotes.slice(0, 75))}</div>` : ''}
+                      </td>
+                      <td style="padding:6px 8px;">
+                        <span class="fc-bm-tbl-pill ${it.queueStatus === 'needs_fix' ? 'st-fix' : (it.queueStatus === 'submitted' ? 'st-prog' : 'st-q')}">${escapeHtml(it.statusLabelBn)}</span>
+                        ${it.portalDraftLabel ? `<div style="font-size:10.5px;color:#0369a1;font-weight:700;margin-top:2px;">📝 ${escapeHtml(it.portalDraftLabel)}</div>` : ''}
+                        <div style="font-size:10.5px;color:#475569;margin-top:2px;">👤 ${escapeHtml(it.collectorName || '-')}</div>
+                        ${it.duplicateMobileHint ? `<div style="font-size:10px;color:#b91c1c;font-weight:700;margin-top:2px;">⚠️ ${escapeHtml(it.duplicateMobileHint)}</div>` : ''}
+                        ${it.fixNote ? `<div style="font-size:10px;color:#b45309;margin-top:2px;">📌 ${escapeHtml(it.fixNote)}</div>` : ''}
+                      </td>
+                      <td style="padding:6px 8px;white-space:nowrap;">
+                        <div style="display:flex;flex-direction:column;gap:4px;">
+                          <button type="button" class="fc-bm-tbl-btn primary" data-ns18-load="${escapeHtml(it.appId)}">⚡ ফর্মে লোড</button>
+                          ${it.hasLocation ? `<a href="${escapeHtml(it.mapsUrl)}" target="_blank" rel="noopener noreferrer" class="fc-bm-tbl-btn" style="text-align:center;text-decoration:none;">🗺️ ম্যাপ</a>` : ''}
+                        </div>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>`}
+      `;
+
+      const sInp = body.querySelector('#fc-bm-ns18-search');
+      if (sInp) {
+        sInp.oninput = (ev) => {
+          searchTerm = ev.target.value || '';
+          const pos = ev.target.selectionStart || searchTerm.length;
+          renderBody();
+          const newInp = modal.querySelector('#fc-bm-ns18-search');
+          if (newInp) { newInp.focus(); try { newInp.setSelectionRange(pos, pos); } catch (_) {} }
+        };
+      }
+      body.onclick = async (ev) => {
+        const flt = ev.target.closest('[data-ns18-flt]');
+        if (flt) { filterMode = flt.getAttribute('data-ns18-flt') || 'all'; renderBody(); return; }
+        const cp = ev.target.closest('[data-ns18-copy]');
+        if (cp) {
+          const val = cp.getAttribute('data-ns18-copy') || '';
+          try { await navigator.clipboard.writeText(val); } catch (_) {}
+          showToast(`📋 NID কপি হয়েছে: ${val}`);
+          return;
+        }
+        const ld = ev.target.closest('[data-ns18-load]');
+        if (ld) {
+          const appId = ld.getAttribute('data-ns18-load');
+          modal.style.display = 'none';
+          if (appId) selectAndClaimApplication(appId);
+          return;
+        }
+        const actBtn = ev.target.closest('[data-ns18-act]');
+        if (!actBtn) return;
+        const act = actBtn.getAttribute('data-ns18-act');
+        if (act === 'export_csv') {
+          const dt = new Date().toISOString().slice(0, 10);
+          triggerCsvFileDownload(buildNotSubmitted18PlusCsv(filtered), `familycard_not_submitted_18plus_${filtered.length}_${dt}.csv`);
+          showToast(`📥 ${toBnDigits(filtered.length)}টি জমা বাকি (১৮+) আবেদনের CSV ডাউনলোড হয়েছে!`);
+        } else if (act === 'verify_portal' && !crawling) {
+          crawling = true;
+          statusMsg = '⏳ পোর্টালের সব তালিকা (জমাকৃত ও ড্রাফট) স্ক্যান করে মিলিয়ে দেখা হচ্ছে...';
+          renderBody();
+          try {
+            await fetchPortalTableServerData(true);
+            await scrapeAllPortalListsAllStatuses((p) => {
+              statusMsg = `⏳ ${p.title || p.listKey || 'তালিকা'}: ${toBnDigits(p.scraped || 0)}/${toBnDigits(p.total || 0)} স্ক্যান হচ্ছে...`;
+              renderBody();
+            });
+            statusMsg = '✅ পোর্টালের সব তালিকা মিলানো সম্পন্ন! এখন শুধু আসল জমা বাকি (১৮+) আবেদন দেখাচ্ছে।';
+            renderTopQueueBar({ skipSupervisorAudit: true });
+          } catch (err) {
+            statusMsg = `⚠️ পোর্টাল স্ক্যান আংশিক: ${err?.message || 'ত্রুটি'}`;
+          } finally {
+            crawling = false;
+            renderBody();
+          }
+        }
+      };
+    };
+
+    renderBody();
+    modal.style.display = 'flex';
+    fetchPortalTableServerData(false).then(() => { if (modal.style.display === 'flex') renderBody(); }).catch(() => {});
+  }
+
+  // ==========================================================================
+  // 📸 SECTION 12C: NOT-LISTED (তালিকাভুক্ত নয় তালিকা / বাদ পড়া) DIALOG SCANNER
+  // Works inside #family-card-not-listed-list -> "নতুন এন্ট্রি" / Edit Vuetify modal
+  // ==========================================================================
+  const NOT_LISTED_QUICK_REASONS = [
+    'সিম নিজের এনআইডিতে নয়',
+    'এনআইডি নেই / বয়স ১৮-এর কম',
+    'অন্যত্র বসবাস / স্থানান্তরিত',
+    'তালিকাভুক্তিতে অনিচ্ছুক',
+    'ডুপ্লিকেট / অন্য পরিবারে যুক্ত',
+    'তথ্য অসম্পূর্ণ'
+  ];
+
+  function getActiveNotListedDialog(doc = document) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    const pathStr = String((typeof location !== 'undefined' && location.pathname) || '').toLowerCase();
+    const isNotListedPage = Boolean(doc.querySelector('#family-card-not-listed-list, #family-card-not-listed')) || pathStr.includes('/not-listed');
+    const dialogs = Array.from(doc.querySelectorAll('.v-dialog__content--active .v-dialog--active, .v-dialog.v-dialog--active'));
+    for (const dlg of dialogs) {
+      if (!dlg || !dlg.querySelector) continue;
+      const form = dlg.querySelector('form.v-form, form');
+      if (!form) continue;
+      const labels = Array.from(form.querySelectorAll('label.v-label, label')).map((l) => normalizeBn(l.textContent || ''));
+      const hasNameBn = labels.some((t) => t.includes('নাম') && t.includes('বাংলা'));
+      const hasNid = labels.some((t) => t.includes('এনআইডি') || t.includes('nid'));
+      const hasReason = labels.some((t) => t.includes('মন্তব্য') || t.includes('কারণ'));
+      const hasMembers = labels.some((t) => t.includes('পরিবারের সদস্য সংখ্যা'));
+      if (hasNameBn && (hasReason || (isNotListedPage && (hasNid || hasMembers)))) {
+        return dlg;
+      }
+    }
+    return null;
+  }
+
+  function collectNotListedDialogInputs(dialogEl) {
+    const out = {};
+    if (!dialogEl || typeof dialogEl.querySelectorAll !== 'function') return out;
+    const form = dialogEl.querySelector('form.v-form, form') || dialogEl;
+    const wrappers = Array.from(form.querySelectorAll('.v-input'));
+    for (const wrap of wrappers) {
+      const lblEl = wrap.querySelector('label.v-label, label');
+      const ctrl = wrap.querySelector('textarea, input:not([type="hidden"])');
+      if (!lblEl || !ctrl || ctrl.disabled || ctrl.readOnly) continue;
+      const lbl = normalizeBn(lblEl.textContent || '');
+      if (!out.fatherBn && lbl.includes('পিতার নাম')) out.fatherBn = ctrl;
+      else if (!out.motherBn && lbl.includes('মাতার নাম')) out.motherBn = ctrl;
+      else if (!out.spouseBn && (lbl.includes('স্বামীর নাম') || lbl.includes('স্বামী'))) out.spouseBn = ctrl;
+      else if (!out.nameBn && lbl.includes('নাম') && lbl.includes('বাংলা')) out.nameBn = ctrl;
+      else if (!out.nid && (lbl.includes('এনআইডি') || lbl.includes('nid'))) out.nid = ctrl;
+      else if (!out.dob && (lbl.includes('জন্ম তারিখ') || lbl.includes('dob'))) out.dob = ctrl;
+      else if (!out.mobile && (lbl.includes('মোবাইল') || lbl.includes('mobile'))) out.mobile = ctrl;
+      else if (!out.members && lbl.includes('পরিবারের সদস্য সংখ্যা')) out.members = ctrl;
+      else if (!out.detailAddress && lbl.includes('বিস্তারিত ঠিকানা')) out.detailAddress = ctrl;
+      else if (!out.reason && (lbl.includes('মন্তব্য') || lbl.includes('কারণ'))) out.reason = ctrl;
+    }
+    return out;
+  }
+
+  function fillNotListedEntryDialog(rawData, dialogEl = null, opts = {}) {
+    const dlg = dialogEl || getActiveNotListedDialog();
+    if (!dlg || !rawData) return 0;
+    const data = typeof normalizeApplicantPayload === 'function' ? normalizeApplicantPayload(rawData) : rawData;
+    const fields = collectNotListedDialogInputs(dlg);
+    const overwrite = opts.overwriteExisting !== false;
+    const valOpts = overwrite ? { ignoreUserGuard: true } : { respectNonEmpty: true };
+    let count = 0;
+
+    const setField = (inp, val, customOpts = valOpts) => {
+      const clean = String(val ?? '').trim();
+      if (!inp || !clean) return false;
+      if (typeof setReactiveValue === 'function') {
+        if (setReactiveValue(inp, clean, customOpts)) { count++; return true; }
+        return false;
+      }
+      inp.value = clean;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      count++;
+      return true;
+    };
+
+    const nameBn = String(data.name_bn || rawData.applicantNameBn || rawData.ladyName || '').trim()
+      || (data.name_en && typeof transliterateEnToBn === 'function' ? transliterateEnToBn(data.name_en) : '');
+    setField(fields.nameBn, nameBn);
+
+    let fatherBn = String(data.father_name_bn || rawData.fatherNameBn || '').trim();
+    let spouseBn = String(data.spouse_name_bn || rawData.spouseNameBn || rawData.husbandNameBn || '').trim();
+    if (!spouseBn && fatherBn && /^(?:স্বামী|husband)\s*[:：\-]/i.test(fatherBn)) {
+      spouseBn = fatherBn.replace(/^(?:স্বামী|husband)\s*[:：\-]\s*/i, '').trim();
+      fatherBn = '';
+    }
+    setField(fields.fatherBn, fatherBn);
+    setField(fields.motherBn, String(data.mother_name_bn || rawData.motherNameBn || '').trim());
+    setField(fields.spouseBn, spouseBn);
+
+    const resolvedDoc = typeof resolveDocNumberAndType === 'function' ? resolveDocNumberAndType(data) : { docNumber: '' };
+    const nidDigits = normalizeDigits(String(resolvedDoc.docNumber || data.nid_number || data.doc_number || rawData.canonicalDocNumber || rawData.nid_number || '')).replace(/[^0-9]/g, '');
+    setField(fields.nid, nidDigits);
+
+    const rawDob = String(data.dob || rawData.dob || '').trim();
+    const parsedDob = typeof parseFlexibleDobToUtcDate === 'function' ? parseFlexibleDobToUtcDate(rawDob) : { iso: '' };
+    setField(fields.dob, parsedDob.iso || rawDob);
+
+    const mobRaw = String(data.mobile_number || rawData.mobileNumber || rawData.mobile_number || rawData.contactPhone || '').trim();
+    const mobClean = typeof normalizeMobileNumber === 'function' ? normalizeMobileNumber(mobRaw) : normalizeDigits(mobRaw).replace(/[^0-9]/g, '');
+    setField(fields.mobile, mobClean);
+
+    const memNum = Number(rawData.memberCount ?? rawData.member_count ?? data.total_members ?? 0);
+    if (Number.isFinite(memNum) && memNum > 0) {
+      setField(fields.members, String(Math.round(memNum)));
+    }
+
+    const savedAddr = typeof getSavedAddressConfig === 'function' ? getSavedAddressConfig() : {};
+    const detailAddr = String(
+      rawData.detailAddress || rawData.address || data.address_bn || data.address ||
+      [rawData.village || data.village || savedAddr.village || '', rawData.postcode || savedAddr.postcode || ''].filter(Boolean).join(', ')
+    ).trim();
+    setField(fields.detailAddress, detailAddr, { respectNonEmpty: true });
+
+    const reasonText = String(rawData.reason || rawData.fixNote || rawData.notes || '').trim();
+    if (reasonText) {
+      setField(fields.reason, reasonText, { respectNonEmpty: true });
+    }
+    return count;
+  }
+
+  function enhanceNotListedDialog() {
+    const dlg = getActiveNotListedDialog();
+    if (!dlg) return false;
+    const form = dlg.querySelector('form.v-form, form');
+    if (!form) return false;
+    if (form.querySelector('#fc-bm-not-listed-toolbar')) return true;
+
+    const bar = document.createElement('div');
+    bar.id = 'fc-bm-not-listed-toolbar';
+    bar.style.cssText = 'margin-bottom:14px;padding:10px 12px;border-radius:10px;background:linear-gradient(135deg,#ecfeff 0%,#eff6ff 100%);border:1.5px solid #38bdf8;display:flex;flex-direction:column;gap:8px;font-family:"Hind Siliguri","Noto Sans Bengali",-apple-system,sans-serif;font-size:12px;color:#0f172a;';
+    bar.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+        <strong style="color:#0c4a6e;font-size:12.5px;">📸 বাদ পড়া তালিকা — NID স্ক্যান ও অটো-ফিল</strong>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button type="button" data-nl-act="open_scan" style="background:linear-gradient(135deg,#0f766e,#0284c7);color:#fff;border:none;border-radius:7px;padding:5px 10px;font-size:11.5px;font-weight:800;cursor:pointer;">📷 ক্যামেরা / AI স্ক্যান</button>
+          <button type="button" data-nl-act="pick_file" style="background:#1d4ed8;color:#fff;border:none;border-radius:7px;padding:5px 10px;font-size:11.5px;font-weight:700;cursor:pointer;">📁 ছবি/PDF স্ক্যান</button>
+          <button type="button" data-nl-act="apply_last" style="background:#fff;color:#0f766e;border:1.5px solid #0f766e;border-radius:7px;padding:5px 9px;font-size:11px;font-weight:800;cursor:pointer;">⚡ শেষ স্ক্যান বসান</button>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;position:relative;">
+        <input type="text" id="fc-bm-nl-srv-search" placeholder="📡 আমার সার্ভার থেকে খুঁজুন (নাম, NID বা মোবাইল)..." style="flex:1 1 200px;padding:6px 9px;border:1.5px solid #93c5fd;border-radius:7px;background:#fff;font-size:11.5px;color:#0f172a;">
+        <div id="fc-bm-nl-srv-results" style="display:none;width:100%;max-height:150px;overflow-y:auto;background:#fff;border:1px solid #cbd5e1;border-radius:7px;padding:4px;box-shadow:0 4px 12px rgba(15,23,42,0.12);"></div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+        <span style="font-size:10.5px;font-weight:800;color:#475569;">দ্রুত কারণ:</span>
+        ${NOT_LISTED_QUICK_REASONS.map((r) => `<button type="button" data-nl-reason="${escapeHtml(r)}" style="background:#fff;color:#334155;border:1px solid #cbd5e1;border-radius:999px;padding:2px 8px;font-size:10.5px;font-weight:700;cursor:pointer;">+ ${escapeHtml(r)}</button>`).join('')}
+      </div>
+    `;
+    form.insertBefore(bar, form.firstChild);
+
+    const srvSearch = bar.querySelector('#fc-bm-nl-srv-search');
+    const srvResults = bar.querySelector('#fc-bm-nl-srv-results');
+    const renderSrvMatches = () => {
+      if (!srvSearch || !srvResults) return;
+      const q = normalizeDigits(srvSearch.value || '').trim().toLowerCase();
+      if (!q || q.length < 2) { srvResults.style.display = 'none'; srvResults.innerHTML = ''; return; }
+      const apps = (portalTableServerCache.apps && portalTableServerCache.apps.length >= topQueueApps.length) ? portalTableServerCache.apps : topQueueApps;
+      const houses = portalTableServerCache.houses || [];
+      const matches = [];
+      for (const a of apps) {
+        if (!a) continue;
+        const hay = normalizeDigits(`${a.applicantNameBn} ${a.applicantNameEn} ${a.canonicalDocNumber} ${a.mobileNumber} ${a.village}`).toLowerCase();
+        if (hay.includes(q)) matches.push({ kind: 'app', item: a, label: a.applicantNameBn || a.applicantNameEn || 'নাম নেই', nid: a.canonicalDocNumber || '', sub: `${a.village || ''} • ${a.mobileNumber || ''} • ${a.queueStatus || ''}` });
+        if (matches.length >= 8) break;
+      }
+      if (matches.length < 8) {
+        for (const h of houses) {
+          if (!h) continue;
+          const nid = normalizeDigits(h.nid_number || h.nid || String(h.docId || '').replace(/^nid_/, '')).replace(/[^0-9]/g, '');
+          if (nid && matches.some((m) => m.nid === nid)) continue;
+          const hay = normalizeDigits(`${h.ladyName} ${h.primary_lady_name_bn} ${nid} ${h.mobile_number} ${h.village}`).toLowerCase();
+          if (hay.includes(q)) matches.push({ kind: 'house', item: h, label: h.ladyName || h.primary_lady_name_bn || 'নাম নেই', nid, sub: `🏠 ম্যাপ • ${h.village || ''} • ${h.survey_status || ''}` });
+          if (matches.length >= 8) break;
+        }
+      }
+      if (!matches.length) {
+        srvResults.style.display = 'block';
+        srvResults.innerHTML = '<div style="padding:5px 8px;color:#64748b;font-size:11px;">সার্ভারে কোনো মিল পাওয়া যায়নি।</div>';
+        return;
+      }
+      srvResults.style.display = 'block';
+      srvResults.innerHTML = matches.map((m, i) => `
+        <button type="button" data-nl-srv-pick="${i}" style="width:100%;text-align:left;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:5px 8px;margin-bottom:3px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px;">
+          <span><b>${escapeHtml(m.label)}</b> <code style="color:#0369a1;">${escapeHtml(m.nid || '-')}</code><br><small style="color:#64748b;">${escapeHtml(m.sub)}</small></span>
+          <span style="color:#0f766e;font-weight:800;">⚡ বসাও</span>
+        </button>
+      `).join('');
+      srvResults._matches = matches;
+    };
+
+    if (srvSearch) {
+      srvSearch.addEventListener('focus', () => { fetchPortalTableServerData(false).catch(() => {}); });
+      srvSearch.addEventListener('input', renderSrvMatches);
+    }
+
+    bar.addEventListener('click', (e) => {
+      const pickBtn = e.target.closest('[data-nl-srv-pick]');
+      if (pickBtn && srvResults?._matches) {
+        const picked = srvResults._matches[Number(pickBtn.getAttribute('data-nl-srv-pick'))];
+        if (picked) {
+          const src = picked.kind === 'app'
+            ? {
+                name_bn: picked.item.applicantNameBn || picked.item.payload?.step2?.nameBn || '',
+                name_en: picked.item.applicantNameEn || picked.item.payload?.step2?.nameEn || '',
+                father_name_bn: picked.item.payload?.step2?.fatherNameBn || '',
+                mother_name_bn: picked.item.payload?.step2?.motherNameBn || '',
+                spouse_name_bn: picked.item.payload?.step2?.spouseNameBn || '',
+                nid_number: picked.item.canonicalDocNumber || '',
+                dob: picked.item.dob || picked.item.payload?.step1?.dob || '',
+                mobile_number: picked.item.mobileNumber || picked.item.payload?.step2?.mobile || '',
+                memberCount: picked.item.memberCount || 0,
+                village: picked.item.village || picked.item.payload?.step4?.village || '',
+                postcode: picked.item.postcode || picked.item.payload?.step4?.postcode || '',
+                reason: picked.item.fixNote || ''
+              }
+            : {
+                name_bn: picked.item.ladyName || picked.item.primary_lady_name_bn || '',
+                nid_number: picked.nid || '',
+                mobile_number: picked.item.mobile_number || picked.item.contactPhone || '',
+                village: picked.item.village || '',
+                reason: picked.item.notes || ''
+              };
+          const filled = fillNotListedEntryDialog(src, dlg, { overwriteExisting: true });
+          srvResults.style.display = 'none';
+          if (srvSearch) srvSearch.value = '';
+          showToast(`✅ সার্ভার থেকে ${toBnDigits(filled)}টি তথ্য ফর্মে বসানো হয়েছে (${picked.label})!`);
+        }
+        return;
+      }
+
+      const rBtn = e.target.closest('[data-nl-reason]');
+      if (rBtn) {
+        const reason = rBtn.getAttribute('data-nl-reason') || '';
+        const fields = collectNotListedDialogInputs(dlg);
+        if (fields.reason && reason) {
+          const cur = String(fields.reason.value || '').trim();
+          const next = cur && !cur.includes(reason) ? `${cur}; ${reason}` : reason;
+          setReactiveValue(fields.reason, next, { ignoreUserGuard: true });
+          showToast(`✅ কারণ যুক্ত হয়েছে: ${reason}`);
+        }
+        return;
+      }
+
+      const actBtn = e.target.closest('[data-nl-act]');
+      if (!actBtn) return;
+      const act = actBtn.getAttribute('data-nl-act');
+      if (act === 'open_scan') {
+        if (typeof setScanTarget === 'function') setScanTarget('self');
+        if (typeof openAssistantModalForTab === 'function') openAssistantModalForTab({ targetType: 'self', initialTab: 'scan' });
+      } else if (act === 'pick_file') {
+        if (typeof setScanTarget === 'function') setScanTarget('self');
+        if (typeof openAssistantModalForTab === 'function') openAssistantModalForTab({ targetType: 'self', initialTab: 'scan' });
+        setTimeout(() => { document.getElementById('fc-bm-file-input')?.click(); }, 120);
+      } else if (act === 'apply_last') {
+        if (!lastExtractedData) {
+          showToast('⚠️ কোনো স্ক্যানকৃত ডাটা পাওয়া যায়নি — আগে "📷 ক্যামেরা / AI স্ক্যান" চাপুন।');
+          return;
+        }
+        const filled = fillNotListedEntryDialog(lastExtractedData, dlg, { overwriteExisting: true });
+        showToast(`✅ শেষ স্ক্যান থেকে ${toBnDigits(filled)}টি তথ্য বসানো হয়েছে!`);
+      }
+    });
+    return true;
   }
 
   function triggerCsvFileDownload(csvText, filename) {
@@ -30245,6 +31081,8 @@ ${JSON.stringify(sourceOnly)}`;
           syncAllVisiblePortalRowsToServer();
         } else if (a === 'csv') {
           openPortalCsvExportModal();
+        } else if (a === 'not_submitted_18') {
+          openNotSubmitted18PlusModal();
         } else if (a === 'open_map') {
           window.open(`https://familycard-10n.pages.dev/?room=${encodeURIComponent(roomCode)}#map`, '_blank', 'noopener,noreferrer');
         }
@@ -30274,6 +31112,7 @@ ${JSON.stringify(sourceOnly)}`;
           ${filters.map(([k, lbl]) => `<button type="button" class="fc-bm-tbl-fbtn ${portalTableActiveFilter === k ? 'active' : ''}" data-fc-tbl-filter="${k}">${lbl}</button>`).join('')}
           ${unsyncedRows > 0 ? `<button type="button" class="fc-bm-tbl-fbtn sync-all" data-fc-tbl-bar-act="sync_all">⚡ পেজের সব সিঙ্ক (${toBnDigits(unsyncedRows)})</button>` : ''}
           <button type="button" class="fc-bm-tbl-fbtn action" data-fc-tbl-bar-act="refresh">🔄 রিফ্রেশ</button>
+          <button type="button" class="fc-bm-tbl-fbtn sync-all" data-fc-tbl-bar-act="not_submitted_18">⏳ জমা বাকি (১৮+)</button>
           <button type="button" class="fc-bm-tbl-fbtn" data-fc-tbl-bar-act="csv">📥 CSV এক্সপোর্ট</button>
           <button type="button" class="fc-bm-tbl-fbtn" data-fc-tbl-bar-act="open_map">🗺️ ম্যাপ</button>
         </div>
@@ -30432,6 +31271,7 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(false);
+    if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
     if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
     if (typeof checkPortalDraftAndMemberDbProtections === 'function') checkPortalDraftAndMemberDbProtections(false);
     const curFid = scrapeFamilyId() || '';

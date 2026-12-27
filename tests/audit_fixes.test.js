@@ -11162,4 +11162,178 @@ test('Multi-Page & Per-Status CSV Export Center: Formula-Injection Guard, Pagina
   assert.match(appJsSrc, /function openObserverCsvExportModal\(/);
   assert.match(indexHtmlSrc, /id="obsCsvExportModal"/);
   assert.match(indexHtmlSrc, /id="obsCsvExportModalBody"/);
+
+  // 4. Not Submitted Yet (Valid NID + 18+ Age + Locations) in Bookmarklet & Extension
+  const nsCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'toBnDigits',
+    'encodePlusCode',
+    'PORTAL_BN_MONTH_MAP',
+    'parseBnPortalDateToIso',
+    'isValidTableCoord',
+    'buildServerPortalLookupIndex',
+    'resolvePortalRowServerInfo',
+    'csvSafeCell',
+    'parseFlexibleDobToUtcDate',
+    'validateAdultNid18Plus',
+    'collectNotSubmitted18PlusApps',
+    'buildNotSubmitted18PlusCsv'
+  ], 'script');
+  const nsCtx = createSandbox({});
+  vm.runInContext(nsCode, nsCtx);
+
+  const asOf = new Date('2026-12-27T00:00:00Z');
+  // Valid adult 10-digit Smart NID + 18+ DOB
+  const ok10 = nsCtx.validateAdultNid18Plus('1912913801', '03/04/1952', asOf);
+  assert.equal(ok10.valid, true);
+  assert.equal(ok10.nidKind, 'smart_10');
+  assert.equal(ok10.age, 74);
+
+  // Reject under-18 minor even with 10-digit ID
+  const minor = nsCtx.validateAdultNid18Plus('1912913802', '2012-05-01', asOf);
+  assert.equal(minor.valid, false);
+  assert.equal(minor.reason, 'under_18');
+
+  // Reject 17-digit child BRC (prefix 2023 > 2026-18)
+  const childBrc = nsCtx.validateAdultNid18Plus('20238217335108670', '2002-10-15', asOf);
+  assert.equal(childBrc.valid, false);
+  assert.equal(childBrc.reason, 'child_brc_under_18');
+
+  // Reject Unix timestamp auto-draft ID
+  const tsDraft = nsCtx.validateAdultNid18Plus('17970554036338', '', asOf);
+  assert.equal(tsDraft.valid, false);
+  assert.equal(tsDraft.reason, 'timestamp_draft_id');
+
+  // Collect unsubmitted 18+ apps with merged house GPS & duplicate-mobile detection
+  const nsApps = [
+    { appId: 'APP_1912913801', canonicalDocNumber: '1912913801', applicantNameBn: 'অঞ্জলী', dob: '03/04/1952', queueStatus: 'queued', village: 'বসাকুষ্টিয়া', collectorName: 'সজীব', mobileNumber: '01816336237' },
+    { appId: 'APP_9112920443', canonicalDocNumber: '9112920443', applicantNameBn: 'হাচিনা খাতুন', dob: '1987-04-03', queueStatus: 'submitted', govFamilyId: '2723727331', mobileNumber: '01989877096' },
+    { appId: 'APP_20238217335108670', canonicalDocNumber: '20238217335108670', applicantNameBn: 'শিশু বিআরসি', dob: '2002-10-15', queueStatus: 'queued' },
+    { appId: 'DRAFT_1797055403633_8xll', canonicalDocNumber: '17970554036338', applicantNameBn: '', queueStatus: 'draft' },
+    { appId: 'APP_2812926315', canonicalDocNumber: '2812926315', applicantNameBn: 'আবিরন নেছা', dob: '02/07/1959', queueStatus: 'submitted', govFamilyId: '', village: 'বসাকুষ্টিয়া', collectorName: 'আফ্রিদী' }
+  ];
+  const nsHouses = [
+    { docId: 'nid_1912913801', nid_number: '1912913801', lat: 23.773257, lng: 89.320394, accuracy: 5, village: 'বসাকুষ্টিয়া' }
+  ];
+  const scraped = {
+    migration_drafts: { rows: [{ rowData: { docNumber: '2812926315', canonicalDocNumber: '2812926315', progressText: '৫/১০' } }] }
+  };
+  const nsOut = nsCtx.collectNotSubmitted18PlusApps(nsApps, nsHouses, [], scraped, asOf);
+  assert.equal(nsOut.length, 2, 'Must keep only 2 valid 18+ unsubmitted NIDs (excluding Gov-ID submitted, child BRC, and blank timestamp draft)');
+  assert.equal(nsOut[0].nid, '1912913801');
+  assert.equal(nsOut[0].hasLocation, true);
+  assert.match(nsOut[0].mapsUrl, /23\.773257,89\.320394/);
+  assert.equal(nsOut[1].nid, '2812926315');
+  assert.match(nsOut[1].portalDraftLabel, /স্থানান্তরিত ড্রাফট/);
+
+  const nsCsv = nsCtx.buildNotSubmitted18PlusCsv(nsOut);
+  assert.ok(nsCsv.startsWith('\uFEFF'));
+  assert.ok(nsCsv.includes('1912913801') && nsCsv.includes('23.773257') && nsCsv.includes('অঞ্জলী'));
+
+  assert.match(bmSrc, /data-tq-filter="not_submitted_18"/);
+  assert.match(bmSrc, /data-fc-tbl-bar-act="not_submitted_18"/);
+  assert.match(bmSrc, /function openNotSubmitted18PlusModal\(/);
+  assert.match(extSrc, /data-etq-filter="not_submitted_18"/);
+  assert.match(extSrc, /data-fc-ext-bar="not_submitted_18"/);
+  assert.match(extSrc, /function openExtNotSubmitted18PlusModal\(/);
+
+  // 5. Not-Listed (তালিকাভুক্ত নয় তালিকা / বাদ পড়া) Dialog Scanner & Auto-Fill
+  const nlCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'PORTAL_BN_MONTH_MAP',
+    'parseBnPortalDateToIso',
+    'parseFlexibleDobToUtcDate',
+    'getActiveNotListedDialog',
+    'collectNotListedDialogInputs',
+    'fillNotListedEntryDialog'
+  ], 'script');
+  const nlCtx = createSandbox({
+    Event: class { constructor(t) { this.type = t; } },
+    location: { pathname: '/online-application-family-card/not-listed' },
+    getSavedAddressConfig: () => ({ village: 'বসাকুষ্টিয়া', postcode: '7721' })
+  });
+  vm.runInContext(nlCode, nlCtx);
+
+  const makeMockField = (labelText, opts = {}) => {
+    const ctrl = {
+      value: opts.initial || '',
+      disabled: Boolean(opts.disabled),
+      readOnly: Boolean(opts.readOnly),
+      events: [],
+      dispatchEvent(ev) { this.events.push(ev.type); }
+    };
+    return {
+      ctrl,
+      wrapper: {
+        querySelector: (sel) => {
+          if (sel.includes('label')) return { textContent: labelText };
+          if (sel.includes('textarea') || sel.includes('input')) return ctrl;
+          return null;
+        }
+      }
+    };
+  };
+  const fName = makeMockField('নাম (বাংলা) *');
+  const fFather = makeMockField('পিতার নাম (বাংলা)');
+  const fMother = makeMockField('মাতার নাম (বাংলা)');
+  const fSpouse = makeMockField('স্বামীর নাম (বাংলা)');
+  const fNid = makeMockField('এনআইডি');
+  const fDob = makeMockField('জন্ম তারিখ');
+  const fMobile = makeMockField('মোবাইল');
+  const fMembers = makeMockField('পরিবারের সদস্য সংখ্যা');
+  const fFixedAddr = makeMockField('ঠিকানা (নির্ধারিত এলাকা) *', { readOnly: true, initial: 'ঢাকা, রাজবাড়ী, পাংশা' });
+  const fWard = makeMockField('ওয়ার্ড *', { disabled: true, initial: 'ওয়ার্ড নং ০৭' });
+  const fDetailAddr = makeMockField('বিস্তারিত ঠিকানা (ঐচ্ছিক)');
+  const fReason = makeMockField('মন্তব্য / কারণ');
+  const allWrappers = [fName, fFather, fMother, fSpouse, fNid, fDob, fMobile, fMembers, fFixedAddr, fWard, fDetailAddr, fReason];
+
+  const mockForm = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('label')) return allWrappers.map((w) => w.wrapper.querySelector('label'));
+      if (sel.includes('.v-input')) return allWrappers.map((w) => w.wrapper);
+      return [];
+    }
+  };
+  const mockDlg = {
+    querySelector: (sel) => (sel.includes('form') ? mockForm : null),
+    querySelectorAll: (sel) => mockForm.querySelectorAll(sel)
+  };
+  const mockDoc = {
+    querySelector: (sel) => (sel.includes('#family-card-not-listed-list') ? {} : null),
+    querySelectorAll: (sel) => (sel.includes('.v-dialog') ? [mockDlg] : [])
+  };
+
+  assert.equal(nlCtx.getActiveNotListedDialog(mockDoc), mockDlg, 'Must detect active Not-Listed নতুন এন্ট্রি dialog');
+  const filledCount = nlCtx.fillNotListedEntryDialog({
+    name_bn: 'মোছাঃ ফাতেমা খাতুন',
+    father_name_bn: 'স্বামী: মোঃ করিম মিয়া',
+    mother_name_bn: 'হালিমা খাতুন',
+    nid_number: '১৯৮৭২৩৪৫৬৭',
+    dob: '০৩/০৪/১৯৮৭',
+    mobile_number: '০১৭১১-২২৩৩৪৪',
+    memberCount: 4,
+    reason: 'সিম নিজের এনআইডিতে নয়'
+  }, mockDlg);
+
+  assert.ok(filledCount >= 7, `Must fill all mapped Not-Listed dialog fields (filled=${filledCount})`);
+  assert.equal(fName.ctrl.value, 'মোছাঃ ফাতেমা খাতুন');
+  assert.equal(fFather.ctrl.value, '', 'Husband-prefixed father string must route cleanly to spouse field');
+  assert.equal(fSpouse.ctrl.value, 'মোঃ করিম মিয়া');
+  assert.equal(fMother.ctrl.value, 'হালিমা খাতুন');
+  assert.equal(fNid.ctrl.value, '1987234567');
+  assert.equal(fDob.ctrl.value, '1987-04-03');
+  assert.equal(fMobile.ctrl.value, '01711223344');
+  assert.equal(fMembers.ctrl.value, '4');
+  assert.equal(fDetailAddr.ctrl.value, 'বসাকুষ্টিয়া, 7721');
+  assert.equal(fReason.ctrl.value, 'সিম নিজের এনআইডিতে নয়');
+  assert.equal(fFixedAddr.ctrl.value, 'ঢাকা, রাজবাড়ী, পাংশা', 'Readonly address must never be overwritten');
+  assert.equal(fWard.ctrl.value, 'ওয়ার্ড নং ০৭', 'Disabled ward must never be overwritten');
+
+  assert.match(bmSrc, /function enhanceNotListedDialog\(/);
+  assert.match(bmSrc, /#family-card-not-listed-list/);
+  assert.match(extSrc, /function enhanceExtNotListedDialog\(/);
+  assert.match(extSrc, /function fillExtNotListedEntryDialog\(/);
+  assert.match(extSrc, /#family-card-not-listed-list/);
 });

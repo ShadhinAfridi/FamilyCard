@@ -4360,10 +4360,19 @@ function normalizeStoredSurveyApplication(app = {}, fallbackId = '') {
   const memberCount = num(app.memberCount ?? app.member_count, 0);
   const hasPhotos = Boolean(app.hasPhotos ?? app.has_photos);
   const photoFlags = str(app.photoFlags || app.photo_flags);
-  const village = str(app.village);
-  const lat = app.lat !== undefined && app.lat !== null && app.lat !== '' ? Number(app.lat) : null;
-  const lng = app.lng !== undefined && app.lng !== null && app.lng !== '' ? Number(app.lng) : null;
-  const plusCode = str(app.plusCode || app.plus_code);
+  const s4 = payload.step4 && typeof payload.step4 === 'object' ? payload.step4 : {};
+  const s11Gps = payload.step11_notes?.gps && typeof payload.step11_notes.gps === 'object' ? payload.step11_notes.gps : null;
+  const village = str(app.village || s4.village);
+  const ward = str(app.ward || s4.ward);
+  const union = str(app.union || s4.union);
+  const upazila = str(app.upazila || s4.upazila);
+  const district = str(app.district || s4.district);
+  const postcode = str(app.postcode || s4.postcode);
+  const lat = app.lat !== undefined && app.lat !== null && app.lat !== '' ? Number(app.lat) : (s11Gps && s11Gps.lat !== undefined && s11Gps.lat !== null ? Number(s11Gps.lat) : null);
+  const lng = app.lng !== undefined && app.lng !== null && app.lng !== '' ? Number(app.lng) : (s11Gps && s11Gps.lng !== undefined && s11Gps.lng !== null ? Number(s11Gps.lng) : null);
+  const validLatLng = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+  const plusCode = str(app.plusCode || app.plus_code || s11Gps?.plusCode || s11Gps?.plus_code);
+  const accuracy = Number(app.accuracy ?? s11Gps?.accuracy ?? 0);
   const createdAtMs = num(app.createdAtMs ?? app.created_at_ms, 0);
   const updatedAtMs = num(app.updatedAtMs ?? app.updated_at_ms, 0);
   return {
@@ -4405,9 +4414,16 @@ function normalizeStoredSurveyApplication(app = {}, fallbackId = '') {
     photoFlags,
     photo_flags: photoFlags,
     village,
-    lat: Number.isFinite(lat) ? lat : null,
-    lng: Number.isFinite(lng) ? lng : null,
+    ward,
+    union,
+    upazila,
+    district,
+    postcode,
+    lat: validLatLng ? lat : null,
+    lng: validLatLng ? lng : null,
     plusCode,
+    ...(Number.isFinite(accuracy) && accuracy > 0 ? { accuracy: Math.round(accuracy) } : {}),
+    ...(app.geo_recorded_at ? { geo_recorded_at: String(app.geo_recorded_at) } : {}),
     createdAtMs,
     updatedAtMs,
     payload
@@ -4544,14 +4560,15 @@ app.get('/api/applications', async (req, res) => {
       return res.json({ success: true, exists: Boolean(foundApp), application: foundApp, media, memberMatch, applications: foundApp ? [foundApp] : [] });
     }
 
-    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 120));
+    const liteMode = req.query.lite === '1';
+    const maxAppLimit = liteMode ? 2000 : 500;
+    const limit = Math.min(maxAppLimit, Math.max(1, parseInt(req.query.limit, 10) || 120));
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const statusFilter = String(req.query.status || 'all').trim().toLowerCase();
     const roomFilter = req.query.room ? normalizeRoomCode(req.query.room) : '';
     const collectorFilter = String(req.query.collector || '').trim();
     const dateFilter = String(req.query.date || '').trim();
     const searchFilter = normalizeDigits(String(req.query.q || '').trim()).toLowerCase();
-    const liteMode = req.query.lite === '1';
 
     let allApps = Object.entries(store.apps || {})
       .map(([k, v]) => normalizeStoredSurveyApplication(v, k))
@@ -4666,7 +4683,7 @@ app.get('/api/applications', async (req, res) => {
     }
     if (searchFilter) {
       filtered = filtered.filter((a) => {
-        const hay = normalizeDigits(`${a.applicantNameBn || ''} ${a.applicantNameEn || ''} ${a.canonicalDocNumber || ''} ${a.collectorName || ''} ${a.mobileNumber || ''} ${a.govFamilyId || ''} ${a.village || ''}`).toLowerCase();
+        const hay = normalizeDigits(`${a.applicantNameBn || ''} ${a.applicantNameEn || ''} ${a.canonicalDocNumber || ''} ${a.collectorName || ''} ${a.mobileNumber || ''} ${a.govFamilyId || ''} ${a.village || ''} ${a.ward || ''} ${a.union || ''} ${a.plusCode || ''}`).toLowerCase();
         return hay.includes(searchFilter);
       });
     }

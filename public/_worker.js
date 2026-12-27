@@ -2417,6 +2417,11 @@ function parseSurveyApplicationDoc(doc = {}) {
     const mCnt = Number(doc.memberCount ?? doc.member_count ?? 0) || 0;
     const hPh = Boolean(doc.hasPhotos ?? doc.has_photos);
     const pFlg = String(doc.photoFlags || doc.photo_flags || '');
+    const s4 = payload.step4 && typeof payload.step4 === 'object' ? payload.step4 : {};
+    const s11Gps = payload.step11_notes?.gps && typeof payload.step11_notes.gps === 'object' ? payload.step11_notes.gps : null;
+    const rawLat = doc.lat !== null && doc.lat !== undefined && doc.lat !== '' ? Number(doc.lat) : (s11Gps && s11Gps.lat !== undefined && s11Gps.lat !== null ? Number(s11Gps.lat) : null);
+    const rawLng = doc.lng !== null && doc.lng !== undefined && doc.lng !== '' ? Number(doc.lng) : (s11Gps && s11Gps.lng !== undefined && s11Gps.lng !== null ? Number(s11Gps.lng) : null);
+    const validLatLng = Number.isFinite(rawLat) && Number.isFinite(rawLng) && !(rawLat === 0 && rawLng === 0);
     return {
       appId,
       app_id: appId,
@@ -2455,10 +2460,17 @@ function parseSurveyApplicationDoc(doc = {}) {
       has_photos: hPh,
       photoFlags: pFlg,
       photo_flags: pFlg,
-      village: String(doc.village || ''),
-      lat: doc.lat !== null && doc.lat !== undefined ? Number(doc.lat) : null,
-      lng: doc.lng !== null && doc.lng !== undefined ? Number(doc.lng) : null,
-      plusCode: String(doc.plusCode || doc.plus_code || ''),
+      village: String(doc.village || s4.village || ''),
+      ward: String(doc.ward || s4.ward || ''),
+      union: String(doc.union || s4.union || ''),
+      upazila: String(doc.upazila || s4.upazila || ''),
+      district: String(doc.district || s4.district || ''),
+      postcode: String(doc.postcode || s4.postcode || ''),
+      lat: validLatLng ? rawLat : null,
+      lng: validLatLng ? rawLng : null,
+      plusCode: String(doc.plusCode || doc.plus_code || s11Gps?.plusCode || s11Gps?.plus_code || ''),
+      ...(Number.isFinite(Number(doc.accuracy ?? s11Gps?.accuracy)) && Number(doc.accuracy ?? s11Gps?.accuracy) > 0 ? { accuracy: Math.round(Number(doc.accuracy ?? s11Gps?.accuracy)) } : {}),
+      ...(doc.geo_recorded_at ? { geo_recorded_at: String(doc.geo_recorded_at) } : {}),
       createdAtMs: Number(doc.createdAtMs ?? doc.created_at_ms ?? 0) || 0,
       updatedAtMs: Number(doc.updatedAtMs ?? doc.updated_at_ms ?? 0) || 0,
       ...(doc.ocrStats && typeof doc.ocrStats === 'object' ? { ocrStats: doc.ocrStats } : (payload._ocrStats && typeof payload._ocrStats === 'object' ? { ocrStats: payload._ocrStats } : {})),
@@ -2505,8 +2517,15 @@ function compactAppSummaryEntry(doc = {}) {
       ...(s2.mobile || p.mobileNumber ? { mobile: s2.mobile || p.mobileNumber } : {})
     };
   }
-  if (s4.village || p.village) {
-    lightPayload.step4 = { village: s4.village || p.village || '' };
+  if (s4.village || p.village || s4.ward || p.ward || s4.union || p.union || s4.upazila || p.upazila || s4.postcode || p.postcode) {
+    lightPayload.step4 = {
+      ...(s4.village || p.village ? { village: s4.village || p.village } : {}),
+      ...(s4.ward || p.ward ? { ward: s4.ward || p.ward } : {}),
+      ...(s4.union || p.union ? { union: s4.union || p.union } : {}),
+      ...(s4.upazila || p.upazila ? { upazila: s4.upazila || p.upazila } : {}),
+      ...(s4.district || p.district ? { district: s4.district || p.district } : {}),
+      ...(s4.postcode || p.postcode ? { postcode: s4.postcode || p.postcode } : {})
+    };
   }
   const out = {
     appId: p.appId || '',
@@ -2530,6 +2549,10 @@ function compactAppSummaryEntry(doc = {}) {
     hasPhotos: Boolean(p.hasPhotos),
     photoFlags: p.photoFlags || '',
     village: p.village || '',
+    ...(p.ward ? { ward: p.ward } : {}),
+    ...(p.union ? { union: p.union } : {}),
+    ...(p.upazila ? { upazila: p.upazila } : {}),
+    ...(p.postcode ? { postcode: p.postcode } : {}),
     createdAtMs: Number(p.createdAtMs || 0) || 0,
     updatedAtMs: Number(p.updatedAtMs || 0) || 0
   };
@@ -5649,8 +5672,10 @@ ${JSON.stringify(sourceOnly)}`;
             }, { headers: APP_HEADERS });
           }
 
+          const liteMode = url.searchParams.get('lite') === '1';
           const parsedAppLimit = parseInt(url.searchParams.get('limit') || '120', 10);
-          const limit = Math.min(500, Math.max(1, Number.isFinite(parsedAppLimit) ? parsedAppLimit : 120));
+          const maxAppLimit = liteMode ? 2000 : 500;
+          const limit = Math.min(maxAppLimit, Math.max(1, Number.isFinite(parsedAppLimit) ? parsedAppLimit : 120));
           const parsedPage = parseInt(url.searchParams.get('page') || '1', 10);
           const page = Math.max(1, Number.isFinite(parsedPage) ? parsedPage : 1);
           const statusFilter = String(url.searchParams.get('status') || 'all').trim().toLowerCase();
@@ -5660,7 +5685,6 @@ ${JSON.stringify(sourceOnly)}`;
           const collectorFilter = String(url.searchParams.get('collector') || '').trim();
           const dateFilter = String(url.searchParams.get('date') || '').trim();
           const searchFilter = normalizeDigits(String(url.searchParams.get('q') || '').trim()).toLowerCase();
-          const liteMode = url.searchParams.get('lite') === '1';
 
           let allApps = allAppsRaw.map((a) => parseSurveyApplicationDoc(a));
           if (roomFilter) {
@@ -5779,7 +5803,7 @@ ${JSON.stringify(sourceOnly)}`;
           }
           if (searchFilter) {
             filtered = filtered.filter((a) => {
-              const hay = normalizeDigits(`${a.applicantNameBn || ''} ${a.applicantNameEn || ''} ${a.canonicalDocNumber || ''} ${a.collectorName || ''} ${a.mobileNumber || ''} ${a.govFamilyId || ''} ${a.village || ''}`).toLowerCase();
+              const hay = normalizeDigits(`${a.applicantNameBn || ''} ${a.applicantNameEn || ''} ${a.canonicalDocNumber || ''} ${a.collectorName || ''} ${a.mobileNumber || ''} ${a.govFamilyId || ''} ${a.village || ''} ${a.ward || ''} ${a.union || ''} ${a.plusCode || ''}`).toLowerCase();
               return hay.includes(searchFilter);
             });
           }

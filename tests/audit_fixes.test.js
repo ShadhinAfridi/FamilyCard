@@ -10819,3 +10819,347 @@ test('Security Hardening (Phases 1-3): strict CORS allowlist, security headers/C
   assert.match(readRepoFile('public/online-application-family-card/index.html'), /id="btnOaRevokeAllRoomDevices"/);
   assert.match(readRepoFile('public/online-application-family-card/app.js'), /\/api\/auth\/revoke-room/);
 });
+
+test('Portal Applications List Tables (Drafts, Migration Drafts, Applied, Migrated): Server Info, Locations, Sync & Dashboard Parity', async () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const srvSrc = readRepoFile('server/server.js');
+  const appJsSrc = readRepoFile('app.js');
+  const indexHtmlSrc = readRepoFile('index.html');
+
+  // 1. Extract and test pure Bookmarklet portal table inspector functions in VM sandbox
+  const extracted = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'escapeHtml',
+    'encodePlusCode',
+    'PORTAL_BN_MONTH_MAP',
+    'parseBnPortalDateToIso',
+    'buildPortalTableColumnMap',
+    'extractPortalTableRowData',
+    'isValidTableCoord',
+    'buildServerPortalLookupIndex',
+    'resolvePortalRowServerInfo',
+    'buildPortalRowServerCellHtml',
+    'PORTAL_LIST_STATUS_SPECS',
+    'csvSafeCell',
+    'buildPortalTableCsv'
+  ], 'script');
+  const ctx = createSandbox({});
+  vm.runInContext(extracted, ctx, { filename: 'bookmarklet_table_inspector.js' });
+
+  // 1a. Bengali date parser covers all live portal date formats
+  assert.equal(ctx.parseBnPortalDateToIso('১৯ ডিসে ১৯৮০'), '1980-12-19');
+  assert.equal(ctx.parseBnPortalDateToIso('০৩ এপ্রিল ১৯৮৭'), '1987-04-03');
+  assert.equal(ctx.parseBnPortalDateToIso('০৭ সেপ্টে ১৯৫৮'), '1958-09-07');
+  assert.equal(ctx.parseBnPortalDateToIso('১০ জুলাই ১৯৬০'), '1960-07-10');
+  assert.equal(ctx.parseBnPortalDateToIso('০২ জানু ১৯৩৭'), '1937-01-02');
+
+  // 1b. Build mock table rows matching exact ISPMIS portal DOM (Drafts, Migration Drafts, Applied, Migrated)
+  const makeCell = (text, opts = {}) => ({
+    tagName: 'TD',
+    textContent: text,
+    hasAttribute: (a) => Boolean(opts.attrs && opts.attrs[a]),
+    getAttribute: (a) => (opts.attrs && opts.attrs[a]) || '',
+    querySelector: (sel) => {
+      if (sel === '.font-weight-bold' && opts.bold) return { textContent: opts.bold };
+      if (sel === '.caption' && opts.caption) return { textContent: opts.caption };
+      if (sel === '.v-chip' && opts.chip) return { textContent: opts.chip };
+      if (sel === '.font-weight-medium' && opts.medium) return { textContent: opts.medium };
+      return null;
+    }
+  });
+  const makeHeaderTable = (labels) => ({
+    querySelectorAll: (sel) => sel.includes('thead') ? labels.map((l) => ({
+      textContent: l,
+      hasAttribute: () => false,
+      getAttribute: (a) => (a === 'aria-label' ? l : '')
+    })) : []
+  });
+
+  // Applied table (8 columns)
+  const appliedCols = ctx.buildPortalTableColumnMap(makeHeaderTable(['#', 'আবেদন আইডি', 'আবেদনকারীর নাম', 'পরিচয়পত্র/জন্ম নম্বর', 'জন্ম তারিখ', 'জমার তারিখ', 'যাচাই অবস্থা', 'অ্যাকশন']));
+  assert.equal(appliedCols.portalId, 1);
+  assert.equal(appliedCols.name, 2);
+  assert.equal(appliedCols.doc, 3);
+  assert.equal(appliedCols.dob, 4);
+  assert.equal(appliedCols.verify, 6);
+
+  const appliedTr = {
+    children: [
+      makeCell(' ১ '),
+      makeCell('২৭২৩৭২৭৩৩১', { medium: '২৭২৩৭২৭৩৩১' }),
+      makeCell('হাচিনা খাতুন HACHINA KHATUN', { bold: 'হাচিনা খাতুন', caption: 'HACHINA KHATUN' }),
+      makeCell(' এনআইডি ৯১১২৯২০৪৪৩', { chip: 'এনআইডি', medium: '৯১১২৯২০৪৪৩' }),
+      makeCell('০৩ এপ্রিল ১৯৮৭'),
+      makeCell('২৭ ডিসে ২০২৬'),
+      makeCell('যাচাই হয়নি'),
+      makeCell('প্রিভিউ দেখুন')
+    ]
+  };
+  const appliedRow = ctx.extractPortalTableRowData(appliedTr, appliedCols, 'applied');
+  assert.equal(appliedRow.portalId, '2723727331');
+  assert.equal(appliedRow.docNumber, '9112920443');
+  assert.equal(appliedRow.nameBn, 'হাচিনা খাতুন');
+  assert.equal(appliedRow.dobIso, '1987-04-03');
+
+  // Migrated Draft table (11 columns with ফ্যামিলি কার্ড আইডি + উৎস + অগ্রগতি + শেষ ট্যাব)
+  const migDraftCols = ctx.buildPortalTableColumnMap(makeHeaderTable(['#', 'ফ্যামিলি কার্ড আইডি', 'উৎস', 'আবেদনকারীর নাম', 'পরিচয়পত্র/জন্ম নম্বর', 'জন্ম তারিখ', 'অগ্রগতি', 'শেষ ট্যাব', 'সর্বশেষ আপডেট', 'মন্তব্য', 'অ্যাকশন']));
+  assert.equal(migDraftCols.portalId, 1);
+  assert.equal(migDraftCols.source, 2);
+  assert.equal(migDraftCols.name, 3);
+  assert.equal(migDraftCols.doc, 4);
+  assert.equal(migDraftCols.progress, 6);
+  assert.equal(migDraftCols.lastTab, 7);
+
+  // 1c. Server index matching across apps + houses + cards (including 13<->17 digit NID & member cross-match)
+  const srvApps = [
+    {
+      appId: 'APP_9112920443',
+      canonicalDocNumber: '9112920443',
+      applicantNameBn: 'হাচিনা খাতুন',
+      applicantNameEn: 'HACHINA KHATUN',
+      dob: '1987-04-03',
+      mobileNumber: '01711223344',
+      queueStatus: 'queued',
+      collectorName: 'সজীব <script>',
+      govFamilyId: '',
+      memberCount: 4,
+      readinessPct: 92,
+      photoFlags: 'photo,signature,house',
+      village: 'বসাকুষ্টিয়া',
+      ward: 'ওয়ার্ড নং ০৭',
+      union: 'কলিমহর',
+      postcode: '7721',
+      memberDocs: ['19582611038719194']
+    }
+  ];
+  const srvHouses = [
+    {
+      docId: 'nid_9112920443',
+      nid_number: '9112920443',
+      village: 'বসাকুষ্টিয়া',
+      lat: 23.794512,
+      lng: 89.418224,
+      accuracy: 9,
+      notes: 'উত্তর পাড়া মসজিদের পাশে',
+      survey_status: 'COMPLETED'
+    }
+  ];
+  const idx = ctx.buildServerPortalLookupIndex(srvApps, srvHouses, []);
+  const info = ctx.resolvePortalRowServerInfo(appliedRow, idx, 'applied');
+  assert.equal(info.matched, true);
+  assert.equal(info.hasLocation, true);
+  assert.equal(info.village, 'বসাকুষ্টিয়া');
+  assert.equal(info.ward, 'ওয়ার্ড নং ০৭');
+  assert.equal(info.union, 'কলিমহর');
+  assert.match(info.mapsUrl, /^https:\/\/www\.google\.com\/maps\?q=23\.794512,89\.418224$/);
+  assert.ok(info.plusCode.length >= 8, 'Must compute Plus Code from lat/lng');
+  assert.equal(info.needsSubmittedSync, true, 'Row on /applied with queued server status must flag needsSubmittedSync');
+  assert.equal(info.needsGovIdLink, true, 'Row with portalId and empty server govFamilyId must flag needsGovIdLink');
+
+  // Member cross-match on another portal row
+  const memberRow = { portalId: '9828309141', docNumber: '19582611038719194', canonicalDocNumber: '19582611038719194', nameBn: 'মনোয়ারা খাতুন', dobIso: '1958-09-07', listType: 'applied' };
+  const memberInfo = ctx.resolvePortalRowServerInfo(memberRow, idx, 'applied');
+  assert.equal(memberInfo.matched, false);
+  assert.ok(memberInfo.memberMatch && memberInfo.memberMatch.app.appId === 'APP_9112920443');
+
+  // 1d. XSS-safe cell rendering & CSV export
+  const cellHtml = ctx.buildPortalRowServerCellHtml(appliedRow, info, 'applied');
+  assert.ok(!cellHtml.includes('<script>'), 'Collector name must be HTML-escaped');
+  assert.match(cellHtml, /সজীব &lt;script&gt;/);
+  assert.match(cellHtml, /বসাকুষ্টিয়া, ওয়ার্ড নং ০৭, কলিমহর/);
+  assert.match(cellHtml, /23\.79451, 89\.41822/);
+  assert.match(cellHtml, /data-fc-tbl-act="sync"/);
+  assert.match(cellHtml, /data-fc-tbl-act="gps"/);
+  assert.match(cellHtml, /data-fc-tbl-act="detail"/);
+
+  const csvOut = ctx.buildPortalTableCsv([{ rowData: appliedRow, info }], { title: 'জমাকৃত নতুন এন্ট্রি তালিকা' });
+  assert.ok(csvOut.startsWith('\uFEFF'), 'CSV must start with UTF-8 BOM for Excel Bangla support');
+  assert.match(csvOut, /2723727331/);
+  assert.match(csvOut, /9112920443/);
+  assert.match(csvOut, /23\.794512/);
+  assert.match(csvOut, /https:\/\/www\.google\.com\/maps\?q=23\.794512,89\.418224/);
+
+  // 2. Worker lite=1 2000-row capacity & compact location fields (ward, union, postcode)
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const seeded = {};
+  for (let i = 0; i < 560; i++) {
+    const id = `APP_880000${String(i).padStart(4, '0')}`;
+    seeded[id] = {
+      appId: id,
+      canonicalDocNumber: `880000${String(i).padStart(4, '0')}`,
+      applicantNameBn: `আবেদন ${i}`,
+      queueStatus: 'submitted',
+      govFamilyId: `990000${String(i).padStart(4, '0')}`,
+      roomCode: 'FC-101',
+      village: 'বসাকুষ্টিয়া',
+      ward: 'ওয়ার্ড নং ০৭',
+      union: 'কলিমহর',
+      postcode: '7721',
+      lat: 23.79,
+      lng: 89.41,
+      updatedAtMs: 1735000000000 + i
+    };
+  }
+  const bigR2 = createMockR2Bucket({ 'indexes/apps_summary.json': { apps: seeded } });
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('{}', { status: 404 }) });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const wEnv = { FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV: 'true', FC_ENVIRONMENT: 'development', FC_MEDIA: bigR2, ASSETS: { fetch: async () => new Response('ok') } };
+  const bigRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101&limit=2000&lite=1', {
+    headers: { 'x-fc-room': 'FC-101' }
+  }), wEnv, {});
+  assert.equal(bigRes.status, 200);
+  const bigJson = await bigRes.json();
+  assert.equal(bigJson.applications.length, 560, 'Worker lite=1 must return >500 applications when requested');
+  assert.equal(bigJson.applications[0].ward, 'ওয়ার্ড নং ০৭');
+  assert.equal(bigJson.applications[0].union, 'কলিমহর');
+  assert.equal(bigJson.applications[0].postcode, '7721');
+
+  // 3. Server, Extension, and Companion Dashboard parity checks
+  assert.match(srvSrc, /const maxAppLimit = liteMode \? 2000 : 500;/);
+  assert.match(extSrc, /function enhanceExtPortalApplicationsTable\(/);
+  assert.match(extSrc, /function callExtHousesApi\(/);
+  assert.match(appJsSrc, /function resolveObserverAppLocation\(/);
+  assert.match(appJsSrc, /obs-apps-table/);
+  assert.match(indexHtmlSrc, /id="btnObsViewTable"/);
+  assert.match(indexHtmlSrc, /id="btnObsExportCsv"/);
+  assert.match(indexHtmlSrc, /data-obs-loc-filter="has_loc"/);
+});
+
+test('Multi-Page & Per-Status CSV Export Center: Formula-Injection Guard, Pagination Parser, Per-Status Filtering & Cross-Surface Parity', () => {
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+  const appJsSrc = readRepoFile('app.js');
+  const indexHtmlSrc = readRepoFile('index.html');
+
+  // 1. Extract and execute Bookmarklet CSV export helpers
+  const bmCode = extractDeclCode(bmSrc, [
+    'normalizeDigits',
+    'normalizeBn',
+    'toBnDigits',
+    'encodePlusCode',
+    'PORTAL_BN_MONTH_MAP',
+    'parseBnPortalDateToIso',
+    'isValidTableCoord',
+    'PORTAL_LIST_STATUS_SPECS',
+    'SERVER_APP_STATUS_SPECS',
+    'buildServerPortalLookupIndex',
+    'resolvePortalRowServerInfo',
+    'parseVuetifyPaginationText',
+    'csvSafeCell',
+    'buildPortalTableCsv',
+    'buildServerAppsByStatusCsv',
+    'groupPortalRowsByStatus'
+  ], 'script');
+  const ctx = createSandbox({
+    window: { location: { pathname: '/online-application-family-card/applied' } }
+  });
+  vm.runInContext(bmCode, ctx);
+
+  // 1a. Vuetify pagination text parsing (English & Bangla digits)
+  assert.deepEqual({ ...ctx.parseVuetifyPaginationText('1-10 of 552') }, { start: 1, end: 10, total: 552 });
+  assert.deepEqual({ ...ctx.parseVuetifyPaginationText('১১-২০ এর ৭১') }, { start: 11, end: 20, total: 71 });
+  assert.deepEqual({ ...ctx.parseVuetifyPaginationText('—') }, { start: 0, end: 0, total: 0 });
+
+  // 1b. CSV formula-injection guard & RFC-4180 escaping
+  assert.equal(ctx.csvSafeCell('=CMD("calc")'), `"'=CMD(""calc"")"`);
+  assert.equal(ctx.csvSafeCell('+12345'), `'+12345`);
+  assert.equal(ctx.csvSafeCell('-100'), `'-100`);
+  assert.equal(ctx.csvSafeCell('@SUM(A1:A2)'), `'@SUM(A1:A2)`);
+  assert.equal(ctx.csvSafeCell('বসাকুষ্টিয়া, ওয়ার্ড ০৭'), `"বসাকুষ্টিয়া, ওয়ার্ড ০৭"`);
+
+  // 1c. Per-status server CSV filtering (including submitted_no_gid) & house GPS merge
+  const sampleApps = [
+    {
+      appId: 'APP_1', queueStatus: 'submitted', govFamilyId: '2723727331',
+      canonicalDocNumber: '9112920443', applicantNameBn: 'হাচিনা খাতুন', village: 'বসাকুষ্টিয়া',
+      ward: 'ওয়ার্ড নং ০৭', union: 'কলিমহর', collectorName: 'সজীব'
+    },
+    {
+      appId: 'APP_2', queueStatus: 'submitted', govFamilyId: '',
+      canonicalDocNumber: '19901234567890123', applicantNameBn: '=EVIL()', village: 'রামপুর',
+      collectorName: 'আফ্রিদি'
+    },
+    {
+      appId: 'APP_3', queueStatus: 'queued', govFamilyId: '',
+      canonicalDocNumber: '1988123456', applicantNameBn: 'রহিমা বেগম', village: 'পাংশা',
+      lat: 23.795, lng: 89.419, collectorName: 'রফিক'
+    },
+    {
+      appId: 'APP_4', queueStatus: 'needs_fix', govFamilyId: '',
+      canonicalDocNumber: '1995123456', applicantNameBn: 'সালমা খাতুন', fixNote: 'ছবি ঝাপসা'
+    }
+  ];
+  const sampleHouses = [
+    { docId: 'nid_9112920443', nid_number: '9112920443', lat: 23.794512, lng: 89.418224, accuracy: 8, notes: 'মসজিদের পাশে' }
+  ];
+
+  const allRes = ctx.buildServerAppsByStatusCsv(sampleApps, sampleHouses, [], 'all');
+  assert.equal(allRes.count, 4);
+  assert.ok(allRes.csv.startsWith('\uFEFF'));
+  assert.ok(allRes.csv.includes("'=EVIL()"), 'Formula injection in applicant name must be neutralized');
+  assert.ok(allRes.csv.includes('23.794512'), 'House GPS must merge into server status CSV');
+
+  const subNoGidRes = ctx.buildServerAppsByStatusCsv(sampleApps, sampleHouses, [], 'submitted_no_gid');
+  assert.equal(subNoGidRes.count, 1);
+  assert.ok(subNoGidRes.csv.includes('APP_2') && !subNoGidRes.csv.includes('APP_1'));
+
+  const fixRes = ctx.buildServerAppsByStatusCsv(sampleApps, sampleHouses, [], 'needs_fix');
+  assert.equal(fixRes.count, 1);
+  assert.ok(fixRes.csv.includes('APP_4') && fixRes.csv.includes('ছবি ঝাপসা'));
+
+  // 1d. Grouping scraped portal rows by listType, verifyStatus, and serverStatus
+  const grouped = ctx.groupPortalRowsByStatus([
+    { rowData: { listType: 'applied', verifyStatus: 'যাচাইকৃত' }, info: { app: sampleApps[0], queueStatus: 'submitted' } },
+    { rowData: { listType: 'applied', verifyStatus: 'যাচাই হয়নি' }, info: { app: sampleApps[2], queueStatus: 'queued' } },
+    { rowData: { listType: 'drafts', verifyStatus: '' }, info: { app: null, house: sampleHouses[0] } },
+    { rowData: { listType: 'migrated', verifyStatus: 'যাচাইকৃত' }, info: { app: null, house: null, card: null } }
+  ]);
+  assert.equal(grouped.byListType.applied.length, 2);
+  assert.equal(grouped.byListType.drafts.length, 1);
+  assert.equal(grouped.byListType.migrated.length, 1);
+  assert.equal(grouped.byVerifyStatus.verified.length, 2);
+  assert.equal(grouped.byVerifyStatus.unverified.length, 1);
+  assert.equal(grouped.byServerStatus.submitted.length, 1);
+  assert.equal(grouped.byServerStatus.queued.length, 1);
+  assert.equal(grouped.byServerStatus.map_only.length, 1);
+  assert.equal(grouped.byServerStatus.not_on_server.length, 1);
+
+  // 2. Companion Web Dashboard CSV helpers (app.js)
+  const appCode = extractDeclCode(appJsSrc, [
+    'normalizeDigits',
+    'isValidLatLng',
+    'encodePlusCode',
+    'resolveObserverAppLocation',
+    'OBS_SERVER_STATUS_SPECS',
+    'obsCsvSafeCell',
+    'filterObserverAppsByStatusKey',
+    'buildObserverAppsCsv'
+  ]);
+  const appCtx = createSandbox({ surveyHousesMap: new Map([['nid_9112920443', sampleHouses[0]]]) });
+  vm.runInContext(appCode, appCtx);
+  assert.equal(appCtx.obsCsvSafeCell('=1+1'), `'=1+1`);
+  assert.equal(appCtx.filterObserverAppsByStatusKey(sampleApps, 'submitted_no_gid').length, 1);
+  const dashCsv = appCtx.buildObserverAppsCsv(sampleApps, 'submitted');
+  assert.ok(dashCsv.startsWith('\uFEFF'));
+  assert.ok(dashCsv.includes('APP_1') && dashCsv.includes('APP_2') && !dashCsv.includes('APP_3'));
+  assert.ok(dashCsv.includes('23.794512'));
+  assert.ok(dashCsv.includes("'=EVIL()"));
+
+  // 3. Cross-surface parity checks (Bookmarklet, Extension, Web Dashboard)
+  assert.match(bmSrc, /function openPortalCsvExportModal\(/);
+  assert.match(bmSrc, /async function scrapeAllPagesOfCurrentPortalTable\(/);
+  assert.match(bmSrc, /async function scrapeAllPortalListsAllStatuses\(/);
+  assert.match(extSrc, /function extCsvSafeCell\(/);
+  assert.match(extSrc, /function buildExtPortalRowsCsv\(/);
+  assert.match(extSrc, /function buildExtServerAppsByStatusCsv\(/);
+  assert.match(extSrc, /async function scrapeExtAllPagesOfCurrentTable\(/);
+  assert.match(extSrc, /async function scrapeExtAllPortalLists\(/);
+  assert.match(extSrc, /function openExtPortalCsvExportModal\(/);
+  assert.match(appJsSrc, /function openObserverCsvExportModal\(/);
+  assert.match(indexHtmlSrc, /id="obsCsvExportModal"/);
+  assert.match(indexHtmlSrc, /id="obsCsvExportModalBody"/);
+});

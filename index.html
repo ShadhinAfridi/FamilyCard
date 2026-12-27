@@ -542,6 +542,9 @@
             <div id="obsCollectorBreakdown" style="font-size:0.78rem; color:#475569; margin-top:3px;">তথ্য লোড হচ্ছে...</div>
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" id="btnObsViewTable" class="btn btn-primary btn-sm">📊 টেবিল</button>
+            <button type="button" id="btnObsViewCards" class="btn btn-outline btn-sm">🗂️ কার্ড</button>
+            <button type="button" id="btnObsExportCsv" class="btn btn-outline btn-sm">📥 CSV এক্সপোর্ট</button>
             <a href="/online-application-family-card" class="btn btn-secondary btn-sm" style="text-decoration:none;">➕ নতুন আবেদন</a>
             <button type="button" id="btnRefreshObserver" class="btn btn-outline btn-sm">🔄 রিফ্রেশ</button>
           </div>
@@ -549,7 +552,7 @@
 
         <div class="search-input-wrap" style="margin-bottom:8px;">
           <span class="search-icon" aria-hidden="true">🔍</span>
-          <input type="text" id="obsSearchInput" placeholder="নাম, NID/BRC, মোবাইল বা সংগ্রহকারীর নাম খুঁজুন...">
+          <input type="text" id="obsSearchInput" placeholder="নাম, NID/BRC, মোবাইল, গ্রাম, ওয়ার্ড বা সংগ্রহকারীর নাম খুঁজুন...">
           <button type="button" id="btnClearObsSearch" class="search-clear-btn" aria-label="খোঁজা মুছুন" style="display:none;">✕</button>
         </div>
 
@@ -560,6 +563,9 @@
           <button type="button" class="filter-chip" data-obs-filter="needs_fix">⚠️ সংশোধন</button>
           <button type="button" class="filter-chip chip-done" data-obs-filter="submitted">✅ সম্পন্ন</button>
           <button type="button" class="filter-chip" data-obs-filter="draft">📝 ড্রাফট</button>
+          <button type="button" class="filter-chip" data-obs-loc-filter="all">🗺️ সব লোকেশন</button>
+          <button type="button" class="filter-chip" data-obs-loc-filter="has_loc">📍 GPS আছে</button>
+          <button type="button" class="filter-chip" data-obs-loc-filter="no_loc">⚠️ GPS নেই</button>
         </div>
 
         <div id="obsApplicationsFeed" class="house-list-feed">
@@ -567,6 +573,23 @@
         </div>
       </section>
     </div> <!-- End of #viewObserver -->
+
+    <!-- Per-Status CSV Export Center Modal -->
+    <div id="obsCsvExportModal" class="fc-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="obsCsvModalTitle" style="display: none;">
+      <div class="fc-modal-box">
+        <div class="fc-modal-hdr">
+          <div class="hdr-title-group">
+            <span class="icon" aria-hidden="true">📥</span>
+            <div>
+              <h3 id="obsCsvModalTitle">CSV এক্সপোর্ট সেন্টার (প্রতিটি স্ট্যাটাস ও লোকেশনসহ)</h3>
+              <p>সব আবেদন একত্রে অথবা প্রতিটি স্ট্যাটাস অনুযায়ী আলাদা CSV ডাউনলোড করুন</p>
+            </div>
+          </div>
+          <button type="button" id="btnCloseObsCsvModal" class="modal-close-btn" aria-label="বন্ধ করুন">✕</button>
+        </div>
+        <div class="fc-modal-body" id="obsCsvExportModalBody"></div>
+      </div>
+    </div>
 
     <!-- Quick House Check & Location Tagger Modal -->
     <div id="quickHouseModal" class="fc-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="quickHouseModalTitle" style="display: none;">

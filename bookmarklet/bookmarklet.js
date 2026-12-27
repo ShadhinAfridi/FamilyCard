@@ -24785,6 +24785,8 @@ ${JSON.stringify(sourceOnly)}`;
       try { localStorage.setItem(FC_ROOM_DOC_HASHES_KEY, JSON.stringify(govHashes)); } catch (_) {}
       reconcileActiveLocked(topQueueApps);
       renderTopQueueBar();
+      if (typeof markPortalTableIndexDirty === 'function') markPortalTableIndexDirty();
+      if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(false);
       const tab0ForAuto = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
       let autoNextPending = false;
       try {
@@ -28474,6 +28476,9 @@ ${JSON.stringify(sourceOnly)}`;
   const FC_BM_MODAL_IDS = [
     'fc-s3-cam-modal',
     'fc-bm-nidref-lightbox',
+    'fc-bm-tbl-detail-modal',
+    'fc-bm-tbl-gps-modal',
+    'fc-bm-tbl-export-modal',
     'fc-bm-house-modal',
     'fc-bm-members-modal',
     'fc-bm-timer-modal',
@@ -28481,6 +28486,1801 @@ ${JSON.stringify(sourceOnly)}`;
     'fc-bm-summary-modal',
     'fc-bm-modal'
   ];
+
+  // ==========================================================================
+  // 📋 SECTION 12B: PORTAL LIST TABLES — SERVER INFO & LOCATIONS INSPECTOR
+  // Works on /drafts, /migration-drafts, /applied, /migrated & /not-listed
+  // ==========================================================================
+  const PORTAL_BN_MONTH_MAP = {
+    'জানু': 1, 'জানুয়ারি': 1, 'জানুয়ারি': 1, 'jan': 1, 'january': 1,
+    'ফেব্রু': 2, 'ফেব্রুয়ারি': 2, 'ফেব্রুয়ারি': 2, 'feb': 2, 'february': 2,
+    'মার্চ': 3, 'মার': 3, 'mar': 3, 'march': 3,
+    'এপ্রিল': 4, 'এপ্রি': 4, 'apr': 4, 'april': 4,
+    'মে': 5, 'may': 5,
+    'জুন': 6, 'jun': 6, 'june': 6,
+    'জুলাই': 7, 'জুল': 7, 'jul': 7, 'july': 7,
+    'আগস্ট': 8, 'আগ': 8, 'aug': 8, 'august': 8,
+    'সেপ্টে': 9, 'সেপ্টেম্বর': 9, 'সেপ্ট': 9, 'sep': 9, 'sept': 9, 'september': 9,
+    'অক্টো': 10, 'অক্টোবর': 10, 'অক্ট': 10, 'oct': 10, 'october': 10,
+    'নভে': 11, 'নভেম্বর': 11, 'nov': 11, 'november': 11,
+    'ডিসে': 12, 'ডিসেম্বর': 12, 'dec': 12, 'december': 12
+  };
+
+  function parseBnPortalDateToIso(rawStr = '') {
+    const clean = normalizeDigits(normalizeBn(String(rawStr || ''))).replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const isoM = clean.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+    if (isoM) return `${isoM[1]}-${String(isoM[2]).padStart(2, '0')}-${String(isoM[3]).padStart(2, '0')}`;
+    const dmyM = clean.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (dmyM) return `${dmyM[3]}-${String(dmyM[2]).padStart(2, '0')}-${String(dmyM[1]).padStart(2, '0')}`;
+    const txtM = clean.match(/^(\d{1,2})\s+([^\s\d]+)\s+(\d{4})$/);
+    if (txtM) {
+      const day = Number(txtM[1]);
+      const monTok = txtM[2].toLowerCase().replace(/\.$/, '');
+      const year = Number(txtM[3]);
+      let month = PORTAL_BN_MONTH_MAP[monTok] || 0;
+      if (!month) {
+        for (const [k, v] of Object.entries(PORTAL_BN_MONTH_MAP)) {
+          if (monTok.startsWith(k) || k.startsWith(monTok)) { month = v; break; }
+        }
+      }
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 1900 && year <= 2100) {
+        return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      }
+    }
+    return '';
+  }
+
+  function detectPortalListPageContext(doc = document) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    const roots = [
+      { sel: '#family-card-draft-list', listType: 'drafts', title: 'খসড়া নতুন এন্ট্রি তালিকা', isSubmittedList: false, isMigratedList: false },
+      { sel: '#family-card-halnagad-draft-list', listType: 'migration_drafts', title: 'খসড়া স্থানান্তরিত তালিকা', isSubmittedList: false, isMigratedList: true },
+      { sel: '#family-card-applied-list', listType: 'applied', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', isSubmittedList: true, isMigratedList: false },
+      { sel: '#family-card-migrated-list', listType: 'migrated', title: 'জমাকৃত স্থানান্তরিত তালিকা', isSubmittedList: true, isMigratedList: true },
+      { sel: '#family-card-not-listed', listType: 'not_listed', title: 'তালিকাভুক্ত নয় তালিকা', isSubmittedList: false, isMigratedList: false }
+    ];
+    for (const r of roots) {
+      const rootEl = doc.querySelector(r.sel);
+      if (rootEl) {
+        const wrapEl = rootEl.querySelector('.family-card-table-wrap') || rootEl;
+        const tableEl = wrapEl.querySelector('.v-data-table table, table');
+        if (tableEl) return { ...r, rootEl, wrapEl, tableEl };
+      }
+    }
+    const wrapEl = doc.querySelector('.family-card-table-wrap');
+    const tableEl = wrapEl ? wrapEl.querySelector('.v-data-table table, table') : null;
+    if (!tableEl) return null;
+    const pathStr = String((typeof location !== 'undefined' && location.pathname) || '').toLowerCase();
+    if (pathStr.includes('/migration-drafts')) return { listType: 'migration_drafts', title: 'খসড়া স্থানান্তরিত তালিকা', isSubmittedList: false, isMigratedList: true, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    if (pathStr.includes('/drafts')) return { listType: 'drafts', title: 'খসড়া নতুন এন্ট্রি তালিকা', isSubmittedList: false, isMigratedList: false, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    if (pathStr.includes('/applied')) return { listType: 'applied', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', isSubmittedList: true, isMigratedList: false, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    if (pathStr.includes('/migrated')) return { listType: 'migrated', title: 'জমাকৃত স্থানান্তরিত তালিকা', isSubmittedList: true, isMigratedList: true, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    if (pathStr.includes('/not-listed')) return { listType: 'not_listed', title: 'তালিকাভুক্ত নয় তালিকা', isSubmittedList: false, isMigratedList: false, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    return { listType: 'generic', title: 'আবেদন তালিকা', isSubmittedList: false, isMigratedList: false, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+  }
+
+  function buildPortalTableColumnMap(tableEl) {
+    const map = { serial: -1, portalId: -1, source: -1, name: -1, doc: -1, dob: -1, progress: -1, lastTab: -1, date: -1, verify: -1, comment: -1, action: -1 };
+    if (!tableEl) return map;
+    const ths = Array.from(tableEl.querySelectorAll('thead tr th')).filter((th) => !th.hasAttribute('data-fc-tbl-col'));
+    ths.forEach((th, idx) => {
+      const raw = normalizeBn(th.getAttribute('aria-label') || th.textContent || '').toLowerCase();
+      if (raw === '#' || raw === 'নং' || raw === 'sl') map.serial = idx;
+      else if (raw.includes('আবেদন আইডি') || raw.includes('ফ্যামিলি কার্ড আইডি') || raw.includes('application id') || raw.includes('family card id')) map.portalId = idx;
+      else if (raw === 'উৎস' || raw.includes('source')) map.source = idx;
+      else if (raw.includes('আবেদনকারীর নাম') || raw.includes('নাম') || raw.includes('applicant name')) map.name = idx;
+      else if (raw.includes('পরিচয়পত্র') || raw.includes('পরিচয়পত্র') || raw.includes('জন্ম নম্বর') || raw.includes('nid') || raw.includes('birth')) map.doc = idx;
+      else if (raw.includes('জন্ম তারিখ') || raw.includes('dob') || raw.includes('date of birth')) map.dob = idx;
+      else if (raw.includes('অগ্রগতি') || raw.includes('progress')) map.progress = idx;
+      else if (raw.includes('শেষ ট্যাব') || raw.includes('last tab')) map.lastTab = idx;
+      else if (raw.includes('সর্বশেষ আপডেট') || raw.includes('জমার তারিখ') || raw.includes('স্থানান্তরের তারিখ') || raw.includes('তারিখ') || raw.includes('date')) map.date = idx;
+      else if (raw.includes('যাচাই অবস্থা') || raw.includes('verification') || raw.includes('status')) map.verify = idx;
+      else if (raw.includes('মন্তব্য') || raw.includes('comment')) map.comment = idx;
+      else if (raw.includes('অ্যাকশন') || raw.includes('action')) map.action = idx;
+    });
+    return map;
+  }
+
+  function extractPortalTableRowData(trEl, colMap, listType = 'generic') {
+    if (!trEl) return null;
+    const tds = Array.from(trEl.children).filter((el) => el.tagName === 'TD' && !el.hasAttribute('data-fc-tbl-col'));
+    if (tds.length < 3) return null;
+    const cellAt = (idx) => (idx >= 0 && idx < tds.length ? tds[idx] : null);
+    const cellText = (idx) => normalizeBn(cellAt(idx)?.textContent || '');
+
+    const serial = normalizeDigits(cellText(colMap.serial)).replace(/[^0-9]/g, '');
+    const portalIdRaw = cellText(colMap.portalId);
+    const portalId = normalizeDigits(portalIdRaw).replace(/[^0-9]/g, '');
+    const portalSource = cellText(colMap.source);
+
+    let nameBn = '';
+    let nameEn = '';
+    const nameCell = cellAt(colMap.name);
+    if (nameCell) {
+      const bnEl = nameCell.querySelector('.font-weight-bold');
+      const enEl = nameCell.querySelector('.caption');
+      nameBn = normalizeBn(bnEl?.textContent || '');
+      nameEn = normalizeBn(enEl?.textContent || '');
+      if (!nameBn && !nameEn) nameBn = normalizeBn(nameCell.textContent || '');
+    }
+
+    let docType = 'nid';
+    let docNumber = '';
+    const docCell = cellAt(colMap.doc);
+    if (docCell) {
+      const chipText = normalizeBn(docCell.querySelector('.v-chip')?.textContent || '').toLowerCase();
+      if (chipText.includes('জন্ম') || chipText.includes('birth') || chipText.includes('brc')) docType = 'birth_certificate';
+      const medSpan = docCell.querySelector('.font-weight-medium');
+      const rawDocText = medSpan ? medSpan.textContent : docCell.textContent;
+      docNumber = normalizeDigits(rawDocText || '').replace(/[^0-9]/g, '');
+    }
+
+    const dobText = cellText(colMap.dob);
+    const dobIso = parseBnPortalDateToIso(dobText);
+    const canonicalDocNumber = (docType !== 'birth_certificate' && docNumber.length === 13 && dobIso.length >= 4 && !docNumber.startsWith(dobIso.slice(0, 4)))
+      ? `${dobIso.slice(0, 4)}${docNumber}`
+      : docNumber;
+
+    const progressText = cellText(colMap.progress);
+    const lastTabText = cellText(colMap.lastTab);
+    const dateText = cellText(colMap.date);
+    const verifyStatus = cellText(colMap.verify);
+
+    if (!portalId && !docNumber && !nameBn) return null;
+    return {
+      listType,
+      serial,
+      portalId,
+      portalSource,
+      nameBn,
+      nameEn,
+      docType,
+      docNumber,
+      canonicalDocNumber,
+      dobText,
+      dobIso,
+      progressText,
+      lastTabText,
+      dateText,
+      verifyStatus
+    };
+  }
+
+  function isValidTableCoord(lat, lng) {
+    const la = Number(lat);
+    const ln = Number(lng);
+    return lat !== null && lat !== undefined && lat !== ''
+      && lng !== null && lng !== undefined && lng !== ''
+      && Number.isFinite(la) && Number.isFinite(ln)
+      && !(la === 0 && ln === 0)
+      && la >= -90 && la <= 90 && ln >= -180 && ln <= 180;
+  }
+
+  function buildServerPortalLookupIndex(appsList = [], housesList = [], cardsList = []) {
+    const byDoc = new Map();
+    const byGovId = new Map();
+    const byMemberDoc = new Map();
+    const byNameDob = new Map();
+
+    const addBucket = (map, key, field, item) => {
+      if (!key) return;
+      let b = map.get(key);
+      if (!b) { b = { app: null, house: null, card: null }; map.set(key, b); }
+      const prev = b[field];
+      if (!prev) {
+        b[field] = item;
+      } else {
+        const prevTs = Number(prev.updatedAtMs || prev.submittedAtMs || Date.parse(prev.updated_at || prev.backup_timestamp || '') || 0);
+        const curTs = Number(item.updatedAtMs || item.submittedAtMs || Date.parse(item.updated_at || item.backup_timestamp || '') || 0);
+        if (curTs >= prevTs) b[field] = item;
+      }
+    };
+
+    const docKeysFor = (rawDoc, dobStr = '') => {
+      const d = normalizeDigits(rawDoc || '').replace(/[^0-9]/g, '');
+      if (d.length < 10) return [];
+      const keys = [d];
+      if (d.length === 17) keys.push(d.slice(4));
+      if (d.length === 13 && dobStr) {
+        const iso = parseBnPortalDateToIso(dobStr);
+        if (iso && iso.length >= 4) keys.push(`${iso.slice(0, 4)}${d}`);
+      }
+      return Array.from(new Set(keys));
+    };
+
+    const nameKeyFor = (nameBn, nameEn, dobStr) => {
+      const dobIso = parseBnPortalDateToIso(dobStr);
+      if (!dobIso) return [];
+      const out = [];
+      const nb = normalizeBn(nameBn || '').replace(/[.:ঃ,'"()\-_/]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+      const ne = normalizeBn(nameEn || '').replace(/[.:,'"\-_/]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (nb.length >= 3) out.push(`bn:${nb}|${dobIso}`);
+      if (ne.length >= 3) out.push(`en:${ne}|${dobIso}`);
+      return out;
+    };
+
+    for (const app of (Array.isArray(appsList) ? appsList : [])) {
+      if (!app || typeof app !== 'object') continue;
+      for (const dk of docKeysFor(app.canonicalDocNumber || app.payload?.step1?.docNumber || '', app.dob || app.payload?.step1?.dob || '')) {
+        addBucket(byDoc, dk, 'app', app);
+      }
+      const gFid = normalizeDigits(app.govFamilyId || app.gov_family_id || '').replace(/[^0-9]/g, '');
+      if (gFid.length >= 6) addBucket(byGovId, gFid, 'app', app);
+      for (const nk of nameKeyFor(app.applicantNameBn || app.name_bn, app.applicantNameEn || app.name_en, app.dob || app.payload?.step1?.dob)) {
+        addBucket(byNameDob, nk, 'app', app);
+      }
+      const mDocs = Array.isArray(app.memberDocs) ? app.memberDocs : [];
+      const step9Mems = Array.isArray(app.payload?.step9_members) ? app.payload.step9_members : [];
+      const allMems = mDocs.length
+        ? mDocs.map((d) => ({ doc: d, name: '', relation: '' }))
+        : step9Mems.map((m) => ({ doc: m?.docNumber || m?.docNum || '', name: m?.nameBn || m?.nameEn || '', relation: m?.relation || '' }));
+      for (const m of allMems) {
+        for (const mdk of docKeysFor(m.doc)) {
+          if (!byMemberDoc.has(mdk)) {
+            byMemberDoc.set(mdk, { app, memberName: m.name || '', relation: m.relation || '' });
+          }
+        }
+      }
+    }
+
+    for (const h of (Array.isArray(housesList) ? housesList : [])) {
+      if (!h || typeof h !== 'object') continue;
+      for (const dk of docKeysFor(h.nid_number || h.nid || h.birth_reg_no || h.doc_number || (String(h.docId || '').startsWith('nid_') ? String(h.docId).slice(4) : ''), h.dob || '')) {
+        addBucket(byDoc, dk, 'house', h);
+      }
+      const fid = normalizeDigits(h.family_id || (!String(h.docId || '').startsWith('nid_') ? h.docId : '')).replace(/[^0-9]/g, '');
+      if (fid.length >= 6) addBucket(byGovId, fid, 'house', h);
+      for (const nk of nameKeyFor(h.lady_name || h.primary_lady_name_bn || h.name_bn, h.name_en, h.dob)) {
+        addBucket(byNameDob, nk, 'house', h);
+      }
+    }
+
+    for (const c of (Array.isArray(cardsList) ? cardsList : [])) {
+      if (!c || typeof c !== 'object') continue;
+      for (const dk of docKeysFor(c.nid_number || c.birth_reg_no || c.doc_number || (String(c.docId || '').startsWith('nid_') ? String(c.docId).slice(4) : ''), c.dob || '')) {
+        addBucket(byDoc, dk, 'card', c);
+      }
+      const fid = normalizeDigits(c.family_id || (!String(c.docId || '').startsWith('nid_') ? c.docId : '')).replace(/[^0-9]/g, '');
+      if (fid.length >= 6) addBucket(byGovId, fid, 'card', c);
+      for (const nk of nameKeyFor(c.name_bn || c.lady_name, c.name_en, c.dob)) {
+        addBucket(byNameDob, nk, 'card', c);
+      }
+    }
+
+    return {
+      byDoc,
+      byGovId,
+      byMemberDoc,
+      byNameDob,
+      totalApps: Array.isArray(appsList) ? appsList.length : 0,
+      totalHouses: Array.isArray(housesList) ? housesList.length : 0,
+      totalCards: Array.isArray(cardsList) ? cardsList.length : 0
+    };
+  }
+
+  function resolvePortalRowServerInfo(rowData, index, listType = 'generic') {
+    const empty = {
+      matched: false,
+      matchKind: 'none',
+      app: null,
+      house: null,
+      card: null,
+      memberMatch: null,
+      hasLocation: false,
+      lat: null,
+      lng: null,
+      accuracy: null,
+      plusCode: '',
+      mapsUrl: '',
+      village: '',
+      ward: '',
+      union: '',
+      upazila: '',
+      postcode: '',
+      addressLine: '',
+      collectorName: '',
+      mobileNumber: '',
+      queueStatus: '',
+      surveyStatus: '',
+      govFamilyId: '',
+      memberCount: 0,
+      readinessPct: 0,
+      photoFlags: '',
+      hasPhotos: false,
+      fixNote: '',
+      houseNotes: '',
+      missingItems: '',
+      updatedAtMs: 0,
+      needsSubmittedSync: false,
+      needsGovIdLink: false,
+      govIdMismatch: false
+    };
+    if (!rowData || !index) return empty;
+
+    const docCands = [];
+    if (rowData.canonicalDocNumber && rowData.canonicalDocNumber.length >= 10) docCands.push(rowData.canonicalDocNumber);
+    if (rowData.docNumber && rowData.docNumber.length >= 10 && !docCands.includes(rowData.docNumber)) docCands.push(rowData.docNumber);
+    if (rowData.docNumber && rowData.docNumber.length === 17) docCands.push(rowData.docNumber.slice(4));
+
+    let app = null;
+    let house = null;
+    let card = null;
+    let matchKind = 'none';
+
+    for (const dk of docCands) {
+      const b = index.byDoc.get(dk);
+      if (b) {
+        if (!app && b.app) app = b.app;
+        if (!house && b.house) house = b.house;
+        if (!card && b.card) card = b.card;
+        if (matchKind === 'none') matchKind = 'doc';
+      }
+    }
+    if (rowData.portalId && rowData.portalId.length >= 6) {
+      const gb = index.byGovId.get(rowData.portalId);
+      if (gb) {
+        if (!app && gb.app) app = gb.app;
+        if (!house && gb.house) house = gb.house;
+        if (!card && gb.card) card = gb.card;
+        if (matchKind === 'none') matchKind = 'gov_id';
+      }
+    }
+    if (!app && !house && !card && rowData.dobIso) {
+      const nb = normalizeBn(rowData.nameBn || '').replace(/[.:ঃ,'"()\-_/]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+      const ne = normalizeBn(rowData.nameEn || '').replace(/[.:,'"\-_/]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+      const nbHit = nb.length >= 3 ? index.byNameDob.get(`bn:${nb}|${rowData.dobIso}`) : null;
+      const neHit = ne.length >= 3 ? index.byNameDob.get(`en:${ne}|${rowData.dobIso}`) : null;
+      const hit = nbHit || neHit;
+      if (hit) {
+        app = hit.app || null;
+        house = hit.house || null;
+        card = hit.card || null;
+        matchKind = 'name_dob';
+      }
+    }
+
+    // Cross-link house/card from matched app's govFamilyId if not yet attached
+    if (app && !house && app.govFamilyId) {
+      const gb2 = index.byGovId.get(normalizeDigits(app.govFamilyId).replace(/[^0-9]/g, ''));
+      if (gb2?.house) house = gb2.house;
+      if (!card && gb2?.card) card = gb2.card;
+    }
+
+    let memberMatch = null;
+    if (!app) {
+      for (const dk of docCands) {
+        const mm = index.byMemberDoc.get(dk);
+        if (mm && mm.app) {
+          memberMatch = mm;
+          break;
+        }
+      }
+    }
+
+    const matched = Boolean(app || house || card);
+    const s4 = (app?.payload && typeof app.payload.step4 === 'object') ? app.payload.step4 : {};
+    const s11Gps = (app?.payload?.step11_notes?.gps && typeof app.payload.step11_notes.gps === 'object') ? app.payload.step11_notes.gps : null;
+
+    let lat = null;
+    let lng = null;
+    let accuracy = null;
+    let plusCode = '';
+    const coordSources = [
+      house ? { lat: house.lat, lng: house.lng, acc: house.accuracy, plus: house.plus_code || house.plusCode } : null,
+      app ? { lat: app.lat, lng: app.lng, acc: app.accuracy, plus: app.plusCode || app.plus_code } : null,
+      s11Gps ? { lat: s11Gps.lat, lng: s11Gps.lng, acc: s11Gps.accuracy, plus: s11Gps.plusCode || s11Gps.plus_code } : null,
+      card ? { lat: card.lat, lng: card.lng, acc: card.accuracy, plus: card.plus_code || card.plusCode } : null
+    ];
+    for (const cs of coordSources) {
+      if (cs && isValidTableCoord(cs.lat, cs.lng)) {
+        lat = Number(cs.lat);
+        lng = Number(cs.lng);
+        accuracy = Number.isFinite(Number(cs.acc)) && Number(cs.acc) > 0 ? Math.round(Number(cs.acc)) : null;
+        plusCode = String(cs.plus || '').trim() || (typeof encodePlusCode === 'function' ? encodePlusCode(lat, lng) : '');
+        break;
+      }
+    }
+    const hasLocation = isValidTableCoord(lat, lng);
+    const mapsUrl = hasLocation ? `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}` : '';
+
+    const village = String(app?.village || s4.village || house?.village || card?.village || '').trim();
+    const ward = String(app?.ward || s4.ward || house?.ward || card?.ward || '').trim();
+    const union = String(app?.union || s4.union || house?.union || card?.union || '').trim();
+    const upazila = String(app?.upazila || s4.upazila || house?.upazila || card?.upazila || '').trim();
+    const postcode = String(app?.postcode || s4.postcode || house?.postcode || card?.postcode || '').trim();
+    const addressLine = [village, ward, union].filter(Boolean).join(', ');
+
+    const collectorName = String(app?.collectorName || house?.collector_name || card?.collector_name || '').trim();
+    const mobileNumber = String(app?.mobileNumber || app?.payload?.step2?.mobile || house?.contact_phone || house?.mobile_number || card?.mobile_number || '').trim();
+    const queueStatus = String(app?.queueStatus || '').trim();
+    const surveyStatus = String(house?.survey_status || card?.survey_status || '').trim();
+    const govFamilyId = normalizeDigits(app?.govFamilyId || house?.family_id || card?.family_id || '').replace(/[^0-9]/g, '');
+    const memberCount = Number(app?.memberCount || 0) || 0;
+    const readinessPct = Number(app?.readinessPct || card?.summary_readiness_pct || 0) || 0;
+    const photoFlags = String(app?.photoFlags || '').trim();
+    const hasPhotos = Boolean(app?.hasPhotos || house?.has_photos || card?.has_photos);
+    const fixNote = String(app?.fixNote || '').trim();
+    const houseNotes = String(house?.notes || card?.notes || '').trim();
+    const missingItems = Array.isArray(house?.missing_items) ? house.missing_items.join(', ') : String(house?.missing_items || '').trim();
+    const updatedAtMs = Math.max(
+      Number(app?.updatedAtMs || app?.submittedAtMs || 0) || 0,
+      Date.parse(house?.updated_at || '') || 0,
+      Date.parse(card?.updated_at || card?.backup_timestamp || '') || 0
+    );
+
+    const isSubmittedList = listType === 'applied' || listType === 'migrated';
+    const needsSubmittedSync = Boolean(app && isSubmittedList && queueStatus !== 'submitted');
+    const needsGovIdLink = Boolean(app && rowData.portalId && !govFamilyId);
+    const govIdMismatch = Boolean(app && rowData.portalId && govFamilyId && govFamilyId !== rowData.portalId);
+
+    return {
+      matched,
+      matchKind,
+      app,
+      house,
+      card,
+      memberMatch,
+      hasLocation,
+      lat,
+      lng,
+      accuracy,
+      plusCode,
+      mapsUrl,
+      village,
+      ward,
+      union,
+      upazila,
+      postcode,
+      addressLine,
+      collectorName,
+      mobileNumber,
+      queueStatus,
+      surveyStatus,
+      govFamilyId,
+      memberCount,
+      readinessPct,
+      photoFlags,
+      hasPhotos,
+      fixNote,
+      houseNotes,
+      missingItems,
+      updatedAtMs,
+      needsSubmittedSync,
+      needsGovIdLink,
+      govIdMismatch
+    };
+  }
+
+  function buildPortalRowServerCellHtml(rowData, info, listType = 'generic') {
+    const stMeta = {
+      submitted: { label: '✅ সার্ভারে সাবমিট', cls: 'st-sub' },
+      queued: { label: '⏳ কিউতে অপেক্ষমাণ', cls: 'st-que' },
+      in_progress: { label: '✍️ চলমান', cls: 'st-prog' },
+      needs_fix: { label: '⚠️ সংশোধন বাকি', cls: 'st-fix' },
+      draft: { label: '📝 ড্রাফট', cls: 'st-drf' }
+    };
+    const qInfo = info.app ? (stMeta[info.queueStatus] || stMeta.queued) : null;
+    const isSubmittedList = listType === 'applied' || listType === 'migrated';
+    const isDraftList = listType === 'drafts' || listType === 'migration_drafts';
+    const rowPayloadAttr = escapeHtml(JSON.stringify({
+      portalId: rowData.portalId || '',
+      docNumber: rowData.canonicalDocNumber || rowData.docNumber || '',
+      nameBn: rowData.nameBn || '',
+      nameEn: rowData.nameEn || '',
+      dobIso: rowData.dobIso || '',
+      appId: info.app?.appId || '',
+      village: info.village || '',
+      lat: info.hasLocation ? info.lat : null,
+      lng: info.hasLocation ? info.lng : null,
+      plusCode: info.plusCode || '',
+      notes: info.houseNotes || info.fixNote || '',
+      mobileNumber: info.mobileNumber || '',
+      listType
+    }));
+
+    const badges = [];
+    if (qInfo) {
+      badges.push(`<span class="fc-bm-tbl-pill ${qInfo.cls}">${qInfo.label}</span>`);
+    } else if (info.house || info.card) {
+      badges.push(`<span class="fc-bm-tbl-pill st-map">🏠 সার্ভার ম্যাপ রেকর্ড</span>`);
+    } else {
+      badges.push(`<span class="fc-bm-tbl-pill st-none">⚪ সার্ভারে নেই</span>`);
+    }
+
+    if (info.needsSubmittedSync) {
+      badges.push(`<span class="fc-bm-tbl-pill st-sync" title="পোর্টালে জমা হয়েছে কিন্তু সার্ভারে এখনো সাবমিট স্ট্যাটাস আপডেট হয়নি">🔄 সিঙ্ক বাকি</span>`);
+    } else if (info.needsGovIdLink) {
+      badges.push(`<span class="fc-bm-tbl-pill st-sync" title="সার্ভারে এই সরকারি আইডি লিংক করা নেই">🆔 ID লিংক বাকি</span>`);
+    } else if (info.govIdMismatch) {
+      badges.push(`<span class="fc-bm-tbl-pill st-fix" title="সার্ভারের Gov ID (${escapeHtml(info.govFamilyId)}) ও পোর্টালের ID (${escapeHtml(rowData.portalId)}) ভিন্ন">⚠️ ID অমিল</span>`);
+    }
+    if (info.matchKind === 'name_dob') {
+      badges.push(`<span class="fc-bm-tbl-pill st-drf" title="নাম ও জন্ম তারিখ দিয়ে ম্যাচ হয়েছে">≈ নাম ম্যাচ</span>`);
+    }
+
+    const locParts = [];
+    if (info.addressLine) {
+      locParts.push(`<span class="fc-bm-tbl-addr">📍 ${escapeHtml(info.addressLine)}${info.postcode ? ` (${escapeHtml(info.postcode)})` : ''}</span>`);
+    }
+    if (info.hasLocation) {
+      const coordStr = `${info.lat.toFixed(5)}, ${info.lng.toFixed(5)}`;
+      locParts.push(
+        `<a class="fc-bm-tbl-maplink" href="${escapeHtml(info.mapsUrl)}" target="_blank" rel="noopener noreferrer" title="Google Maps-এ লোকেশন দেখুন">🗺️ ${escapeHtml(coordStr)}${info.accuracy ? ` (±${toBnDigits(info.accuracy)}m)` : ''}</a>`
+      );
+      if (info.plusCode) {
+        locParts.push(`<button type="button" class="fc-bm-tbl-copy" data-fc-tbl-copy="${escapeHtml(`${coordStr} (${info.plusCode})`)}" title="GPS ও Plus Code কপি করুন">📋 ${escapeHtml(info.plusCode)}</button>`);
+      }
+    } else if (!info.addressLine) {
+      locParts.push(`<span class="fc-bm-tbl-noloc">📍 লোকেশন/GPS সংরক্ষিত নেই</span>`);
+    } else {
+      locParts.push(`<span class="fc-bm-tbl-noloc">• GPS নেই</span>`);
+    }
+
+    const metaBits = [];
+    if (info.collectorName) metaBits.push(`👤 ${escapeHtml(info.collectorName)}`);
+    if (info.mobileNumber) metaBits.push(`📱 ${escapeHtml(info.mobileNumber)}`);
+    if (info.memberCount > 0) metaBits.push(`👨‍👩‍👧 ${toBnDigits(info.memberCount)}জন`);
+    if (info.readinessPct > 0) metaBits.push(`📊 ${toBnDigits(info.readinessPct)}%`);
+    if (info.photoFlags) metaBits.push(`📷 ${escapeHtml(info.photoFlags)}`);
+    else if (info.hasPhotos) metaBits.push(`📷 ছবি আছে`);
+    if (info.updatedAtMs > 0) {
+      const dStr = new Date(info.updatedAtMs).toLocaleDateString('bn-BD', { day: '2-digit', month: 'short' });
+      metaBits.push(`🕒 ${escapeHtml(dStr)}`);
+    }
+
+    const noteHtml = [];
+    if (info.fixNote) noteHtml.push(`<div class="fc-bm-tbl-note warn">⚠️ ফেরত নোট: ${escapeHtml(info.fixNote)}</div>`);
+    if (info.houseNotes && info.houseNotes !== info.fixNote) noteHtml.push(`<div class="fc-bm-tbl-note">📝 ${escapeHtml(info.houseNotes.slice(0, 120))}</div>`);
+    if (info.missingItems) noteHtml.push(`<div class="fc-bm-tbl-note warn">❗ বাকি: ${escapeHtml(info.missingItems.slice(0, 100))}</div>`);
+    if (info.memberMatch && info.memberMatch.app) {
+      const ma = info.memberMatch.app;
+      noteHtml.push(`<div class="fc-bm-tbl-note info">👥 সদস্য হিসেবে আছেন: ${escapeHtml(ma.applicantNameBn || ma.canonicalDocNumber)} (${escapeHtml(info.memberMatch.relation || 'সদস্য')})</div>`);
+    }
+
+    const actions = [];
+    if (info.app) {
+      actions.push(`<button type="button" class="fc-bm-tbl-btn primary" data-fc-tbl-act="detail" data-fc-tbl-appid="${escapeHtml(info.app.appId)}">👁️ তথ্য</button>`);
+    }
+    if (info.hasLocation) {
+      actions.push(`<a class="fc-bm-tbl-btn map" href="${escapeHtml(info.mapsUrl)}" target="_blank" rel="noopener noreferrer">🗺️ ম্যাপ</a>`);
+    }
+    actions.push(`<button type="button" class="fc-bm-tbl-btn gps" data-fc-tbl-act="gps" data-fc-tbl-row="${rowPayloadAttr}">${info.hasLocation ? '📌 GPS আপডেট' : '📌 GPS সেভ'}</button>`);
+    if (info.app && (info.needsSubmittedSync || info.needsGovIdLink)) {
+      actions.push(`<button type="button" class="fc-bm-tbl-btn sync" data-fc-tbl-act="sync" data-fc-tbl-row="${rowPayloadAttr}">${isSubmittedList ? '🔄 সাবমিট সিঙ্ক' : '🆔 ID লিংক'}</button>`);
+    }
+    if (info.app && isDraftList) {
+      actions.push(`<button type="button" class="fc-bm-tbl-btn lock" data-fc-tbl-act="claim" data-fc-tbl-appid="${escapeHtml(info.app.appId)}">🔒 লোড</button>`);
+    }
+
+    return `
+      <div class="fc-bm-tbl-card">
+        <div class="fc-bm-tbl-badges">${badges.join('')}</div>
+        <div class="fc-bm-tbl-loc">${locParts.join(' ')}</div>
+        ${metaBits.length ? `<div class="fc-bm-tbl-meta">${metaBits.join(' • ')}</div>` : ''}
+        ${noteHtml.join('')}
+        <div class="fc-bm-tbl-actions">${actions.join('')}</div>
+      </div>
+    `;
+  }
+
+  const PORTAL_LIST_STATUS_SPECS = [
+    { key: 'drafts', href: '/online-application-family-card/drafts', rootSel: '#family-card-draft-list', title: 'খসড়া নতুন এন্ট্রি তালিকা', slug: 'portal_drafts' },
+    { key: 'migration_drafts', href: '/online-application-family-card/migration-drafts', rootSel: '#family-card-halnagad-draft-list', title: 'খসড়া স্থানান্তরিত তালিকা', slug: 'portal_migration_drafts' },
+    { key: 'applied', href: '/online-application-family-card/applied', rootSel: '#family-card-applied-list', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', slug: 'portal_applied' },
+    { key: 'migrated', href: '/online-application-family-card/migrated', rootSel: '#family-card-migrated-list', title: 'জমাকৃত স্থানান্তরিত তালিকা', slug: 'portal_migrated' },
+    { key: 'not_listed', href: '/online-application-family-card/not-listed', rootSel: '#family-card-not-listed', title: 'তালিকাভুক্ত নয় তালিকা', slug: 'portal_not_listed' }
+  ];
+
+  const SERVER_APP_STATUS_SPECS = [
+    { key: 'submitted', label: '✅ সাবমিট সম্পন্ন', slug: 'server_submitted' },
+    { key: 'submitted_no_gid', label: '🆔 সাবমিট (Gov ID নেই)', slug: 'server_submitted_no_gid' },
+    { key: 'queued', label: '⏳ কিউতে অপেক্ষমাণ', slug: 'server_queued' },
+    { key: 'in_progress', label: '✍️ এন্ট্রি চলছে', slug: 'server_in_progress' },
+    { key: 'needs_fix', label: '⚠️ সংশোধন বাকি', slug: 'server_needs_fix' },
+    { key: 'draft', label: '📝 ড্রাফট', slug: 'server_draft' }
+  ];
+
+  function parseVuetifyPaginationText(rawStr = '') {
+    const clean = normalizeDigits(String(rawStr || '')).replace(/\s+/g, ' ').trim();
+    const m = clean.match(/(\d+)\s*[-–]\s*(\d+)\s*(?:of|\/|এর)\s*(\d+)/i);
+    if (!m) return { start: 0, end: 0, total: 0 };
+    return { start: Number(m[1]) || 0, end: Number(m[2]) || 0, total: Number(m[3]) || 0 };
+  }
+
+  function csvSafeCell(val) {
+    let s = String(val ?? '').replace(/\r?\n/g, ' ');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+
+  function buildPortalTableCsv(rowsWithInfo = [], listMeta = {}) {
+    const headers = [
+      'তালিকা / স্ট্যাটাস', 'ক্রমিক', 'পোর্টাল আইডি', 'উৎস', 'আবেদনকারীর নাম (বাংলা)', 'নাম (ইংরেজি)',
+      'পরিচয়পত্র ধরন', 'এনআইডি/জন্ম নম্বর', 'জন্ম তারিখ', 'অগ্রগতি', 'শেষ ট্যাব', 'পোর্টাল তারিখ', 'যাচাই অবস্থা',
+      'সার্ভার অবস্থা', 'সার্ভার Gov ID', 'সংগ্রহকারী', 'মোবাইল', 'সদস্য সংখ্যা', 'প্রস্তুতি %', 'ছবি',
+      'গ্রাম', 'ওয়ার্ড', 'ইউনিয়ন', 'উপজেলা', 'পোস্টকোড', 'Latitude', 'Longitude', 'GPS Accuracy (m)', 'Plus Code', 'Google Maps লিংক', 'নোট / বাকি তথ্য'
+    ];
+    const listTitleByKey = Object.fromEntries(PORTAL_LIST_STATUS_SPECS.map((s) => [s.key, s.title]));
+    const lines = [headers.map(csvSafeCell).join(',')];
+    rowsWithInfo.forEach((item, idx) => {
+      const r = item?.rowData || {};
+      const info = item?.info || {};
+      const listLabel = item?.listTitle || listTitleByKey[r.listType] || listMeta.title || r.listType || '';
+      const noteCombined = [info.fixNote, info.houseNotes && info.houseNotes !== info.fixNote ? info.houseNotes : '', info.missingItems ? `বাকি: ${info.missingItems}` : ''].filter(Boolean).join(' | ');
+      lines.push([
+        listLabel,
+        r.serial || String(idx + 1),
+        r.portalId || '',
+        r.portalSource || '',
+        r.nameBn || '',
+        r.nameEn || '',
+        r.docType === 'birth_certificate' ? 'জন্ম নিবন্ধন' : 'এনআইডি',
+        r.canonicalDocNumber || r.docNumber || '',
+        r.dobIso || r.dobText || '',
+        r.progressText || '',
+        r.lastTabText || '',
+        r.dateText || '',
+        r.verifyStatus || '',
+        info.queueStatus || (info.house || info.card ? (info.surveyStatus || 'map_record') : 'not_on_server'),
+        info.govFamilyId || '',
+        info.collectorName || '',
+        info.mobileNumber || '',
+        info.memberCount || '',
+        info.readinessPct || '',
+        info.photoFlags || (info.hasPhotos ? 'yes' : ''),
+        info.village || '',
+        info.ward || '',
+        info.union || '',
+        info.upazila || '',
+        info.postcode || '',
+        info.hasLocation ? info.lat.toFixed(6) : '',
+        info.hasLocation ? info.lng.toFixed(6) : '',
+        info.accuracy || '',
+        info.plusCode || '',
+        info.mapsUrl || '',
+        noteCombined
+      ].map(csvSafeCell).join(','));
+    });
+    return '\uFEFF' + lines.join('\r\n');
+  }
+
+  function buildServerAppsByStatusCsv(appsList = [], housesList = [], cardsList = [], statusKey = 'all') {
+    const idx = buildServerPortalLookupIndex([], housesList, cardsList);
+    const filtered = (Array.isArray(appsList) ? appsList : []).filter((a) => {
+      if (!a || typeof a !== 'object') return false;
+      if (statusKey === 'all') return true;
+      if (statusKey === 'submitted_no_gid') return a.queueStatus === 'submitted' && !String(a.govFamilyId || '').trim();
+      return String(a.queueStatus || 'queued') === statusKey;
+    });
+    const statusLabelMap = {
+      submitted: 'সাবমিট সম্পন্ন',
+      queued: 'কিউতে অপেক্ষমাণ',
+      in_progress: 'এন্ট্রি চলছে',
+      needs_fix: 'সংশোধন বাকি',
+      draft: 'ড্রাফট'
+    };
+    const headers = [
+      '#', 'App ID', 'সার্ভার স্ট্যাটাস', 'Gov Family ID', 'আবেদনকারীর নাম (বাংলা)', 'নাম (ইংরেজি)',
+      'পরিচয়পত্র ধরন', 'এনআইডি/জন্ম নম্বর', 'জন্ম তারিখ', 'মোবাইল', 'সংগ্রহকারী', 'অপারেটর (Claimed By)',
+      'সদস্য সংখ্যা', 'প্রস্তুতি %', 'ছবি', 'গ্রাম', 'ওয়ার্ড', 'ইউনিয়ন', 'উপজেলা', 'জেলা', 'পোস্টকোড',
+      'Latitude', 'Longitude', 'GPS Accuracy (m)', 'Plus Code', 'Google Maps লিংক',
+      'তৈরির সময়', 'আপডেট সময়', 'সাবমিট সময়', 'সংশোধন নোট', 'ম্যাপ/সার্ভে অবস্থা', 'বাড়ির নোট'
+    ];
+    const lines = [headers.map(csvSafeCell).join(',')];
+    filtered.forEach((a, i) => {
+      const fakeRow = {
+        portalId: normalizeDigits(a.govFamilyId || '').replace(/[^0-9]/g, ''),
+        docNumber: normalizeDigits(a.canonicalDocNumber || '').replace(/[^0-9]/g, ''),
+        canonicalDocNumber: normalizeDigits(a.canonicalDocNumber || '').replace(/[^0-9]/g, ''),
+        nameBn: a.applicantNameBn || '',
+        nameEn: a.applicantNameEn || '',
+        dobIso: parseBnPortalDateToIso(a.dob || '')
+      };
+      const merged = resolvePortalRowServerInfo(fakeRow, {
+        ...idx,
+        byDoc: new Map([...idx.byDoc, [fakeRow.canonicalDocNumber, { ...(idx.byDoc.get(fakeRow.canonicalDocNumber) || {}), app: a }]])
+      }, 'generic');
+      const s4 = a.payload?.step4 || {};
+      const fmtIso = (ms) => (Number(ms) > 0 ? new Date(Number(ms)).toISOString().replace('T', ' ').slice(0, 19) : '');
+      lines.push([
+        String(i + 1),
+        a.appId || '',
+        statusLabelMap[a.queueStatus] || a.queueStatus || '',
+        a.govFamilyId || '',
+        a.applicantNameBn || '',
+        a.applicantNameEn || '',
+        a.docType === 'birth_certificate' ? 'জন্ম নিবন্ধন' : 'এনআইডি',
+        a.canonicalDocNumber || '',
+        a.dob || '',
+        merged.mobileNumber || a.mobileNumber || '',
+        a.collectorName || '',
+        a.claimedBy || '',
+        a.memberCount || '',
+        a.readinessPct || '',
+        a.photoFlags || (a.hasPhotos ? 'yes' : ''),
+        merged.village || a.village || s4.village || '',
+        merged.ward || a.ward || s4.ward || '',
+        merged.union || a.union || s4.union || '',
+        merged.upazila || a.upazila || s4.upazila || '',
+        a.district || s4.district || '',
+        merged.postcode || a.postcode || s4.postcode || '',
+        merged.hasLocation ? merged.lat.toFixed(6) : '',
+        merged.hasLocation ? merged.lng.toFixed(6) : '',
+        merged.accuracy || '',
+        merged.plusCode || '',
+        merged.mapsUrl || '',
+        fmtIso(a.createdAtMs),
+        fmtIso(a.updatedAtMs),
+        fmtIso(a.submittedAtMs),
+        a.fixNote || '',
+        merged.surveyStatus || '',
+        merged.houseNotes || ''
+      ].map(csvSafeCell).join(','));
+    });
+    return { csv: '\uFEFF' + lines.join('\r\n'), count: filtered.length };
+  }
+
+  function groupPortalRowsByStatus(rowsWithInfo = []) {
+    const byListType = {};
+    const byVerifyStatus = { verified: [], unverified: [], other: [] };
+    const byServerStatus = { submitted: [], queued: [], in_progress: [], needs_fix: [], draft: [], map_only: [], not_on_server: [] };
+    for (const item of (Array.isArray(rowsWithInfo) ? rowsWithInfo : [])) {
+      const r = item?.rowData || {};
+      const info = item?.info || {};
+      const lk = r.listType || 'generic';
+      if (!byListType[lk]) byListType[lk] = [];
+      byListType[lk].push(item);
+
+      const vNorm = normalizeBn(r.verifyStatus || '');
+      if (vNorm.includes('যাচাইকৃত')) byVerifyStatus.verified.push(item);
+      else if (vNorm.includes('হয়নি') || vNorm.includes('হয়নি')) byVerifyStatus.unverified.push(item);
+      else byVerifyStatus.other.push(item);
+
+      if (info.app) {
+        const sk = byServerStatus[info.queueStatus] ? info.queueStatus : 'queued';
+        byServerStatus[sk].push(item);
+      } else if (info.house || info.card) {
+        byServerStatus.map_only.push(item);
+      } else {
+        byServerStatus.not_on_server.push(item);
+      }
+    }
+    return { byListType, byVerifyStatus, byServerStatus };
+  }
+
+  function triggerCsvFileDownload(csvText, filename) {
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  async function triggerStaggeredCsvDownloads(fileList = []) {
+    let downloaded = 0;
+    for (const f of fileList) {
+      if (!f || !f.csv || !f.filename) continue;
+      triggerCsvFileDownload(f.csv, f.filename);
+      downloaded += 1;
+      if (fileList.length > 1) await new Promise((r) => setTimeout(r, 380));
+    }
+    return downloaded;
+  }
+
+  let portalScrapedListsCache = {};
+  let portalExportAbort = null;
+
+  async function tryMaximizeVuetifyRowsPerPage(tableEl, abortSignal) {
+    try {
+      const footer = tableEl?.closest?.('.v-data-table')?.querySelector?.('.v-data-footer');
+      const selectSlot = footer?.querySelector?.('.v-data-footer__select .v-input__slot');
+      if (!selectSlot) return false;
+      const curVal = Number(normalizeDigits(footer.querySelector('.v-data-footer__select input[type="hidden"]')?.value || footer.querySelector('.v-select__selection')?.textContent || '10'));
+      if (curVal >= 50 || curVal === -1) return false;
+      selectSlot.click();
+      await new Promise((r) => setTimeout(r, 260));
+      if (abortSignal?.aborted) return false;
+      const menuItems = Array.from(document.querySelectorAll('.v-menu__content.menuable__content__active .v-list-item, .v-menu__content .v-list-item'));
+      let bestItem = null;
+      let bestScore = curVal;
+      for (const item of menuItems) {
+        const txt = normalizeDigits(normalizeBn(item.textContent || '')).toLowerCase();
+        if (txt === 'all' || txt.includes('সব')) { bestItem = item; bestScore = 99999; break; }
+        const n = parseInt(txt.replace(/[^0-9]/g, ''), 10);
+        if (Number.isFinite(n) && n > bestScore) { bestScore = n; bestItem = item; }
+      }
+      if (bestItem && bestScore > curVal) {
+        bestItem.click();
+        await new Promise((r) => setTimeout(r, 550));
+        return true;
+      }
+      document.body.click();
+    } catch (_) {}
+    return false;
+  }
+
+  async function scrapeAllPagesOfCurrentPortalTable(onProgress = () => {}, abortSignal = null) {
+    await fetchPortalTableServerData(false).catch(() => {});
+    const ctx = detectPortalListPageContext(document);
+    if (!ctx || !ctx.tableEl) return { rows: [], ctx: null, aborted: false };
+    const { tableEl, listType, title } = ctx;
+    const dataTable = tableEl.closest('.v-data-table') || ctx.wrapEl;
+    const index = getActivePortalLookupIndex();
+
+    const readPageSnapshot = () => {
+      const colMap = buildPortalTableColumnMap(tableEl);
+      const tbody = tableEl.querySelector('tbody');
+      const trs = tbody ? Array.from(tbody.children).filter((el) => el.tagName === 'TR') : [];
+      const rows = [];
+      for (const tr of trs) {
+        const rd = extractPortalTableRowData(tr, colMap, listType);
+        if (!rd) continue;
+        rows.push({ rowData: rd, info: resolvePortalRowServerInfo(rd, index, listType), listTitle: title });
+      }
+      const pagText = normalizeBn(dataTable?.querySelector?.('.v-data-footer__pagination')?.textContent || '');
+      const pag = parseVuetifyPaginationText(pagText);
+      const sig = `${pagText}|${rows.map((x) => `${x.rowData.portalId}_${x.rowData.docNumber}`).join(',')}`;
+      return { rows, pagText, pag, sig };
+    };
+
+    const waitTableIdle = async (prevSig = '', timeoutMs = 8000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        if (abortSignal?.aborted) return readPageSnapshot();
+        const loading = Boolean(dataTable?.querySelector?.('.v-data-table__progress .v-progress-linear'));
+        const snap = readPageSnapshot();
+        if (!loading && snap.rows.length > 0 && (!prevSig || snap.sig !== prevSig)) {
+          await new Promise((r) => setTimeout(r, 140));
+          return readPageSnapshot();
+        }
+        await new Promise((r) => setTimeout(r, 180));
+      }
+      return readPageSnapshot();
+    };
+
+    // Speed optimization: try selecting larger Rows per page (e.g., 50 / 100 / All) if offered
+    const beforeResizeSig = readPageSnapshot().sig;
+    const resized = await tryMaximizeVuetifyRowsPerPage(tableEl, abortSignal);
+    if (resized) await waitTableIdle(beforeResizeSig, 5000);
+
+    // Ensure starting from page 1
+    let snap = await waitTableIdle('', 4000);
+    const firstBtn = dataTable?.querySelector?.('button[aria-label="First page"]');
+    if (snap.pag.start > 1 && firstBtn && !firstBtn.disabled && !firstBtn.classList.contains('v-btn--disabled')) {
+      const oldSig = snap.sig;
+      firstBtn.click();
+      snap = await waitTableIdle(oldSig, 7000);
+    }
+
+    const dedup = new Map();
+    let pageNum = 0;
+    let unchangedStreak = 0;
+    const MAX_PAGES = 150;
+
+    while (pageNum < MAX_PAGES) {
+      if (abortSignal?.aborted) break;
+      pageNum += 1;
+      for (const item of snap.rows) {
+        const k = `${listType}|${item.rowData.portalId}|${item.rowData.canonicalDocNumber || item.rowData.docNumber}|${item.rowData.nameBn}`;
+        if (!dedup.has(k)) dedup.set(k, item);
+      }
+      const totalEst = snap.pag.total || dedup.size;
+      onProgress({
+        listType,
+        title,
+        page: pageNum,
+        collected: dedup.size,
+        total: totalEst,
+        pagText: snap.pagText
+      });
+
+      const nextBtn = dataTable?.querySelector?.('button[aria-label="Next page"]');
+      if (!nextBtn || nextBtn.disabled || nextBtn.classList.contains('v-btn--disabled')) break;
+      if (snap.pag.total > 0 && snap.pag.end >= snap.pag.total) break;
+
+      const prevSig = snap.sig;
+      nextBtn.click();
+      const nextSnap = await waitTableIdle(prevSig, 8000);
+      if (nextSnap.sig === prevSig) {
+        unchangedStreak += 1;
+        if (unchangedStreak >= 2) break;
+      } else {
+        unchangedStreak = 0;
+      }
+      snap = nextSnap;
+    }
+
+    const rows = Array.from(dedup.values());
+    portalScrapedListsCache[listType] = { listType, title, rows, scrapedAtMs: Date.now() };
+    return { rows, ctx, aborted: Boolean(abortSignal?.aborted) };
+  }
+
+  async function scrapeAllPortalListsAllStatuses(onProgress = () => {}, abortSignal = null) {
+    await fetchPortalTableServerData(false).catch(() => {});
+    const originalHref = typeof location !== 'undefined' ? location.pathname : '';
+    const sidebarLinks = Array.from(document.querySelectorAll('.family-card-sidebar a.family-card-nav-item[href]'));
+    const targets = [];
+    for (const spec of PORTAL_LIST_STATUS_SPECS) {
+      const linkEl = sidebarLinks.find((a) => String(a.getAttribute('href') || '').endsWith(spec.href));
+      if (!linkEl) continue;
+      const chipNum = parseInt(normalizeDigits(linkEl.querySelector('.v-chip__content')?.textContent || ''), 10);
+      if (Number.isFinite(chipNum) && chipNum === 0) {
+        portalScrapedListsCache[spec.key] = { listType: spec.key, title: spec.title, rows: [], scrapedAtMs: Date.now() };
+        continue;
+      }
+      targets.push({ spec, linkEl, expectedCount: Number.isFinite(chipNum) ? chipNum : 0 });
+    }
+
+    const results = {};
+    for (let ti = 0; ti < targets.length; ti++) {
+      if (abortSignal?.aborted) break;
+      const { spec, linkEl, expectedCount } = targets[ti];
+      onProgress({ stage: 'switch', listIndex: ti + 1, listTotal: targets.length, title: spec.title, collected: 0, total: expectedCount });
+      if (!document.querySelector(spec.rootSel)) {
+        linkEl.click();
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 8000) {
+          if (abortSignal?.aborted) break;
+          if (document.querySelector(`${spec.rootSel} .v-data-table table tbody tr`)) break;
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      if (abortSignal?.aborted) break;
+      const res = await scrapeAllPagesOfCurrentPortalTable((p) => {
+        onProgress({ stage: 'scrape', listIndex: ti + 1, listTotal: targets.length, ...p });
+      }, abortSignal);
+      results[spec.key] = res.rows;
+    }
+
+    // Restore original list tab
+    if (originalHref) {
+      const backLink = sidebarLinks.find((a) => String(a.getAttribute('href') || '') === originalHref);
+      if (backLink) backLink.click();
+    }
+    return { results, aborted: Boolean(abortSignal?.aborted) };
+  }
+
+  function openPortalCsvExportModal() {
+    let modal = document.getElementById('fc-bm-tbl-export-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'fc-bm-tbl-export-modal';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,0.74);display:none;align-items:center;justify-content:center;padding:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;';
+      modal.innerHTML = `
+        <div style="background:#fff;width:100%;max-width:680px;max-height:90dvh;overflow-y:auto;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,0.45);border:2px solid #0284c7;color:#0f172a;">
+          <div style="position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:linear-gradient(135deg,#0b1e3b,#0369a1);color:#fff;">
+            <strong style="font-size:14.5px;">📥 CSV এক্সপোর্ট সেন্টার (সব আবেদন ও প্রতিটি স্ট্যাটাস)</strong>
+            <button type="button" id="fc-bm-exp-close" style="border:none;background:rgba(255,255,255,0.2);color:#fff;border-radius:8px;padding:5px 11px;font-weight:800;cursor:pointer;">✕ বন্ধ</button>
+          </div>
+          <div id="fc-bm-exp-body" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;font-size:12.5px;"></div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      const closeModal = () => {
+        if (portalExportAbort) { try { portalExportAbort.abort(); } catch (_) {} portalExportAbort = null; }
+        modal.style.display = 'none';
+        syncBmModalBodyLock();
+      };
+      modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+      modal.querySelector('#fc-bm-exp-close').onclick = closeModal;
+    }
+
+    const renderBody = () => {
+      const bodyEl = modal.querySelector('#fc-bm-exp-body');
+      const ctx = detectPortalListPageContext(document) || portalTableLastContext || { listType: 'list', title: 'বর্তমান তালিকা' };
+      const pagText = normalizeBn(ctx.tableEl?.closest?.('.v-data-table')?.querySelector?.('.v-data-footer__pagination')?.textContent || '');
+      const pag = parseVuetifyPaginationText(pagText);
+      const curTotal = pag.total || portalTableLastRowsData.length;
+      const dateTag = new Date().toISOString().slice(0, 10);
+
+      const sidebarCounts = {};
+      document.querySelectorAll('.family-card-sidebar a.family-card-nav-item[href]').forEach((a) => {
+        const href = String(a.getAttribute('href') || '');
+        const sp = PORTAL_LIST_STATUS_SPECS.find((s) => href.endsWith(s.href));
+        if (sp) sidebarCounts[sp.key] = parseInt(normalizeDigits(a.querySelector('.v-chip__content')?.textContent || '0'), 10) || 0;
+      });
+      const totalPortalAll = Object.values(sidebarCounts).reduce((acc, n) => acc + n, 0);
+
+      const allSrvApps = (portalTableAllAppsCache.room === normalizeRoomCode(roomCode || 'FC-101') && portalTableAllAppsCache.apps.length >= (topQueueApps || []).length)
+        ? portalTableAllAppsCache.apps
+        : (topQueueApps || []);
+      const srvCounts = { all: allSrvApps.length, submitted: 0, submitted_no_gid: 0, queued: 0, in_progress: 0, needs_fix: 0, draft: 0 };
+      for (const a of allSrvApps) {
+        const st = String(a?.queueStatus || 'queued');
+        if (srvCounts[st] !== undefined) srvCounts[st] += 1;
+        if (st === 'submitted' && !String(a?.govFamilyId || '').trim()) srvCounts.submitted_no_gid += 1;
+      }
+
+      const cachedLists = Object.values(portalScrapedListsCache).filter((x) => x && Array.isArray(x.rows) && x.rows.length > 0);
+      const allCachedRows = cachedLists.flatMap((x) => x.rows);
+
+      bodyEl.innerHTML = `
+        <div id="fc-bm-exp-progress" style="display:none;background:#eff6ff;border:1.5px solid #3b82f6;border-radius:10px;padding:10px 12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong id="fc-bm-exp-prog-text" style="color:#1e40af;">⏳ সংগ্রহ চলছে...</strong>
+            <button type="button" id="fc-bm-exp-cancel" style="border:none;background:#dc2626;color:#fff;border-radius:6px;padding:4px 10px;font-weight:800;cursor:pointer;font-size:11.5px;">⏹️ থামান</button>
+          </div>
+        </div>
+
+        <div style="background:#f0f9ff;border:1.5px solid #7dd3fc;border-radius:10px;padding:11px 12px;">
+          <div style="font-weight:800;color:#0c4a6e;margin-bottom:6px;">📋 ১. বর্তমান পোর্টাল তালিকা: ${escapeHtml(ctx.title)} (মোট ${toBnDigits(curTotal)}টি)</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <button type="button" class="fc-bm-tbl-btn" data-exp-act="cur_page">📄 শুধু এই পেজ (${toBnDigits(portalTableLastRowsData.length)}টি)</button>
+            <button type="button" class="fc-bm-tbl-btn primary" data-exp-act="cur_all_pages">📚 এই তালিকার সব পেজ সংগ্রহ ও CSV (${toBnDigits(curTotal)}টি)</button>
+            <button type="button" class="fc-bm-tbl-btn sync" data-exp-act="all_portal_lists">🚀 পোর্টালের সব স্ট্যাটাস তালিকা সংগ্রহ (${toBnDigits(totalPortalAll || curTotal)}টি)</button>
+          </div>
+          <div style="font-size:11px;color:#475569;margin-top:6px;">
+            পোর্টাল তালিকা সংখ্যা: ${PORTAL_LIST_STATUS_SPECS.map((s) => `${escapeHtml(s.title.replace(' তালিকা', ''))}: <b>${toBnDigits(sidebarCounts[s.key] || 0)}</b>`).join(' • ')}
+          </div>
+          ${cachedLists.length ? `
+            <div style="margin-top:8px;padding-top:8px;border-top:1px dashed #7dd3fc;">
+              <div style="font-weight:800;color:#0f766e;margin-bottom:5px;">✅ সংগৃহীত পোর্টাল তালিকা ডাউনলোড (${toBnDigits(allCachedRows.length)}টি আবেদন):</div>
+              <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                <button type="button" class="fc-bm-tbl-btn primary" data-exp-act="dl_portal_combined">📦 সব তালিকা একত্রে মাস্টার CSV (${toBnDigits(allCachedRows.length)})</button>
+                <button type="button" class="fc-bm-tbl-btn sync" data-exp-act="dl_portal_each_status">⚡ প্রতিটি স্ট্যাটাস আলাদা CSV (${toBnDigits(cachedLists.length)} ফাইল)</button>
+                ${cachedLists.map((c) => `<button type="button" class="fc-bm-tbl-btn map" data-exp-act="dl_portal_one" data-exp-key="${escapeHtml(c.listType)}">📄 ${escapeHtml(c.title.replace(' তালিকা', ''))} (${toBnDigits(c.rows.length)})</button>`).join('')}
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:5px;">
+                <button type="button" class="fc-bm-tbl-btn" data-exp-act="dl_portal_by_verify">🏷️ যাচাই অবস্থা অনুযায়ী আলাদা CSV (যাচাইকৃত / যাচাই হয়নি)</button>
+                <button type="button" class="fc-bm-tbl-btn" data-exp-act="dl_portal_by_srv_status">🗄️ সার্ভার স্ট্যাটাস অনুযায়ী আলাদা CSV</button>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        <div style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;padding:11px 12px;">
+          <div style="font-weight:800;color:#166534;margin-bottom:6px;">🗄️ ২. আমার সার্ভারের সব আবেদন — তাৎক্ষণিক প্রতিটি স্ট্যাটাস CSV (মোট ${toBnDigits(srvCounts.all)}টি)</div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px;">
+            <button type="button" class="fc-bm-tbl-btn primary" data-exp-act="srv_one" data-exp-key="all">📦 সব স্ট্যাটাস একত্রে মাস্টার CSV (${toBnDigits(srvCounts.all)})</button>
+            <button type="button" class="fc-bm-tbl-btn sync" data-exp-act="srv_all_separate">⚡ প্রতিটি স্ট্যাটাস আলাদা CSV ডাউনলোড</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">
+            ${SERVER_APP_STATUS_SPECS.map((s) => `<button type="button" class="fc-bm-tbl-btn ${srvCounts[s.key] > 0 ? 'gps' : ''}" data-exp-act="srv_one" data-exp-key="${escapeHtml(s.key)}" ${srvCounts[s.key] === 0 ? 'disabled style="opacity:0.45;cursor:not-allowed;"' : ''}>${s.label} (${toBnDigits(srvCounts[s.key] || 0)})</button>`).join('')}
+          </div>
+          <div style="font-size:11px;color:#166534;margin-top:6px;">ℹ️ প্রতিটি CSV ফাইলে আবেদনকারীর তথ্য, Gov ID, NID, মোবাইল, গ্রাম/ওয়ার্ড/ইউনিয়ন, GPS (Lat/Lng), Plus Code ও Google Maps লিংক যুক্ত থাকবে (Excel-এ বাংলা সঠিকভাবে খুলবে)।</div>
+        </div>
+      `;
+
+      const progBox = bodyEl.querySelector('#fc-bm-exp-progress');
+      const progTxt = bodyEl.querySelector('#fc-bm-exp-prog-text');
+      const cancelBtn = bodyEl.querySelector('#fc-bm-exp-cancel');
+      if (cancelBtn) {
+        cancelBtn.onclick = () => {
+          if (portalExportAbort) portalExportAbort.abort();
+          if (progTxt) progTxt.textContent = '⏹️ থামানো হচ্ছে...';
+        };
+      }
+
+      bodyEl.onclick = async (ev) => {
+        const btn = ev.target.closest('[data-exp-act]');
+        if (!btn || btn.disabled) return;
+        const act = btn.getAttribute('data-exp-act');
+        const key = btn.getAttribute('data-exp-key') || '';
+
+        if (act === 'cur_page') {
+          const csv = buildPortalTableCsv(portalTableLastRowsData, ctx);
+          triggerCsvFileDownload(csv, `familycard_${ctx.listType || 'page'}_page_${dateTag}.csv`);
+          showToast(`📥 এই পেজের ${toBnDigits(portalTableLastRowsData.length)}টি আবেদন CSV ডাউনলোড হয়েছে!`);
+          return;
+        }
+        if (act === 'cur_all_pages') {
+          portalExportAbort = new AbortController();
+          progBox.style.display = 'block';
+          progTxt.textContent = `⏳ "${ctx.title}"-এর সব পেজ সংগ্রহ হচ্ছে...`;
+          const res = await scrapeAllPagesOfCurrentPortalTable((p) => {
+            progTxt.textContent = `⏳ ${p.title}: পেজ ${toBnDigits(p.page)} • সংগৃহীত ${toBnDigits(p.collected)}/${toBnDigits(p.total)}টি...`;
+          }, portalExportAbort.signal);
+          portalExportAbort = null;
+          progBox.style.display = 'none';
+          if (res.rows.length > 0) {
+            const csv = buildPortalTableCsv(res.rows, ctx);
+            triggerCsvFileDownload(csv, `familycard_${ctx.listType || 'list'}_all_${res.rows.length}_${dateTag}.csv`);
+            showToast(`✅ "${ctx.title}"-এর মোট ${toBnDigits(res.rows.length)}টি আবেদন CSV ডাউনলোড হয়েছে!`);
+          }
+          renderBody();
+          return;
+        }
+        if (act === 'all_portal_lists') {
+          portalExportAbort = new AbortController();
+          progBox.style.display = 'block';
+          progTxt.textContent = '⏳ পোর্টালের সব স্ট্যাটাস তালিকা সংগ্রহ শুরু হচ্ছে...';
+          await scrapeAllPortalListsAllStatuses((p) => {
+            progTxt.textContent = p.stage === 'switch'
+              ? `⏳ তালিকা ${toBnDigits(p.listIndex)}/${toBnDigits(p.listTotal)}: "${p.title}" খোলা হচ্ছে...`
+              : `⏳ [${toBnDigits(p.listIndex)}/${toBnDigits(p.listTotal)}] ${p.title}: পেজ ${toBnDigits(p.page)} • ${toBnDigits(p.collected)}/${toBnDigits(p.total)}টি`;
+          }, portalExportAbort.signal);
+          portalExportAbort = null;
+          progBox.style.display = 'none';
+          const totalScraped = Object.values(portalScrapedListsCache).reduce((s, x) => s + (x?.rows?.length || 0), 0);
+          showToast(`✅ পোর্টালের সব তালিকা সংগ্রহ সম্পন্ন (${toBnDigits(totalScraped)}টি আবেদন)! নিচ থেকে CSV ডাউনলোড করুন।`);
+          renderBody();
+          return;
+        }
+        if (act === 'dl_portal_combined') {
+          const allR = Object.values(portalScrapedListsCache).flatMap((x) => x?.rows || []);
+          if (!allR.length) return;
+          triggerCsvFileDownload(buildPortalTableCsv(allR, { title: 'সব তালিকা' }), `familycard_portal_all_statuses_${allR.length}_${dateTag}.csv`);
+          showToast(`📥 পোর্টালের সব ${toBnDigits(allR.length)}টি আবেদন মাস্টার CSV ডাউনলোড হয়েছে!`);
+          return;
+        }
+        if (act === 'dl_portal_each_status') {
+          const files = PORTAL_LIST_STATUS_SPECS
+            .map((sp) => ({ sp, c: portalScrapedListsCache[sp.key] }))
+            .filter(({ c }) => c && Array.isArray(c.rows) && c.rows.length > 0)
+            .map(({ sp, c }) => ({
+              csv: buildPortalTableCsv(c.rows, { title: sp.title }),
+              filename: `familycard_${sp.slug}_${c.rows.length}_${dateTag}.csv`
+            }));
+          const n = await triggerStaggeredCsvDownloads(files);
+          showToast(`✅ পোর্টালের প্রতিটি স্ট্যাটাসের ${toBnDigits(n)}টি আলাদা CSV ডাউনলোড হয়েছে!`);
+          return;
+        }
+        if (act === 'dl_portal_one') {
+          const c = portalScrapedListsCache[key];
+          if (!c || !c.rows.length) return;
+          const sp = PORTAL_LIST_STATUS_SPECS.find((s) => s.key === key);
+          triggerCsvFileDownload(buildPortalTableCsv(c.rows, { title: c.title }), `familycard_${sp?.slug || key}_${c.rows.length}_${dateTag}.csv`);
+          showToast(`📥 "${c.title}" (${toBnDigits(c.rows.length)}টি) CSV ডাউনলোড হয়েছে!`);
+          return;
+        }
+        if (act === 'dl_portal_by_verify') {
+          const allR = Object.values(portalScrapedListsCache).flatMap((x) => x?.rows || []);
+          const grp = groupPortalRowsByStatus(allR).byVerifyStatus;
+          const files = [
+            ['verified', 'যাচাইকৃত'],
+            ['unverified', 'যাচাই হয়নি'],
+            ['other', 'খসড়া বা অন্যান্য']
+          ].filter(([k]) => grp[k].length > 0).map(([k, lbl]) => ({
+            csv: buildPortalTableCsv(grp[k], { title: lbl }),
+            filename: `familycard_portal_verify_${k}_${grp[k].length}_${dateTag}.csv`
+          }));
+          const n = await triggerStaggeredCsvDownloads(files);
+          showToast(`✅ যাচাই অবস্থা অনুযায়ী ${toBnDigits(n)}টি আলাদা CSV ডাউনলোড হয়েছে!`);
+          return;
+        }
+        if (act === 'dl_portal_by_srv_status') {
+          const allR = Object.values(portalScrapedListsCache).flatMap((x) => x?.rows || []);
+          const grp = groupPortalRowsByStatus(allR).byServerStatus;
+          const files = Object.entries(grp).filter(([, arr]) => arr.length > 0).map(([k, arr]) => ({
+            csv: buildPortalTableCsv(arr, { title: k }),
+            filename: `familycard_portal_srvstatus_${k}_${arr.length}_${dateTag}.csv`
+          }));
+          const n = await triggerStaggeredCsvDownloads(files);
+          showToast(`✅ সার্ভার স্ট্যাটাস অনুযায়ী ${toBnDigits(n)}টি আলাদা CSV ডাউনলোড হয়েছে!`);
+          return;
+        }
+        if (act === 'srv_one') {
+          const { csv, count } = buildServerAppsByStatusCsv(allSrvApps, portalTableHousesCache.houses, portalTableHousesCache.cards, key || 'all');
+          if (!count) { showToast('⚠️ এই স্ট্যাটাসে কোনো আবেদন নেই।'); return; }
+          const sp = SERVER_APP_STATUS_SPECS.find((s) => s.key === key);
+          triggerCsvFileDownload(csv, `familycard_${sp?.slug || 'server_all_statuses'}_${count}_${dateTag}.csv`);
+          showToast(`📥 সার্ভার CSV (${toBnDigits(count)}টি আবেদন) ডাউনলোড হয়েছে!`);
+          return;
+        }
+        if (act === 'srv_all_separate') {
+          const files = [];
+          for (const sp of SERVER_APP_STATUS_SPECS) {
+            const { csv, count } = buildServerAppsByStatusCsv(allSrvApps, portalTableHousesCache.houses, portalTableHousesCache.cards, sp.key);
+            if (count > 0) files.push({ csv, filename: `familycard_${sp.slug}_${count}_${dateTag}.csv` });
+          }
+          if (!files.length) { showToast('⚠️ সার্ভারে ডাউনলোড করার মতো কোনো আবেদন নেই।'); return; }
+          const n = await triggerStaggeredCsvDownloads(files);
+          showToast(`✅ প্রতিটি সার্ভার স্ট্যাটাসের ${toBnDigits(n)}টি আলাদা CSV ফাইল ডাউনলোড হয়েছে!`);
+        }
+      };
+    };
+
+    renderBody();
+    modal.style.display = 'flex';
+    syncBmModalBodyLock();
+    fetchPortalTableServerData(false).then(() => { if (modal.style.display === 'flex') renderBody(); }).catch(() => {});
+  }
+
+  let portalTableHousesCache = { houses: [], cards: [], room: '', fetchedAtMs: 0 };
+  let portalTableAllAppsCache = { apps: [], room: '', fetchedAtMs: 0 };
+  let portalTableHousesPromise = null;
+  let portalTableLookupIndex = null;
+  let portalTableIndexVersion = 0;
+  let portalTableActiveFilter = 'all';
+  let portalTableLastRowsData = [];
+  let portalTableLastContext = null;
+
+  function markPortalTableIndexDirty() {
+    portalTableLookupIndex = null;
+    portalTableIndexVersion += 1;
+  }
+
+  function ensurePortalTableStyles() {
+    if (document.getElementById('fc-bm-tbl-style')) return;
+    const st = document.createElement('style');
+    st.id = 'fc-bm-tbl-style';
+    st.textContent = `
+      .fc-bm-tbl-summary-bar {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+        background: linear-gradient(135deg, #f0f9ff 0%, #ecfeff 100%);
+        border: 1.5px solid #38bdf8; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+        color: #0f172a; font-size: 12px;
+      }
+      .fc-bm-tbl-summary-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .fc-bm-tbl-stat-chip {
+        display: inline-flex; align-items: center; gap: 4px; background: #fff;
+        border: 1px solid #cbd5e1; border-radius: 999px; padding: 2px 9px; font-weight: 700; font-size: 11.5px; color: #1e293b;
+      }
+      .fc-bm-tbl-stat-chip.ok { background: #dcfce7; border-color: #86efac; color: #166534; }
+      .fc-bm-tbl-stat-chip.loc { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; }
+      .fc-bm-tbl-stat-chip.warn { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
+      .fc-bm-tbl-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+      .fc-bm-tbl-fbtn {
+        border: 1px solid #94a3b8; background: #fff; color: #334155;
+        border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
+      }
+      .fc-bm-tbl-fbtn.active { background: #0f766e; border-color: #0f766e; color: #fff; }
+      .fc-bm-tbl-fbtn.action { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+      .fc-bm-tbl-fbtn.sync-all { background: #d97706; border-color: #d97706; color: #fff; }
+      .fc-bm-tbl-server-th { background: #f0f9ff !important; color: #0c4a6e !important; font-weight: 800 !important; white-space: nowrap; }
+      .fc-bm-tbl-server-td { vertical-align: top !important; padding: 6px 8px !important; min-width: 255px; max-width: 340px; background: rgba(240, 249, 255, 0.35); }
+      .fc-bm-tbl-card { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; line-height: 1.38; color: #0f172a; }
+      .fc-bm-tbl-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+      .fc-bm-tbl-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; white-space: nowrap; }
+      .fc-bm-tbl-pill.st-sub { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+      .fc-bm-tbl-pill.st-que { background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; }
+      .fc-bm-tbl-pill.st-prog { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+      .fc-bm-tbl-pill.st-fix { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+      .fc-bm-tbl-pill.st-drf { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+      .fc-bm-tbl-pill.st-map { background: #ccfbf1; color: #115e59; border: 1px solid #5eead4; }
+      .fc-bm-tbl-pill.st-sync { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }
+      .fc-bm-tbl-pill.st-none { background: #f8fafc; color: #64748b; border: 1px dashed #cbd5e1; }
+      .fc-bm-tbl-loc { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 11px; }
+      .fc-bm-tbl-addr { font-weight: 700; color: #1e293b; }
+      .fc-bm-tbl-maplink { color: #0369a1 !important; font-weight: 700; text-decoration: underline !important; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 10.5px; }
+      .fc-bm-tbl-copy { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 5px; padding: 1px 5px; font-size: 10px; font-weight: 700; cursor: pointer; }
+      .fc-bm-tbl-noloc { color: #94a3b8; font-style: italic; font-size: 10.5px; }
+      .fc-bm-tbl-meta { color: #475569; font-size: 10.5px; word-break: break-word; }
+      .fc-bm-tbl-note { font-size: 10.5px; padding: 2px 6px; border-radius: 5px; background: #f8fafc; color: #334155; border-left: 3px solid #94a3b8; }
+      .fc-bm-tbl-note.warn { background: #fef2f2; color: #991b1b; border-left-color: #ef4444; font-weight: 700; }
+      .fc-bm-tbl-note.info { background: #eff6ff; color: #1e40af; border-left-color: #3b82f6; font-weight: 700; }
+      .fc-bm-tbl-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+      .fc-bm-tbl-btn {
+        display: inline-flex; align-items: center; gap: 3px; border: 1px solid #cbd5e1; background: #fff; color: #1e293b !important;
+        border-radius: 6px; padding: 2px 7px; font-size: 10.5px; font-weight: 700; cursor: pointer; text-decoration: none !important;
+      }
+      .fc-bm-tbl-btn.primary { background: #0f766e; border-color: #0f766e; color: #fff !important; }
+      .fc-bm-tbl-btn.map { background: #eff6ff; border-color: #60a5fa; color: #1d4ed8 !important; }
+      .fc-bm-tbl-btn.gps { background: #f0fdf4; border-color: #4ade80; color: #166534 !important; }
+      .fc-bm-tbl-btn.sync { background: #fffbeb; border-color: #f59e0b; color: #92400e !important; }
+      .fc-bm-tbl-btn.lock { background: #eef2ff; border-color: #818cf8; color: #3730a3 !important; }
+      tr.fc-bm-tbl-row-hidden { display: none !important; }
+    `;
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  async function fetchPortalTableServerData(forceRefresh = false) {
+    const targetRoom = normalizeRoomCode(roomCode || 'FC-101');
+    const now = Date.now();
+    const housesFresh = !forceRefresh && portalTableHousesCache.room === targetRoom && (now - portalTableHousesCache.fetchedAtMs) < 30000;
+    const appsFresh = !forceRefresh && portalTableAllAppsCache.room === targetRoom && (now - portalTableAllAppsCache.fetchedAtMs) < 30000;
+    if (housesFresh && appsFresh) return;
+    if (portalTableHousesPromise) return portalTableHousesPromise;
+
+    portalTableHousesPromise = (async () => {
+      try {
+        const jobs = [];
+        if (!housesFresh) {
+          jobs.push(
+            fetchBookmarkletApi(`${HOUSES_API_BASE}?room=${encodeURIComponent(targetRoom)}&t=${Date.now()}`, { cache: 'no-store' }, targetRoom)
+              .then((r) => (r && r.ok ? r.json().catch(() => null) : null))
+              .then((j) => {
+                if (j && j.success) {
+                  portalTableHousesCache = {
+                    houses: Array.isArray(j.houses) ? j.houses : [],
+                    cards: Array.isArray(j.cards) ? j.cards : [],
+                    room: targetRoom,
+                    fetchedAtMs: Date.now()
+                  };
+                  markPortalTableIndexDirty();
+                }
+              }).catch(() => {})
+          );
+        }
+        if (!appsFresh) {
+          jobs.push(
+            callAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=2000&lite=1`)
+              .then((r) => {
+                if (r && r.ok && r.json && Array.isArray(r.json.applications)) {
+                  portalTableAllAppsCache = {
+                    apps: r.json.applications,
+                    room: targetRoom,
+                    fetchedAtMs: Date.now()
+                  };
+                  markPortalTableIndexDirty();
+                }
+              }).catch(() => {})
+          );
+        }
+        await Promise.all(jobs);
+      } finally {
+        portalTableHousesPromise = null;
+      }
+      enhancePortalApplicationsTable(true);
+    })();
+    return portalTableHousesPromise;
+  }
+
+  function getActivePortalLookupIndex() {
+    if (!portalTableLookupIndex) {
+      const mergedApps = (portalTableAllAppsCache.room === normalizeRoomCode(roomCode || 'FC-101') && portalTableAllAppsCache.apps.length >= (topQueueApps || []).length)
+        ? portalTableAllAppsCache.apps
+        : (topQueueApps || []);
+      portalTableLookupIndex = buildServerPortalLookupIndex(
+        mergedApps,
+        portalTableHousesCache.houses,
+        portalTableHousesCache.cards
+      );
+    }
+    return portalTableLookupIndex;
+  }
+
+  async function openPortalTableDetailModal(appId) {
+    if (!appId) return;
+    let modal = document.getElementById('fc-bm-tbl-detail-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'fc-bm-tbl-detail-modal';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.style.cssText = 'position:fixed;inset:0;z-index:2147483644;background:rgba(15,23,42,0.72);display:none;align-items:center;justify-content:center;padding:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;';
+      modal.innerHTML = `
+        <div style="background:#fff;width:100%;max-width:680px;max-height:88dvh;overflow-y:auto;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,0.4);border:2px solid #0f766e;color:#0f172a;">
+          <div style="position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 16px;background:linear-gradient(135deg,#0b1e3b,#0f766e);color:#fff;">
+            <strong id="fc-bm-tbl-detail-title" style="font-size:14.5px;">📋 সার্ভার আবেদন ও লোকেশন বিস্তারিত</strong>
+            <button type="button" id="fc-bm-tbl-detail-close" style="border:none;background:rgba(255,255,255,0.2);color:#fff;border-radius:8px;padding:5px 11px;font-weight:800;cursor:pointer;">✕ বন্ধ</button>
+          </div>
+          <div id="fc-bm-tbl-detail-body" style="padding:14px 16px;font-size:13px;line-height:1.55;"></div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      modal.addEventListener('click', (e) => { if (e.target === modal) { modal.style.display = 'none'; syncBmModalBodyLock(); } });
+      modal.querySelector('#fc-bm-tbl-detail-close').onclick = () => { modal.style.display = 'none'; syncBmModalBodyLock(); };
+    }
+    const bodyEl = modal.querySelector('#fc-bm-tbl-detail-body');
+    const titleEl = modal.querySelector('#fc-bm-tbl-detail-title');
+    bodyEl.innerHTML = '<div style="padding:20px;text-align:center;color:#475569;">⏳ সার্ভার থেকে সম্পূর্ণ তথ্য ও ছবি লোড হচ্ছে...</div>';
+    modal.style.display = 'flex';
+    syncBmModalBodyLock();
+
+    const res = await callAppsApi(`?id=${encodeURIComponent(appId)}&includeMedia=1`).catch(() => null);
+    const app = res?.json?.application || getActivePortalLookupIndex().byDoc.get(appId.replace(/^APP_/, ''))?.app || (topQueueApps || []).find((a) => a.appId === appId);
+    const media = res?.json?.media || null;
+    if (!app) {
+      bodyEl.innerHTML = '<div style="color:#b91c1c;font-weight:700;">❌ সার্ভার থেকে এই আবেদনের বিস্তারিত পাওয়া যায়নি।</div>';
+      return;
+    }
+    titleEl.textContent = `📋 ${app.applicantNameBn || app.canonicalDocNumber || app.appId}`;
+    const p = app.payload || {};
+    const s2 = p.step2 || {};
+    const s4 = p.step4 || {};
+    const s6 = p.step6 || {};
+    const mems = Array.isArray(p.step9_members) ? p.step9_members : [];
+    const lat = app.lat ?? p.step11_notes?.gps?.lat ?? null;
+    const lng = app.lng ?? p.step11_notes?.gps?.lng ?? null;
+    const hasGps = isValidTableCoord(lat, lng);
+    const plus = app.plusCode || p.step11_notes?.gps?.plusCode || (hasGps && typeof encodePlusCode === 'function' ? encodePlusCode(lat, lng) : '');
+    const mapsUrl = hasGps ? `https://www.google.com/maps?q=${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}` : '';
+    const cloneUrl = `https://familycard-10n.pages.dev/online-application-family-card/?edit=${encodeURIComponent(app.appId)}`;
+
+    const mediaTiles = [];
+    if (media) {
+      const mSpecs = [
+        ['আবেদনকারীর ছবি', media.photoData],
+        ['স্বাক্ষর', media.signatureData],
+        ['বাড়ির ছবি', media.houseData],
+        ['NID সামনে', media.nidFrontData],
+        ['NID পেছনে', media.nidBackData]
+      ];
+      for (const [lbl, src] of mSpecs) {
+        if (isSafeMediaSrc(src)) {
+          mediaTiles.push(`<div style="border:1px solid #cbd5e1;border-radius:8px;padding:4px;text-align:center;background:#f8fafc;"><img src="${escapeHtml(src)}" alt="${escapeHtml(lbl)}" style="width:110px;height:78px;object-fit:cover;border-radius:5px;cursor:pointer;" onclick="if(window.__fcOpenLightbox)window.__fcOpenLightbox(this.src,'${escapeHtml(lbl)}')"><div style="font-size:10.5px;font-weight:700;margin-top:2px;">${escapeHtml(lbl)}</div></div>`);
+        }
+      }
+    }
+    try { window.__fcOpenLightbox = (src, title) => showNidRefLightbox(src, title); } catch (_) {}
+
+    bodyEl.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:12px;">
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;">
+          <div style="font-weight:800;color:#0f766e;margin-bottom:4px;">👤 ব্যক্তিগত তথ্য</div>
+          <div><b>নাম:</b> ${escapeHtml(app.applicantNameBn || '-')} ${app.applicantNameEn ? `(${escapeHtml(app.applicantNameEn)})` : ''}</div>
+          <div><b>NID/BRC:</b> <code>${escapeHtml(app.canonicalDocNumber || '-')}</code></div>
+          <div><b>জন্ম তারিখ:</b> ${escapeHtml(app.dob || '-')}</div>
+          <div><b>পিতা:</b> ${escapeHtml(s2.fatherBn || '-')} • <b>মাতা:</b> ${escapeHtml(s2.motherBn || '-')}</div>
+          ${s2.spouseBn ? `<div><b>স্বামী/স্ত্রী:</b> ${escapeHtml(s2.spouseBn)}</div>` : ''}
+          <div><b>মোবাইল:</b> ${escapeHtml(app.mobileNumber || s2.mobile || '-')}</div>
+          <div><b>সার্ভার স্ট্যাটাস:</b> <b>${escapeHtml(app.queueStatus || '-')}</b> • <b>Gov ID:</b> ${escapeHtml(app.govFamilyId || 'লিংক নেই')}</div>
+          <div><b>সংগ্রহকারী:</b> ${escapeHtml(app.collectorName || '-')}</div>
+        </div>
+        <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;padding:10px;">
+          <div style="font-weight:800;color:#0369a1;margin-bottom:4px;">📍 ঠিকানা ও GPS লোকেশন</div>
+          <div><b>গ্রাম/মহল্লা:</b> ${escapeHtml(app.village || s4.village || '-')}</div>
+          <div><b>ওয়ার্ড / ইউনিয়ন:</b> ${escapeHtml([app.ward || s4.ward, app.union || s4.union].filter(Boolean).join(', ') || '-')}</div>
+          <div><b>উপজেলা / জেলা:</b> ${escapeHtml([app.upazila || s4.upazila, app.district || s4.district].filter(Boolean).join(', ') || '-')} ${app.postcode || s4.postcode ? `(${escapeHtml(app.postcode || s4.postcode)})` : ''}</div>
+          ${hasGps
+            ? `<div style="margin-top:6px;"><b>GPS:</b> <code>${Number(lat).toFixed(6)}, ${Number(lng).toFixed(6)}</code>${plus ? ` • <b>Plus:</b> <code>${escapeHtml(plus)}</code>` : ''}</div>
+               <div style="margin-top:6px;"><a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#0284c7;color:#fff;padding:5px 10px;border-radius:7px;font-weight:700;text-decoration:none;font-size:12px;">🗺️ Google Maps-এ খুলুন</a></div>`
+            : `<div style="margin-top:6px;color:#b45309;font-weight:700;">⚠️ কোনো GPS কোঅর্ডিনেট সংরক্ষিত নেই</div>`}
+          ${s6.accountNumber || s6.bankName || s6.mfsProvider ? `<div style="margin-top:6px;border-top:1px solid #bae6fd;padding-top:5px;"><b>🏦 ব্যাংক/এমএফএস:</b> ${escapeHtml(s6.bankName || s6.mfsProvider || '')} ${s6.accountNumber ? `(${escapeHtml(s6.accountNumber)})` : ''}</div>` : ''}
+        </div>
+      </div>
+      ${app.fixNote ? `<div style="background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;padding:8px 10px;border-radius:8px;margin-bottom:10px;font-weight:700;">⚠️ সংশোধন নোট: ${escapeHtml(app.fixNote)}</div>` : ''}
+      ${mediaTiles.length ? `<div style="margin-bottom:12px;"><div style="font-weight:800;margin-bottom:6px;">📷 সংযুক্ত ছবি (${toBnDigits(mediaTiles.length)}টি)</div><div style="display:flex;flex-wrap:wrap;gap:8px;">${mediaTiles.join('')}</div></div>` : ''}
+      ${mems.length ? `<div style="margin-bottom:12px;"><div style="font-weight:800;margin-bottom:4px;">👨‍👩‍👧 পরিবারের সদস্য (${toBnDigits(mems.length)}জন)</div><div style="display:flex;flex-direction:column;gap:4px;">${mems.map((m, i) => `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;padding:5px 8px;font-size:12px;"><b>${toBnDigits(i + 1)}. ${escapeHtml(m.nameBn || m.nameEn || '-')}</b> (${escapeHtml(m.relation || '-')}) • ${escapeHtml(m.docNum || m.docNumber || '-')} • বয়স: ${escapeHtml(String(m.age || '-'))} • পেশা: ${escapeHtml(m.occupation || '-')}</div>`).join('')}</div></div>` : ''}
+      <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;border-top:1px solid #e2e8f0;padding-top:10px;">
+        <a href="${escapeHtml(cloneUrl)}" target="_blank" rel="noopener noreferrer" style="background:#0f766e;color:#fff;padding:7px 12px;border-radius:8px;font-weight:700;text-decoration:none;font-size:12px;">✏️ Clone App-এ খুলুন / এডিট করুন</a>
+      </div>
+    `;
+  }
+
+  function openPortalTableGpsModal(rowPayload) {
+    if (!rowPayload) return;
+    let modal = document.getElementById('fc-bm-tbl-gps-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'fc-bm-tbl-gps-modal';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.style.cssText = 'position:fixed;inset:0;z-index:2147483644;background:rgba(15,23,42,0.72);display:none;align-items:center;justify-content:center;padding:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;';
+      modal.innerHTML = `
+        <div style="background:#fff;width:100%;max-width:440px;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,0.4);border:2px solid #0284c7;color:#0f172a;overflow:hidden;">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:11px 14px;background:linear-gradient(135deg,#0c4a6e,#0284c7);color:#fff;">
+            <strong id="fc-bm-tbl-gps-title" style="font-size:14px;">📌 বাড়ির GPS লোকেশন সার্ভারে সেভ</strong>
+            <button type="button" id="fc-bm-tbl-gps-close" style="border:none;background:rgba(255,255,255,0.2);color:#fff;border-radius:7px;padding:4px 10px;font-weight:800;cursor:pointer;">✕</button>
+          </div>
+          <div style="padding:14px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
+            <div id="fc-bm-tbl-gps-sub" style="color:#475569;font-size:12px;"></div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" id="fc-bm-tbl-gps-detect" style="flex:1;padding:8px 10px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-weight:800;cursor:pointer;">📡 বর্তমান GPS লোকেশন নিন</button>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <label style="display:flex;flex-direction:column;gap:3px;font-weight:700;">Latitude<input type="text" id="fc-bm-tbl-gps-lat" placeholder="23.794500" style="padding:7px;border:1px solid #cbd5e1;border-radius:7px;"></label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-weight:700;">Longitude<input type="text" id="fc-bm-tbl-gps-lng" placeholder="89.418200" style="padding:7px;border:1px solid #cbd5e1;border-radius:7px;"></label>
+            </div>
+            <label style="display:flex;flex-direction:column;gap:3px;font-weight:700;">গ্রাম / মহল্লা<input type="text" id="fc-bm-tbl-gps-village" placeholder="যেমন: বসাকুষ্টিয়া" style="padding:7px;border:1px solid #cbd5e1;border-radius:7px;"></label>
+            <label style="display:flex;flex-direction:column;gap:3px;font-weight:700;">নোট (ঐচ্ছিক)<input type="text" id="fc-bm-tbl-gps-note" placeholder="বাড়ির অবস্থান / মন্তব্য" style="padding:7px;border:1px solid #cbd5e1;border-radius:7px;"></label>
+            <div id="fc-bm-tbl-gps-status" style="font-size:11.5px;color:#0f766e;font-weight:700;"></div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+              <button type="button" id="fc-bm-tbl-gps-cancel" style="padding:8px 12px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;cursor:pointer;">বাতিল</button>
+              <button type="button" id="fc-bm-tbl-gps-save" style="padding:8px 14px;border:none;border-radius:8px;background:#0f766e;color:#fff;font-weight:800;cursor:pointer;">💾 সার্ভারে সেভ করুন</button>
+            </div>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      const closeFn = () => { modal.style.display = 'none'; syncBmModalBodyLock(); };
+      modal.addEventListener('click', (e) => { if (e.target === modal) closeFn(); });
+      modal.querySelector('#fc-bm-tbl-gps-close').onclick = closeFn;
+      modal.querySelector('#fc-bm-tbl-gps-cancel').onclick = closeFn;
+    }
+
+    const latInp = modal.querySelector('#fc-bm-tbl-gps-lat');
+    const lngInp = modal.querySelector('#fc-bm-tbl-gps-lng');
+    const vilInp = modal.querySelector('#fc-bm-tbl-gps-village');
+    const noteInp = modal.querySelector('#fc-bm-tbl-gps-note');
+    const stEl = modal.querySelector('#fc-bm-tbl-gps-status');
+    modal.querySelector('#fc-bm-tbl-gps-sub').textContent = `👤 ${rowPayload.nameBn || rowPayload.docNumber} • ID: ${rowPayload.portalId || '-'} • NID: ${rowPayload.docNumber || '-'}`;
+    latInp.value = isValidTableCoord(rowPayload.lat, rowPayload.lng) ? Number(rowPayload.lat).toFixed(6) : '';
+    lngInp.value = isValidTableCoord(rowPayload.lat, rowPayload.lng) ? Number(rowPayload.lng).toFixed(6) : '';
+    vilInp.value = rowPayload.village || (typeof getSavedAddressConfig === 'function' ? (getSavedAddressConfig()?.village || '') : '');
+    noteInp.value = rowPayload.notes || '';
+    stEl.textContent = '';
+
+    modal.querySelector('#fc-bm-tbl-gps-detect').onclick = () => {
+      if (!navigator.geolocation) { stEl.textContent = '❌ এই ব্রাউজারে GPS সাপোর্ট নেই।'; return; }
+      stEl.textContent = '📡 GPS সিগন্যাল খোঁজা হচ্ছে...';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          latInp.value = pos.coords.latitude.toFixed(6);
+          lngInp.value = pos.coords.longitude.toFixed(6);
+          const acc = Math.round(pos.coords.accuracy || 15);
+          const pc = typeof encodePlusCode === 'function' ? encodePlusCode(pos.coords.latitude, pos.coords.longitude) : '';
+          stEl.textContent = `✅ পাওয়া গেছে (±${toBnDigits(acc)}m${pc ? ` • ${pc}` : ''})`;
+        },
+        (err) => { stEl.textContent = `❌ GPS ত্রুটি: ${err?.message || 'অনুমতি দিন'}`; },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 }
+      );
+    };
+
+    modal.querySelector('#fc-bm-tbl-gps-save').onclick = async () => {
+      const la = Number(normalizeDigits(latInp.value).trim());
+      const ln = Number(normalizeDigits(lngInp.value).trim());
+      if (!isValidTableCoord(la, ln)) {
+        stEl.textContent = '⚠️ সঠিক Latitude এবং Longitude দিন বা GPS বাটন চাপুন।';
+        return;
+      }
+      const saveBtn = modal.querySelector('#fc-bm-tbl-gps-save');
+      saveBtn.disabled = true;
+      stEl.textContent = '⏳ সার্ভারে সেভ হচ্ছে...';
+      try {
+        const docId = rowPayload.portalId || (rowPayload.docNumber ? `nid_${rowPayload.docNumber}` : '');
+        const plusCode = typeof encodePlusCode === 'function' ? encodePlusCode(la, ln) : '';
+        const isSubmitted = rowPayload.listType === 'applied' || rowPayload.listType === 'migrated';
+        const resp = await fetchBookmarkletApi(HOUSES_API_BASE, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            room: roomCode,
+            house: {
+              docId,
+              family_id: rowPayload.portalId || '',
+              nid_number: rowPayload.docNumber || '',
+              ladyName: rowPayload.nameBn || rowPayload.nameEn || docId,
+              contactPhone: rowPayload.mobileNumber || '',
+              village: vilInp.value.trim(),
+              notes: noteInp.value.trim(),
+              lat: la,
+              lng: ln,
+              accuracy: 12,
+              plusCode,
+              survey_status: isSubmitted ? 'COMPLETED' : 'IN_PROGRESS',
+              source: 'portal_table',
+              room_code: roomCode
+            }
+          })
+        }, roomCode);
+        if (!resp || !resp.ok) {
+          const ej = resp ? await resp.json().catch(() => null) : null;
+          stEl.textContent = `❌ সেভ ব্যর্থ: ${ej?.error || resp?.status || 'সার্ভার সংযোগ নেই'}`;
+          return;
+        }
+        portalTableHousesCache.fetchedAtMs = 0;
+        await fetchPortalTableServerData(true);
+        modal.style.display = 'none';
+        syncBmModalBodyLock();
+        showToast(`📍 "${rowPayload.nameBn || rowPayload.docNumber}"-এর লোকেশন সার্ভারে সেভ হয়েছে!`);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+
+    modal.style.display = 'flex';
+    syncBmModalBodyLock();
+  }
+
+  async function syncPortalTableRowToServer(rowPayload, opts = {}) {
+    if (!rowPayload || !rowPayload.appId) return false;
+    const isSubmitted = rowPayload.listType === 'applied' || rowPayload.listType === 'migrated';
+    const action = isSubmitted ? 'submitted' : 'link_family_id';
+    const res = await callAppsApi('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action,
+        source: 'bookmarklet',
+        appId: rowPayload.appId,
+        govFamilyId: rowPayload.portalId || '',
+        reason: isSubmitted ? 'portal_list_table_sync' : 'portal_draft_link_gid'
+      })
+    }).catch(() => null);
+    if (res && res.ok) {
+      if (!opts.silent) {
+        portalTableAllAppsCache.fetchedAtMs = 0;
+        await fetchPortalTableServerData(true);
+        fetchTopQueueApplications(true);
+        showToast(`✅ "${rowPayload.nameBn || rowPayload.docNumber}" সার্ভারে সিঙ্ক হয়েছে (Gov ID: ${rowPayload.portalId || '-'})!`);
+      }
+      return true;
+    }
+    if (!opts.silent) {
+      showToast(`❌ সিঙ্ক ব্যর্থ: ${res?.json?.error || res?.status || 'সার্ভার সংযোগ নেই'}`);
+    }
+    return false;
+  }
+
+  async function syncAllVisiblePortalRowsToServer() {
+    const targets = portalTableLastRowsData.filter((item) => item?.info?.app && (item.info.needsSubmittedSync || item.info.needsGovIdLink));
+    if (targets.length === 0) {
+      showToast('✅ এই পেজের সব ম্যাচ হওয়া আবেদন ইতিমধ্যেই সার্ভারে সিঙ্ক করা আছে।');
+      return;
+    }
+    showToast(`⏳ ${toBnDigits(targets.length)}টি আবেদন সার্ভারে সিঙ্ক করা হচ্ছে...`);
+    let okCount = 0;
+    for (const item of targets) {
+      const ok = await syncPortalTableRowToServer({
+        appId: item.info.app.appId,
+        portalId: item.rowData.portalId,
+        docNumber: item.rowData.canonicalDocNumber || item.rowData.docNumber,
+        nameBn: item.rowData.nameBn,
+        listType: item.rowData.listType
+      }, { silent: true });
+      if (ok) okCount++;
+    }
+    portalTableAllAppsCache.fetchedAtMs = 0;
+    await fetchPortalTableServerData(true);
+    fetchTopQueueApplications(true);
+    showToast(`✅ ${toBnDigits(okCount)}/${toBnDigits(targets.length)}টি আবেদন সার্ভারে সিঙ্ক সম্পন্ন হয়েছে!`);
+  }
+
+  function enhancePortalApplicationsTable(forceRedraw = false) {
+    const ctx = detectPortalListPageContext(document);
+    if (!ctx || !ctx.tableEl) return false;
+    ensurePortalTableStyles();
+    portalTableLastContext = ctx;
+
+    // Trigger non-blocking background fetch of houses + full 2000-app index if stale
+    fetchPortalTableServerData(false).catch(() => {});
+
+    const { tableEl, wrapEl, listType } = ctx;
+    const colMap = buildPortalTableColumnMap(tableEl);
+    if (colMap.doc < 0 && colMap.portalId < 0 && colMap.name < 0) return false;
+
+    const colgroup = tableEl.querySelector('colgroup');
+    if (colgroup && !colgroup.querySelector('col[data-fc-tbl-col="1"]')) {
+      const col = document.createElement('col');
+      col.setAttribute('data-fc-tbl-col', '1');
+      col.className = 'fc-bm-tbl-col';
+      colgroup.appendChild(col);
+    }
+    const headRow = tableEl.querySelector('thead tr');
+    if (headRow && !headRow.querySelector('th[data-fc-tbl-col="1"]')) {
+      const th = document.createElement('th');
+      th.setAttribute('role', 'columnheader');
+      th.setAttribute('scope', 'col');
+      th.setAttribute('aria-label', 'সার্ভার তথ্য ও লোকেশন');
+      th.setAttribute('data-fc-tbl-col', '1');
+      th.className = 'text-start fc-bm-tbl-server-th';
+      th.innerHTML = '<span>📍 সার্ভার তথ্য ও লোকেশন</span>';
+      headRow.appendChild(th);
+    }
+
+    const index = getActivePortalLookupIndex();
+    const tbody = tableEl.querySelector('tbody');
+    const trs = tbody ? Array.from(tbody.children).filter((el) => el.tagName === 'TR') : [];
+
+    let totalRows = 0;
+    let matchedRows = 0;
+    let locRows = 0;
+    let unsyncedRows = 0;
+    const rowsSnapshot = [];
+
+    for (const tr of trs) {
+      const rowData = extractPortalTableRowData(tr, colMap, listType);
+      let td = tr.querySelector('td[data-fc-tbl-col="1"]');
+      if (!rowData) {
+        if (td) td.remove();
+        tr.classList.remove('fc-bm-tbl-row-hidden');
+        continue;
+      }
+      totalRows += 1;
+      const info = resolvePortalRowServerInfo(rowData, index, listType);
+      if (info.matched) matchedRows += 1;
+      if (info.hasLocation) locRows += 1;
+      if (info.needsSubmittedSync || info.needsGovIdLink) unsyncedRows += 1;
+      rowsSnapshot.push({ rowData, info });
+
+      const sig = `${listType}|${rowData.portalId}|${rowData.docNumber}|${rowData.nameBn}|${portalTableIndexVersion}|${index.totalApps}|${index.totalHouses}`;
+      if (!td) {
+        td = document.createElement('td');
+        td.setAttribute('data-fc-tbl-col', '1');
+        td.className = 'text-start fc-bm-tbl-server-td';
+        tr.appendChild(td);
+      }
+      if (forceRedraw || tr.dataset.fcTblSig !== sig) {
+        tr.dataset.fcTblSig = sig;
+        td.innerHTML = buildPortalRowServerCellHtml(rowData, info, listType);
+      }
+
+      const showRow = portalTableActiveFilter === 'all'
+        || (portalTableActiveFilter === 'matched' && info.matched)
+        || (portalTableActiveFilter === 'has_loc' && info.hasLocation)
+        || (portalTableActiveFilter === 'no_loc' && !info.hasLocation)
+        || (portalTableActiveFilter === 'unsynced' && (info.needsSubmittedSync || info.needsGovIdLink))
+        || (portalTableActiveFilter === 'unmatched' && !info.matched);
+      tr.classList.toggle('fc-bm-tbl-row-hidden', !showRow);
+    }
+
+    portalTableLastRowsData = rowsSnapshot;
+
+    // Bind delegated click handler once per table
+    if (!tableEl.dataset.fcTblDelegated) {
+      tableEl.dataset.fcTblDelegated = '1';
+      tableEl.addEventListener('click', (e) => {
+        const copyBtn = e.target.closest('[data-fc-tbl-copy]');
+        if (copyBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const val = copyBtn.getAttribute('data-fc-tbl-copy') || '';
+          if (navigator.clipboard && val) navigator.clipboard.writeText(val).catch(() => {});
+          showToast(`📋 কপি হয়েছে: ${val}`);
+          return;
+        }
+        const actBtn = e.target.closest('[data-fc-tbl-act]');
+        if (!actBtn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const act = actBtn.getAttribute('data-fc-tbl-act');
+        if (act === 'detail') {
+          openPortalTableDetailModal(actBtn.getAttribute('data-fc-tbl-appid') || '');
+        } else if (act === 'claim') {
+          const aid = actBtn.getAttribute('data-fc-tbl-appid') || '';
+          if (aid && typeof selectAndClaimApplication === 'function') selectAndClaimApplication(aid);
+        } else if (act === 'gps') {
+          const rp = safeJsonParse(actBtn.getAttribute('data-fc-tbl-row'), null);
+          if (rp) openPortalTableGpsModal(rp);
+        } else if (act === 'sync') {
+          const rp = safeJsonParse(actBtn.getAttribute('data-fc-tbl-row'), null);
+          if (rp) syncPortalTableRowToServer(rp);
+        }
+      });
+    }
+
+    // Render/update Summary & Filter bar directly above .v-data-table inside .family-card-table-wrap
+    let bar = wrapEl.querySelector('#fc-bm-tbl-summary-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'fc-bm-tbl-summary-bar';
+      bar.className = 'fc-bm-tbl-summary-bar';
+      wrapEl.insertBefore(bar, wrapEl.firstChild);
+      bar.addEventListener('click', (e) => {
+        const fb = e.target.closest('[data-fc-tbl-filter]');
+        if (fb) {
+          portalTableActiveFilter = fb.getAttribute('data-fc-tbl-filter') || 'all';
+          enhancePortalApplicationsTable(true);
+          return;
+        }
+        const bAct = e.target.closest('[data-fc-tbl-bar-act]');
+        if (!bAct) return;
+        const a = bAct.getAttribute('data-fc-tbl-bar-act');
+        if (a === 'refresh') {
+          showToast('🔄 সার্ভার থেকে সব আবেদন ও লোকেশন রিফ্রেশ হচ্ছে...');
+          fetchPortalTableServerData(true);
+          fetchTopQueueApplications(true);
+        } else if (a === 'sync_all') {
+          syncAllVisiblePortalRowsToServer();
+        } else if (a === 'csv') {
+          openPortalCsvExportModal();
+        } else if (a === 'open_map') {
+          window.open(`https://familycard-10n.pages.dev/?room=${encodeURIComponent(roomCode)}#map`, '_blank', 'noopener,noreferrer');
+        }
+      });
+    }
+
+    const barSig = `${listType}|${totalRows}|${matchedRows}|${locRows}|${unsyncedRows}|${index.totalApps}|${index.totalHouses}|${portalTableActiveFilter}|${roomCode}`;
+    if (bar.dataset.fcBarSig !== barSig) {
+      bar.dataset.fcBarSig = barSig;
+      const filters = [
+        ['all', `সব (${toBnDigits(totalRows)})`],
+        ['matched', `✅ সার্ভারে (${toBnDigits(matchedRows)})`],
+        ['has_loc', `📍 GPS আছে (${toBnDigits(locRows)})`],
+        ['no_loc', `⚠️ GPS নেই (${toBnDigits(Math.max(0, totalRows - locRows))})`],
+        ['unsynced', `🔄 সিঙ্ক বাকি (${toBnDigits(unsyncedRows)})`],
+        ['unmatched', `⚪ সার্ভারে নেই (${toBnDigits(Math.max(0, totalRows - matchedRows))})`]
+      ];
+      bar.innerHTML = `
+        <div class="fc-bm-tbl-summary-stats">
+          <strong style="color:#0c4a6e;">📡 আমার সার্ভার (${escapeHtml(roomCode)})</strong>
+          <span class="fc-bm-tbl-stat-chip ok">📋 মোট সার্ভার: ${toBnDigits(index.totalApps)} আবেদন</span>
+          <span class="fc-bm-tbl-stat-chip loc">📍 ম্যাপ পিন: ${toBnDigits(index.totalHouses)}</span>
+          <span class="fc-bm-tbl-stat-chip">পেজে ম্যাচ: ${toBnDigits(matchedRows)}/${toBnDigits(totalRows)}</span>
+          ${unsyncedRows > 0 ? `<span class="fc-bm-tbl-stat-chip warn">🔄 সিঙ্ক বাকি: ${toBnDigits(unsyncedRows)}</span>` : ''}
+        </div>
+        <div class="fc-bm-tbl-filter-row">
+          ${filters.map(([k, lbl]) => `<button type="button" class="fc-bm-tbl-fbtn ${portalTableActiveFilter === k ? 'active' : ''}" data-fc-tbl-filter="${k}">${lbl}</button>`).join('')}
+          ${unsyncedRows > 0 ? `<button type="button" class="fc-bm-tbl-fbtn sync-all" data-fc-tbl-bar-act="sync_all">⚡ পেজের সব সিঙ্ক (${toBnDigits(unsyncedRows)})</button>` : ''}
+          <button type="button" class="fc-bm-tbl-fbtn action" data-fc-tbl-bar-act="refresh">🔄 রিফ্রেশ</button>
+          <button type="button" class="fc-bm-tbl-fbtn" data-fc-tbl-bar-act="csv">📥 CSV এক্সপোর্ট</button>
+          <button type="button" class="fc-bm-tbl-fbtn" data-fc-tbl-bar-act="open_map">🗺️ ম্যাপ</button>
+        </div>
+      `;
+    }
+    return true;
+  }
   function isBmUiModalVisible() {
     return FC_BM_MODAL_IDS.some((id) => {
       const el = document.getElementById(id);
@@ -28631,6 +30431,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(false);
     if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
     if (typeof checkPortalDraftAndMemberDbProtections === 'function') checkPortalDraftAndMemberDbProtections(false);
     const curFid = scrapeFamilyId() || '';
@@ -28756,6 +30557,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (!node || node.nodeType !== 1) return true;
     const id = node.id || '';
     if (id.startsWith('fc-') || id.startsWith('cf-chl-widget-')) return true;
+    if (node.hasAttribute && node.hasAttribute('data-fc-tbl-col')) return true;
     const cl = node.classList;
     if (cl && (
       cl.contains('fc-bm-toast') ||
@@ -28804,7 +30606,7 @@ ${JSON.stringify(sourceOnly)}`;
     }
     // Fast O(1) skip for own assistant UI, Turnstile widgets, and Vuetify transient widgets before walking ancestors
     if (isIgnoredObserverNode(t)) return false;
-    if (t.closest('[id^="fc-"], [class*="fc-bm-"], .fc-card-scan-btn, .cf-turnstile, .cf-turnstile-mount, [id^="cf-chl-widget-"], .v-ripple__container, .v-ripple__animation, .v-menu__content, .v-autocomplete__content, .v-overlay, .v-tooltip__content, .v-messages, .v-progress-linear')) return false;
+    if (t.closest('[id^="fc-"], [data-fc-tbl-col], [class*="fc-bm-"], .fc-card-scan-btn, .cf-turnstile, .cf-turnstile-mount, [id^="cf-chl-widget-"], .v-ripple__container, .v-ripple__animation, .v-menu__content, .v-autocomplete__content, .v-overlay, .v-tooltip__content, .v-messages, .v-progress-linear')) return false;
     return true;
   };
   const observer = new MutationObserver((mutations) => {

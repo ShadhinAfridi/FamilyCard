@@ -2598,6 +2598,42 @@ textarea {
   }
 }
 
+/* Observer All-Applications Location Table */
+.obs-apps-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.obs-apps-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  min-width: 680px;
+}
+
+.obs-apps-table th {
+  background: #f0f9ff;
+  color: #0c4a6e;
+  font-weight: 800;
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1.5px solid #bae6fd;
+  white-space: nowrap;
+}
+
+.obs-apps-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  vertical-align: top;
+}
+
+.obs-apps-table tbody tr:hover {
+  background: #f8fafc;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -4952,6 +4952,14 @@
       socket.on('applications-updated', (info) => {
         if (info && info.room && normalizeRoomCode(info.room) !== roomCode) return;
         if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
+        if (typeof markExtPortalTableIndexDirty === 'function') markExtPortalTableIndexDirty();
+        if (typeof fetchExtPortalTableServerData === 'function') fetchExtPortalTableServerData(true);
+      });
+
+      socket.on('houses-updated', (info) => {
+        if (info && info.room_code && normalizeRoomCode(info.room_code) !== roomCode) return;
+        if (typeof markExtPortalTableIndexDirty === 'function') markExtPortalTableIndexDirty();
+        if (typeof fetchExtPortalTableServerData === 'function') fetchExtPortalTableServerData(true);
       });
 
       socket.on('nid-data-extracted', async (payload) => {
@@ -14571,13 +14579,65 @@
     } catch (_) {}
   }
 
+  function getExtApiHeaders(targetRoomRaw = roomCode) {
+    const targetRoom = normalizeRoomCode(targetRoomRaw || localStorage.getItem('fc_room_code') || 'FC-101');
+    const headers = { 'x-fc-room': targetRoom, 'x-fc-client': 'bookmarklet' };
+    try {
+      const saved = JSON.parse(localStorage.getItem(`fc_device_session_v1:${targetRoom}`) || 'null');
+      if (saved && saved.token && Number(saved.expiresAtMs || 0) > Date.now() && normalizeRoomCode(saved.room) === targetRoom) {
+        headers['x-device-session'] = saved.token;
+        return headers;
+      }
+      const fallbackToken = String(localStorage.getItem(`fc_bm_room_token_v1:${targetRoom}`) || '').trim();
+      if (fallbackToken) headers['x-collector-token'] = fallbackToken;
+    } catch (_) {}
+    return headers;
+  }
+
+  function getExtApiBases(apiPath = '/api/applications') {
+    const list = [];
+    const srv = String(serverUrl || '').trim().replace(/\/+$/, '');
+    const isHttpsPage = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+    const isSafeUrl = srv && (/^https:\/\//i.test(srv) || (!isHttpsPage && /^http:\/\//i.test(srv)) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(srv));
+    if (isSafeUrl) list.push(`${srv}${apiPath}`);
+    const edge = `https://familycard-10n.pages.dev${apiPath}`;
+    if (!list.includes(edge)) list.push(edge);
+    return list;
+  }
+
   async function callExtAppsApi(pathSuffix = '', fetchOpts = {}) {
     let lastResp = null;
-    for (const base of EXT_APPS_API_BASES) {
+    const bases = getExtApiBases('/api/applications');
+    for (const base of bases) {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
       try {
-        const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, ...(ctrl ? { signal: ctrl.signal } : {}) });
+        const headers = { ...(fetchOpts.headers || {}), ...getExtApiHeaders(roomCode) };
+        const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
+        if (tm) clearTimeout(tm);
+        if (res.status === 404 || res.status >= 500) {
+          const j5 = await res.json().catch(() => null);
+          lastResp = { ok: false, status: res.status, json: j5 };
+          continue;
+        }
+        const json = await res.json().catch(() => null);
+        if (json) return { ok: res.ok, status: res.status, json };
+      } catch (_) {
+        if (tm) clearTimeout(tm);
+      }
+    }
+    return lastResp;
+  }
+
+  async function callExtHousesApi(pathSuffix = '', fetchOpts = {}) {
+    let lastResp = null;
+    const bases = getExtApiBases('/api/houses');
+    for (const base of bases) {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
+      try {
+        const headers = { ...(fetchOpts.headers || {}), ...getExtApiHeaders(roomCode) };
+        const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (tm) clearTimeout(tm);
         if (res.status === 404 || res.status >= 500) {
           const j5 = await res.json().catch(() => null);
@@ -14895,6 +14955,8 @@
       extTopQueueSummary = res.json.summary || null;
       reconcile(extTopQueueApps);
       renderExtTopQueueBar();
+      if (typeof markExtPortalTableIndexDirty === 'function') markExtPortalTableIndexDirty();
+      if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(false);
       return;
     }
   }
@@ -15287,10 +15349,1116 @@
     flushExtPendingSubmittedApps().then(() => fetchExtTopQueueApplications(true));
   });
 
+  // ==========================================================================
+  // 📋 PORTAL LIST TABLES — SERVER INFO & LOCATIONS INSPECTOR (Extension Parity)
+  // ==========================================================================
+  const EXT_PORTAL_BN_MONTHS = {
+    'জানু': 1, 'জানুয়ারি': 1, 'জানুয়ারি': 1, 'jan': 1, 'january': 1,
+    'ফেব্রু': 2, 'ফেব্রুয়ারি': 2, 'ফেব্রুয়ারি': 2, 'feb': 2, 'february': 2,
+    'মার্চ': 3, 'মার': 3, 'mar': 3, 'march': 3,
+    'এপ্রিল': 4, 'এপ্রি': 4, 'apr': 4, 'april': 4,
+    'মে': 5, 'may': 5,
+    'জুন': 6, 'jun': 6, 'june': 6,
+    'জুলাই': 7, 'জুল': 7, 'jul': 7, 'july': 7,
+    'আগস্ট': 8, 'আগ': 8, 'aug': 8, 'august': 8,
+    'সেপ্টে': 9, 'সেপ্টেম্বর': 9, 'সেপ্ট': 9, 'sep': 9, 'sept': 9, 'september': 9,
+    'অক্টো': 10, 'অক্টোবর': 10, 'অক্ট': 10, 'oct': 10, 'october': 10,
+    'নভে': 11, 'নভেম্বর': 11, 'nov': 11, 'november': 11,
+    'ডিসে': 12, 'ডিসেম্বর': 12, 'dec': 12, 'december': 12
+  };
+
+  function parseExtBnPortalDate(rawStr = '') {
+    const clean = normalizeDigits(normalizeBn(String(rawStr || ''))).replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const isoM = clean.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+    if (isoM) return `${isoM[1]}-${String(isoM[2]).padStart(2, '0')}-${String(isoM[3]).padStart(2, '0')}`;
+    const dmyM = clean.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (dmyM) return `${dmyM[3]}-${String(dmyM[2]).padStart(2, '0')}-${String(dmyM[1]).padStart(2, '0')}`;
+    const txtM = clean.match(/^(\d{1,2})\s+([^\s\d]+)\s+(\d{4})$/);
+    if (txtM) {
+      const day = Number(txtM[1]);
+      const monTok = txtM[2].toLowerCase().replace(/\.$/, '');
+      const year = Number(txtM[3]);
+      let month = EXT_PORTAL_BN_MONTHS[monTok] || 0;
+      if (!month) {
+        for (const [k, v] of Object.entries(EXT_PORTAL_BN_MONTHS)) {
+          if (monTok.startsWith(k) || k.startsWith(monTok)) { month = v; break; }
+        }
+      }
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 1900 && year <= 2100) {
+        return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      }
+    }
+    return '';
+  }
+
+  function detectExtPortalListContext(doc = document) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    const roots = [
+      { sel: '#family-card-draft-list', listType: 'drafts', title: 'খসড়া নতুন এন্ট্রি তালিকা', isSubmittedList: false, isMigratedList: false },
+      { sel: '#family-card-halnagad-draft-list', listType: 'migration_drafts', title: 'খসড়া স্থানান্তরিত তালিকা', isSubmittedList: false, isMigratedList: true },
+      { sel: '#family-card-applied-list', listType: 'applied', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', isSubmittedList: true, isMigratedList: false },
+      { sel: '#family-card-migrated-list', listType: 'migrated', title: 'জমাকৃত স্থানান্তরিত তালিকা', isSubmittedList: true, isMigratedList: true },
+      { sel: '#family-card-not-listed', listType: 'not_listed', title: 'তালিকাভুক্ত নয় তালিকা', isSubmittedList: false, isMigratedList: false }
+    ];
+    for (const r of roots) {
+      const rootEl = doc.querySelector(r.sel);
+      if (rootEl) {
+        const wrapEl = rootEl.querySelector('.family-card-table-wrap') || rootEl;
+        const tableEl = wrapEl.querySelector('.v-data-table table, table');
+        if (tableEl) return { ...r, rootEl, wrapEl, tableEl };
+      }
+    }
+    const wrapEl = doc.querySelector('.family-card-table-wrap');
+    const tableEl = wrapEl ? wrapEl.querySelector('.v-data-table table, table') : null;
+    if (!tableEl) return null;
+    const pathStr = String((typeof location !== 'undefined' && location.pathname) || '').toLowerCase();
+    if (pathStr.includes('/migration-drafts')) return { listType: 'migration_drafts', title: 'খসড়া স্থানান্তরিত তালিকা', isSubmittedList: false, isMigratedList: true, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    if (pathStr.includes('/drafts')) return { listType: 'drafts', title: 'খসড়া নতুন এন্ট্রি তালিকা', isSubmittedList: false, isMigratedList: false, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    if (pathStr.includes('/applied')) return { listType: 'applied', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', isSubmittedList: true, isMigratedList: false, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    if (pathStr.includes('/migrated')) return { listType: 'migrated', title: 'জমাকৃত স্থানান্তরিত তালিকা', isSubmittedList: true, isMigratedList: true, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+    return { listType: 'generic', title: 'আবেদন তালিকা', isSubmittedList: false, isMigratedList: false, rootEl: wrapEl.closest('.family-card-page-root') || wrapEl, wrapEl, tableEl };
+  }
+
+  function isValidExtTableCoord(lat, lng) {
+    const la = Number(lat);
+    const ln = Number(lng);
+    return lat !== null && lat !== undefined && lat !== ''
+      && lng !== null && lng !== undefined && lng !== ''
+      && Number.isFinite(la) && Number.isFinite(ln)
+      && !(la === 0 && ln === 0)
+      && la >= -90 && la <= 90 && ln >= -180 && ln <= 180;
+  }
+
+  let extPortalHousesCache = { houses: [], cards: [], room: '', fetchedAtMs: 0 };
+  let extPortalAllAppsCache = { apps: [], room: '', fetchedAtMs: 0 };
+  let extPortalTablePromise = null;
+  let extPortalLookupIndex = null;
+  let extPortalIndexVer = 0;
+  let extPortalTableFilter = 'all';
+  let extPortalLastRows = [];
+  let extPortalLastCtx = null;
+
+  function markExtPortalTableIndexDirty() {
+    extPortalLookupIndex = null;
+    extPortalIndexVer += 1;
+  }
+
+  function ensureExtPortalTableStyles() {
+    if (document.getElementById('fc-ext-tbl-style')) return;
+    const st = document.createElement('style');
+    st.id = 'fc-ext-tbl-style';
+    st.textContent = `
+      .fc-ext-tbl-summary-bar {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+        background: linear-gradient(135deg, #f0f9ff 0%, #ecfeff 100%);
+        border: 1.5px solid #38bdf8; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+        color: #0f172a; font-size: 12px;
+      }
+      .fc-ext-tbl-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .fc-ext-tbl-chip { display: inline-flex; align-items: center; gap: 4px; background: #fff; border: 1px solid #cbd5e1; border-radius: 999px; padding: 2px 9px; font-weight: 700; font-size: 11.5px; color: #1e293b; }
+      .fc-ext-tbl-chip.ok { background: #dcfce7; border-color: #86efac; color: #166534; }
+      .fc-ext-tbl-chip.loc { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; }
+      .fc-ext-tbl-chip.warn { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
+      .fc-ext-tbl-fbar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+      .fc-ext-tbl-fbtn { border: 1px solid #94a3b8; background: #fff; color: #334155; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer; }
+      .fc-ext-tbl-fbtn.active { background: #0f766e; border-color: #0f766e; color: #fff; }
+      .fc-ext-tbl-fbtn.action { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+      .fc-ext-tbl-fbtn.sync-all { background: #d97706; border-color: #d97706; color: #fff; }
+      .fc-ext-tbl-th { background: #f0f9ff !important; color: #0c4a6e !important; font-weight: 800 !important; white-space: nowrap; }
+      .fc-ext-tbl-td { vertical-align: top !important; padding: 6px 8px !important; min-width: 255px; max-width: 340px; background: rgba(240, 249, 255, 0.35); }
+      .fc-ext-tbl-card { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; line-height: 1.38; color: #0f172a; }
+      .fc-ext-tbl-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+      .fc-ext-tbl-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; white-space: nowrap; }
+      .fc-ext-tbl-pill.st-sub { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+      .fc-ext-tbl-pill.st-que { background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; }
+      .fc-ext-tbl-pill.st-prog { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+      .fc-ext-tbl-pill.st-fix { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+      .fc-ext-tbl-pill.st-drf { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+      .fc-ext-tbl-pill.st-map { background: #ccfbf1; color: #115e59; border: 1px solid #5eead4; }
+      .fc-ext-tbl-pill.st-sync { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }
+      .fc-ext-tbl-pill.st-none { background: #f8fafc; color: #64748b; border: 1px dashed #cbd5e1; }
+      .fc-ext-tbl-loc { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 11px; }
+      .fc-ext-tbl-maplink { color: #0369a1 !important; font-weight: 700; text-decoration: underline !important; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 10.5px; }
+      .fc-ext-tbl-copy { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 5px; padding: 1px 5px; font-size: 10px; font-weight: 700; cursor: pointer; }
+      .fc-ext-tbl-meta { color: #475569; font-size: 10.5px; word-break: break-word; }
+      .fc-ext-tbl-note { font-size: 10.5px; padding: 2px 6px; border-radius: 5px; background: #f8fafc; color: #334155; border-left: 3px solid #94a3b8; }
+      .fc-ext-tbl-note.warn { background: #fef2f2; color: #991b1b; border-left-color: #ef4444; font-weight: 700; }
+      .fc-ext-tbl-note.info { background: #eff6ff; color: #1e40af; border-left-color: #3b82f6; font-weight: 700; }
+      .fc-ext-tbl-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+      .fc-ext-tbl-btn { display: inline-flex; align-items: center; gap: 3px; border: 1px solid #cbd5e1; background: #fff; color: #1e293b !important; border-radius: 6px; padding: 2px 7px; font-size: 10.5px; font-weight: 700; cursor: pointer; text-decoration: none !important; }
+      .fc-ext-tbl-btn.primary { background: #0f766e; border-color: #0f766e; color: #fff !important; }
+      .fc-ext-tbl-btn.map { background: #eff6ff; border-color: #60a5fa; color: #1d4ed8 !important; }
+      .fc-ext-tbl-btn.gps { background: #f0fdf4; border-color: #4ade80; color: #166534 !important; }
+      .fc-ext-tbl-btn.sync { background: #fffbeb; border-color: #f59e0b; color: #92400e !important; }
+      .fc-ext-tbl-btn.lock { background: #eef2ff; border-color: #818cf8; color: #3730a3 !important; }
+      tr.fc-ext-tbl-row-hidden { display: none !important; }
+    `;
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  async function fetchExtPortalTableServerData(forceRefresh = false) {
+    const targetRoom = normalizeRoomCode(roomCode || 'FC-101');
+    const now = Date.now();
+    const housesFresh = !forceRefresh && extPortalHousesCache.room === targetRoom && (now - extPortalHousesCache.fetchedAtMs) < 30000;
+    const appsFresh = !forceRefresh && extPortalAllAppsCache.room === targetRoom && (now - extPortalAllAppsCache.fetchedAtMs) < 30000;
+    if (housesFresh && appsFresh) return;
+    if (extPortalTablePromise) return extPortalTablePromise;
+
+    extPortalTablePromise = (async () => {
+      try {
+        const jobs = [];
+        if (!housesFresh) {
+          jobs.push(
+            callExtHousesApi(`?room=${encodeURIComponent(targetRoom)}&t=${Date.now()}`).then((r) => {
+              if (r && r.ok && r.json && r.json.success) {
+                extPortalHousesCache = {
+                  houses: Array.isArray(r.json.houses) ? r.json.houses : [],
+                  cards: Array.isArray(r.json.cards) ? r.json.cards : [],
+                  room: targetRoom,
+                  fetchedAtMs: Date.now()
+                };
+                markExtPortalTableIndexDirty();
+              }
+            }).catch(() => {})
+          );
+        }
+        if (!appsFresh) {
+          jobs.push(
+            callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=2000&lite=1`).then((r) => {
+              if (r && r.ok && r.json && Array.isArray(r.json.applications)) {
+                extPortalAllAppsCache = {
+                  apps: r.json.applications,
+                  room: targetRoom,
+                  fetchedAtMs: Date.now()
+                };
+                markExtPortalTableIndexDirty();
+              }
+            }).catch(() => {})
+          );
+        }
+        await Promise.all(jobs);
+      } finally {
+        extPortalTablePromise = null;
+      }
+      enhanceExtPortalApplicationsTable(true);
+    })();
+    return extPortalTablePromise;
+  }
+
+  function buildExtServerLookupIndex() {
+    if (extPortalLookupIndex) return extPortalLookupIndex;
+    const appsList = (extPortalAllAppsCache.room === normalizeRoomCode(roomCode || 'FC-101') && extPortalAllAppsCache.apps.length >= (extTopQueueApps || []).length)
+      ? extPortalAllAppsCache.apps
+      : (extTopQueueApps || []);
+    const byDoc = new Map();
+    const byGovId = new Map();
+    const byMemberDoc = new Map();
+    const byNameDob = new Map();
+
+    const addB = (map, key, field, item) => {
+      if (!key) return;
+      let b = map.get(key);
+      if (!b) { b = { app: null, house: null, card: null }; map.set(key, b); }
+      const prev = b[field];
+      if (!prev) b[field] = item;
+      else {
+        const pt = Number(prev.updatedAtMs || prev.submittedAtMs || Date.parse(prev.updated_at || prev.backup_timestamp || '') || 0);
+        const ct = Number(item.updatedAtMs || item.submittedAtMs || Date.parse(item.updated_at || item.backup_timestamp || '') || 0);
+        if (ct >= pt) b[field] = item;
+      }
+    };
+    const docKeys = (raw, dobStr = '') => {
+      const d = normalizeDigits(raw || '').replace(/[^0-9]/g, '');
+      if (d.length < 10) return [];
+      const k = [d];
+      if (d.length === 17) k.push(d.slice(4));
+      if (d.length === 13 && dobStr) {
+        const iso = parseExtBnPortalDate(dobStr);
+        if (iso && iso.length >= 4) k.push(`${iso.slice(0, 4)}${d}`);
+      }
+      return Array.from(new Set(k));
+    };
+    const nameKeys = (nb, ne, dobStr) => {
+      const iso = parseExtBnPortalDate(dobStr);
+      if (!iso) return [];
+      const out = [];
+      const a = normalizeBn(nb || '').replace(/[.:ঃ,'"()\-_/]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+      const b = normalizeBn(ne || '').replace(/[.:,'"\-_/]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (a.length >= 3) out.push(`bn:${a}|${iso}`);
+      if (b.length >= 3) out.push(`en:${b}|${iso}`);
+      return out;
+    };
+
+    for (const a of appsList) {
+      if (!a || typeof a !== 'object') continue;
+      for (const dk of docKeys(a.canonicalDocNumber || a.payload?.step1?.docNumber, a.dob || a.payload?.step1?.dob)) addB(byDoc, dk, 'app', a);
+      const gf = normalizeDigits(a.govFamilyId || a.gov_family_id || '').replace(/[^0-9]/g, '');
+      if (gf.length >= 6) addB(byGovId, gf, 'app', a);
+      for (const nk of nameKeys(a.applicantNameBn || a.name_bn, a.applicantNameEn || a.name_en, a.dob || a.payload?.step1?.dob)) addB(byNameDob, nk, 'app', a);
+      const mDocs = Array.isArray(a.memberDocs) ? a.memberDocs : [];
+      for (const md of mDocs) {
+        for (const mdk of docKeys(md)) {
+          if (!byMemberDoc.has(mdk)) byMemberDoc.set(mdk, { app: a, relation: 'সদস্য' });
+        }
+      }
+    }
+    for (const h of (extPortalHousesCache.houses || [])) {
+      if (!h || typeof h !== 'object') continue;
+      for (const dk of docKeys(h.nid_number || h.nid || (String(h.docId || '').startsWith('nid_') ? String(h.docId).slice(4) : ''), h.dob)) addB(byDoc, dk, 'house', h);
+      const fid = normalizeDigits(h.family_id || (!String(h.docId || '').startsWith('nid_') ? h.docId : '')).replace(/[^0-9]/g, '');
+      if (fid.length >= 6) addB(byGovId, fid, 'house', h);
+    }
+    for (const c of (extPortalHousesCache.cards || [])) {
+      if (!c || typeof c !== 'object') continue;
+      for (const dk of docKeys(c.nid_number || c.birth_reg_no || (String(c.docId || '').startsWith('nid_') ? String(c.docId).slice(4) : ''), c.dob)) addB(byDoc, dk, 'card', c);
+      const fid = normalizeDigits(c.family_id || (!String(c.docId || '').startsWith('nid_') ? c.docId : '')).replace(/[^0-9]/g, '');
+      if (fid.length >= 6) addB(byGovId, fid, 'card', c);
+    }
+    extPortalLookupIndex = { byDoc, byGovId, byMemberDoc, byNameDob, totalApps: appsList.length, totalHouses: (extPortalHousesCache.houses || []).length };
+    return extPortalLookupIndex;
+  }
+
+  async function openExtPortalDetailModal(appId) {
+    if (!appId) return;
+    let modal = document.getElementById('fc-ext-tbl-detail-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'fc-ext-tbl-detail-modal';
+      modal.style.cssText = 'position:fixed;inset:0;z-index:2147483644;background:rgba(15,23,42,0.72);display:none;align-items:center;justify-content:center;padding:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;';
+      modal.innerHTML = `
+        <div style="background:#fff;width:100%;max-width:660px;max-height:88vh;overflow-y:auto;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,0.4);border:2px solid #0f766e;color:#0f172a;">
+          <div style="position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:linear-gradient(135deg,#0b1e3b,#0f766e);color:#fff;">
+            <strong id="fc-ext-tbl-detail-title">📋 সার্ভার আবেদন ও লোকেশন</strong>
+            <button type="button" id="fc-ext-tbl-detail-close" style="border:none;background:rgba(255,255,255,0.2);color:#fff;border-radius:8px;padding:5px 11px;font-weight:800;cursor:pointer;">✕ বন্ধ</button>
+          </div>
+          <div id="fc-ext-tbl-detail-body" style="padding:14px 16px;font-size:13px;line-height:1.55;"></div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
+      modal.querySelector('#fc-ext-tbl-detail-close').onclick = () => { modal.style.display = 'none'; };
+    }
+    const bodyEl = modal.querySelector('#fc-ext-tbl-detail-body');
+    bodyEl.innerHTML = '<div style="padding:20px;text-align:center;">⏳ সার্ভার থেকে বিস্তারিত লোড হচ্ছে...</div>';
+    modal.style.display = 'flex';
+    const res = await callExtAppsApi(`?id=${encodeURIComponent(appId)}&includeMedia=1`).catch(() => null);
+    const app = res?.json?.application || (extTopQueueApps || []).find((a) => a.appId === appId);
+    const media = res?.json?.media || null;
+    if (!app) { bodyEl.innerHTML = '<div style="color:#b91c1c;">❌ বিস্তারিত পাওয়া যায়নি।</div>'; return; }
+    modal.querySelector('#fc-ext-tbl-detail-title').textContent = `📋 ${app.applicantNameBn || app.canonicalDocNumber || app.appId}`;
+    const p = app.payload || {};
+    const s2 = p.step2 || {};
+    const s4 = p.step4 || {};
+    const mems = Array.isArray(p.step9_members) ? p.step9_members : [];
+    const lat = app.lat ?? p.step11_notes?.gps?.lat ?? null;
+    const lng = app.lng ?? p.step11_notes?.gps?.lng ?? null;
+    const hasGps = isValidExtTableCoord(lat, lng);
+    const mapsUrl = hasGps ? `https://www.google.com/maps?q=${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}` : '';
+    const safeImg = (s) => /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(String(s || '').trim()) || /^https:\/\/[^\s"'<>]+$/i.test(String(s || '').trim());
+    const photos = media ? [['ছবি', media.photoData], ['স্বাক্ষর', media.signatureData], ['বাড়ি', media.houseData], ['NID সামনে', media.nidFrontData]].filter(([, u]) => safeImg(u)) : [];
+    bodyEl.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:10px;">
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;">
+          <div style="font-weight:800;color:#0f766e;">👤 ব্যক্তিগত তথ্য</div>
+          <div><b>নাম:</b> ${escapeHtml(app.applicantNameBn || '-')} ${app.applicantNameEn ? `(${escapeHtml(app.applicantNameEn)})` : ''}</div>
+          <div><b>NID/BRC:</b> <code>${escapeHtml(app.canonicalDocNumber || '-')}</code></div>
+          <div><b>পিতা:</b> ${escapeHtml(s2.fatherBn || '-')} • <b>মাতা:</b> ${escapeHtml(s2.motherBn || '-')}</div>
+          <div><b>মোবাইল:</b> ${escapeHtml(app.mobileNumber || s2.mobile || '-')}</div>
+          <div><b>স্ট্যাটাস:</b> <b>${escapeHtml(app.queueStatus || '-')}</b> • <b>Gov ID:</b> ${escapeHtml(app.govFamilyId || 'লিংক নেই')}</div>
+          <div><b>সংগ্রহকারী:</b> ${escapeHtml(app.collectorName || '-')}</div>
+        </div>
+        <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;padding:10px;">
+          <div style="font-weight:800;color:#0369a1;">📍 ঠিকানা ও GPS</div>
+          <div><b>ঠিকানা:</b> ${escapeHtml([app.village || s4.village, app.ward || s4.ward, app.union || s4.union].filter(Boolean).join(', ') || '-')}</div>
+          ${hasGps ? `<div style="margin-top:6px;"><b>GPS:</b> <code>${Number(lat).toFixed(6)}, ${Number(lng).toFixed(6)}</code></div><a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;background:#0284c7;color:#fff;padding:5px 10px;border-radius:7px;font-weight:700;text-decoration:none;font-size:12px;">🗺️ Google Maps-এ দেখুন</a>` : '<div style="color:#b45309;margin-top:6px;">⚠️ GPS সংরক্ষিত নেই</div>'}
+        </div>
+      </div>
+      ${photos.length ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">${photos.map(([l, u]) => `<div style="border:1px solid #cbd5e1;border-radius:8px;padding:4px;text-align:center;"><img src="${escapeHtml(u)}" alt="${escapeHtml(l)}" style="width:105px;height:74px;object-fit:cover;border-radius:5px;"><div style="font-size:10.5px;font-weight:700;">${escapeHtml(l)}</div></div>`).join('')}</div>` : ''}
+      ${mems.length ? `<div style="margin-bottom:10px;"><b>👨‍👩‍👧 সদস্য (${toBnDigits(mems.length)}জন):</b> ${mems.map((m) => `${escapeHtml(m.nameBn || m.nameEn || '-')} (${escapeHtml(m.relation || '-')})`).join(', ')}</div>` : ''}
+      <div style="text-align:right;"><a href="https://familycard-10n.pages.dev/online-application-family-card/?edit=${encodeURIComponent(app.appId)}" target="_blank" rel="noopener noreferrer" style="background:#0f766e;color:#fff;padding:7px 12px;border-radius:8px;font-weight:700;text-decoration:none;font-size:12px;">✏️ Clone App-এ খুলুন</a></div>
+    `;
+  }
+
+  function openExtPortalGpsModal(rowPayload) {
+    if (!rowPayload) return;
+    let modal = document.getElementById('fc-ext-tbl-gps-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'fc-ext-tbl-gps-modal';
+      modal.style.cssText = 'position:fixed;inset:0;z-index:2147483644;background:rgba(15,23,42,0.72);display:none;align-items:center;justify-content:center;padding:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;';
+      modal.innerHTML = `
+        <div style="background:#fff;width:100%;max-width:430px;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,0.4);border:2px solid #0284c7;color:#0f172a;overflow:hidden;">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:11px 14px;background:linear-gradient(135deg,#0c4a6e,#0284c7);color:#fff;">
+            <strong>📌 বাড়ির GPS লোকেশন সার্ভারে সেভ</strong>
+            <button type="button" id="fc-ext-tbl-gps-close" style="border:none;background:rgba(255,255,255,0.2);color:#fff;border-radius:7px;padding:4px 10px;font-weight:800;cursor:pointer;">✕</button>
+          </div>
+          <div style="padding:14px;display:flex;flex-direction:column;gap:9px;font-size:12.5px;">
+            <div id="fc-ext-tbl-gps-sub" style="color:#475569;font-size:12px;"></div>
+            <button type="button" id="fc-ext-tbl-gps-detect" style="padding:8px 10px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-weight:800;cursor:pointer;">📡 বর্তমান GPS লোকেশন নিন</button>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <label style="display:flex;flex-direction:column;gap:3px;font-weight:700;">Latitude<input type="text" id="fc-ext-tbl-gps-lat" style="padding:7px;border:1px solid #cbd5e1;border-radius:7px;"></label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-weight:700;">Longitude<input type="text" id="fc-ext-tbl-gps-lng" style="padding:7px;border:1px solid #cbd5e1;border-radius:7px;"></label>
+            </div>
+            <label style="display:flex;flex-direction:column;gap:3px;font-weight:700;">গ্রাম / মহল্লা<input type="text" id="fc-ext-tbl-gps-village" style="padding:7px;border:1px solid #cbd5e1;border-radius:7px;"></label>
+            <label style="display:flex;flex-direction:column;gap:3px;font-weight:700;">নোট<input type="text" id="fc-ext-tbl-gps-note" style="padding:7px;border:1px solid #cbd5e1;border-radius:7px;"></label>
+            <div id="fc-ext-tbl-gps-status" style="font-size:11.5px;color:#0f766e;font-weight:700;"></div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button type="button" id="fc-ext-tbl-gps-cancel" style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;cursor:pointer;">বাতিল</button>
+              <button type="button" id="fc-ext-tbl-gps-save" style="padding:7px 14px;border:none;border-radius:8px;background:#0f766e;color:#fff;font-weight:800;cursor:pointer;">💾 সেভ করুন</button>
+            </div>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      const cl = () => { modal.style.display = 'none'; };
+      modal.addEventListener('click', (e) => { if (e.target === modal) cl(); });
+      modal.querySelector('#fc-ext-tbl-gps-close').onclick = cl;
+      modal.querySelector('#fc-ext-tbl-gps-cancel').onclick = cl;
+    }
+    const latInp = modal.querySelector('#fc-ext-tbl-gps-lat');
+    const lngInp = modal.querySelector('#fc-ext-tbl-gps-lng');
+    const vilInp = modal.querySelector('#fc-ext-tbl-gps-village');
+    const noteInp = modal.querySelector('#fc-ext-tbl-gps-note');
+    const stEl = modal.querySelector('#fc-ext-tbl-gps-status');
+    modal.querySelector('#fc-ext-tbl-gps-sub').textContent = `👤 ${rowPayload.nameBn || rowPayload.docNumber} • ID: ${rowPayload.portalId || '-'} • NID: ${rowPayload.docNumber || '-'}`;
+    latInp.value = isValidExtTableCoord(rowPayload.lat, rowPayload.lng) ? Number(rowPayload.lat).toFixed(6) : '';
+    lngInp.value = isValidExtTableCoord(rowPayload.lat, rowPayload.lng) ? Number(rowPayload.lng).toFixed(6) : '';
+    vilInp.value = rowPayload.village || savedDefaultVillage || '';
+    noteInp.value = rowPayload.notes || '';
+    stEl.textContent = '';
+
+    modal.querySelector('#fc-ext-tbl-gps-detect').onclick = () => {
+      if (!navigator.geolocation) { stEl.textContent = '❌ GPS সাপোর্ট নেই।'; return; }
+      stEl.textContent = '📡 GPS খোঁজা হচ্ছে...';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          latInp.value = pos.coords.latitude.toFixed(6);
+          lngInp.value = pos.coords.longitude.toFixed(6);
+          stEl.textContent = `✅ পাওয়া গেছে (±${toBnDigits(Math.round(pos.coords.accuracy || 15))}m)`;
+        },
+        (err) => { stEl.textContent = `❌ GPS ত্রুটি: ${err?.message || 'অনুমতি দিন'}`; },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 }
+      );
+    };
+    modal.querySelector('#fc-ext-tbl-gps-save').onclick = async () => {
+      const la = Number(normalizeDigits(latInp.value).trim());
+      const ln = Number(normalizeDigits(lngInp.value).trim());
+      if (!isValidExtTableCoord(la, ln)) { stEl.textContent = '⚠️ সঠিক Latitude ও Longitude দিন।'; return; }
+      stEl.textContent = '⏳ সেভ হচ্ছে...';
+      const docId = rowPayload.portalId || (rowPayload.docNumber ? `nid_${rowPayload.docNumber}` : '');
+      const plusCode = typeof encodePlusCode === 'function' ? encodePlusCode(la, ln) : '';
+      const isSubmitted = rowPayload.listType === 'applied' || rowPayload.listType === 'migrated';
+      const resp = await callExtHousesApi('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          room: roomCode,
+          house: {
+            docId,
+            family_id: rowPayload.portalId || '',
+            nid_number: rowPayload.docNumber || '',
+            ladyName: rowPayload.nameBn || rowPayload.nameEn || docId,
+            contactPhone: rowPayload.mobileNumber || '',
+            village: vilInp.value.trim(),
+            notes: noteInp.value.trim(),
+            lat: la,
+            lng: ln,
+            accuracy: 12,
+            plusCode,
+            survey_status: isSubmitted ? 'COMPLETED' : 'IN_PROGRESS',
+            source: 'portal_table',
+            room_code: roomCode
+          }
+        })
+      });
+      if (!resp || !resp.ok) { stEl.textContent = `❌ সেভ ব্যর্থ: ${resp?.json?.error || resp?.status || 'সার্ভার ত্রুটি'}`; return; }
+      extPortalHousesCache.fetchedAtMs = 0;
+      await fetchExtPortalTableServerData(true);
+      modal.style.display = 'none';
+      showToast(`📍 "${rowPayload.nameBn || rowPayload.docNumber}"-এর লোকেশন সার্ভারে সেভ হয়েছে!`);
+    };
+    modal.style.display = 'flex';
+  }
+
+  async function syncExtPortalRowToServer(rp, silent = false) {
+    if (!rp || !rp.appId) return false;
+    const isSub = rp.listType === 'applied' || rp.listType === 'migrated';
+    const res = await callExtAppsApi('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: isSub ? 'submitted' : 'link_family_id',
+        source: 'bookmarklet',
+        appId: rp.appId,
+        govFamilyId: rp.portalId || '',
+        reason: isSub ? 'portal_list_table_sync' : 'portal_draft_link_gid'
+      })
+    }).catch(() => null);
+    if (res && res.ok) {
+      if (!silent) {
+        extPortalAllAppsCache.fetchedAtMs = 0;
+        await fetchExtPortalTableServerData(true);
+        fetchExtTopQueueApplications(true);
+        showToast(`✅ "${rp.nameBn || rp.docNumber}" সার্ভারে সিঙ্ক হয়েছে!`);
+      }
+      return true;
+    }
+    if (!silent) showToast(`❌ সিঙ্ক ব্যর্থ: ${res?.json?.error || res?.status || 'সার্ভার ত্রুটি'}`);
+    return false;
+  }
+
+  function enhanceExtPortalApplicationsTable(forceRedraw = false) {
+    // If the Bookmarklet already enhanced this table, avoid duplicate injection
+    if (document.querySelector('.fc-bm-tbl-summary-bar')) return false;
+    const ctx = detectExtPortalListContext(document);
+    if (!ctx || !ctx.tableEl) return false;
+    ensureExtPortalTableStyles();
+    extPortalLastCtx = ctx;
+    fetchExtPortalTableServerData(false).catch(() => {});
+
+    const { tableEl, wrapEl, listType } = ctx;
+    const ths = Array.from(tableEl.querySelectorAll('thead tr th')).filter((th) => !th.hasAttribute('data-fc-tbl-col'));
+    const colMap = { serial: -1, portalId: -1, source: -1, name: -1, doc: -1, dob: -1, progress: -1, date: -1, verify: -1 };
+    ths.forEach((th, i) => {
+      const raw = normalizeBn(th.getAttribute('aria-label') || th.textContent || '').toLowerCase();
+      if (raw === '#') colMap.serial = i;
+      else if (raw.includes('আবেদন আইডি') || raw.includes('ফ্যামিলি কার্ড আইডি')) colMap.portalId = i;
+      else if (raw === 'উৎস') colMap.source = i;
+      else if (raw.includes('আবেদনকারীর নাম') || raw.includes('নাম')) colMap.name = i;
+      else if (raw.includes('পরিচয়পত্র') || raw.includes('পরিচয়পত্র') || raw.includes('জন্ম নম্বর')) colMap.doc = i;
+      else if (raw.includes('জন্ম তারিখ')) colMap.dob = i;
+      else if (raw.includes('অগ্রগতি')) colMap.progress = i;
+      else if (raw.includes('তারিখ') || raw.includes('আপডেট')) colMap.date = i;
+      else if (raw.includes('যাচাই')) colMap.verify = i;
+    });
+    if (colMap.doc < 0 && colMap.portalId < 0 && colMap.name < 0) return false;
+
+    const cg = tableEl.querySelector('colgroup');
+    if (cg && !cg.querySelector('col[data-fc-tbl-col="1"]')) {
+      const c = document.createElement('col');
+      c.setAttribute('data-fc-tbl-col', '1');
+      cg.appendChild(c);
+    }
+    const hRow = tableEl.querySelector('thead tr');
+    if (hRow && !hRow.querySelector('th[data-fc-tbl-col="1"]')) {
+      const th = document.createElement('th');
+      th.setAttribute('role', 'columnheader');
+      th.setAttribute('scope', 'col');
+      th.setAttribute('data-fc-tbl-col', '1');
+      th.className = 'text-start fc-ext-tbl-th';
+      th.innerHTML = '<span>📍 সার্ভার তথ্য ও লোকেশন</span>';
+      hRow.appendChild(th);
+    }
+
+    const index = buildExtServerLookupIndex();
+    const tbody = tableEl.querySelector('tbody');
+    const trs = tbody ? Array.from(tbody.children).filter((el) => el.tagName === 'TR') : [];
+    const stMeta = {
+      submitted: { label: '✅ সার্ভারে সাবমিট', cls: 'st-sub' },
+      queued: { label: '⏳ কিউতে অপেক্ষমাণ', cls: 'st-que' },
+      in_progress: { label: '✍️ চলমান', cls: 'st-prog' },
+      needs_fix: { label: '⚠️ সংশোধন বাকি', cls: 'st-fix' },
+      draft: { label: '📝 ড্রাফট', cls: 'st-drf' }
+    };
+    const isSubList = listType === 'applied' || listType === 'migrated';
+    const isDraftList = listType === 'drafts' || listType === 'migration_drafts';
+
+    let totalRows = 0, matchedRows = 0, locRows = 0, unsyncedRows = 0;
+    const rowsSnap = [];
+
+    for (const tr of trs) {
+      const tds = Array.from(tr.children).filter((el) => el.tagName === 'TD' && !el.hasAttribute('data-fc-tbl-col'));
+      let td = tr.querySelector('td[data-fc-tbl-col="1"]');
+      if (tds.length < 3) {
+        if (td) td.remove();
+        tr.classList.remove('fc-ext-tbl-row-hidden');
+        continue;
+      }
+      const cAt = (idx) => (idx >= 0 && idx < tds.length ? tds[idx] : null);
+      const portalId = normalizeDigits(normalizeBn(cAt(colMap.portalId)?.textContent || '')).replace(/[^0-9]/g, '');
+      const nameCell = cAt(colMap.name);
+      const nameBn = normalizeBn(nameCell?.querySelector('.font-weight-bold')?.textContent || nameCell?.textContent || '');
+      const nameEn = normalizeBn(nameCell?.querySelector('.caption')?.textContent || '');
+      const docCell = cAt(colMap.doc);
+      const docNumber = normalizeDigits(docCell?.querySelector('.font-weight-medium')?.textContent || docCell?.textContent || '').replace(/[^0-9]/g, '');
+      const dobIso = parseExtBnPortalDate(cAt(colMap.dob)?.textContent || '');
+      const canonDoc = (docNumber.length === 13 && dobIso.length >= 4 && !docNumber.startsWith(dobIso.slice(0, 4))) ? `${dobIso.slice(0, 4)}${docNumber}` : docNumber;
+      if (!portalId && !docNumber && !nameBn) continue;
+
+      totalRows++;
+      const cands = Array.from(new Set([canonDoc, docNumber, docNumber.length === 17 ? docNumber.slice(4) : ''].filter((x) => x.length >= 10)));
+      let app = null, house = null, card = null;
+      for (const dk of cands) {
+        const b = index.byDoc.get(dk);
+        if (b) { if (!app && b.app) app = b.app; if (!house && b.house) house = b.house; if (!card && b.card) card = b.card; }
+      }
+      if (portalId.length >= 6) {
+        const gb = index.byGovId.get(portalId);
+        if (gb) { if (!app && gb.app) app = gb.app; if (!house && gb.house) house = gb.house; if (!card && gb.card) card = gb.card; }
+      }
+      const matched = Boolean(app || house || card);
+      const s4 = app?.payload?.step4 || {};
+      const s11 = app?.payload?.step11_notes?.gps || null;
+      let lat = null, lng = null, plusCode = '', accuracy = null;
+      for (const src of [house, app, s11, card]) {
+        if (src && isValidExtTableCoord(src.lat, src.lng)) {
+          lat = Number(src.lat); lng = Number(src.lng);
+          accuracy = Number.isFinite(Number(src.accuracy)) && Number(src.accuracy) > 0 ? Math.round(Number(src.accuracy)) : null;
+          plusCode = String(src.plusCode || src.plus_code || '').trim() || (typeof encodePlusCode === 'function' ? encodePlusCode(lat, lng) : '');
+          break;
+        }
+      }
+      const hasLoc = isValidExtTableCoord(lat, lng);
+      const mapsUrl = hasLoc ? `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}` : '';
+      const village = String(app?.village || s4.village || house?.village || card?.village || '').trim();
+      const ward = String(app?.ward || s4.ward || house?.ward || card?.ward || '').trim();
+      const union = String(app?.union || s4.union || house?.union || card?.union || '').trim();
+      const addrLine = [village, ward, union].filter(Boolean).join(', ');
+      const govId = normalizeDigits(app?.govFamilyId || house?.family_id || card?.family_id || '').replace(/[^0-9]/g, '');
+      const needsSubSync = Boolean(app && isSubList && app.queueStatus !== 'submitted');
+      const needsGidLink = Boolean(app && portalId && !govId);
+      const mobile = String(app?.mobileNumber || house?.contact_phone || card?.mobile_number || '').trim();
+      const collector = String(app?.collectorName || house?.collector_name || '').trim();
+
+      if (matched) matchedRows++;
+      if (hasLoc) locRows++;
+      if (needsSubSync || needsGidLink) unsyncedRows++;
+      rowsSnap.push({ portalId, docNumber: canonDoc || docNumber, nameBn, nameEn, dobIso, app, hasLoc, lat, lng, plusCode, mapsUrl, village, ward, union, collector, mobile, needsSubSync, needsGidLink, listType });
+
+      const sig = `${listType}|${portalId}|${docNumber}|${nameBn}|${extPortalIndexVer}|${index.totalApps}|${index.totalHouses}`;
+      if (!td) {
+        td = document.createElement('td');
+        td.setAttribute('data-fc-tbl-col', '1');
+        td.className = 'text-start fc-ext-tbl-td';
+        tr.appendChild(td);
+      }
+      if (forceRedraw || tr.dataset.fcExtTblSig !== sig) {
+        tr.dataset.fcExtTblSig = sig;
+        const rpAttr = escapeHtml(JSON.stringify({ portalId, docNumber: canonDoc || docNumber, nameBn, nameEn, appId: app?.appId || '', village, lat: hasLoc ? lat : null, lng: hasLoc ? lng : null, notes: house?.notes || app?.fixNote || '', mobileNumber: mobile, listType }));
+        const qInfo = app ? (stMeta[app.queueStatus] || stMeta.queued) : null;
+        const badges = [
+          qInfo ? `<span class="fc-ext-tbl-pill ${qInfo.cls}">${qInfo.label}</span>` : (matched ? `<span class="fc-ext-tbl-pill st-map">🏠 সার্ভার ম্যাপ রেকর্ড</span>` : `<span class="fc-ext-tbl-pill st-none">⚪ সার্ভারে নেই</span>`),
+          needsSubSync ? `<span class="fc-ext-tbl-pill st-sync">🔄 সিঙ্ক বাকি</span>` : (needsGidLink ? `<span class="fc-ext-tbl-pill st-sync">🆔 ID লিংক বাকি</span>` : '')
+        ].filter(Boolean);
+        const locHtml = [
+          addrLine ? `<strong>📍 ${escapeHtml(addrLine)}</strong>` : '',
+          hasLoc ? `<a class="fc-ext-tbl-maplink" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">🗺️ ${lat.toFixed(5)}, ${lng.toFixed(5)}${accuracy ? ` (±${toBnDigits(accuracy)}m)` : ''}</a>` : `<span style="color:#94a3b8;font-style:italic;">📍 GPS নেই</span>`,
+          plusCode ? `<button type="button" class="fc-ext-tbl-copy" data-fc-ext-copy="${escapeHtml(`${lat.toFixed(5)}, ${lng.toFixed(5)} (${plusCode})`)}">📋 ${escapeHtml(plusCode)}</button>` : ''
+        ].filter(Boolean).join(' ');
+        const meta = [
+          collector ? `👤 ${escapeHtml(collector)}` : '',
+          mobile ? `📱 ${escapeHtml(mobile)}` : '',
+          app?.memberCount ? `👨‍👩‍👧 ${toBnDigits(app.memberCount)}জন` : '',
+          app?.readinessPct ? `📊 ${toBnDigits(app.readinessPct)}%` : ''
+        ].filter(Boolean).join(' • ');
+        const acts = [
+          app ? `<button type="button" class="fc-ext-tbl-btn primary" data-fc-ext-act="detail" data-fc-ext-appid="${escapeHtml(app.appId)}">👁️ তথ্য</button>` : '',
+          hasLoc ? `<a class="fc-ext-tbl-btn map" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">🗺️ ম্যাপ</a>` : '',
+          `<button type="button" class="fc-ext-tbl-btn gps" data-fc-ext-act="gps" data-fc-ext-row="${rpAttr}">${hasLoc ? '📌 GPS আপডেট' : '📌 GPS সেভ'}</button>`,
+          app && (needsSubSync || needsGidLink) ? `<button type="button" class="fc-ext-tbl-btn sync" data-fc-ext-act="sync" data-fc-ext-row="${rpAttr}">${isSubList ? '🔄 সাবমিট সিঙ্ক' : '🆔 ID লিংক'}</button>` : '',
+          app && isDraftList ? `<button type="button" class="fc-ext-tbl-btn lock" data-fc-ext-act="claim" data-fc-ext-appid="${escapeHtml(app.appId)}">🔒 লোড</button>` : ''
+        ].filter(Boolean).join('');
+        td.innerHTML = `<div class="fc-ext-tbl-card"><div class="fc-ext-tbl-badges">${badges.join('')}</div><div class="fc-ext-tbl-loc">${locHtml}</div>${meta ? `<div class="fc-ext-tbl-meta">${meta}</div>` : ''}${app?.fixNote ? `<div class="fc-ext-tbl-note warn">⚠️ ${escapeHtml(app.fixNote)}</div>` : ''}<div class="fc-ext-tbl-actions">${acts}</div></div>`;
+      }
+      const show = extPortalTableFilter === 'all'
+        || (extPortalTableFilter === 'matched' && matched)
+        || (extPortalTableFilter === 'has_loc' && hasLoc)
+        || (extPortalTableFilter === 'no_loc' && !hasLoc)
+        || (extPortalTableFilter === 'unsynced' && (needsSubSync || needsGidLink))
+        || (extPortalTableFilter === 'unmatched' && !matched);
+      tr.classList.toggle('fc-ext-tbl-row-hidden', !show);
+    }
+
+    extPortalLastRows = rowsSnap;
+
+    if (!tableEl.dataset.fcExtTblDelegated) {
+      tableEl.dataset.fcExtTblDelegated = '1';
+      tableEl.addEventListener('click', (e) => {
+        const cp = e.target.closest('[data-fc-ext-copy]');
+        if (cp) {
+          e.preventDefault(); e.stopPropagation();
+          const v = cp.getAttribute('data-fc-ext-copy') || '';
+          if (navigator.clipboard && v) navigator.clipboard.writeText(v).catch(() => {});
+          showToast(`📋 কপি হয়েছে: ${v}`);
+          return;
+        }
+        const ab = e.target.closest('[data-fc-ext-act]');
+        if (!ab) return;
+        e.preventDefault(); e.stopPropagation();
+        const a = ab.getAttribute('data-fc-ext-act');
+        if (a === 'detail') openExtPortalDetailModal(ab.getAttribute('data-fc-ext-appid') || '');
+        else if (a === 'claim') selectAndClaimExtApplication(ab.getAttribute('data-fc-ext-appid') || '');
+        else if (a === 'gps') openExtPortalGpsModal(safeJsonParse(ab.getAttribute('data-fc-ext-row'), null));
+        else if (a === 'sync') syncExtPortalRowToServer(safeJsonParse(ab.getAttribute('data-fc-ext-row'), null), false);
+      });
+    }
+
+    let bar = wrapEl.querySelector('#fc-ext-tbl-summary-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'fc-ext-tbl-summary-bar';
+      bar.className = 'fc-ext-tbl-summary-bar';
+      wrapEl.insertBefore(bar, wrapEl.firstChild);
+      bar.addEventListener('click', async (e) => {
+        const fb = e.target.closest('[data-fc-ext-filter]');
+        if (fb) { extPortalTableFilter = fb.getAttribute('data-fc-ext-filter') || 'all'; enhanceExtPortalApplicationsTable(true); return; }
+        const ba = e.target.closest('[data-fc-ext-bar]');
+        if (!ba) return;
+        const act = ba.getAttribute('data-fc-ext-bar');
+        if (act === 'refresh') { showToast('🔄 সার্ভার রিফ্রেশ হচ্ছে...'); fetchExtPortalTableServerData(true); fetchExtTopQueueApplications(true); }
+        else if (act === 'sync_all') {
+          const targets = extPortalLastRows.filter((x) => x.app && (x.needsSubSync || x.needsGidLink));
+          let ok = 0;
+          for (const t of targets) { if (await syncExtPortalRowToServer({ appId: t.app.appId, portalId: t.portalId, docNumber: t.docNumber, nameBn: t.nameBn, listType: t.listType }, true)) ok++; }
+          extPortalAllAppsCache.fetchedAtMs = 0;
+          await fetchExtPortalTableServerData(true);
+          fetchExtTopQueueApplications(true);
+          showToast(`✅ ${toBnDigits(ok)}/${toBnDigits(targets.length)}টি আবেদন সার্ভারে সিঙ্ক হয়েছে!`);
+        } else if (act === 'csv') {
+          openExtPortalCsvExportModal();
+        }
+      });
+    }
+    const barSig = `${listType}|${totalRows}|${matchedRows}|${locRows}|${unsyncedRows}|${index.totalApps}|${index.totalHouses}|${extPortalTableFilter}|${roomCode}`;
+    if (bar.dataset.fcBarSig !== barSig) {
+      bar.dataset.fcBarSig = barSig;
+      const fs = [
+        ['all', `সব (${toBnDigits(totalRows)})`],
+        ['matched', `✅ সার্ভারে (${toBnDigits(matchedRows)})`],
+        ['has_loc', `📍 GPS আছে (${toBnDigits(locRows)})`],
+        ['no_loc', `⚠️ GPS নেই (${toBnDigits(Math.max(0, totalRows - locRows))})`],
+        ['unsynced', `🔄 সিঙ্ক বাকি (${toBnDigits(unsyncedRows)})`],
+        ['unmatched', `⚪ নেই (${toBnDigits(Math.max(0, totalRows - matchedRows))})`]
+      ];
+      bar.innerHTML = `
+        <div class="fc-ext-tbl-stats">
+          <strong style="color:#0c4a6e;">📡 আমার সার্ভার (${escapeHtml(roomCode)})</strong>
+          <span class="fc-ext-tbl-chip ok">📋 সার্ভার: ${toBnDigits(index.totalApps)}</span>
+          <span class="fc-ext-tbl-chip loc">📍 ম্যাপ: ${toBnDigits(index.totalHouses)}</span>
+          <span class="fc-ext-tbl-chip">ম্যাচ: ${toBnDigits(matchedRows)}/${toBnDigits(totalRows)}</span>
+        </div>
+        <div class="fc-ext-tbl-fbar">
+          ${fs.map(([k, l]) => `<button type="button" class="fc-ext-tbl-fbtn ${extPortalTableFilter === k ? 'active' : ''}" data-fc-ext-filter="${k}">${l}</button>`).join('')}
+          ${unsyncedRows > 0 ? `<button type="button" class="fc-ext-tbl-fbtn sync-all" data-fc-ext-bar="sync_all">⚡ সব সিঙ্ক (${toBnDigits(unsyncedRows)})</button>` : ''}
+          <button type="button" class="fc-ext-tbl-fbtn action" data-fc-ext-bar="refresh">🔄 রিফ্রেশ</button>
+          <button type="button" class="fc-ext-tbl-fbtn" data-fc-ext-bar="csv">📥 CSV এক্সপোর্ট</button>
+        </div>
+      `;
+    }
+    return true;
+  }
+
+  const EXT_PORTAL_LIST_SPECS = [
+    { key: 'drafts', href: '/online-application-family-card/drafts', rootSel: '#family-card-draft-list', title: 'খসড়া নতুন এন্ট্রি তালিকা', slug: 'portal_drafts' },
+    { key: 'migration_drafts', href: '/online-application-family-card/migration-drafts', rootSel: '#family-card-halnagad-draft-list', title: 'খসড়া স্থানান্তরিত তালিকা', slug: 'portal_migration_drafts' },
+    { key: 'applied', href: '/online-application-family-card/applied', rootSel: '#family-card-applied-list', title: 'জমাকৃত নতুন এন্ট্রি তালিকা', slug: 'portal_applied' },
+    { key: 'migrated', href: '/online-application-family-card/migrated', rootSel: '#family-card-migrated-list', title: 'জমাকৃত স্থানান্তরিত তালিকা', slug: 'portal_migrated' },
+    { key: 'not_listed', href: '/online-application-family-card/not-listed', rootSel: '#family-card-not-listed', title: 'তালিকাভুক্ত নয় তালিকা', slug: 'portal_not_listed' }
+  ];
+  const EXT_SERVER_STATUS_SPECS = [
+    { key: 'submitted', label: '✅ সাবমিট সম্পন্ন', slug: 'server_submitted' },
+    { key: 'submitted_no_gid', label: '🆔 সাবমিট (Gov ID নেই)', slug: 'server_submitted_no_gid' },
+    { key: 'queued', label: '⏳ কিউতে অপেক্ষমাণ', slug: 'server_queued' },
+    { key: 'in_progress', label: '✍️ এন্ট্রি চলছে', slug: 'server_in_progress' },
+    { key: 'needs_fix', label: '⚠️ সংশোধন বাকি', slug: 'server_needs_fix' },
+    { key: 'draft', label: '📝 ড্রাফট', slug: 'server_draft' }
+  ];
+
+  let extScrapedListsCache = {};
+  let extExportAbort = null;
+
+  function extCsvSafeCell(val) {
+    let s = String(val ?? '').replace(/\r?\n/g, ' ');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+
+  function extDownloadCsvFile(csvText, filename) {
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = u;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 1500);
+  }
+
+  async function extDownloadStaggeredCsvs(files = []) {
+    let n = 0;
+    for (const f of files) {
+      if (!f || !f.csv || !f.filename) continue;
+      extDownloadCsvFile(f.csv, f.filename);
+      n += 1;
+      if (files.length > 1) await new Promise((r) => setTimeout(r, 380));
+    }
+    return n;
+  }
+
+  function buildExtPortalRowsCsv(rows = [], fallbackTitle = '') {
+    const titleByKey = Object.fromEntries(EXT_PORTAL_LIST_SPECS.map((s) => [s.key, s.title]));
+    const hdr = [
+      'তালিকা / স্ট্যাটাস', 'ক্রমিক', 'পোর্টাল আইডি', 'উৎস', 'আবেদনকারীর নাম (বাংলা)', 'নাম (ইংরেজি)',
+      'এনআইডি/জন্ম নম্বর', 'জন্ম তারিখ', 'অগ্রগতি', 'পোর্টাল তারিখ', 'যাচাই অবস্থা',
+      'সার্ভার অবস্থা', 'সার্ভার Gov ID', 'সংগ্রহকারী', 'মোবাইল', 'সদস্য সংখ্যা', 'প্রস্তুতি %',
+      'গ্রাম', 'ওয়ার্ড', 'ইউনিয়ন', 'Latitude', 'Longitude', 'Plus Code', 'Google Maps লিংক', 'নোট'
+    ];
+    const lines = [hdr.map(extCsvSafeCell).join(',')];
+    rows.forEach((r, idx) => {
+      lines.push([
+        r.listTitle || titleByKey[r.listType] || fallbackTitle || r.listType || '',
+        r.serial || String(idx + 1),
+        r.portalId || '',
+        r.portalSource || '',
+        r.nameBn || '',
+        r.nameEn || '',
+        r.docNumber || '',
+        r.dobIso || r.dobText || '',
+        r.progressText || '',
+        r.dateText || '',
+        r.verifyStatus || '',
+        r.app?.queueStatus || (r.matched ? 'map_record' : 'not_on_server'),
+        r.app?.govFamilyId || '',
+        r.collector || '',
+        r.mobile || '',
+        r.app?.memberCount || '',
+        r.app?.readinessPct || '',
+        r.village || '',
+        r.ward || '',
+        r.union || '',
+        r.hasLoc ? Number(r.lat).toFixed(6) : '',
+        r.hasLoc ? Number(r.lng).toFixed(6) : '',
+        r.plusCode || '',
+        r.mapsUrl || '',
+        r.note || r.app?.fixNote || ''
+      ].map(extCsvSafeCell).join(','));
+    });
+    return '\uFEFF' + lines.join('\r\n');
+  }
+
+  function buildExtServerAppsByStatusCsv(statusKey = 'all') {
+    const appsList = (extPortalAllAppsCache.room === normalizeRoomCode(roomCode || 'FC-101') && extPortalAllAppsCache.apps.length >= (extTopQueueApps || []).length)
+      ? extPortalAllAppsCache.apps
+      : (extTopQueueApps || []);
+    const index = buildExtServerLookupIndex();
+    const filtered = appsList.filter((a) => {
+      if (!a || typeof a !== 'object') return false;
+      if (statusKey === 'all') return true;
+      if (statusKey === 'submitted_no_gid') return a.queueStatus === 'submitted' && !String(a.govFamilyId || '').trim();
+      return String(a.queueStatus || 'queued') === statusKey;
+    });
+    const hdr = [
+      '#', 'App ID', 'সার্ভার স্ট্যাটাস', 'Gov Family ID', 'আবেদনকারীর নাম (বাংলা)', 'নাম (ইংরেজি)',
+      'এনআইডি/জন্ম নম্বর', 'জন্ম তারিখ', 'মোবাইল', 'সংগ্রহকারী', 'সদস্য সংখ্যা', 'প্রস্তুতি %',
+      'গ্রাম', 'ওয়ার্ড', 'ইউনিয়ন', 'Latitude', 'Longitude', 'Plus Code', 'Google Maps লিংক', 'নোট'
+    ];
+    const lines = [hdr.map(extCsvSafeCell).join(',')];
+    filtered.forEach((a, i) => {
+      const s4 = a.payload?.step4 || {};
+      const doc = normalizeDigits(a.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+      const h = (doc && index.byDoc.get(doc)?.house) || (a.govFamilyId && index.byGovId.get(normalizeDigits(a.govFamilyId).replace(/[^0-9]/g, ''))?.house) || null;
+      let lat = null, lng = null, plusCode = '';
+      for (const src of [a, h, a.payload?.step11_notes?.gps]) {
+        if (src && isValidExtTableCoord(src.lat, src.lng)) {
+          lat = Number(src.lat); lng = Number(src.lng);
+          plusCode = String(src.plusCode || src.plus_code || '').trim() || (typeof encodePlusCode === 'function' ? encodePlusCode(lat, lng) : '');
+          break;
+        }
+      }
+      const hasLoc = isValidExtTableCoord(lat, lng);
+      lines.push([
+        String(i + 1), a.appId || '', a.queueStatus || '', a.govFamilyId || '',
+        a.applicantNameBn || '', a.applicantNameEn || '', a.canonicalDocNumber || '', a.dob || '',
+        a.mobileNumber || h?.contact_phone || '', a.collectorName || '', a.memberCount || '', a.readinessPct || '',
+        a.village || s4.village || h?.village || '', a.ward || s4.ward || h?.ward || '', a.union || s4.union || h?.union || '',
+        hasLoc ? lat.toFixed(6) : '', hasLoc ? lng.toFixed(6) : '', plusCode,
+        hasLoc ? `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}` : '',
+        a.fixNote || h?.notes || ''
+      ].map(extCsvSafeCell).join(','));
+    });
+    return { csv: '\uFEFF' + lines.join('\r\n'), count: filtered.length };
+  }
+
+  async function scrapeExtAllPagesOfCurrentTable(onProgress = () => {}, abortSignal = null) {
+    await fetchExtPortalTableServerData(false).catch(() => {});
+    const ctx = detectExtPortalListContext(document);
+    if (!ctx || !ctx.tableEl) return { rows: [], ctx: null, aborted: false };
+    const { tableEl, listType, title } = ctx;
+    const dataTable = tableEl.closest('.v-data-table') || ctx.wrapEl;
+    const index = buildExtServerLookupIndex();
+
+    const readSnap = () => {
+      const ths = Array.from(tableEl.querySelectorAll('thead tr th')).filter((th) => !th.hasAttribute('data-fc-tbl-col'));
+      const cm = { serial: -1, portalId: -1, source: -1, name: -1, doc: -1, dob: -1, progress: -1, date: -1, verify: -1 };
+      ths.forEach((th, i) => {
+        const raw = normalizeBn(th.getAttribute('aria-label') || th.textContent || '').toLowerCase();
+        if (raw === '#') cm.serial = i;
+        else if (raw.includes('আবেদন আইডি') || raw.includes('ফ্যামিলি কার্ড আইডি')) cm.portalId = i;
+        else if (raw === 'উৎস') cm.source = i;
+        else if (raw.includes('আবেদনকারীর নাম') || raw.includes('নাম')) cm.name = i;
+        else if (raw.includes('পরিচয়পত্র') || raw.includes('পরিচয়পত্র') || raw.includes('জন্ম নম্বর')) cm.doc = i;
+        else if (raw.includes('জন্ম তারিখ')) cm.dob = i;
+        else if (raw.includes('অগ্রগতি')) cm.progress = i;
+        else if (raw.includes('তারিখ') || raw.includes('আপডেট')) cm.date = i;
+        else if (raw.includes('যাচাই')) cm.verify = i;
+      });
+      const tbody = tableEl.querySelector('tbody');
+      const trs = tbody ? Array.from(tbody.children).filter((el) => el.tagName === 'TR') : [];
+      const rows = [];
+      for (const tr of trs) {
+        const tds = Array.from(tr.children).filter((el) => el.tagName === 'TD' && !el.hasAttribute('data-fc-tbl-col'));
+        if (tds.length < 3) continue;
+        const cAt = (i) => (i >= 0 && i < tds.length ? tds[i] : null);
+        const portalId = normalizeDigits(normalizeBn(cAt(cm.portalId)?.textContent || '')).replace(/[^0-9]/g, '');
+        const nameCell = cAt(cm.name);
+        const nameBn = normalizeBn(nameCell?.querySelector('.font-weight-bold')?.textContent || nameCell?.textContent || '');
+        const nameEn = normalizeBn(nameCell?.querySelector('.caption')?.textContent || '');
+        const docCell = cAt(cm.doc);
+        const docNum = normalizeDigits(docCell?.querySelector('.font-weight-medium')?.textContent || docCell?.textContent || '').replace(/[^0-9]/g, '');
+        const dobText = normalizeBn(cAt(cm.dob)?.textContent || '');
+        const dobIso = parseExtBnPortalDate(dobText);
+        const canonDoc = (docNum.length === 13 && dobIso.length >= 4 && !docNum.startsWith(dobIso.slice(0, 4))) ? `${dobIso.slice(0, 4)}${docNum}` : docNum;
+        if (!portalId && !docNum && !nameBn) continue;
+        const cands = Array.from(new Set([canonDoc, docNum, docNum.length === 17 ? docNum.slice(4) : ''].filter((x) => x.length >= 10)));
+        let app = null, house = null, card = null;
+        for (const dk of cands) { const b = index.byDoc.get(dk); if (b) { if (!app && b.app) app = b.app; if (!house && b.house) house = b.house; if (!card && b.card) card = b.card; } }
+        if (portalId.length >= 6) { const gb = index.byGovId.get(portalId); if (gb) { if (!app && gb.app) app = gb.app; if (!house && gb.house) house = gb.house; if (!card && gb.card) card = gb.card; } }
+        let lat = null, lng = null, plusCode = '';
+        for (const src of [house, app, app?.payload?.step11_notes?.gps, card]) {
+          if (src && isValidExtTableCoord(src.lat, src.lng)) {
+            lat = Number(src.lat); lng = Number(src.lng);
+            plusCode = String(src.plusCode || src.plus_code || '').trim() || (typeof encodePlusCode === 'function' ? encodePlusCode(lat, lng) : '');
+            break;
+          }
+        }
+        const hasLoc = isValidExtTableCoord(lat, lng);
+        const s4 = app?.payload?.step4 || {};
+        rows.push({
+          listType, listTitle: title,
+          serial: normalizeDigits(normalizeBn(cAt(cm.serial)?.textContent || '')).replace(/[^0-9]/g, ''),
+          portalId, portalSource: normalizeBn(cAt(cm.source)?.textContent || ''),
+          nameBn, nameEn, docNumber: canonDoc || docNum, dobText, dobIso,
+          progressText: normalizeBn(cAt(cm.progress)?.textContent || ''),
+          dateText: normalizeBn(cAt(cm.date)?.textContent || ''),
+          verifyStatus: normalizeBn(cAt(cm.verify)?.textContent || ''),
+          app, matched: Boolean(app || house || card),
+          collector: String(app?.collectorName || house?.collector_name || '').trim(),
+          mobile: String(app?.mobileNumber || house?.contact_phone || card?.mobile_number || '').trim(),
+          village: String(app?.village || s4.village || house?.village || card?.village || '').trim(),
+          ward: String(app?.ward || s4.ward || house?.ward || card?.ward || '').trim(),
+          union: String(app?.union || s4.union || house?.union || card?.union || '').trim(),
+          hasLoc, lat, lng, plusCode,
+          mapsUrl: hasLoc ? `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}` : '',
+          note: String(app?.fixNote || house?.notes || '').trim()
+        });
+      }
+      const pagText = normalizeDigits(normalizeBn(dataTable?.querySelector?.('.v-data-footer__pagination')?.textContent || ''));
+      const pm = pagText.match(/(\d+)\s*[-–]\s*(\d+)\s*(?:of|\/|এর)\s*(\d+)/i);
+      const pag = pm ? { start: Number(pm[1]), end: Number(pm[2]), total: Number(pm[3]) } : { start: 0, end: 0, total: rows.length };
+      return { rows, pag, sig: `${pagText}|${rows.map((r) => `${r.portalId}_${r.docNumber}`).join(',')}` };
+    };
+
+    const waitIdle = async (prevSig = '', ms = 8000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        if (abortSignal?.aborted) return readSnap();
+        const loading = Boolean(dataTable?.querySelector?.('.v-data-table__progress .v-progress-linear'));
+        const s = readSnap();
+        if (!loading && s.rows.length > 0 && (!prevSig || s.sig !== prevSig)) {
+          await new Promise((r) => setTimeout(r, 140));
+          return readSnap();
+        }
+        await new Promise((r) => setTimeout(r, 180));
+      }
+      return readSnap();
+    };
+
+    let snap = await waitIdle('', 4000);
+    const firstBtn = dataTable?.querySelector?.('button[aria-label="First page"]');
+    if (snap.pag.start > 1 && firstBtn && !firstBtn.disabled && !firstBtn.classList.contains('v-btn--disabled')) {
+      const old = snap.sig; firstBtn.click(); snap = await waitIdle(old, 7000);
+    }
+
+    const dedup = new Map();
+    let pageNum = 0, unchanged = 0;
+    while (pageNum < 150) {
+      if (abortSignal?.aborted) break;
+      pageNum += 1;
+      for (const r of snap.rows) {
+        const k = `${listType}|${r.portalId}|${r.docNumber}|${r.nameBn}`;
+        if (!dedup.has(k)) dedup.set(k, r);
+      }
+      onProgress({ listType, title, page: pageNum, collected: dedup.size, total: snap.pag.total || dedup.size });
+      const nextBtn = dataTable?.querySelector?.('button[aria-label="Next page"]');
+      if (!nextBtn || nextBtn.disabled || nextBtn.classList.contains('v-btn--disabled')) break;
+      if (snap.pag.total > 0 && snap.pag.end >= snap.pag.total) break;
+      const old = snap.sig;
+      nextBtn.click();
+      const ns = await waitIdle(old, 8000);
+      if (ns.sig === old) { unchanged += 1; if (unchanged >= 2) break; } else unchanged = 0;
+      snap = ns;
+    }
+    const rows = Array.from(dedup.values());
+    extScrapedListsCache[listType] = { listType, title, rows, scrapedAtMs: Date.now() };
+    return { rows, ctx, aborted: Boolean(abortSignal?.aborted) };
+  }
+
+  async function scrapeExtAllPortalLists(onProgress = () => {}, abortSignal = null) {
+    await fetchExtPortalTableServerData(false).catch(() => {});
+    const origPath = typeof location !== 'undefined' ? location.pathname : '';
+    const links = Array.from(document.querySelectorAll('.family-card-sidebar a.family-card-nav-item[href]'));
+    const targets = [];
+    for (const sp of EXT_PORTAL_LIST_SPECS) {
+      const a = links.find((el) => String(el.getAttribute('href') || '').endsWith(sp.href));
+      if (!a) continue;
+      const cnt = parseInt(normalizeDigits(a.querySelector('.v-chip__content')?.textContent || ''), 10);
+      if (Number.isFinite(cnt) && cnt === 0) { extScrapedListsCache[sp.key] = { listType: sp.key, title: sp.title, rows: [], scrapedAtMs: Date.now() }; continue; }
+      targets.push({ sp, a, cnt: Number.isFinite(cnt) ? cnt : 0 });
+    }
+    for (let i = 0; i < targets.length; i++) {
+      if (abortSignal?.aborted) break;
+      const { sp, a, cnt } = targets[i];
+      onProgress({ stage: 'switch', listIndex: i + 1, listTotal: targets.length, title: sp.title, collected: 0, total: cnt });
+      if (!document.querySelector(sp.rootSel)) {
+        a.click();
+        const t0 = Date.now();
+        while (Date.now() - t0 < 8000) {
+          if (abortSignal?.aborted) break;
+          if (document.querySelector(`${sp.rootSel} .v-data-table table tbody tr`)) break;
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      if (abortSignal?.aborted) break;
+      await scrapeExtAllPagesOfCurrentTable((p) => onProgress({ stage: 'scrape', listIndex: i + 1, listTotal: targets.length, ...p }), abortSignal);
+    }
+    if (origPath) { const back = links.find((el) => String(el.getAttribute('href') || '') === origPath); if (back) back.click(); }
+  }
+
+  function openExtPortalCsvExportModal() {
+    let modal = document.getElementById('fc-ext-tbl-export-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'fc-ext-tbl-export-modal';
+      modal.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,0.74);display:none;align-items:center;justify-content:center;padding:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;';
+      modal.innerHTML = `
+        <div style="background:#fff;width:100%;max-width:660px;max-height:90vh;overflow-y:auto;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,0.45);border:2px solid #0284c7;color:#0f172a;">
+          <div style="position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:linear-gradient(135deg,#0b1e3b,#0369a1);color:#fff;">
+            <strong>📥 CSV এক্সপোর্ট সেন্টার (সব আবেদন ও প্রতিটি স্ট্যাটাস)</strong>
+            <button type="button" id="fc-ext-exp-close" style="border:none;background:rgba(255,255,255,0.2);color:#fff;border-radius:8px;padding:5px 11px;font-weight:800;cursor:pointer;">✕ বন্ধ</button>
+          </div>
+          <div id="fc-ext-exp-body" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;font-size:12.5px;"></div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      const cl = () => { if (extExportAbort) { try { extExportAbort.abort(); } catch (_) {} extExportAbort = null; } modal.style.display = 'none'; };
+      modal.addEventListener('click', (e) => { if (e.target === modal) cl(); });
+      modal.querySelector('#fc-ext-exp-close').onclick = cl;
+    }
+
+    const render = () => {
+      const bodyEl = modal.querySelector('#fc-ext-exp-body');
+      const ctx = detectExtPortalListContext(document) || extPortalLastCtx || { listType: 'list', title: 'বর্তমান তালিকা' };
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const allSrv = (extPortalAllAppsCache.room === normalizeRoomCode(roomCode || 'FC-101') && extPortalAllAppsCache.apps.length >= (extTopQueueApps || []).length)
+        ? extPortalAllAppsCache.apps : (extTopQueueApps || []);
+      const srvCnt = { all: allSrv.length, submitted: 0, submitted_no_gid: 0, queued: 0, in_progress: 0, needs_fix: 0, draft: 0 };
+      for (const a of allSrv) {
+        const st = String(a?.queueStatus || 'queued');
+        if (srvCnt[st] !== undefined) srvCnt[st] += 1;
+        if (st === 'submitted' && !String(a?.govFamilyId || '').trim()) srvCnt.submitted_no_gid += 1;
+      }
+      const cached = Object.values(extScrapedListsCache).filter((x) => x && x.rows && x.rows.length > 0);
+      const totalCached = cached.reduce((s, x) => s + x.rows.length, 0);
+
+      bodyEl.innerHTML = `
+        <div id="fc-ext-exp-prog" style="display:none;background:#eff6ff;border:1.5px solid #3b82f6;border-radius:10px;padding:10px 12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong id="fc-ext-exp-prog-txt" style="color:#1e40af;">⏳ সংগ্রহ চলছে...</strong>
+            <button type="button" id="fc-ext-exp-cancel" style="border:none;background:#dc2626;color:#fff;border-radius:6px;padding:4px 10px;font-weight:800;cursor:pointer;">⏹️ থামান</button>
+          </div>
+        </div>
+        <div style="background:#f0f9ff;border:1.5px solid #7dd3fc;border-radius:10px;padding:11px 12px;">
+          <div style="font-weight:800;color:#0c4a6e;margin-bottom:6px;">📋 ১. পোর্টাল তালিকা এক্সপোর্ট (${escapeHtml(ctx.title)})</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <button type="button" class="fc-ext-tbl-btn" data-eexp="cur_page">📄 এই পেজ (${toBnDigits(extPortalLastRows.length)})</button>
+            <button type="button" class="fc-ext-tbl-btn primary" data-eexp="cur_all">📚 এই তালিকার সব পেজ CSV</button>
+            <button type="button" class="fc-ext-tbl-btn sync" data-eexp="all_lists">🚀 পোর্টালের সব স্ট্যাটাস তালিকা সংগ্রহ</button>
+          </div>
+          ${cached.length ? `
+            <div style="margin-top:8px;padding-top:8px;border-top:1px dashed #7dd3fc;display:flex;flex-wrap:wrap;gap:5px;">
+              <button type="button" class="fc-ext-tbl-btn primary" data-eexp="dl_combined">📦 সব তালিকা মাস্টার CSV (${toBnDigits(totalCached)})</button>
+              <button type="button" class="fc-ext-tbl-btn sync" data-eexp="dl_each">⚡ প্রতিটি স্ট্যাটাস আলাদা CSV (${toBnDigits(cached.length)} ফাইল)</button>
+              ${cached.map((c) => `<button type="button" class="fc-ext-tbl-btn map" data-eexp="dl_one" data-ekey="${escapeHtml(c.listType)}">📄 ${escapeHtml(c.title.replace(' তালিকা', ''))} (${toBnDigits(c.rows.length)})</button>`).join('')}
+            </div>
+          ` : ''}
+        </div>
+        <div style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;padding:11px 12px;">
+          <div style="font-weight:800;color:#166534;margin-bottom:6px;">🗄️ ২. আমার সার্ভারের সব আবেদন — প্রতিটি স্ট্যাটাস CSV (মোট ${toBnDigits(srvCnt.all)}টি)</div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;">
+            <button type="button" class="fc-ext-tbl-btn primary" data-eexp="srv_one" data-ekey="all">📦 সব স্ট্যাটাস মাস্টার CSV (${toBnDigits(srvCnt.all)})</button>
+            <button type="button" class="fc-ext-tbl-btn sync" data-eexp="srv_sep">⚡ প্রতিটি স্ট্যাটাস আলাদা CSV</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">
+            ${EXT_SERVER_STATUS_SPECS.map((s) => `<button type="button" class="fc-ext-tbl-btn ${srvCnt[s.key] > 0 ? 'gps' : ''}" data-eexp="srv_one" data-ekey="${escapeHtml(s.key)}" ${srvCnt[s.key] === 0 ? 'disabled style="opacity:0.45;"' : ''}>${s.label} (${toBnDigits(srvCnt[s.key] || 0)})</button>`).join('')}
+          </div>
+        </div>
+      `;
+
+      const pBox = bodyEl.querySelector('#fc-ext-exp-prog');
+      const pTxt = bodyEl.querySelector('#fc-ext-exp-prog-txt');
+      const cBtn = bodyEl.querySelector('#fc-ext-exp-cancel');
+      if (cBtn) cBtn.onclick = () => { if (extExportAbort) extExportAbort.abort(); };
+
+      bodyEl.onclick = async (ev) => {
+        const btn = ev.target.closest('[data-eexp]');
+        if (!btn || btn.disabled) return;
+        const a = btn.getAttribute('data-eexp');
+        const k = btn.getAttribute('data-ekey') || '';
+        if (a === 'cur_page') {
+          extDownloadCsvFile(buildExtPortalRowsCsv(extPortalLastRows, ctx.title), `familycard_${ctx.listType || 'page'}_page_${dateTag}.csv`);
+        } else if (a === 'cur_all') {
+          extExportAbort = new AbortController(); pBox.style.display = 'block';
+          const res = await scrapeExtAllPagesOfCurrentTable((p) => { pTxt.textContent = `⏳ ${p.title}: পেজ ${toBnDigits(p.page)} • ${toBnDigits(p.collected)}/${toBnDigits(p.total)}`; }, extExportAbort.signal);
+          extExportAbort = null; pBox.style.display = 'none';
+          if (res.rows.length) extDownloadCsvFile(buildExtPortalRowsCsv(res.rows, ctx.title), `familycard_${ctx.listType}_all_${res.rows.length}_${dateTag}.csv`);
+          render();
+        } else if (a === 'all_lists') {
+          extExportAbort = new AbortController(); pBox.style.display = 'block';
+          await scrapeExtAllPortalLists((p) => { pTxt.textContent = `⏳ [${toBnDigits(p.listIndex)}/${toBnDigits(p.listTotal)}] ${p.title}: ${toBnDigits(p.collected)}/${toBnDigits(p.total)}`; }, extExportAbort.signal);
+          extExportAbort = null; pBox.style.display = 'none';
+          render();
+        } else if (a === 'dl_combined') {
+          const allR = Object.values(extScrapedListsCache).flatMap((x) => x?.rows || []);
+          if (allR.length) extDownloadCsvFile(buildExtPortalRowsCsv(allR, 'সব তালিকা'), `familycard_portal_all_${allR.length}_${dateTag}.csv`);
+        } else if (a === 'dl_each') {
+          const files = EXT_PORTAL_LIST_SPECS.map((sp) => ({ sp, c: extScrapedListsCache[sp.key] })).filter(({ c }) => c?.rows?.length)
+            .map(({ sp, c }) => ({ csv: buildExtPortalRowsCsv(c.rows, sp.title), filename: `familycard_${sp.slug}_${c.rows.length}_${dateTag}.csv` }));
+          await extDownloadStaggeredCsvs(files);
+        } else if (a === 'dl_one') {
+          const c = extScrapedListsCache[k]; if (c?.rows?.length) extDownloadCsvFile(buildExtPortalRowsCsv(c.rows, c.title), `familycard_${k}_${c.rows.length}_${dateTag}.csv`);
+        } else if (a === 'srv_one') {
+          const { csv, count } = buildExtServerAppsByStatusCsv(k || 'all');
+          if (count) extDownloadCsvFile(csv, `familycard_server_${k || 'all'}_${count}_${dateTag}.csv`);
+        } else if (a === 'srv_sep') {
+          const files = EXT_SERVER_STATUS_SPECS.map((sp) => ({ sp, out: buildExtServerAppsByStatusCsv(sp.key) })).filter(({ out }) => out.count > 0)
+            .map(({ sp, out }) => ({ csv: out.csv, filename: `familycard_${sp.slug}_${out.count}_${dateTag}.csv` }));
+          await extDownloadStaggeredCsvs(files);
+        }
+      };
+    };
+    render();
+    modal.style.display = 'flex';
+    fetchExtPortalTableServerData(false).then(() => { if (modal.style.display === 'flex') render(); }).catch(() => {});
+  }
+
   // Auto-fill Step 1/2 and Sections 3-11 safely with debounced MutationObserver
   function setupStepObserver() {
     let isRunningExtAutomations = false;
-    const FC_EXT_MODAL_IDS = ['fc-s3-cam-modal', 'fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal'];
+    const FC_EXT_MODAL_IDS = ['fc-s3-cam-modal', 'fc-scanner-modal', 'fc-summary-modal', 'fc-chat-modal', 'fc-timer-modal', 'fc-ext-members-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-trace-modal', 'fc-ext-tbl-detail-modal', 'fc-ext-tbl-gps-modal', 'fc-ext-tbl-export-modal'];
     function isExtModalVisible() {
       return FC_EXT_MODAL_IDS.some((id) => {
         const el = document.getElementById(id);
@@ -15375,6 +16543,8 @@
       syncPortalSurveyLifecycle();
       isRunningExtAutomations = true;
       try {
+
+      if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(false);
 
       if (activeLockedApp) {
         if (!verifyExtPortalMatchesActiveApp()) {
@@ -15473,7 +16643,7 @@
       const hasPortalMutation = mutations.some(m => {
         const t = m.target;
         if (!t || t.nodeType !== 1) return false;
-        if (t.closest('[id^="fc-"], [class*="fc-"], .fc-card-scan-btn, .v-ripple__container, .v-ripple__animation, .v-menu__content, .v-overlay, .v-tooltip__content, .v-snack')) return false;
+        if (t.closest('[id^="fc-"], [data-fc-tbl-col], [class*="fc-"], .fc-card-scan-btn, .v-ripple__container, .v-ripple__animation, .v-menu__content, .v-overlay, .v-tooltip__content, .v-snack')) return false;
         return true;
       });
       if (!hasPortalMutation) return;

@@ -5088,20 +5088,291 @@ const EDGE_APPLICATIONS_API = 'https://familycard-10n.pages.dev/api/applications
 let observerAppsList = [];
 let observerSummaryCache = null;
 let observerFilterStatus = 'all';
+let observerFilterLocation = 'all';
+let observerViewMode = localStorage.getItem('fc_obs_view_mode') || 'table';
 let observerFetchSeq = 0;
+
+function resolveObserverAppLocation(a) {
+  if (!a || typeof a !== 'object') return { hasCoords: false, lat: null, lng: null, plusCode: '', addressLine: '', village: '', ward: '', union: '', mapsUrl: '', houseNotes: '' };
+  const s4 = a.payload?.step4 || {};
+  const mapCandidates = [];
+  if (typeof surveyHousesMap !== 'undefined' && surveyHousesMap instanceof Map) {
+    if (a.govFamilyId && surveyHousesMap.has(a.govFamilyId)) mapCandidates.push(surveyHousesMap.get(a.govFamilyId));
+    if (a.canonicalDocNumber && surveyHousesMap.has(`nid_${a.canonicalDocNumber}`)) mapCandidates.push(surveyHousesMap.get(`nid_${a.canonicalDocNumber}`));
+    if (a.appId && surveyHousesMap.has(a.appId)) mapCandidates.push(surveyHousesMap.get(a.appId));
+  }
+  const h = mapCandidates.find(Boolean) || null;
+  let lat = null, lng = null, plusCode = '', accuracy = null;
+  for (const src of [a, h, a.payload?.step11_notes?.gps]) {
+    if (src && isValidLatLng(src.lat, src.lng)) {
+      lat = Number(src.lat);
+      lng = Number(src.lng);
+      accuracy = Number.isFinite(Number(src.accuracy)) && Number(src.accuracy) > 0 ? Math.round(Number(src.accuracy)) : null;
+      plusCode = String(src.plusCode || src.plus_code || '').trim() || (typeof encodePlusCode === 'function' ? encodePlusCode(lat, lng) : '');
+      break;
+    }
+  }
+  const hasCoords = isValidLatLng(lat, lng);
+  const village = String(a.village || s4.village || h?.village || '').trim();
+  const ward = String(a.ward || s4.ward || h?.ward || '').trim();
+  const union = String(a.union || s4.union || h?.union || '').trim();
+  const upazila = String(a.upazila || s4.upazila || h?.upazila || '').trim();
+  const district = String(a.district || s4.district || h?.district || '').trim();
+  const postcode = String(a.postcode || s4.postcode || h?.postcode || '').trim();
+  const addressLine = [village, ward, union].filter(Boolean).join(', ');
+  return {
+    hasCoords,
+    lat,
+    lng,
+    accuracy,
+    plusCode,
+    village,
+    ward,
+    union,
+    upazila,
+    district,
+    postcode,
+    addressLine,
+    mapsUrl: hasCoords ? `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}` : '',
+    houseNotes: String(h?.notes || '').trim()
+  };
+}
+
+const OBS_SERVER_STATUS_SPECS = [
+  { key: 'submitted', fileKey: 'submitted', labelBn: '✅ সরকারি পোর্টালে সম্পন্ন (Submitted)', badgeBg: '#dcfce7', badgeFg: '#15803d' },
+  { key: 'submitted_no_gid', fileKey: 'submitted_no_gid', labelBn: '🔗 সম্পন্ন (Gov ID লিংক বাকি)', badgeBg: '#e0f2fe', badgeFg: '#0369a1' },
+  { key: 'queued', fileKey: 'queued', labelBn: '⏳ কিউতে অপেক্ষমাণ (Queued)', badgeBg: '#dbeafe', badgeFg: '#1d4ed8' },
+  { key: 'in_progress', fileKey: 'in_progress', labelBn: '✍️ এন্ট্রি চলছে (In Progress)', badgeBg: '#fef3c7', badgeFg: '#b45309' },
+  { key: 'needs_fix', fileKey: 'needs_fix', labelBn: '⚠️ সংশোধন বাকি (Needs Fix)', badgeBg: '#fee2e2', badgeFg: '#b91c1c' },
+  { key: 'draft', fileKey: 'draft', labelBn: '📝 ড্রাফট (Draft)', badgeBg: '#f1f5f9', badgeFg: '#475569' }
+];
+
+function obsCsvSafeCell(v) {
+  let s = String(v ?? '').replace(/\r?\n/g, ' ').trim();
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function filterObserverAppsByStatusKey(appsList, statusKey = 'all') {
+  const list = Array.isArray(appsList) ? appsList : [];
+  if (!statusKey || statusKey === 'all') return list;
+  if (statusKey === 'submitted_no_gid') {
+    return list.filter((a) => a && a.queueStatus === 'submitted' && !String(a.govFamilyId || '').trim());
+  }
+  return list.filter((a) => a && String(a.queueStatus || 'queued') === statusKey);
+}
+
+function getFilteredObserverEntries() {
+  const qEl = document.getElementById('obsSearchInput');
+  const query = normalizeDigits((qEl?.value || '').trim().toLowerCase());
+  const enrichedAll = observerAppsList.map((a) => ({ app: a, loc: resolveObserverAppLocation(a) }));
+  return enrichedAll.filter(({ app: a, loc }) => {
+    if (observerFilterStatus !== 'all' && a.queueStatus !== observerFilterStatus) return false;
+    if (observerFilterLocation === 'has_loc' && !loc.hasCoords) return false;
+    if (observerFilterLocation === 'no_loc' && loc.hasCoords) return false;
+    if (!query) return true;
+    const hay = normalizeDigits(`${a.applicantNameBn} ${a.applicantNameEn} ${a.canonicalDocNumber} ${a.mobileNumber} ${a.collectorName} ${a.govFamilyId} ${loc.village} ${loc.ward} ${loc.union} ${loc.plusCode}`).toLowerCase();
+    return hay.includes(query);
+  });
+}
+
+function buildObserverAppsCsv(appsList, statusKey = 'all') {
+  const stBnMap = {
+    submitted: 'সরকারি পোর্টালে সম্পন্ন',
+    queued: 'কিউতে অপেক্ষমাণ',
+    in_progress: 'এন্ট্রি চলছে',
+    needs_fix: 'সংশোধন বাকি',
+    draft: 'ড্রাফট'
+  };
+  const filtered = filterObserverAppsByStatusKey(appsList, statusKey);
+  const hdr = [
+    '#', 'App ID', 'স্ট্যাটাস কোড', 'স্ট্যাটাস (বাংলা)', 'Gov Family ID',
+    'নাম (বাংলা)', 'নাম (ইংরেজি)', 'NID / জন্ম নম্বর', 'জন্ম তারিখ', 'মোবাইল',
+    'সদস্য সংখ্যা', 'প্রস্তুতি (%)', 'ছবি ফ্ল্যাগ', 'সংগ্রহকারী', 'অপারেটর (Claimed By)',
+    'গ্রাম', 'ওয়ার্ড', 'ইউনিয়ন', 'উপজেলা', 'জেলা', 'পোস্টকোড',
+    'Latitude', 'Longitude', 'GPS নির্ভুলতা (m)', 'Plus Code', 'Google Maps',
+    'সর্বশেষ আপডেট', 'সংশোধন/বাড়ির নোট'
+  ];
+  const lines = [hdr.map(obsCsvSafeCell).join(',')];
+  filtered.forEach((a, idx) => {
+    const loc = resolveObserverAppLocation(a);
+    const st = String(a.queueStatus || 'queued');
+    const updIso = a.updatedAtMs ? new Date(a.updatedAtMs).toISOString() : '';
+    const note = [a.fixNote, loc.houseNotes && loc.houseNotes !== a.fixNote ? loc.houseNotes : ''].filter(Boolean).join(' | ');
+    lines.push([
+      idx + 1,
+      a.appId || '',
+      st,
+      stBnMap[st] || st,
+      a.govFamilyId || '',
+      a.applicantNameBn || '',
+      a.applicantNameEn || '',
+      a.canonicalDocNumber || '',
+      a.dob || '',
+      a.mobileNumber || '',
+      Math.max(1, Number(a.memberCount || 0)),
+      a.readinessPct || '',
+      a.photoFlags || '',
+      a.collectorName || '',
+      a.claimedBy || '',
+      loc.village || '',
+      loc.ward || '',
+      loc.union || '',
+      loc.upazila || '',
+      loc.district || '',
+      loc.postcode || '',
+      loc.hasCoords ? loc.lat.toFixed(6) : '',
+      loc.hasCoords ? loc.lng.toFixed(6) : '',
+      loc.hasCoords && loc.accuracy ? loc.accuracy : '',
+      loc.plusCode || '',
+      loc.mapsUrl || '',
+      updIso,
+      note
+    ].map(obsCsvSafeCell).join(','));
+  });
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+function triggerObsCsvDownload(csvText, filename) {
+  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+  const u = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = u;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 1500);
+}
+
+function triggerObsStaggeredCsvDownloads(items) {
+  const valid = (Array.isArray(items) ? items : []).filter((x) => x && x.csv && x.filename);
+  valid.forEach((item, idx) => {
+    setTimeout(() => triggerObsCsvDownload(item.csv, item.filename), idx * 380);
+  });
+  return valid.length;
+}
+
+function closeObserverCsvExportModal() {
+  const modal = document.getElementById('obsCsvExportModal');
+  if (modal) modal.style.display = 'none';
+}
+
+function openObserverCsvExportModal() {
+  const modal = document.getElementById('obsCsvExportModal');
+  const body = document.getElementById('obsCsvExportModalBody');
+  if (!modal || !body) return;
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const roomTag = normalizeRoomCode(elRoomCode?.value || 'FC-101').replace(/[^A-Za-z0-9_-]/g, '');
+  const filteredApps = getFilteredObserverEntries().map((x) => x.app);
+  const withGpsApps = observerAppsList.filter((a) => resolveObserverAppLocation(a).hasCoords);
+  const noGpsApps = observerAppsList.filter((a) => !resolveObserverAppLocation(a).hasCoords);
+
+  const statusRowsHtml = OBS_SERVER_STATUS_SPECS.map((sp) => {
+    const cnt = filterObserverAppsByStatusKey(observerAppsList, sp.key).length;
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:0.75rem;font-weight:800;background:${sp.badgeBg};color:${sp.badgeFg};">${escapeHtml(sp.labelBn)}</span>
+          <span style="font-size:0.78rem;font-weight:700;color:#334155;">${toBnDigits(cnt)}টি</span>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" data-obs-csv-status="${escapeHtml(sp.key)}" ${cnt === 0 ? 'disabled' : ''}>📥 CSV</button>
+      </div>
+    `;
+  }).join('');
+
+  body.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px;">
+        <div style="font-size:0.82rem;font-weight:800;color:#0f172a;margin-bottom:8px;">📋 মাস্টার ও ফিল্টার এক্সপোর্ট (মোট ${toBnDigits(observerAppsList.length)}টি আবেদন)</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btnObsCsvMasterAll" ${observerAppsList.length === 0 ? 'disabled' : ''}>📥 সব আবেদন একত্রে (${toBnDigits(observerAppsList.length)})</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btnObsCsvFiltered" ${filteredApps.length === 0 ? 'disabled' : ''}>🔍 বর্তমান ফিল্টার (${toBnDigits(filteredApps.length)})</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btnObsCsvWithGps" ${withGpsApps.length === 0 ? 'disabled' : ''}>📍 শুধু GPS আছে (${toBnDigits(withGpsApps.length)})</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btnObsCsvNoGps" ${noGpsApps.length === 0 ? 'disabled' : ''}>⚠️ GPS নেই (${toBnDigits(noGpsApps.length)})</button>
+        </div>
+      </div>
+
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="font-size:0.82rem;font-weight:800;color:#0f172a;">🗂️ প্রতিটি স্ট্যাটাস আলাদা CSV ফাইল</div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnObsCsvBatchAllStatuses" ${observerAppsList.length === 0 ? 'disabled' : ''}>⚡ সব স্ট্যাটাস আলাদা CSV ডাউনলোড</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          ${statusRowsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+
+  const bindBtn = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
+  bindBtn('btnObsCsvMasterAll', () => {
+    const csv = buildObserverAppsCsv(observerAppsList, 'all');
+    triggerObsCsvDownload(csv, `familycard_${roomTag}_all_statuses_${dateStamp}.csv`);
+    showMapToast(`📥 মোট ${toBnDigits(observerAppsList.length)}টি আবেদনের মাস্টার CSV ডাউনলোড হয়েছে`);
+  });
+  bindBtn('btnObsCsvFiltered', () => {
+    const csv = buildObserverAppsCsv(filteredApps, 'all');
+    triggerObsCsvDownload(csv, `familycard_${roomTag}_filtered_${dateStamp}.csv`);
+    showMapToast(`📥 ফিল্টারকৃত ${toBnDigits(filteredApps.length)}টি আবেদনের CSV ডাউনলোড হয়েছে`);
+  });
+  bindBtn('btnObsCsvWithGps', () => {
+    const csv = buildObserverAppsCsv(withGpsApps, 'all');
+    triggerObsCsvDownload(csv, `familycard_${roomTag}_with_gps_${dateStamp}.csv`);
+    showMapToast(`📥 GPS-সহ ${toBnDigits(withGpsApps.length)}টি আবেদনের CSV ডাউনলোড হয়েছে`);
+  });
+  bindBtn('btnObsCsvNoGps', () => {
+    const csv = buildObserverAppsCsv(noGpsApps, 'all');
+    triggerObsCsvDownload(csv, `familycard_${roomTag}_no_gps_${dateStamp}.csv`);
+    showMapToast(`📥 GPS-বিহীন ${toBnDigits(noGpsApps.length)}টি আবেদনের CSV ডাউনলোড হয়েছে`);
+  });
+  bindBtn('btnObsCsvBatchAllStatuses', () => {
+    const batch = [];
+    OBS_SERVER_STATUS_SPECS.forEach((sp) => {
+      const sub = filterObserverAppsByStatusKey(observerAppsList, sp.key);
+      if (sub.length > 0) {
+        batch.push({
+          filename: `familycard_${roomTag}_status_${sp.fileKey}_${dateStamp}.csv`,
+          csv: buildObserverAppsCsv(sub, 'all')
+        });
+      }
+    });
+    if (batch.length === 0) {
+      showMapToast('⚠️ এক্সপোর্ট করার মতো কোনো আবেদন নেই');
+      return;
+    }
+    const count = triggerObsStaggeredCsvDownloads(batch);
+    showMapToast(`⚡ ${toBnDigits(count)}টি স্ট্যাটাসের আলাদা CSV ডাউনলোড শুরু হয়েছে`);
+  });
+
+  body.querySelectorAll('[data-obs-csv-status]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-obs-csv-status') || 'all';
+      const spec = OBS_SERVER_STATUS_SPECS.find((s) => s.key === key);
+      const sub = filterObserverAppsByStatusKey(observerAppsList, key);
+      if (sub.length === 0) return;
+      const csv = buildObserverAppsCsv(sub, 'all');
+      triggerObsCsvDownload(csv, `familycard_${roomTag}_status_${spec?.fileKey || key}_${dateStamp}.csv`);
+      showMapToast(`📥 ${spec?.labelBn || key}: ${toBnDigits(sub.length)}টি আবেদনের CSV ডাউনলোড হয়েছে`);
+    });
+  });
+
+  modal.style.display = 'flex';
+}
 
 function renderTeamObserverUI() {
   const feed = document.getElementById('obsApplicationsFeed');
   const breakdownEl = document.getElementById('obsCollectorBreakdown');
-  const qEl = document.getElementById('obsSearchInput');
-  const query = normalizeDigits((qEl?.value || '').trim().toLowerCase());
+  const filtered = getFilteredObserverEntries();
 
-  const filtered = observerAppsList.filter((a) => {
-    if (observerFilterStatus !== 'all' && a.queueStatus !== observerFilterStatus) return false;
-    if (!query) return true;
-    const hay = normalizeDigits(`${a.applicantNameBn} ${a.applicantNameEn} ${a.canonicalDocNumber} ${a.mobileNumber} ${a.collectorName} ${a.govFamilyId} ${a.village}`).toLowerCase();
-    return hay.includes(query);
-  });
+  const btnTbl = document.getElementById('btnObsViewTable');
+  const btnCrd = document.getElementById('btnObsViewCards');
+  if (btnTbl && btnCrd) {
+    btnTbl.classList.toggle('btn-primary', observerViewMode === 'table');
+    btnTbl.classList.toggle('btn-outline', observerViewMode !== 'table');
+    btnCrd.classList.toggle('btn-primary', observerViewMode === 'cards');
+    btnCrd.classList.toggle('btn-outline', observerViewMode !== 'cards');
+  }
 
   const stCounts = observerSummaryCache
     ? {
@@ -5156,10 +5427,78 @@ function renderTeamObserverUI() {
     draft: { label: '📝 ড্রাফট', bg: '#f1f5f9', fg: '#475569' }
   };
 
-  feed.innerHTML = filtered.map((a) => {
+  if (observerViewMode === 'table') {
+    const locCount = filtered.filter((x) => x.loc.hasCoords).length;
+    feed.innerHTML = `
+      <div style="font-size:0.78rem;color:#475569;margin-bottom:6px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+        <span>📋 প্রদর্শিত: <b>${toBnDigits(filtered.length)}</b>টি আবেদন • 📍 GPS লোকেশন আছে: <b>${toBnDigits(locCount)}</b>টি</span>
+      </div>
+      <div class="obs-apps-table-wrap">
+        <table class="obs-apps-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>আবেদনকারী ও Gov ID</th>
+              <th>NID / জন্ম নম্বর</th>
+              <th>অবস্থা ও সংগ্রহকারী</th>
+              <th>📍 লোকেশন ও GPS</th>
+              <th>অ্যাকশন</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered.map(({ app: a, loc }, idx) => {
+              const st = stMap[a.queueStatus] || stMap.queued;
+              const updStr = a.updatedAtMs ? new Date(a.updatedAtMs).toLocaleString('bn-BD', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+              const mapDocId = a.govFamilyId || (a.canonicalDocNumber ? `nid_${a.canonicalDocNumber}` : a.appId);
+              return `
+                <tr>
+                  <td>${toBnDigits(idx + 1)}</td>
+                  <td>
+                    <div style="font-weight:700;color:#0f172a;">${escapeHtml(a.applicantNameBn || a.applicantNameEn || 'নাম নেই')}</div>
+                    ${a.applicantNameEn ? `<div style="font-size:0.7rem;color:#64748b;">${escapeHtml(a.applicantNameEn)}</div>` : ''}
+                    ${a.govFamilyId ? `<div style="font-size:0.72rem;color:#0f766e;font-weight:700;">🏛️ Gov ID: ${escapeHtml(a.govFamilyId)}</div>` : ''}
+                    ${a.mobileNumber ? `<div style="font-size:0.72rem;color:#475569;">📱 ${escapeHtml(a.mobileNumber)}</div>` : ''}
+                  </td>
+                  <td>
+                    <div style="font-family:monospace;font-weight:700;">${escapeHtml(a.canonicalDocNumber || '-')}</div>
+                    <div style="font-size:0.7rem;color:#64748b;">👨‍👩‍👧 ${toBnDigits(Math.max(1, Number(a.memberCount || 0)))}জন${a.readinessPct ? ` • ${toBnDigits(a.readinessPct)}%` : ''}${a.photoFlags ? ` • 📷 ${escapeHtml(a.photoFlags)}` : ''}</div>
+                  </td>
+                  <td>
+                    <span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:0.7rem;font-weight:800;background:${st.bg};color:${st.fg};">${st.label}</span>
+                    <div style="font-size:0.72rem;color:#475569;margin-top:3px;">👤 ${escapeHtml(a.collectorName || '-')}${a.claimedBy ? ` • 🔒 ${escapeHtml(a.claimedBy)}` : ''}</div>
+                    ${updStr ? `<div style="font-size:0.68rem;color:#64748b;">🕒 ${escapeHtml(updStr)}</div>` : ''}
+                    ${a.fixNote ? `<div style="font-size:0.7rem;color:#b91c1c;font-weight:700;margin-top:2px;">⚠️ ${escapeHtml(a.fixNote)}</div>` : ''}
+                  </td>
+                  <td>
+                    ${loc.addressLine ? `<div style="font-weight:700;color:#1e293b;">📍 ${escapeHtml(loc.addressLine)}</div>` : ''}
+                    ${loc.hasCoords
+                      ? `<div style="font-family:monospace;font-size:0.72rem;color:#0369a1;">
+                           <a href="${escapeHtml(loc.mapsUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0369a1;font-weight:700;">🗺️ ${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}</a>${loc.accuracy ? ` (±${toBnDigits(loc.accuracy)}m)` : ''}
+                         </div>
+                         ${loc.plusCode ? `<div style="font-size:0.68rem;color:#0f766e;font-weight:700;">Plus: ${escapeHtml(loc.plusCode)}</div>` : ''}`
+                      : `<div style="font-size:0.72rem;color:#94a3b8;font-style:italic;">GPS সংরক্ষিত নেই</div>`}
+                    ${loc.houseNotes && loc.houseNotes !== a.fixNote ? `<div style="font-size:0.7rem;color:#475569;margin-top:2px;">📝 ${escapeHtml(loc.houseNotes.slice(0, 90))}</div>` : ''}
+                  </td>
+                  <td>
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                      ${loc.hasCoords ? `<button type="button" class="btn btn-outline btn-sm" onclick="window.__centerMapOnHouse(${Number(loc.lat)}, ${Number(loc.lng)}, '${escapeHtml(mapDocId)}')">📍 ম্যাপে</button>` : ''}
+                      <a href="/online-application-family-card?edit=${encodeURIComponent(a.appId)}" class="btn btn-outline btn-sm" style="text-decoration:none;">✏️ ফর্ম</a>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  feed.innerHTML = filtered.map(({ app: a, loc }) => {
     const st = stMap[a.queueStatus] || stMap.queued;
     const updStr = a.updatedAtMs ? new Date(a.updatedAtMs).toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }) : '';
-    const hasCoords = isValidLatLng(a.lat, a.lng);
+    const hasCoords = loc.hasCoords;
     const mapDocId = a.govFamilyId || (a.canonicalDocNumber ? `nid_${a.canonicalDocNumber}` : a.appId);
     return `
       <div class="house-card" style="border-left:4px solid ${st.fg};">
@@ -5171,12 +5510,13 @@ function renderTeamObserverUI() {
               🪪 <b>${escapeHtml(a.canonicalDocNumber || '-')}</b> • 📱 ${escapeHtml(a.mobileNumber || '-')} • 👨‍👩‍👧 সদস্য: ${toBnDigits(Math.max(1, Number(a.memberCount || 0)))}জন${a.readinessPct ? ` • 📊 ${toBnDigits(a.readinessPct)}%` : ''}${a.photoFlags ? ` • 📷 ${escapeHtml(a.photoFlags)}` : ''}
             </div>
             <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">
-              👤 সংগ্রহ: <b>${escapeHtml(a.collectorName || '-')}</b>${a.claimedBy ? ` • 🔒 অপারেটর: <b>${escapeHtml(a.claimedBy)}</b>` : ''} ${a.village ? `• 📍 ${escapeHtml(a.village)}` : ''} ${a.govFamilyId ? `• 🏛️ Gov ID: <b>${escapeHtml(a.govFamilyId)}</b>` : ''} ${updStr ? `• 🕒 ${escapeHtml(updStr)}` : ''}
+              👤 সংগ্রহ: <b>${escapeHtml(a.collectorName || '-')}</b>${a.claimedBy ? ` • 🔒 অপারেটর: <b>${escapeHtml(a.claimedBy)}</b>` : ''} ${loc.addressLine ? `• 📍 ${escapeHtml(loc.addressLine)}` : ''} ${a.govFamilyId ? `• 🏛️ Gov ID: <b>${escapeHtml(a.govFamilyId)}</b>` : ''} ${updStr ? `• 🕒 ${escapeHtml(updStr)}` : ''}
             </div>
+            ${hasCoords ? `<div style="font-size:0.74rem; color:#0369a1; margin-top:2px;">🗺️ <a href="${escapeHtml(loc.mapsUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0369a1;font-weight:700;">${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}</a>${loc.plusCode ? ` • Plus: <b>${escapeHtml(loc.plusCode)}</b>` : ''}</div>` : ''}
             ${a.fixNote ? `<div style="font-size:0.76rem; color:#b91c1c; font-weight:700; margin-top:3px;">⚠️ নোট: ${escapeHtml(a.fixNote)}</div>` : ''}
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            ${hasCoords ? `<button type="button" class="btn btn-outline btn-sm" onclick="window.__centerMapOnHouse(${Number(a.lat)}, ${Number(a.lng)}, '${escapeHtml(mapDocId)}')">📍 ম্যাপে</button>` : ''}
+            ${hasCoords ? `<button type="button" class="btn btn-outline btn-sm" onclick="window.__centerMapOnHouse(${Number(loc.lat)}, ${Number(loc.lng)}, '${escapeHtml(mapDocId)}')">📍 ম্যাপে</button>` : ''}
             <a href="/online-application-family-card?edit=${encodeURIComponent(a.appId)}" class="btn btn-outline btn-sm" style="text-decoration:none;">✏️ ফর্ম দেখুন</a>
           </div>
         </div>
@@ -5190,9 +5530,9 @@ async function fetchTeamObserverApplications() {
   const mySeq = ++observerFetchSeq;
   const endpoints = [];
   if (!isStaticHost) {
-    endpoints.push(`${window.location.origin}/api/applications?room=${encodeURIComponent(room)}&limit=200&lite=1`);
+    endpoints.push(`${window.location.origin}/api/applications?room=${encodeURIComponent(room)}&limit=2000&lite=1`);
   }
-  endpoints.push(`${EDGE_APPLICATIONS_API}?room=${encodeURIComponent(room)}&limit=200&lite=1`);
+  endpoints.push(`${EDGE_APPLICATIONS_API}?room=${encodeURIComponent(room)}&limit=2000&lite=1`);
   for (const ep of endpoints) {
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -5310,6 +5650,45 @@ function setupSurveyMapEventListeners() {
       renderTeamObserverUI();
     });
   });
+  document.querySelectorAll('#obsFilterBar [data-obs-loc-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      observerFilterLocation = btn.getAttribute('data-obs-loc-filter') || 'all';
+      document.querySelectorAll('#obsFilterBar [data-obs-loc-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderTeamObserverUI();
+    });
+  });
+  const btnObsViewTable = document.getElementById('btnObsViewTable');
+  const btnObsViewCards = document.getElementById('btnObsViewCards');
+  if (btnObsViewTable) {
+    btnObsViewTable.addEventListener('click', () => {
+      observerViewMode = 'table';
+      try { localStorage.setItem('fc_obs_view_mode', 'table'); } catch (_) {}
+      renderTeamObserverUI();
+    });
+  }
+  if (btnObsViewCards) {
+    btnObsViewCards.addEventListener('click', () => {
+      observerViewMode = 'cards';
+      try { localStorage.setItem('fc_obs_view_mode', 'cards'); } catch (_) {}
+      renderTeamObserverUI();
+    });
+  }
+  const btnObsExportCsv = document.getElementById('btnObsExportCsv');
+  if (btnObsExportCsv) {
+    btnObsExportCsv.addEventListener('click', () => {
+      openObserverCsvExportModal();
+    });
+  }
+  const btnCloseObsCsvModal = document.getElementById('btnCloseObsCsvModal');
+  if (btnCloseObsCsvModal) {
+    btnCloseObsCsvModal.addEventListener('click', closeObserverCsvExportModal);
+  }
+  const obsCsvExportModal = document.getElementById('obsCsvExportModal');
+  if (obsCsvExportModal) {
+    obsCsvExportModal.addEventListener('click', (e) => {
+      if (e.target === obsCsvExportModal) closeObserverCsvExportModal();
+    });
+  }
   if (btnOpenQuickCheck) btnOpenQuickCheck.addEventListener('click', () => openQuickHouseModal());
   if (btnMapNewHouse) btnMapNewHouse.addEventListener('click', () => openQuickHouseModal());
 

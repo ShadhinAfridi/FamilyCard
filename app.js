@@ -4080,11 +4080,7 @@ function initLeafletMap() {
     attributionControl: true
   }).setView([defaultLat, defaultLng], 15);
 
-  const osmUrl = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-  leafletTileLayer = L.tileLayer(osmUrl, {
-    maxZoom: 19,
-    attribution: '&copy; OpenStreetMap'
-  }).addTo(leafletMap);
+  leafletTileLayer = createRoadmapTileLayer().addTo(leafletMap);
   leafletMarkersLayer = L.layerGroup().addTo(leafletMap);
 
   leafletMap.on('popupopen', (ev) => {
@@ -4126,32 +4122,58 @@ function initLeafletMap() {
   window.addEventListener('orientationchange', () => setTimeout(handleResize, 250));
 }
 
+function createRoadmapTileLayer() {
+  let fellBackToCarto = false;
+  const roadLayer = L.tileLayer('https://mt{s}.google.com/vt/lyrs=m&hl=bn&x={x}&y={y}&z={z}', {
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 20,
+    attribution: '&copy; Google Maps'
+  });
+  roadLayer.on('tileerror', () => {
+    if (fellBackToCarto || isSatellite || !leafletMap || leafletTileLayer !== roadLayer) return;
+    fellBackToCarto = true;
+    try { leafletMap.removeLayer(roadLayer); } catch (_) {}
+    leafletTileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', {
+      subdomains: 'abcd',
+      maxZoom: 20,
+      attribution: '&copy; CARTO &copy; OpenStreetMap'
+    }).addTo(leafletMap);
+    showMapToast('🗺️ ব্যাকআপ রোডম্যাপ (CARTO) সক্রিয়');
+  });
+  return roadLayer;
+}
+
+function createSatelliteTileLayer() {
+  let fellBackToEsri = false;
+  const satLayer = L.tileLayer('https://mt{s}.google.com/vt/lyrs=y&hl=bn&x={x}&y={y}&z={z}', {
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 20,
+    attribution: '&copy; Google Satellite'
+  });
+  satLayer.on('tileerror', () => {
+    if (fellBackToEsri || !isSatellite || !leafletMap || leafletTileLayer !== satLayer) return;
+    fellBackToEsri = true;
+    try { leafletMap.removeLayer(satLayer); } catch (_) {}
+    leafletTileLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: '&copy; Esri'
+    }).addTo(leafletMap);
+    showMapToast('🛰️ Esri স্যাটেলাইট ব্যাকআপ লেয়ার সক্রিয়');
+  });
+  return satLayer;
+}
+
 function toggleMapSatelliteLayer() {
   if (!leafletMap || !leafletTileLayer) return;
   isSatellite = !isSatellite;
   leafletMap.removeLayer(leafletTileLayer);
 
   if (isSatellite) {
-    let fellBackToEsri = false;
-    const satLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
-      maxZoom: 20
-    });
-    satLayer.on('tileerror', () => {
-      if (fellBackToEsri || !isSatellite || !leafletMap || leafletTileLayer !== satLayer) return;
-      fellBackToEsri = true;
-      try { leafletMap.removeLayer(satLayer); } catch (_) {}
-      leafletTileLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-        maxZoom: 19
-      }).addTo(leafletMap);
-      showMapToast('🛰️ Esri স্যাটেলাইট ব্যাকআপ লেয়ার সক্রিয়');
-    });
-    leafletTileLayer = satLayer.addTo(leafletMap);
+    leafletTileLayer = createSatelliteTileLayer().addTo(leafletMap);
     if (btnToggleSatellite) btnToggleSatellite.textContent = '🗺️ সাধারণ ভিউ';
     showMapToast('🛰️ গুগল স্যাটেলাইট হাইব্রিড ম্যাপ সক্রিয়');
   } else {
-    leafletTileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19
-    }).addTo(leafletMap);
+    leafletTileLayer = createRoadmapTileLayer().addTo(leafletMap);
     if (btnToggleSatellite) btnToggleSatellite.textContent = '🛰️ স্যাটেলাইট';
     showMapToast('🗺️ সাধারণ রোডম্যাপ ভিউ সক্রিয়');
   }

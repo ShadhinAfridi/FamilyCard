@@ -11446,6 +11446,7 @@ test('Live Nearby Applications & House Info Radar works in both Main App and Clo
   }
   assert.ok(mainCss.includes('.nearby-radar-card') && mainCss.includes('.nearby-at-house-box') && mainCss.includes('.map-live-house-hud'), 'Main style.css missing nearby radar & live map HUD styles');
   assert.ok(mainJs.includes('myLocationInnerRadarCircle') && mainJs.includes('myLocationOuterRadarCircle') && mainJs.includes('mapAutoFollowEnabled'), 'Main app.js must draw inner/outer Leaflet radar rings and support auto-follow');
+  assert.ok(!mainJs.includes('tile.openstreetmap.org'), 'Main app.js must not use Referer-blocked tile.openstreetmap.org');
   assert.ok(mainJs.includes('__repinNearbyRecordToLiveGps') && mainJs.includes('NEARBY_SPATIAL_CACHE_KEY'), 'Main app.js missing repin & offline cache');
 
   // 2. Clone App UI, CSS, and JS hooks (including embedded Leaflet Live Map)
@@ -11455,6 +11456,7 @@ test('Live Nearby Applications & House Info Radar works in both Main App and Clo
   }
   assert.ok(cloneCss.includes('.oa-nearby-panel') && cloneCss.includes('.oa-live-house-bar') && cloneCss.includes('.oa-nearby-map-canvas'), 'Clone style.css missing nearby radar & live map styles');
   assert.ok(cloneJs.includes('fetchCloneNearbySpatialData') && cloneJs.includes('repinOaNearbyHouseToLiveGps') && cloneJs.includes('OA_NEARBY_CACHE_KEY') && cloneJs.includes('renderOaNearbyMap'), 'Clone app.js missing nearby spatial fetch, live map, repin & offline cache');
+  assert.ok(!cloneJs.includes('tile.openstreetmap.org'), 'Clone app.js must not use Referer-blocked tile.openstreetmap.org');
 
   // 3. Functional math & cluster checks via extracted helpers from app.js
   const sandbox = {};

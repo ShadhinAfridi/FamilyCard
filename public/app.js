@@ -3487,6 +3487,8 @@ let leafletMarkersLayer = null;
 let leafletTileLayer = null;
 let myLocationMarker = null;
 let myLocationAccuracyCircle = null;
+let myLocationInnerRadarCircle = null;
+let myLocationOuterRadarCircle = null;
 let manualPinMarker = null;
 let mapToastTimer = null;
 let isSatellite = false;
@@ -3496,6 +3498,26 @@ let mapSearchQuery = '';
 let hasAutoFittedMapBounds = false;
 let modalGpsReqSeq = 0;
 let isSavingHouse = false;
+
+// Live Nearby Applications & House Info Radar State
+const NEARBY_SPATIAL_CACHE_KEY = 'fc_nearby_spatial_cache_v1';
+let nearbyRadarRadiusMeters = (() => {
+  try {
+    const v = Number(localStorage.getItem('fc_nearby_radius_m') || 50);
+    return [25, 50, 100, 200].includes(v) ? v : 50;
+  } catch (_) { return 50; }
+})();
+let nearbyRadarStatusFilter = 'all';
+let nearbyHideOfficeClusters = (() => {
+  try { return localStorage.getItem('fc_nearby_hide_office') !== '0'; } catch (_) { return true; }
+})();
+let nearbyVibrateEnabled = (() => {
+  try { return localStorage.getItem('fc_nearby_vibrate') === '1'; } catch (_) { return false; }
+})();
+let nearbyLastRenderPos = null;
+let nearbyLastRenderAtMs = 0;
+const nearbyVibratedIds = new Set();
+let nearbyWakeLock = null;
 
 // DOM Elements for Navigation & View
 const navTabScanner = document.getElementById('navTabScanner');
@@ -3570,6 +3592,65 @@ function formatDistanceBn(meters) {
   if (!Number.isFinite(meters) || meters < 0) return '';
   if (meters < 1000) return `${toBnDigits(Math.round(meters))} মিঃ`;
   return `${toBnDigits((meters / 1000).toFixed(2))} কিমি`;
+}
+
+function calculateBearingBn(lat1, lng1, lat2, lng2) {
+  if (!isValidLatLng(lat1, lng1) || !isValidLatLng(lat2, lng2)) return { deg: 0, arrow: '•', labelBn: '' };
+  const toRad = (d) => (Number(d) * Math.PI) / 180;
+  const toDeg = (r) => (r * 180) / Math.PI;
+  const p1 = toRad(lat1);
+  const p2 = toRad(lat2);
+  const dLng = toRad(Number(lng2) - Number(lng1));
+  const y = Math.sin(dLng) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dLng);
+  const deg = (toDeg(Math.atan2(y, x)) + 360) % 360;
+  const dirs = [
+    { arrow: '⬆️', labelBn: 'উত্তর' },
+    { arrow: '↗️', labelBn: 'উত্তর-পূর্ব' },
+    { arrow: '➡️', labelBn: 'পূর্ব' },
+    { arrow: '↘️', labelBn: 'দক্ষিণ-পূর্ব' },
+    { arrow: '⬇️', labelBn: 'দক্ষিণ' },
+    { arrow: '↙️', labelBn: 'দক্ষিণ-পশ্চিম' },
+    { arrow: '⬅️', labelBn: 'পশ্চিম' },
+    { arrow: '↖️', labelBn: 'উত্তর-পশ্চিম' }
+  ];
+  const idx = Math.round(deg / 45) % 8;
+  return { deg: Math.round(deg), ...dirs[idx] };
+}
+
+function getAdaptiveAtHouseRadius(accuracy) {
+  const acc = Number(accuracy);
+  if (!Number.isFinite(acc) || acc <= 0) return 25;
+  return Math.min(40, Math.max(25, Math.round(acc + 8)));
+}
+
+async function acquireNearbyWakeLock() {
+  try {
+    if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function' && !nearbyWakeLock && !document.hidden) {
+      nearbyWakeLock = await navigator.wakeLock.request('screen');
+      nearbyWakeLock.addEventListener?.('release', () => { nearbyWakeLock = null; });
+    }
+  } catch (_) {}
+}
+
+function releaseNearbyWakeLock() {
+  if (nearbyWakeLock) {
+    try { nearbyWakeLock.release(); } catch (_) {}
+    nearbyWakeLock = null;
+  }
+}
+
+function syncNearbyRadarButtonsUI() {
+  if (btnLiveGpsTrack) {
+    btnLiveGpsTrack.classList.toggle('tracking-active', isLiveGpsTracking);
+    btnLiveGpsTrack.textContent = isLiveGpsTracking ? '📡 ট্র্যাকিং চালু' : '📡 লাইভ ট্র্যাক';
+  }
+  const btnRadar = document.getElementById('btnNearbyToggleRadar');
+  if (btnRadar) {
+    btnRadar.classList.toggle('btn-danger', isLiveGpsTracking);
+    btnRadar.classList.toggle('btn-primary', !isLiveGpsTracking);
+    btnRadar.textContent = isLiveGpsTracking ? '⏹️ লাইভ রাডার বন্ধ' : '📡 লাইভ রাডার চালু';
+  }
 }
 
 // Open Location Code (Plus Code) Standalone Encoder
@@ -3703,11 +3784,9 @@ function startLiveGpsTracking() {
   }
   if (liveGpsWatchId !== null) return true;
   isLiveGpsTracking = true;
-  if (btnLiveGpsTrack) {
-    btnLiveGpsTrack.classList.add('tracking-active');
-    btnLiveGpsTrack.textContent = '📡 ট্র্যাকিং চালু';
-  }
-  showMapToast('📡 লাইভ জিপিএস ট্র্যাকিং চালু হয়েছে...');
+  syncNearbyRadarButtonsUI();
+  acquireNearbyWakeLock();
+  showMapToast('📡 লাইভ জিপিএস ও কাছাকাছি রাডার চালু হয়েছে...');
   liveGpsWatchId = navigator.geolocation.watchPosition(
     (pos) => {
       const sample = {
@@ -3718,10 +3797,27 @@ function startLiveGpsTracking() {
         timestamp: Date.now(),
         isFallback: false
       };
+      // Accuracy gate: ignore sudden poor GPS spikes (>80m) when a recent precise fix exists
+      const prev = currentLiveGps && !currentLiveGps.isFallback ? currentLiveGps : null;
+      if (prev && sample.accuracy > 80 && prev.accuracy <= 40 && (sample.timestamp - (prev.timestamp || 0)) < 45000) {
+        updateNearbyGpsHeader(sample, { ignoredSpike: true });
+        return;
+      }
       currentLiveGps = sample;
       renderMyLocationMarker(sample);
-      if (leafletMap && viewMap && viewMap.style.display !== 'none') {
-        if (activeHouseSort === 'nearest') renderMapHouses();
+      const movedM = nearbyLastRenderPos
+        ? calculateDistanceMeters(nearbyLastRenderPos.lat, nearbyLastRenderPos.lng, sample.lat, sample.lng)
+        : 999;
+      const elapsedMs = Date.now() - nearbyLastRenderAtMs;
+      if (movedM === null || movedM >= 4 || elapsedMs >= 2500) {
+        nearbyLastRenderPos = { lat: sample.lat, lng: sample.lng };
+        nearbyLastRenderAtMs = Date.now();
+        renderLiveNearbyRadar({ fromLiveWatch: true });
+        if (leafletMap && viewMap && viewMap.style.display !== 'none') {
+          if (activeHouseSort === 'nearest') renderMapHouses({ skipNearbyRadar: true });
+        }
+      } else {
+        updateNearbyGpsHeader(sample);
       }
     },
     (err) => {
@@ -3742,20 +3838,22 @@ function stopLiveGpsTracking() {
     liveGpsWatchId = null;
   }
   isLiveGpsTracking = false;
-  if (btnLiveGpsTrack) {
-    btnLiveGpsTrack.classList.remove('tracking-active');
-    btnLiveGpsTrack.textContent = '📡 লাইভ ট্র্যাক';
-  }
+  releaseNearbyWakeLock();
+  syncNearbyRadarButtonsUI();
 }
 
 function toggleLiveGpsTracking() {
   if (isLiveGpsTracking) {
     stopLiveGpsTracking();
-    showMapToast('⏹️ লাইভ জিপিএস ট্র্যাকিং বন্ধ হয়েছে');
+    showMapToast('⏹️ লাইভ জিপিএস রাডার বন্ধ হয়েছে');
   } else {
     startLiveGpsTracking();
-    if (currentLiveGps && !currentLiveGps.isFallback && leafletMap) {
-      leafletMap.setView([currentLiveGps.lat, currentLiveGps.lng], Math.max(leafletMap.getZoom(), 17));
+    if (currentLiveGps && !currentLiveGps.isFallback) {
+      renderMyLocationMarker(currentLiveGps);
+      renderLiveNearbyRadar({ force: true });
+      if (leafletMap) {
+        leafletMap.setView([currentLiveGps.lat, currentLiveGps.lng], Math.max(leafletMap.getZoom(), 18));
+      }
     }
   }
 }
@@ -4067,7 +4165,38 @@ function renderMyLocationMarker(pos) {
         color: '#0284c7',
         weight: 1,
         fillColor: '#38bdf8',
-        fillOpacity: 0.14,
+        fillOpacity: 0.12,
+        interactive: false
+      }).addTo(leafletMap);
+    }
+
+    // Live Proximity Radar Rings: inner adaptive At-House ring (25-40m) + outer Nearby ring (default 50m)
+    const innerR = getAdaptiveAtHouseRadius(pos.accuracy);
+    const outerR = Math.max(innerR, Number(nearbyRadarRadiusMeters) || 50);
+    if (myLocationInnerRadarCircle) {
+      myLocationInnerRadarCircle.setLatLng([pos.lat, pos.lng]);
+      myLocationInnerRadarCircle.setRadius(innerR);
+    } else {
+      myLocationInnerRadarCircle = L.circle([pos.lat, pos.lng], {
+        radius: innerR,
+        color: '#10b981',
+        weight: 2,
+        fillColor: '#10b981',
+        fillOpacity: 0.1,
+        interactive: false
+      }).addTo(leafletMap);
+    }
+    if (myLocationOuterRadarCircle) {
+      myLocationOuterRadarCircle.setLatLng([pos.lat, pos.lng]);
+      myLocationOuterRadarCircle.setRadius(outerR);
+    } else {
+      myLocationOuterRadarCircle = L.circle([pos.lat, pos.lng], {
+        radius: outerR,
+        color: '#0369a1',
+        weight: 1.8,
+        dashArray: '6 5',
+        fillColor: '#0ea5e9',
+        fillOpacity: 0.05,
         interactive: false
       }).addTo(leafletMap);
     }
@@ -4169,7 +4298,7 @@ function buildHousePopupHtml(h) {
 }
 
 // Render markers on Leaflet map & house list feed
-function renderMapHouses() {
+function renderMapHouses(opts = {}) {
   const allHouses = Array.from(surveyHousesMap.values());
   if (mapHouseCountBadge) mapHouseCountBadge.textContent = toBnDigits(allHouses.length);
   const canRenderMapLayers = Boolean(leafletMap && leafletMarkersLayer && typeof L !== 'undefined');
@@ -4292,6 +4421,11 @@ function renderMapHouses() {
 
   // Render list feed
   renderHouseListFeed(filtered);
+
+  // Keep Live Nearby Radar synced with latest merged map & application records
+  if (!opts.skipNearbyRadar && typeof renderLiveNearbyRadar === 'function') {
+    renderLiveNearbyRadar({ silent: true });
+  }
 
   // Auto-center bounds only once on initial render when no live GPS yet
   if (canRenderMapLayers && !hasAutoFittedMapBounds && validGeoHouses.length > 0 && !currentLiveGps && !selectedPinGps) {
@@ -5062,6 +5196,9 @@ function switchView(target, opts = {}) {
     if (Date.now() - lastMapFetchAtMs > 8000) {
       fetchAllSurveyHouses();
     }
+    if (observerAppsList.length === 0) {
+      fetchTeamObserverApplications();
+    }
     setTimeout(() => {
       if (leafletMap) {
         leafletMap.invalidateSize();
@@ -5071,11 +5208,15 @@ function switchView(target, opts = {}) {
         acquireHighAccuracyLocation(5000).then(pos => {
           if (!pos.isFallback) {
             renderMyLocationMarker(pos);
-            if (!opts.skipAutoCenterGps && leafletMap) leafletMap.setView([pos.lat, pos.lng], 16);
+            renderLiveNearbyRadar({ force: true });
+            if (!opts.skipAutoCenterGps && leafletMap) leafletMap.setView([pos.lat, pos.lng], 17);
+          } else {
+            renderLiveNearbyRadar({ silent: true });
           }
         });
       } else {
         renderMyLocationMarker(currentLiveGps);
+        renderLiveNearbyRadar({ force: true });
       }
     }, 150);
   } else if (target === 'observer') {
@@ -5553,6 +5694,8 @@ async function fetchTeamObserverApplications() {
         renderTeamObserverUI();
         if (mergeCloneApplicationsIntoMap(observerAppsList)) {
           renderMapHouses();
+        } else if (typeof renderLiveNearbyRadar === 'function') {
+          renderLiveNearbyRadar({ silent: true });
         }
         return;
       }
@@ -5568,6 +5711,440 @@ async function fetchTeamObserverApplications() {
     obsBrk.textContent = '⚠️ সার্ভারের সাথে সংযোগ হয়নি';
   }
 }
+
+// =========================================================================
+// Live Nearby Applications & House Info Radar Engine (Main Dashboard)
+// =========================================================================
+function normalizeNearbyNid(v) {
+  const digits = normalizeDigits(String(v || '')).replace(/[^0-9]/g, '');
+  return (digits.length === 10 || digits.length === 13 || digits.length === 17) ? digits : '';
+}
+
+function classifyNearbyRecordBucket(rec) {
+  const qs = String(rec.queueStatus || '');
+  const ss = String(rec.surveyStatus || '');
+  const hasIssues = Array.isArray(rec.issues) && rec.issues.length > 0;
+  if (qs === 'needs_fix' || ss === 'INCOMPLETE_BLOCKED' || (ss === 'INCOMPLETE_ACTIONABLE' && hasIssues)) {
+    return { bucket: 'issues', cardCls: 'st-issues', badgeCls: 'badge-red', label: qs === 'needs_fix' ? '⚠️ সংশোধন বাকি' : (ss === 'INCOMPLETE_BLOCKED' ? '🔴 ব্লকড' : '🟠 তথ্য/সিম বাকি') };
+  }
+  if (qs === 'submitted' || ss === 'COMPLETED') {
+    return { bucket: 'submitted', cardCls: 'st-submitted', badgeCls: 'badge-green', label: rec.govFamilyId ? '✅ সাবমিট (Gov ID)' : '✅ সাবমিট সম্পন্ন' };
+  }
+  if (qs === 'in_progress' || ss === 'IN_PROGRESS') {
+    return { bucket: 'pending', cardCls: 'st-pending', badgeCls: 'badge-orange', label: '✍️ এন্ট্রি চলছে' };
+  }
+  if (qs === 'queued') {
+    return { bucket: 'pending', cardCls: 'st-pending', badgeCls: 'badge-orange', label: '⏳ কিউতে বাকি' };
+  }
+  if (qs === 'draft') {
+    return { bucket: 'pending', cardCls: 'st-pending', badgeCls: 'badge-orange', label: '📝 ড্রাফট' };
+  }
+  return { bucket: 'house', cardCls: 'st-house', badgeCls: 'badge-orange', label: '🏠 ম্যাপ পিন' };
+}
+
+function buildUnifiedNearbySpatialPoints() {
+  const byKey = new Map();
+  const nidToKey = new Map();
+
+  // 1. Add all server applications first (richest workflow/status data)
+  for (const a of (Array.isArray(observerAppsList) ? observerAppsList : [])) {
+    if (!a) continue;
+    const loc = resolveObserverAppLocation(a);
+    if (!loc.hasCoords) continue;
+    const cleanNid = normalizeNearbyNid(a.canonicalDocNumber);
+    const key = cleanNid ? `nid_${cleanNid}` : (a.appId || a.govFamilyId || '');
+    if (!key) continue;
+    const rec = {
+      key,
+      appId: String(a.appId || ''),
+      docId: String(a.govFamilyId || (cleanNid ? `nid_${cleanNid}` : a.appId || '')),
+      govFamilyId: String(a.govFamilyId || '').trim(),
+      nid: cleanNid || String(a.canonicalDocNumber || '').trim(),
+      name: String(a.applicantNameBn || a.applicantNameEn || a.canonicalDocNumber || 'নামবিহীন').trim(),
+      mobile: String(a.mobileNumber || '').trim(),
+      village: loc.village,
+      ward: loc.ward,
+      union: loc.union,
+      lat: Number(loc.lat),
+      lng: Number(loc.lng),
+      accuracy: Number(loc.accuracy || 15),
+      plusCode: loc.plusCode || encodePlusCode(loc.lat, loc.lng),
+      queueStatus: String(a.queueStatus || 'queued'),
+      surveyStatus: a.queueStatus === 'submitted' ? 'COMPLETED' : (a.queueStatus === 'needs_fix' ? 'INCOMPLETE_ACTIONABLE' : 'IN_PROGRESS'),
+      collectorName: String(a.collectorName || '').trim(),
+      readinessPct: Number(a.readinessPct || 0),
+      fixNote: String(a.fixNote || '').trim(),
+      notes: loc.houseNotes || '',
+      issues: [],
+      updatedAtMs: Number(a.updatedAtMs || 0),
+      hasApp: true
+    };
+    byKey.set(key, rec);
+    if (cleanNid) nidToKey.set(cleanNid, key);
+  }
+
+  // 2. Merge all surveyed houses & family cards
+  for (const h of surveyHousesMap.values()) {
+    if (!h || !isValidLatLng(h.lat, h.lng)) continue;
+    const cleanNid = normalizeNearbyNid(h.nid_number || (String(h.docId || '').startsWith('nid_') ? String(h.docId).slice(4) : h.docId));
+    const existingKey = (cleanNid && nidToKey.get(cleanNid))
+      || (h.docId && byKey.has(h.docId) ? h.docId : '')
+      || (h.family_id && byKey.has(h.family_id) ? h.family_id : '');
+    if (existingKey && byKey.has(existingKey)) {
+      const cur = byKey.get(existingKey);
+      if (!cur.govFamilyId && h.family_id && String(h.family_id) !== cur.nid) cur.govFamilyId = String(h.family_id).trim();
+      if (!cur.mobile && (h.contactPhone || h.mobile_number)) cur.mobile = String(h.contactPhone || h.mobile_number).trim();
+      if (!cur.village && h.village) cur.village = String(h.village).trim();
+      if (!cur.notes && h.notes) cur.notes = String(h.notes).trim();
+      if (Array.isArray(h.issues) && h.issues.length > 0) cur.issues = h.issues;
+      if (!cur.docId && h.docId) cur.docId = String(h.docId);
+      // If house record has a newer explicit pin update, use its coordinates
+      const hMs = Date.parse(h.updated_at || '') || 0;
+      if (hMs > cur.updatedAtMs && isValidLatLng(h.lat, h.lng)) {
+        cur.lat = Number(h.lat);
+        cur.lng = Number(h.lng);
+        cur.accuracy = Number(h.accuracy || cur.accuracy || 15);
+        cur.plusCode = h.plusCode || h.plus_code || encodePlusCode(h.lat, h.lng);
+        cur.docId = String(h.docId || cur.docId);
+      }
+      continue;
+    }
+    const key = cleanNid ? `nid_${cleanNid}` : String(h.docId || `house_${byKey.size}`);
+    const rec = {
+      key,
+      appId: '',
+      docId: String(h.docId || key),
+      govFamilyId: (h.family_id && String(h.family_id) !== cleanNid) ? String(h.family_id).trim() : '',
+      nid: cleanNid || String(h.nid_number || '').trim(),
+      name: String(h.ladyName || h.primary_lady_name_bn || h.name_bn || h.docId || 'নামবিহীন বাড়ি').trim(),
+      mobile: String(h.contactPhone || h.mobile_number || '').trim(),
+      village: String(h.village || '').trim(),
+      ward: '',
+      union: '',
+      lat: Number(h.lat),
+      lng: Number(h.lng),
+      accuracy: Number(h.accuracy || 15),
+      plusCode: String(h.plusCode || h.plus_code || '').trim() || encodePlusCode(h.lat, h.lng),
+      queueStatus: '',
+      surveyStatus: String(h.survey_status || 'INCOMPLETE_ACTIONABLE'),
+      collectorName: String(h.surveyor_name || '').trim(),
+      readinessPct: Number(h.summary_readiness_pct || 0),
+      fixNote: '',
+      notes: String(h.notes || '').trim(),
+      issues: Array.isArray(h.issues) ? h.issues : [],
+      updatedAtMs: Date.parse(h.updated_at || '') || 0,
+      hasApp: false
+    };
+    byKey.set(key, rec);
+    if (cleanNid) nidToKey.set(cleanNid, key);
+  }
+
+  let points = Array.from(byKey.values());
+  if (points.length > 0) {
+    try {
+      localStorage.setItem(NEARBY_SPATIAL_CACHE_KEY, JSON.stringify({
+        savedAt: Date.now(),
+        points: points.slice(0, 1200)
+      }));
+    } catch (_) {}
+  } else {
+    try {
+      const cached = JSON.parse(localStorage.getItem(NEARBY_SPATIAL_CACHE_KEY) || 'null');
+      if (cached && Array.isArray(cached.points) && cached.points.length > 0) {
+        points = cached.points.filter((p) => p && isValidLatLng(p.lat, p.lng));
+      }
+    } catch (_) {}
+  }
+
+  // Detect co-located clusters (~8m grid buckets) to collapse compounds & flag >=10 office/base pin stacks
+  const bucketMap = new Map();
+  points.forEach((p) => {
+    const bKey = `${Math.round(p.lat * 12500)}_${Math.round(p.lng * 12500)}`;
+    if (!bucketMap.has(bKey)) bucketMap.set(bKey, []);
+    bucketMap.get(bKey).push(p);
+  });
+  bucketMap.forEach((group, bKey) => {
+    const cnt = group.length;
+    const isOffice = cnt >= 10;
+    group.forEach((p) => {
+      p.clusterKey = bKey;
+      p.clusterCount = cnt;
+      p.isOfficeCluster = isOffice;
+    });
+  });
+
+  return points;
+}
+
+function updateNearbyGpsHeader(pos, opts = {}) {
+  const pill = document.getElementById('nearbyGpsQualityBadge');
+  const summary = document.getElementById('nearbyGpsCoordsSummary');
+  if (!pill || !summary) return;
+  if (!pos || pos.isFallback || !isValidLatLng(pos.lat, pos.lng)) {
+    pill.className = 'nearby-gps-pill';
+    pill.textContent = '📍 GPS অপেক্ষমাণ';
+    summary.textContent = 'অবস্থান পেতে "লাইভ রাডার চালু" বা "এখনই খুঁজুন" চাপুন';
+    return;
+  }
+  const acc = Math.max(1, Math.round(Number(pos.accuracy) || 15));
+  const innerR = getAdaptiveAtHouseRadius(acc);
+  const qCls = acc <= 15 ? 'good' : (acc <= 35 ? 'mid' : 'weak');
+  const qTxt = acc <= 15 ? 'চমৎকার' : (acc <= 35 ? 'ভালো' : 'দুর্বল');
+  pill.className = `nearby-gps-pill ${qCls}`;
+  pill.textContent = `${isLiveGpsTracking ? '📡 লাইভ' : '🎯 লকড'} • ±${toBnDigits(acc)}মি. (${qTxt})`;
+  const spikeHint = opts.ignoredSpike ? ' • (দুর্বল সিগন্যাল উপেক্ষিত)' : '';
+  summary.textContent = `${pos.plusCode || encodePlusCode(pos.lat, pos.lng)} • বাড়ির সীমা: ${toBnDigits(innerR)}মি. | রাডার: ${toBnDigits(nearbyRadarRadiusMeters)}মি.${spikeHint}`;
+}
+
+function buildNearbyRecordCardHtml(rec, isAtHouse = false) {
+  const meta = classifyNearbyRecordBucket(rec);
+  const distStr = formatDistanceBn(rec.distM);
+  const dirStr = rec.bearing ? `${rec.bearing.labelBn} ${rec.bearing.arrow}` : '';
+  const navUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(rec.lat)},${encodeURIComponent(rec.lng)}`;
+  const formUrl = rec.appId ? `/online-application-family-card?edit=${encodeURIComponent(rec.appId)}` : '';
+  const noteParts = [];
+  if (rec.fixNote) noteParts.push(`⚠️ সংশোধন নোট: ${rec.fixNote}`);
+  if (rec.notes) noteParts.push(`📝 ${rec.notes}`);
+  if (Array.isArray(rec.issues) && rec.issues.length > 0) {
+    const issueLabels = rec.issues.map((k) => (TAG_CONFIG[k]?.label || k)).join(', ');
+    noteParts.push(`সমস্যা: ${issueLabels}`);
+  }
+  const canRepin = Boolean(currentLiveGps && !currentLiveGps.isFallback && isValidLatLng(currentLiveGps.lat, currentLiveGps.lng));
+
+  return `
+    <div class="nearby-item-card ${meta.cardCls}">
+      <div class="nearby-item-top">
+        <span class="nearby-item-name">👩 ${escapeHtml(rec.name)}</span>
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+          <span class="nearby-dist-pill ${isAtHouse ? 'at-house' : ''}">${isAtHouse ? '🏠 এই বাড়িতে' : '📏'} ${escapeHtml(distStr)}${dirStr ? ` • ${escapeHtml(dirStr)}` : ''}</span>
+          <span class="status-badge ${meta.badgeCls}">${escapeHtml(meta.label)}</span>
+        </div>
+      </div>
+      <div class="nearby-item-meta">
+        ${rec.govFamilyId ? `<span>🆔 Gov ID: <code>${escapeHtml(rec.govFamilyId)}</code></span>` : ''}
+        ${rec.nid ? `<span>🪪 NID: <code>${escapeHtml(rec.nid)}</code></span>` : ''}
+        ${rec.mobile ? `<span>📱 <a href="tel:${escapeHtml(rec.mobile)}">${escapeHtml(rec.mobile)}</a></span>` : ''}
+        ${rec.village ? `<span>🏠 ${escapeHtml([rec.village, rec.ward].filter(Boolean).join(', '))}</span>` : ''}
+        ${rec.collectorName ? `<span>👤 ${escapeHtml(rec.collectorName)}</span>` : ''}
+        ${rec.readinessPct > 0 ? `<span>📊 ${toBnDigits(rec.readinessPct)}%</span>` : ''}
+      </div>
+      ${noteParts.length > 0 ? `<div class="nearby-item-note">${escapeHtml(noteParts.join(' • '))}</div>` : ''}
+      <div class="nearby-item-actions">
+        ${rec.mobile ? `<a href="tel:${escapeHtml(rec.mobile)}" class="btn btn-outline btn-sm">📞 কল</a>` : ''}
+        <a href="${navUrl}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">🧭 পথ</a>
+        <button type="button" class="btn btn-outline btn-sm fc-nearby-map-btn" data-lat="${rec.lat}" data-lng="${rec.lng}" data-doc-id="${escapeHtml(rec.docId)}">🗺️ ম্যাপ</button>
+        ${rec.docId && surveyHousesMap.has(rec.docId) ? `<button type="button" class="btn btn-secondary btn-sm fc-nearby-edit-btn" data-doc-id="${escapeHtml(rec.docId)}">✏️ এডিট</button>` : ''}
+        ${formUrl ? `<a href="${formUrl}" class="btn btn-primary btn-sm">📝 ফর্ম</a>` : ''}
+        ${canRepin ? `<button type="button" class="btn btn-outline btn-sm fc-nearby-repin-btn" data-doc-id="${escapeHtml(rec.docId || rec.key)}" title="এই বাড়ির পিনটি আপনার বর্তমান সঠিক GPS-এ আপডেট করুন">📍 GPS রিপিন</button>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderLiveNearbyRadar(opts = {}) {
+  const atHouseBox = document.getElementById('nearbyAtHouseBox');
+  const summaryBar = document.getElementById('nearbySummaryBar');
+  const feedEl = document.getElementById('nearbySurroundingFeed');
+  const hiddenOfficeEl = document.getElementById('nearbyHiddenOfficeCount');
+  if (!atHouseBox || !summaryBar || !feedEl) return;
+
+  const pos = (currentLiveGps && !currentLiveGps.isFallback && isValidLatLng(currentLiveGps.lat, currentLiveGps.lng))
+    ? currentLiveGps
+    : null;
+  updateNearbyGpsHeader(pos);
+
+  const allPoints = buildUnifiedNearbySpatialPoints();
+  const totalOfficePins = allPoints.filter((p) => p.isOfficeCluster).length;
+  if (hiddenOfficeEl) {
+    hiddenOfficeEl.textContent = totalOfficePins > 0 ? `(${toBnDigits(totalOfficePins)}টি)` : '';
+  }
+
+  if (!pos) {
+    atHouseBox.style.display = 'none';
+    atHouseBox.innerHTML = '';
+    summaryBar.innerHTML = `<span>📡 মোট <b>${toBnDigits(allPoints.length)}</b>টি GPS-যুক্ত বাড়ি/আবেদন প্রস্তুত। লাইভ লোকেশন চালু করলে আপনার কাছাকাছি সব তথ্য দেখাবে।</span>`;
+    feedEl.innerHTML = '';
+    return;
+  }
+
+  const innerR = getAdaptiveAtHouseRadius(pos.accuracy);
+  const outerR = Math.max(innerR, Number(nearbyRadarRadiusMeters) || 50);
+
+  let hiddenOfficeNearbyCount = 0;
+  let nearestOutside = null;
+  const inRadius = [];
+
+  for (const p of allPoints) {
+    const distM = calculateDistanceMeters(pos.lat, pos.lng, p.lat, p.lng);
+    if (distM === null) continue;
+    const bucketInfo = classifyNearbyRecordBucket(p);
+    if (nearbyRadarStatusFilter === 'pending' && bucketInfo.bucket !== 'pending' && bucketInfo.bucket !== 'house') continue;
+    if (nearbyRadarStatusFilter === 'submitted' && bucketInfo.bucket !== 'submitted') continue;
+    if (nearbyRadarStatusFilter === 'issues' && bucketInfo.bucket !== 'issues') continue;
+
+    if (p.isOfficeCluster && nearbyHideOfficeClusters) {
+      if (distM <= outerR) hiddenOfficeNearbyCount++;
+      continue;
+    }
+
+    if (distM <= outerR) {
+      inRadius.push({
+        ...p,
+        distM,
+        bearing: calculateBearingBn(pos.lat, pos.lng, p.lat, p.lng)
+      });
+    } else if (!nearestOutside || distM < nearestOutside.distM) {
+      nearestOutside = {
+        ...p,
+        distM,
+        bearing: calculateBearingBn(pos.lat, pos.lng, p.lat, p.lng)
+      };
+    }
+  }
+
+  inRadius.sort((a, b) => a.distM - b.distM);
+
+  const atHouseItems = inRadius.filter((r) => r.distM <= innerR);
+  const surroundingItems = inRadius.filter((r) => r.distM > innerR);
+
+  // Optional gentle haptic buzz when approaching a pending/issues house within innerR
+  if (nearbyVibrateEnabled && opts.fromLiveWatch && typeof navigator.vibrate === 'function') {
+    const alertHit = atHouseItems.find((r) => {
+      const b = classifyNearbyRecordBucket(r).bucket;
+      return (b === 'pending' || b === 'issues' || b === 'house') && !nearbyVibratedIds.has(r.key);
+    });
+    if (alertHit) {
+      nearbyVibratedIds.add(alertHit.key);
+      try { navigator.vibrate([70, 50, 70]); } catch (_) {}
+    }
+  }
+
+  // Render Auto-Surfacing "At This House" Panel
+  if (atHouseItems.length > 0) {
+    atHouseBox.style.display = 'block';
+    const submittedCnt = atHouseItems.filter((r) => classifyNearbyRecordBucket(r).bucket === 'submitted').length;
+    const pendingCnt = atHouseItems.length - submittedCnt;
+    atHouseBox.innerHTML = `
+      <div class="nearby-at-house-title">
+        <span>🏠 এখন এই বাড়িতে আছেন (≤${toBnDigits(innerR)} মি. • ${toBnDigits(atHouseItems.length)}টি পরিবার)</span>
+        <span style="font-size:0.74rem; font-weight:700;">✅ ${toBnDigits(submittedCnt)} • ⏳/⚠️ ${toBnDigits(pendingCnt)}</span>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:7px;">
+        ${atHouseItems.map((r) => buildNearbyRecordCardHtml(r, true)).join('')}
+      </div>
+    `;
+  } else {
+    atHouseBox.style.display = 'none';
+    atHouseBox.innerHTML = '';
+  }
+
+  // Render Summary Bar
+  const officeHiddenNote = hiddenOfficeNearbyCount > 0
+    ? ` • 🏢 ${toBnDigits(hiddenOfficeNearbyCount)}টি অফিস পিন লুকানো`
+    : '';
+  summaryBar.innerHTML = `
+    <span>📍 ${toBnDigits(outerR)} মিটারের মধ্যে মোট <b>${toBnDigits(inRadius.length)}</b>টি পরিবার/আবেদন (বাড়িতে: ${toBnDigits(atHouseItems.length)} • আশেপাশে: ${toBnDigits(surroundingItems.length)})${officeHiddenNote}</span>
+  `;
+
+  // Render Surrounding List (grouped by <=8m homestead compounds)
+  if (surroundingItems.length === 0) {
+    if (atHouseItems.length > 0) {
+      feedEl.innerHTML = `<div style="text-align:center; font-size:0.78rem; color:#475569; padding:8px;">✅ ${toBnDigits(innerR)}–${toBnDigits(outerR)} মি. দূরত্বে আর কোনো বাড়ি নেই।</div>`;
+    } else if (nearestOutside) {
+      const nDist = formatDistanceBn(nearestOutside.distM);
+      const nDir = `${nearestOutside.bearing.labelBn} ${nearestOutside.bearing.arrow}`;
+      feedEl.innerHTML = `
+        <div style="text-align:center; font-size:0.8rem; color:#475569; padding:12px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:10px;">
+          <div>${toBnDigits(outerR)} মিটারের মধ্যে কোনো বাড়ি পাওয়া যায়নি।</div>
+          <div style="margin-top:4px; font-weight:700; color:#0f172a;">সবচেয়ে কাছের বাড়ি: <b>${escapeHtml(nearestOutside.name)}</b> — ${escapeHtml(nDist)} (${escapeHtml(nDir)})</div>
+          <div style="margin-top:6px; display:flex; gap:6px; justify-content:center; flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm fc-nearby-map-btn" data-lat="${nearestOutside.lat}" data-lng="${nearestOutside.lng}" data-doc-id="${escapeHtml(nearestOutside.docId)}">🗺️ ম্যাপে দেখুন</button>
+            ${outerR < 200 ? `<button type="button" class="btn btn-primary btn-sm" id="btnNearbyExpandRadius">📏 ব্যাসার্ধ ${toBnDigits(outerR < 100 ? 100 : 200)} মি. করুন</button>` : ''}
+          </div>
+        </div>
+      `;
+    } else {
+      feedEl.innerHTML = `<div style="text-align:center; font-size:0.8rem; color:#64748b; padding:12px;">এই ফিল্টারে কোনো GPS-যুক্ত বাড়ি পাওয়া যায়নি।</div>`;
+    }
+    return;
+  }
+
+  // Group surrounding items by clusterKey
+  const clusterGroups = [];
+  const seenCluster = new Map();
+  for (const item of surroundingItems) {
+    const ck = item.clusterKey || item.key;
+    if (!seenCluster.has(ck)) {
+      const grp = { clusterKey: ck, minDist: item.distM, bearing: item.bearing, isOffice: item.isOfficeCluster, items: [] };
+      seenCluster.set(ck, grp);
+      clusterGroups.push(grp);
+    }
+    seenCluster.get(ck).items.push(item);
+  }
+
+  feedEl.innerHTML = clusterGroups.map((grp) => {
+    if (grp.items.length === 1) {
+      return buildNearbyRecordCardHtml(grp.items[0], false);
+    }
+    const distLabel = formatDistanceBn(grp.minDist);
+    const dirLabel = `${grp.bearing.labelBn} ${grp.bearing.arrow}`;
+    const vill = grp.items.find((x) => x.village)?.village || '';
+    const hdrTitle = grp.isOffice
+      ? `⚠️ অফিস/একই পিন (${toBnDigits(grp.items.length)}টি)`
+      : `🏘️ একই বাড়ি কম্পাউন্ড (${toBnDigits(grp.items.length)}টি পরিবার)`;
+    return `
+      <details class="nearby-compound-group ${grp.isOffice ? 'is-office' : ''}" ${!grp.isOffice && grp.items.length <= 4 ? 'open' : ''}>
+        <summary>
+          <span>${hdrTitle}${vill ? ` • ${escapeHtml(vill)}` : ''}</span>
+          <span class="nearby-dist-pill">📏 ${escapeHtml(distLabel)} • ${escapeHtml(dirLabel)}</span>
+        </summary>
+        <div class="nearby-compound-body">
+          ${grp.items.map((r) => buildNearbyRecordCardHtml(r, false)).join('')}
+        </div>
+      </details>
+    `;
+  }).join('');
+}
+
+window.__repinNearbyRecordToLiveGps = async function(docId) {
+  if (!currentLiveGps || currentLiveGps.isFallback || !isValidLatLng(currentLiveGps.lat, currentLiveGps.lng)) {
+    showMapToast('⚠️ রিপিন করার আগে লাইভ GPS লক করুন');
+    return;
+  }
+  const existing = surveyHousesMap.get(docId)
+    || Array.from(surveyHousesMap.values()).find((h) => h && (h.docId === docId || `nid_${normalizeNearbyNid(h.nid_number)}` === docId));
+  const appRec = observerAppsList.find((a) => a && (a.govFamilyId === docId || a.appId === docId || `nid_${normalizeNearbyNid(a.canonicalDocNumber)}` === docId));
+  const targetName = existing?.ladyName || appRec?.applicantNameBn || docId;
+  const plus = currentLiveGps.plusCode || encodePlusCode(currentLiveGps.lat, currentLiveGps.lng);
+  const okConfirm = confirm(
+    `📍 "${targetName}"-এর লোকেশন আপনার বর্তমান GPS-এ আপডেট করবেন?\n\nনতুন অবস্থান: ${currentLiveGps.lat}, ${currentLiveGps.lng} (±${currentLiveGps.accuracy}m • ${plus})`
+  );
+  if (!okConfirm) return;
+
+  const finalDocId = existing?.docId || appRec?.govFamilyId || (appRec?.canonicalDocNumber ? `nid_${normalizeNearbyNid(appRec.canonicalDocNumber)}` : docId);
+  const updatedHouse = {
+    ...(existing || {}),
+    docId: finalDocId,
+    family_id: existing?.family_id || appRec?.govFamilyId || '',
+    ladyName: targetName,
+    primary_lady_name_bn: targetName,
+    nid_number: existing?.nid_number || appRec?.canonicalDocNumber || '',
+    contactPhone: existing?.contactPhone || appRec?.mobileNumber || '',
+    mobile_number: existing?.mobile_number || appRec?.mobileNumber || '',
+    village: existing?.village || appRec?.village || '',
+    lat: Number(currentLiveGps.lat),
+    lng: Number(currentLiveGps.lng),
+    accuracy: Number(currentLiveGps.accuracy) || 10,
+    plusCode: plus,
+    updated_at: new Date().toISOString()
+  };
+  mergeHouseIntoMap(updatedHouse, { preferIncoming: true, explicitEdit: true });
+  renderMapHouses();
+  const synced = await syncHouseRecordToCloud(updatedHouse);
+  showMapToast(synced
+    ? `✅ "${targetName}"-এর GPS বর্তমান অবস্থানে আপডেট হয়েছে (${plus})`
+    : `⚠️ অফলাইনে আপডেট হয়েছে — ইন্টারনেট এলে সিঙ্ক হবে`);
+};
 
 // Setup Event Listeners for Map & Modals
 function setupSurveyMapEventListeners() {
@@ -5711,6 +6288,100 @@ function setupSurveyMapEventListeners() {
   if (btnLiveGpsTrack) {
     btnLiveGpsTrack.addEventListener('click', toggleLiveGpsTracking);
   }
+
+  // Live Nearby Radar Controls & Delegated Actions
+  const btnNearbyToggleRadar = document.getElementById('btnNearbyToggleRadar');
+  if (btnNearbyToggleRadar) {
+    btnNearbyToggleRadar.addEventListener('click', toggleLiveGpsTracking);
+  }
+  const btnNearbyLocateNow = document.getElementById('btnNearbyLocateNow');
+  if (btnNearbyLocateNow) {
+    btnNearbyLocateNow.addEventListener('click', async () => {
+      showMapToast('🎯 বর্তমান GPS ও কাছাকাছি বাড়ি খোঁজা হচ্ছে...');
+      const pos = await acquireHighAccuracyLocation(5500, { forceFresh: true });
+      if (pos.isFallback) {
+        showMapToast(pos.reason === 'denied'
+          ? '⚠️ লোকেশন পারমিশন বন্ধ — ব্রাউজার সেটিংস থেকে Allow দিন'
+          : '⚠️ লাইভ GPS পাওয়া যায়নি (খোলা জায়গায় আবার চেষ্টা করুন)');
+        return;
+      }
+      renderMyLocationMarker(pos);
+      if (leafletMap) leafletMap.setView([pos.lat, pos.lng], Math.max(leafletMap.getZoom(), 18));
+      renderLiveNearbyRadar({ force: true });
+      showMapToast(`✅ অবস্থান লক (±${pos.accuracy}m • ${pos.plusCode})`);
+    });
+  }
+  document.querySelectorAll('#nearbyRadiusGroup [data-radius]').forEach((btn) => {
+    const rVal = Number(btn.getAttribute('data-radius') || 50);
+    btn.classList.toggle('active', rVal === nearbyRadarRadiusMeters);
+    btn.addEventListener('click', () => {
+      nearbyRadarRadiusMeters = rVal;
+      try { localStorage.setItem('fc_nearby_radius_m', String(rVal)); } catch (_) {}
+      document.querySelectorAll('#nearbyRadiusGroup [data-radius]').forEach((b) => b.classList.toggle('active', b === btn));
+      if (currentLiveGps && !currentLiveGps.isFallback) renderMyLocationMarker(currentLiveGps);
+      renderLiveNearbyRadar({ force: true });
+    });
+  });
+  document.querySelectorAll('#nearbyStatusGroup [data-nearby-status]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      nearbyRadarStatusFilter = btn.getAttribute('data-nearby-status') || 'all';
+      document.querySelectorAll('#nearbyStatusGroup [data-nearby-status]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderLiveNearbyRadar({ force: true });
+    });
+  });
+  const chkNearbyHideOffice = document.getElementById('chkNearbyHideOffice');
+  if (chkNearbyHideOffice) {
+    chkNearbyHideOffice.checked = nearbyHideOfficeClusters;
+    chkNearbyHideOffice.addEventListener('change', () => {
+      nearbyHideOfficeClusters = Boolean(chkNearbyHideOffice.checked);
+      try { localStorage.setItem('fc_nearby_hide_office', nearbyHideOfficeClusters ? '1' : '0'); } catch (_) {}
+      renderLiveNearbyRadar({ force: true });
+    });
+  }
+  const chkNearbyVibrate = document.getElementById('chkNearbyVibrate');
+  if (chkNearbyVibrate) {
+    chkNearbyVibrate.checked = nearbyVibrateEnabled;
+    chkNearbyVibrate.addEventListener('change', () => {
+      nearbyVibrateEnabled = Boolean(chkNearbyVibrate.checked);
+      try { localStorage.setItem('fc_nearby_vibrate', nearbyVibrateEnabled ? '1' : '0'); } catch (_) {}
+    });
+  }
+  const liveNearbyRadarCard = document.getElementById('liveNearbyRadarCard');
+  if (liveNearbyRadarCard) {
+    liveNearbyRadarCard.addEventListener('click', (e) => {
+      const mapBtn = e.target.closest('.fc-nearby-map-btn');
+      if (mapBtn) {
+        const lat = Number(mapBtn.getAttribute('data-lat'));
+        const lng = Number(mapBtn.getAttribute('data-lng'));
+        const docId = mapBtn.getAttribute('data-doc-id') || '';
+        window.__centerMapOnHouse(lat, lng, docId);
+        return;
+      }
+      const editBtn = e.target.closest('.fc-nearby-edit-btn');
+      if (editBtn) {
+        const docId = editBtn.getAttribute('data-doc-id');
+        if (docId) window.__editHouseRecord(docId);
+        return;
+      }
+      const repinBtn = e.target.closest('.fc-nearby-repin-btn');
+      if (repinBtn) {
+        const docId = repinBtn.getAttribute('data-doc-id');
+        if (docId) window.__repinNearbyRecordToLiveGps(docId);
+        return;
+      }
+      if (e.target.closest('#btnNearbyExpandRadius')) {
+        const nextR = nearbyRadarRadiusMeters < 100 ? 100 : 200;
+        nearbyRadarRadiusMeters = nextR;
+        try { localStorage.setItem('fc_nearby_radius_m', String(nextR)); } catch (_) {}
+        document.querySelectorAll('#nearbyRadiusGroup [data-radius]').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-radius')) === nextR);
+        });
+        if (currentLiveGps && !currentLiveGps.isFallback) renderMyLocationMarker(currentLiveGps);
+        renderLiveNearbyRadar({ force: true });
+      }
+    });
+  }
+  syncNearbyRadarButtonsUI();
 
   if (btnToggleSatellite) {
     btnToggleSatellite.addEventListener('click', toggleMapSatelliteLayer);

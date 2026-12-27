@@ -23,6 +23,7 @@
       <span id="oaNetStatus" class="oa-pill online">🟢 অনলাইন</span>
     </div>
     <div class="oa-top-actions">
+      <button type="button" id="btnToggleNearbyRadar" class="oa-pill oa-pill-nearby">📡 কাছাকাছি <span id="oaNearbyBadge" style="display:none; background:#10b981; color:#fff; padding:0 6px; border-radius:999px; font-size:0.68rem;">০</span></button>
       <button type="button" id="btnOpenDeviceConfig" class="oa-pill">⚙️ সেটিংস</button>
       <a href="/" class="oa-pill">📊 ড্যাশবোর্ড</a>
       <a href="/bookmarklet/" class="oa-pill">🧩 বুকমার্কলেট</a>
@@ -51,6 +52,7 @@
       </div>
 
       <div id="oaNeedsFixBanner" class="oa-alert warn" style="margin-top:10px;"></div>
+      <div id="oaLiveAtHouseBar" class="oa-live-house-bar" style="display:none; margin-top:10px;" aria-live="polite"></div>
       <div id="oaDupWarning" class="oa-alert err" style="margin-top:10px;"></div>
       <div id="oaSaveStatusBanner" class="oa-alert ok" style="margin-top:10px;"></div>
       <div id="oaApiConnectionStatus" class="oa-alert warn" role="status" aria-live="polite" style="display:none; margin-top:10px;"></div>
@@ -177,6 +179,49 @@
       </div>
     </section>
 
+    <!-- Live Nearby Applications & House Info Radar Panel (Collapsible) -->
+    <section id="oaNearbyPanel" class="oa-card oa-nearby-panel" style="display:none;">
+      <div class="oa-nearby-hdr">
+        <div>
+          <h3 style="margin:0; font-size:0.96rem; color:#0f172a;">📡 লাইভ কাছাকাছি বাড়ি ও আবেদন রাডার</h3>
+          <div class="oa-nearby-gps-row">
+            <span id="oaNearbyGpsPill" class="oa-nearby-gps-pill">📍 GPS অপেক্ষমাণ</span>
+            <span id="oaNearbyGpsMeta" style="font-size:0.74rem; color:#475569;">লাইভ রাডার চালু করলে আপনার আশেপাশের সব বাড়ি ও আবেদনের তথ্য দেখাবে</span>
+          </div>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" id="btnOaNearbyLiveToggle" class="oa-btn oa-btn-primary oa-btn-sm">📡 লাইভ চালু</button>
+          <button type="button" id="btnOaNearbyLocateNow" class="oa-btn oa-btn-accent oa-btn-sm">🎯 এখনই খুঁজুন</button>
+          <button type="button" id="btnOaNearbyRefresh" class="oa-btn oa-btn-outline oa-btn-sm" title="সার্ভার থেকে লোকেশন ডাটা রিফ্রেশ">🔄</button>
+          <button type="button" id="btnOaNearbyClose" class="oa-btn oa-btn-outline oa-btn-sm">✕</button>
+        </div>
+      </div>
+
+      <div class="oa-nearby-controls">
+        <div class="oa-nearby-pill-row" id="oaNearbyRadiusGroup">
+          <span style="font-size:0.74rem; font-weight:700; color:#334155;">📏 ব্যাসার্ধ:</span>
+          <button type="button" class="oa-nearby-chip" data-oa-radius="25">২৫ মি.</button>
+          <button type="button" class="oa-nearby-chip active" data-oa-radius="50">৫০ মি.</button>
+          <button type="button" class="oa-nearby-chip" data-oa-radius="100">১০০ মি.</button>
+          <button type="button" class="oa-nearby-chip" data-oa-radius="200">২০০ মি.</button>
+        </div>
+        <div class="oa-nearby-pill-row" id="oaNearbyStatusGroup">
+          <button type="button" class="oa-nearby-chip active" data-oa-nst="all">সব</button>
+          <button type="button" class="oa-nearby-chip" data-oa-nst="pending">⏳ জমা বাকি</button>
+          <button type="button" class="oa-nearby-chip" data-oa-nst="submitted">✅ সাবমিট</button>
+          <button type="button" class="oa-nearby-chip" data-oa-nst="issues">⚠️ সংশোধন/সমস্যা</button>
+        </div>
+        <div class="oa-nearby-toggles">
+          <label><input type="checkbox" id="chkOaNearbyHideOffice" checked> <span>🏢 অফিস পিন (≥১০টি) লুকান <b id="oaNearbyHiddenOfficeCnt"></b></span></label>
+          <label><input type="checkbox" id="chkOaNearbyVibrate"> <span>📳 কাছে এলে ভাইব্রেট</span></label>
+        </div>
+      </div>
+
+      <div id="oaNearbyAtHouseBox" class="oa-nearby-at-house" style="display:none;" aria-live="polite"></div>
+      <div id="oaNearbySummaryBar" class="oa-nearby-summary">📡 সার্ভারের লোকেশন ডাটা লোড হচ্ছে...</div>
+      <div id="oaNearbyFeed" class="oa-nearby-feed"></div>
+    </section>
+
     <!-- Single-Page Survey Start Screen -->
     <section id="oaStartPage" class="oa-card oa-wizard-page" style="padding:22px 18px; text-align:center; background:linear-gradient(135deg,#f0fdfa 0%,#eff6ff 100%); border:1.5px solid #99f6e4;">
       <div style="font-size:2.4rem; line-height:1; margin-bottom:8px;">🪪</div>
@@ -190,7 +235,8 @@
       <div id="oaStartDraftCard" class="oa-start-draft-card" style="display:none;" aria-live="polite"></div>
       <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
         <button type="button" id="btnWizardStartNew" class="oa-btn oa-btn-primary" style="padding:11px 22px; font-size:0.95rem;">🚀 নতুন জরিপ শুরু করুন</button>
-        <button type="button" id="btnWizardOpenQueue" class="oa-btn oa-btn-outline">📡 কিউ / ড্রাফট দেখুন</button>
+        <button type="button" id="btnWizardOpenNearby" class="oa-btn oa-btn-accent">📡 কাছাকাছি বাড়ি দেখুন</button>
+        <button type="button" id="btnWizardOpenQueue" class="oa-btn oa-btn-outline">📋 কিউ / ড্রাফট দেখুন</button>
         <button type="button" id="btnWizardOpenSettings" class="oa-btn oa-btn-outline">⚙️ ডিভাইস সেটিংস</button>
       </div>
     </section>

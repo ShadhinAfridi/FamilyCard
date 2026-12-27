@@ -114,7 +114,7 @@ body.oa-cam-open {
   .oa-top-actions {
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
   .oa-top-actions .oa-pill {
@@ -1253,4 +1253,264 @@ body[data-wizard-view="submitted"] {
   min-height: 36px;
   padding: 4px 8px;
   font-size: 0.95rem;
+}
+
+/* =====================================================================
+   Live Nearby Applications & House Info Radar (Clone App)
+   ===================================================================== */
+.oa-pill-nearby {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(110, 231, 183, 0.65);
+}
+.oa-pill-nearby.tracking-on {
+  background: #059669;
+  border-color: #a7f3d0;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35);
+}
+
+.oa-live-house-bar {
+  background: linear-gradient(135deg, #ecfdf5 0%, #f0f9ff 100%);
+  border: 1.5px solid #10b981;
+  border-radius: 11px;
+  padding: 9px 11px;
+  font-size: 0.8rem;
+  color: #065f46;
+}
+.oa-live-house-bar-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oa-nearby-panel {
+  border: 1.5px solid #5eead4;
+  background: linear-gradient(180deg, #f0fdfa 0%, #ffffff 110px);
+}
+.oa-nearby-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.oa-nearby-gps-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.oa-nearby-gps-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  background: #e2e8f0;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+.oa-nearby-gps-pill.good { background: #dcfce7; color: #166534; border-color: #86efac; }
+.oa-nearby-gps-pill.mid { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+.oa-nearby-gps-pill.weak { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+
+.oa-nearby-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  margin-bottom: 10px;
+}
+.oa-nearby-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.oa-nearby-chip {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.oa-nearby-chip.active {
+  background: #0f766e;
+  color: #ffffff;
+  border-color: #0f766e;
+}
+.oa-nearby-toggles {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #334155;
+}
+.oa-nearby-toggles label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.oa-nearby-at-house {
+  background: linear-gradient(135deg, #ecfdf5 0%, #f0f9ff 100%);
+  border: 2px solid #10b981;
+  border-radius: 12px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+.oa-nearby-at-house-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 7px;
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: #065f46;
+}
+.oa-nearby-summary {
+  background: #e0f2fe;
+  border: 1px solid #bae6fd;
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #0c4a6e;
+  margin-bottom: 9px;
+}
+.oa-nearby-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 460px;
+  overflow-y: auto;
+}
+.oa-nearby-compound {
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: hidden;
+}
+.oa-nearby-compound.is-office {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+.oa-nearby-compound > summary {
+  list-style: none;
+  padding: 8px 10px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  font-weight: 800;
+  background: #f8fafc;
+}
+.oa-nearby-compound.is-office > summary {
+  background: #fef3c7;
+  color: #92400e;
+}
+.oa-nearby-compound-body {
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-top: 1px solid #e2e8f0;
+}
+.oa-nearby-card {
+  background: #ffffff;
+  border: 1.5px solid #e2e8f0;
+  border-left: 4px solid #0284c7;
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.oa-nearby-card.st-submitted { border-left-color: #16a34a; }
+.oa-nearby-card.st-pending { border-left-color: #0284c7; }
+.oa-nearby-card.st-issues { border-left-color: #dc2626; background: #fffafa; }
+.oa-nearby-card.st-house { border-left-color: #d97706; }
+.oa-nearby-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.oa-nearby-card-name {
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+.oa-nearby-dist {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 800;
+  background: #ecfeff;
+  color: #0e7490;
+  border: 1px solid #a5f3fc;
+}
+.oa-nearby-dist.at-house {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #86efac;
+}
+.oa-nearby-st-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+.oa-nearby-st-pill.ok { background: #dcfce7; color: #166534; }
+.oa-nearby-st-pill.warn { background: #fef3c7; color: #92400e; }
+.oa-nearby-st-pill.err { background: #fee2e2; color: #991b1b; }
+.oa-nearby-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  font-size: 0.74rem;
+  color: #475569;
+}
+.oa-nearby-meta code {
+  background: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #0f172a;
+}
+.oa-nearby-note {
+  font-size: 0.73rem;
+  color: #334155;
+  background: #f8fafc;
+  border-left: 3px solid #94a3b8;
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+.oa-nearby-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
 }

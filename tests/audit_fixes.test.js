@@ -11431,3 +11431,66 @@ test('Multi-Page & Per-Status CSV Export Center: Formula-Injection Guard, Pagina
   assert.ok(elById.has('fc-bm-top-queue-bar'), 'Top queue bar must mount on boot');
   assert.ok(bootFetches.some((u) => u.includes('/api/applications')), 'Bookmarklet must immediately fetch /api/applications on boot');
 });
+
+test('Live Nearby Applications & House Info Radar works in both Main App and Clone App', () => {
+  const mainHtml = readRepoFile('index.html');
+  const mainJs = readRepoFile('app.js');
+  const mainCss = readRepoFile('style.css');
+  const cloneHtml = readRepoFile('public/online-application-family-card/index.html');
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  const cloneCss = readRepoFile('public/online-application-family-card/style.css');
+
+  // 1. Main App UI, CSS, and JS hooks
+  for (const id of ['liveNearbyRadarCard', 'btnNearbyToggleRadar', 'btnNearbyLocateNow', 'nearbyRadiusGroup', 'nearbyStatusGroup', 'chkNearbyHideOffice', 'chkNearbyVibrate', 'nearbyAtHouseBox', 'nearbySurroundingFeed']) {
+    assert.ok(mainHtml.includes(`id="${id}"`), `Main index.html missing #${id}`);
+  }
+  assert.ok(mainCss.includes('.nearby-radar-card') && mainCss.includes('.nearby-at-house-box'), 'Main style.css missing nearby radar styles');
+  assert.ok(mainJs.includes('myLocationInnerRadarCircle') && mainJs.includes('myLocationOuterRadarCircle'), 'Main app.js must draw inner/outer Leaflet radar rings');
+  assert.ok(mainJs.includes('__repinNearbyRecordToLiveGps') && mainJs.includes('NEARBY_SPATIAL_CACHE_KEY'), 'Main app.js missing repin & offline cache');
+
+  // 2. Clone App UI, CSS, and JS hooks
+  for (const id of ['btnToggleNearbyRadar', 'oaLiveAtHouseBar', 'oaNearbyPanel', 'btnOaNearbyLiveToggle', 'btnOaNearbyLocateNow', 'oaNearbyRadiusGroup', 'oaNearbyStatusGroup', 'chkOaNearbyHideOffice', 'oaNearbyAtHouseBox', 'oaNearbyFeed', 'btnWizardOpenNearby']) {
+    assert.ok(cloneHtml.includes(`id="${id}"`), `Clone index.html missing #${id}`);
+  }
+  assert.ok(cloneCss.includes('.oa-nearby-panel') && cloneCss.includes('.oa-live-house-bar'), 'Clone style.css missing nearby radar styles');
+  assert.ok(cloneJs.includes('fetchCloneNearbySpatialData') && cloneJs.includes('repinOaNearbyHouseToLiveGps') && cloneJs.includes('OA_NEARBY_CACHE_KEY'), 'Clone app.js missing nearby spatial fetch, repin & offline cache');
+
+  // 3. Functional math & cluster checks via extracted helpers from app.js
+  const sandbox = {};
+  const extractFn = (src, name) => {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start !== -1, `Missing function ${name}`);
+    let depth = 0;
+    let end = -1;
+    let seenOpen = false;
+    for (let i = start; i < src.length; i++) {
+      if (src[i] === '{') { depth++; seenOpen = true; }
+      else if (src[i] === '}') { depth--; if (seenOpen && depth === 0) { end = i + 1; break; } }
+    }
+    assert.ok(end > start, `Unclosed function ${name}`);
+    return src.slice(start, end);
+  };
+  const snippet = [
+    extractFn(mainJs, 'isValidLatLng'),
+    extractFn(mainJs, 'calculateDistanceMeters'),
+    extractFn(mainJs, 'calculateBearingBn'),
+    extractFn(mainJs, 'getAdaptiveAtHouseRadius')
+  ].join('\n');
+  vm.runInNewContext(snippet, sandbox);
+
+  // Adaptive At-House radius: min 25m, acc+8m, capped 40m
+  assert.equal(sandbox.getAdaptiveAtHouseRadius(5), 25);
+  assert.equal(sandbox.getAdaptiveAtHouseRadius(20), 28);
+  assert.equal(sandbox.getAdaptiveAtHouseRadius(60), 40);
+
+  // Compass bearing checks (North, East, South, West)
+  assert.equal(sandbox.calculateBearingBn(23.7700, 89.3200, 23.7710, 89.3200).labelBn, 'উত্তর');
+  assert.equal(sandbox.calculateBearingBn(23.7700, 89.3200, 23.7700, 89.3210).labelBn, 'পূর্ব');
+  assert.equal(sandbox.calculateBearingBn(23.7700, 89.3200, 23.7690, 89.3200).labelBn, 'দক্ষিণ');
+  assert.equal(sandbox.calculateBearingBn(23.7700, 89.3200, 23.7700, 89.3190).labelBn, 'পশ্চিম');
+
+  // Distance sanity (~111m per 0.001 deg lat)
+  const d111 = sandbox.calculateDistanceMeters(23.7700, 89.3200, 23.7710, 89.3200);
+  assert.ok(d111 >= 108 && d111 <= 115, `Expected ~111m, got ${d111}`);
+});
+

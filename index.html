@@ -484,8 +484,62 @@
           <span>🟠 বাকি সমস্যা</span>
           <span>🔴 ব্লকড</span>
           <span>🔵 চলমান</span>
+          <span>⭕ সবুজ রিং: বাড়িতে (২৫ মি.)</span>
+          <span>🔵 নীল রিং: আশেপাশে</span>
           <span>📌 পিন বসাতে "পিন মোড" চাপুন</span>
         </div>
+      </section>
+
+      <!-- Live Nearby Applications & House Info Radar -->
+      <section class="card nearby-radar-card" id="liveNearbyRadarCard">
+        <div class="nearby-radar-hdr">
+          <div>
+            <h3>📡 লাইভ কাছাকাছি বাড়ি ও আবেদন রাডার</h3>
+            <div class="nearby-gps-meta" id="nearbyGpsMeta">
+              <span class="nearby-gps-pill" id="nearbyGpsQualityBadge">📍 GPS অপেক্ষমাণ</span>
+              <span id="nearbyGpsCoordsSummary">অবস্থান পেতে "লাইভ রাডার চালু" বা "এখনই খুঁজুন" চাপুন</span>
+            </div>
+          </div>
+          <div class="nearby-hdr-actions">
+            <button type="button" id="btnNearbyToggleRadar" class="btn btn-primary btn-sm">📡 লাইভ রাডার চালু</button>
+            <button type="button" id="btnNearbyLocateNow" class="btn btn-outline btn-sm">🎯 এখনই খুঁজুন</button>
+          </div>
+        </div>
+
+        <div class="nearby-controls-bar">
+          <div class="nearby-pill-group" id="nearbyRadiusGroup" role="group" aria-label="রাডার ব্যাসার্ধ">
+            <span class="nearby-group-lbl">📏 ব্যাসার্ধ:</span>
+            <button type="button" class="nearby-chip" data-radius="25">২৫ মি.</button>
+            <button type="button" class="nearby-chip active" data-radius="50">৫০ মি.</button>
+            <button type="button" class="nearby-chip" data-radius="100">১০০ মি.</button>
+            <button type="button" class="nearby-chip" data-radius="200">২০০ মি.</button>
+          </div>
+          <div class="nearby-pill-group" id="nearbyStatusGroup" role="group" aria-label="স্ট্যাটাস ফিল্টার">
+            <button type="button" class="nearby-chip active" data-nearby-status="all">সব</button>
+            <button type="button" class="nearby-chip" data-nearby-status="pending">⏳ জমা বাকি</button>
+            <button type="button" class="nearby-chip" data-nearby-status="submitted">✅ সাবমিট</button>
+            <button type="button" class="nearby-chip" data-nearby-status="issues">⚠️ সংশোধন/সমস্যা</button>
+          </div>
+          <div class="nearby-toggles-row">
+            <label class="nearby-toggle-lbl" title="একই স্থানে ১০ বা ততোধিক অফিস/ক্যাম্প পিন থাকলে লুকিয়ে রাখুন">
+              <input type="checkbox" id="chkNearbyHideOffice" checked>
+              <span>🏢 অফিস পিন (≥১০টি) লুকান <b id="nearbyHiddenOfficeCount"></b></span>
+            </label>
+            <label class="nearby-toggle-lbl" title="বাকি থাকা বাড়ির ২৫ মিটারের মধ্যে গেলে হালকা ভাইব্রেশন">
+              <input type="checkbox" id="chkNearbyVibrate">
+              <span>📳 কাছে এলে ভাইব্রেট</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Auto-Surfacing "At This House" Zone (<=25m adaptive) -->
+        <div id="nearbyAtHouseBox" class="nearby-at-house-box" style="display:none;" aria-live="polite"></div>
+
+        <!-- Nearby Surrounding Houses & Applications List -->
+        <div id="nearbySummaryBar" class="nearby-summary-bar">
+          <span>📡 লাইভ লোকেশন চালু করলে আশেপাশের সকল বাড়ি ও আবেদনের তথ্য এখানে স্বয়ংক্রিয়ভাবে দেখাবে।</span>
+        </div>
+        <div id="nearbySurroundingFeed" class="nearby-feed-list"></div>
       </section>
 
       <!-- Surveyed House Cards List -->

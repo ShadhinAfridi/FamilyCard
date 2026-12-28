@@ -18,7 +18,7 @@ function isAllowedCorsOrigin(origin, env = {}) {
   if (/^https:\/\/[a-z0-9-]+\.familycard-10n\.pages\.dev$/i.test(o)) return true;
   if (/^chrome-extension:\/\/[a-p]{32}$/i.test(o)) return true;
   const isDev = String(env?.FC_ENVIRONMENT || '').toLowerCase() === 'development'
-    || String(env?.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV || '').toLowerCase() === 'true';
+    && String(env?.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV || '').toLowerCase() === 'true';
   if (isDev && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(o)) return true;
   const extras = String(env?.FC_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
   if (extras.includes(o)) return true;
@@ -3435,7 +3435,9 @@ async function handleWorkerFetch(request, env, ctx) {
       }
     }
 
-    if ([...protectedPaths].some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) {
+    // Default-deny ALL /api/* routes (including /api/info): every server API requires a room-scoped session/token or admin token
+    // Only GET /api/pairing-code?code=... (single-use 12-char pairing code exchange) is allowed to bootstrap a room session
+    if (path.startsWith('/api/')) {
       const isPairingExchange = path === '/api/pairing-code' && request.method === 'GET';
       const adminToken = String(env.FC_ADMIN_TOKEN || '').trim();
       const suppliedAdmin = String(request.headers.get('x-admin-token') || '').trim();
@@ -4959,97 +4961,7 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
       if (request.method === 'DELETE') {
-        try {
-          const raw = await request.json().catch(() => ({}));
-          const targetId = String(
-            url.searchParams.get('id')
-            || url.searchParams.get('appId')
-            || raw.id
-            || raw.appId
-            || raw.app_id
-            || ''
-          ).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
-          if (!targetId) {
-            return Response.json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' }, { status: 400, headers: APP_HEADERS });
-          }
-
-          const idxReadBefore = await r2ReadWithEtag(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
-          const idxBefore = idxReadBefore?.data || { apps: {} };
-          let existingRaw = idxBefore?.apps?.[targetId] || null;
-          if (!existingRaw) {
-            existingRaw = await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
-          }
-          if (!existingRaw) {
-            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
-          }
-          const existing = parseSurveyApplicationDoc(existingRaw);
-          if (!authIsAdmin && existing.roomCode !== authRoom) {
-            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
-          }
-
-          const actorName = String(
-            url.searchParams.get('collector_name')
-            || url.searchParams.get('collectorName')
-            || raw.collector_name
-            || raw.collectorName
-            || ''
-          ).trim();
-          if (actorName) {
-            const blocked = await getRoomBlockedCollectors(existing.roomCode || authRoom);
-            if (blocked.some((b) => b.toLowerCase() === actorName.toLowerCase())) {
-              return Response.json({ success: false, error: `সহকারী "${actorName}"-এর এক্সেস স্থগিত করা হয়েছে।` }, { status: 403, headers: APP_HEADERS });
-            }
-          }
-
-          const forceDelete = (url.searchParams.get('force') === '1' || raw.force === true) && authIsAdmin;
-          if (existing.queueStatus !== 'draft' && !forceDelete) {
-            return Response.json({
-              success: false,
-              status: existing.queueStatus,
-              error: 'শুধুমাত্র ড্রাফট আবেদন মুছে ফেলা যাবে (কিউ বা সাবমিট হওয়া আবেদন নয়)।'
-            }, { status: 409, headers: APP_HEADERS });
-          }
-
-          const now = Date.now();
-          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
-            const appsMap = { ...(idx?.apps || {}) };
-            delete appsMap[targetId];
-            return { data: { apps: appsMap }, result: { ok: true } };
-          });
-          const bucket = getMediaBucket(env);
-          if (bucket && typeof bucket.delete === 'function') {
-            await Promise.allSettled([
-              bucket.delete(`apps/docs/${targetId}.json`),
-              bucket.delete(`apps/media/${targetId}.json`)
-            ]);
-          }
-          await emitWorkerRoomSyncSignal(
-            env,
-            existing.roomCode || 'FC-101',
-            'application_status',
-            `🗑️ ড্রাফট মুছে ফেলা হয়েছে: ${existing.applicantNameBn || existing.canonicalDocNumber || targetId}`,
-            {
-              appId: targetId,
-              canonicalDocNumber: existing.canonicalDocNumber || '',
-              queueStatus: 'deleted',
-              deleted: true,
-              updatedAtMs: now
-            },
-            {
-              senderName: actorName || existing.collectorName || 'ফিল্ড সহকারী',
-              senderClient: 'clone_app',
-              senderId: 'clone_draft_delete'
-            }
-          ).catch(() => {});
-
-          return Response.json({
-            success: true,
-            deletedId: targetId,
-            roomCode: existing.roomCode || authRoom
-          }, { headers: APP_HEADERS });
-        } catch (err) {
-          return Response.json({ success: false, error: err?.message || 'ড্রাফট মুছতে সমস্যা হয়েছে।' }, { status: 400, headers: APP_HEADERS });
-        }
+        return Response.json({ success: false, error: 'কার্ড রেকর্ড মোছার অনুমতি নেই।' }, { status: 405, headers: CARD_HEADERS });
       }
 
       if (request.method === 'POST' || request.method === 'PATCH') {
@@ -5250,97 +5162,7 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
       if (request.method === 'DELETE') {
-        try {
-          const raw = await request.json().catch(() => ({}));
-          const targetId = String(
-            url.searchParams.get('id')
-            || url.searchParams.get('appId')
-            || raw.id
-            || raw.appId
-            || raw.app_id
-            || ''
-          ).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
-          if (!targetId) {
-            return Response.json({ success: false, error: 'ড্রাফট ID দেওয়া হয়নি।' }, { status: 400, headers: APP_HEADERS });
-          }
-
-          const idxReadBefore = await r2ReadWithEtag(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
-          const idxBefore = idxReadBefore?.data || { apps: {} };
-          let existingRaw = idxBefore?.apps?.[targetId] || null;
-          if (!existingRaw) {
-            existingRaw = await r2ReadJson(env, `apps/docs/${targetId}.json`, null).catch(() => null);
-          }
-          if (!existingRaw) {
-            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
-          }
-          const existing = parseSurveyApplicationDoc(existingRaw);
-          if (!authIsAdmin && existing.roomCode !== authRoom) {
-            return Response.json({ success: false, error: 'ড্রাফটটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
-          }
-
-          const actorName = String(
-            url.searchParams.get('collector_name')
-            || url.searchParams.get('collectorName')
-            || raw.collector_name
-            || raw.collectorName
-            || ''
-          ).trim();
-          if (actorName) {
-            const blocked = await getRoomBlockedCollectors(existing.roomCode || authRoom);
-            if (blocked.some((b) => b.toLowerCase() === actorName.toLowerCase())) {
-              return Response.json({ success: false, error: `সহকারী "${actorName}"-এর এক্সেস স্থগিত করা হয়েছে।` }, { status: 403, headers: APP_HEADERS });
-            }
-          }
-
-          const forceDelete = (url.searchParams.get('force') === '1' || raw.force === true) && authIsAdmin;
-          if (existing.queueStatus !== 'draft' && !forceDelete) {
-            return Response.json({
-              success: false,
-              status: existing.queueStatus,
-              error: 'শুধুমাত্র ড্রাফট আবেদন মুছে ফেলা যাবে (কিউ বা সাবমিট হওয়া আবেদন নয়)।'
-            }, { status: 409, headers: APP_HEADERS });
-          }
-
-          const now = Date.now();
-          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
-            const appsMap = { ...(idx?.apps || {}) };
-            delete appsMap[targetId];
-            return { data: { apps: appsMap }, result: { ok: true } };
-          });
-          const bucket = getMediaBucket(env);
-          if (bucket && typeof bucket.delete === 'function') {
-            await Promise.allSettled([
-              bucket.delete(`apps/docs/${targetId}.json`),
-              bucket.delete(`apps/media/${targetId}.json`)
-            ]);
-          }
-          await emitWorkerRoomSyncSignal(
-            env,
-            existing.roomCode || 'FC-101',
-            'application_status',
-            `🗑️ ড্রাফট মুছে ফেলা হয়েছে: ${existing.applicantNameBn || existing.canonicalDocNumber || targetId}`,
-            {
-              appId: targetId,
-              canonicalDocNumber: existing.canonicalDocNumber || '',
-              queueStatus: 'deleted',
-              deleted: true,
-              updatedAtMs: now
-            },
-            {
-              senderName: actorName || existing.collectorName || 'ফিল্ড সহকারী',
-              senderClient: 'clone_app',
-              senderId: 'clone_draft_delete'
-            }
-          ).catch(() => {});
-
-          return Response.json({
-            success: true,
-            deletedId: targetId,
-            roomCode: existing.roomCode || authRoom
-          }, { headers: APP_HEADERS });
-        } catch (err) {
-          return Response.json({ success: false, error: err?.message || 'ড্রাফট মুছতে সমস্যা হয়েছে।' }, { status: 400, headers: APP_HEADERS });
-        }
+        return Response.json({ success: false, error: 'বাড়ির রেকর্ড মোছার অনুমতি নেই।' }, { status: 405, headers: HOUSE_HEADERS });
       }
 
       if (request.method === 'POST' || request.method === 'PATCH') {

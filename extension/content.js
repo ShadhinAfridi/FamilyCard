@@ -615,31 +615,7 @@
       if (typeof renderExtLogList === 'function') {
         try { renderExtLogList(); } catch (_) {}
       }
-      if (typeof fetch === 'function') {
-        const fetchWithTimeout = (url, init) => {
-          const ac = new AbortController();
-          const tm = setTimeout(() => ac.abort(), 6000);
-          return fetch(url, { ...init, signal: ac.signal })
-            .finally(() => clearTimeout(tm))
-            .catch(() => null);
-        };
-        const res = await fetchWithTimeout(EDGE_ERROR_LOGS_API, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(entry)
-        });
-        const synced = Boolean(res && res.ok);
-        if (synced) {
-          entry.synced = true;
-          const listNow = getLocalErrorLogs();
-          const found = listNow.find(x => x.id === entry.id);
-          if (found) found.synced = true;
-          try { localStorage.setItem(FC_ERROR_LOGS_KEY, JSON.stringify(listNow)); } catch (_) {}
-          if (typeof renderExtLogList === 'function') {
-            try { renderExtLogList(); } catch (_) {}
-          }
-        }
-      }
+      // /api/error-logs is admin-only on Worker; keep extension error logs local-only to avoid 403 noise
       return entry;
     } catch (_) {
       return null;
@@ -4461,7 +4437,10 @@
       roomMsgMap.clear();
       renderChatFeed();
       if (socket && socket.connected) socket.emit('clear-room-messages', { room: roomCode });
-      await fetch(`${ROOM_EDGE_API}?room=${encodeURIComponent(roomCode)}`, { method: 'DELETE', cache: 'no-store' }).catch(() => null);
+      const delHdrs = typeof getExtApiHeaders === 'function' ? getExtApiHeaders(roomCode) : {};
+      if (delHdrs['x-device-session']) {
+        await fetch(`${ROOM_EDGE_API}?room=${encodeURIComponent(roomCode)}`, { method: 'DELETE', headers: delHdrs, cache: 'no-store' }).catch(() => null);
+      }
       lastRoomMetaSig = `${roomCode}||${clearedAt}`;
       showToast(`🗑️ রুম "${roomCode}" চ্যাট ক্লিয়ার হয়েছে`);
     };
@@ -4776,11 +4755,16 @@
 
     try {
 
-    // 1. Primary: Cloudflare Edge API with 8s timeout
+    // 1. Primary: Cloudflare Edge API with 8s timeout (requires authenticated room session)
+    const roomAuthHdrs = typeof getExtApiHeaders === 'function' ? getExtApiHeaders(targetRoom) : {};
+    if (!roomAuthHdrs['x-device-session']) {
+      extApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+      return;
+    }
     for (const edgeBase of [ROOM_EDGE_API]) {
       try {
         const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=extension&t=${Date.now()}`;
-        const er = await fetchRoomTimeout(edgeUrl, { cache: 'no-store' }, 8000);
+        const er = await fetchRoomTimeout(edgeUrl, { cache: 'no-store', headers: roomAuthHdrs }, 8000);
         if (targetRoom !== roomCode) return;
         if (er.status === 401 || er.status === 403) {
           extApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
@@ -4896,7 +4880,7 @@
         const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
         const er = await fetch(edgeBase, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(typeof getExtApiHeaders === 'function' ? getExtApiHeaders(targetRoom) : {}) },
           body: JSON.stringify(msg),
           cache: 'no-store',
           ...(ctrl ? { signal: ctrl.signal } : {})
@@ -14186,24 +14170,28 @@
     } catch (_) {}
 
     let synced = false;
-    // 1. Primary: Edge API
-    for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
-      try {
-        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
-        const edgeRes = await fetch(apiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          keepalive: true,
-          ...(ctrl ? { signal: ctrl.signal } : {})
-        }).catch(() => null);
-        if (tm) clearTimeout(tm);
-        if (edgeRes && edgeRes.ok) {
-          synced = true;
-          break;
-        }
-      } catch (_) {}
+    // 1. Primary: Edge API (authenticated room session only in live runtime)
+    const hasExtAuthHelper = typeof getExtApiHeaders === 'function';
+    const timerAuthHdrs = hasExtAuthHelper ? getExtApiHeaders(roomCode) : {};
+    if (!hasExtAuthHelper || timerAuthHdrs['x-device-session']) {
+      for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
+        try {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+          const edgeRes = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...timerAuthHdrs },
+            body: JSON.stringify(payload),
+            keepalive: true,
+            ...(ctrl ? { signal: ctrl.signal } : {})
+          }).catch(() => null);
+          if (tm) clearTimeout(tm);
+          if (edgeRes && edgeRes.ok) {
+            synced = true;
+            break;
+          }
+        } catch (_) {}
+      }
     }
 
     if (synced) {
@@ -14217,13 +14205,18 @@
 
   function beaconPendingPortalTimers() {
     try {
-      if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return;
+      const timerAuthHdrs = typeof getExtApiHeaders === 'function' ? getExtApiHeaders(roomCode) : {};
+      if (!timerAuthHdrs['x-device-session'] || typeof fetch !== 'function') return;
       const q = JSON.parse(localStorage.getItem(PORTAL_TIMER_PENDING_KEY) || '[]');
       if (!Array.isArray(q) || q.length === 0) return;
       for (const item of q.slice(0, 5)) {
         if (!item || !item.sessionId) continue;
-        const blob = new Blob([JSON.stringify({ ...item, skipDocPatch: true })], { type: 'application/json' });
-        navigator.sendBeacon(EDGE_SURVEY_TIMER_API, blob);
+        fetch(EDGE_SURVEY_TIMER_API, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...timerAuthHdrs },
+          body: JSON.stringify({ ...item, skipDocPatch: true }),
+          keepalive: true
+        }).catch(() => {});
       }
     } catch (_) {}
   }
@@ -14589,18 +14582,21 @@
       if (Array.isArray(r)) localArr = r;
     } catch (_) {}
     let remoteArr = [];
-    // 1. Primary: Edge API /api/survey-timer
-    for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
-      try {
-        const r = await fetch(`${apiUrl}?limit=100&t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
-        if (r && r.ok) {
-          const j = await r.json().catch(() => ({}));
-          if (Array.isArray(j.timers) && j.timers.length > 0) {
-            remoteArr = j.timers;
-            break;
+    // 1. Primary: Edge API /api/survey-timer (authenticated room session only)
+    const timerHistHdrs = typeof getExtApiHeaders === 'function' ? getExtApiHeaders(roomCode) : {};
+    if (timerHistHdrs['x-device-session']) {
+      for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
+        try {
+          const r = await fetch(`${apiUrl}?limit=100&t=${Date.now()}`, { cache: 'no-store', headers: timerHistHdrs }).catch(() => null);
+          if (r && r.ok) {
+            const j = await r.json().catch(() => ({}));
+            if (Array.isArray(j.timers) && j.timers.length > 0) {
+              remoteArr = j.timers;
+              break;
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
     const merged = new Map();
     for (const x of [...localArr, ...remoteArr]) {
@@ -14666,13 +14662,16 @@
     const targetRoom = normalizeRoomCode(targetRoomRaw || localStorage.getItem('fc_room_code') || 'FC-101');
     const headers = { 'x-fc-room': targetRoom, 'x-fc-client': 'bookmarklet' };
     try {
+      // Purge any legacy raw room access token; only valid 8-hour revocable device sessions are allowed
+      if (localStorage.getItem(`fc_bm_room_token_v1:${targetRoom}`)) {
+        localStorage.removeItem(`fc_bm_room_token_v1:${targetRoom}`);
+      }
       const saved = JSON.parse(localStorage.getItem(`fc_device_session_v1:${targetRoom}`) || 'null');
       if (saved && saved.token && Number(saved.expiresAtMs || 0) > Date.now() && normalizeRoomCode(saved.room) === targetRoom) {
         headers['x-device-session'] = saved.token;
         return headers;
       }
-      const fallbackToken = String(localStorage.getItem(`fc_bm_room_token_v1:${targetRoom}`) || '').trim();
-      if (fallbackToken) headers['x-collector-token'] = fallbackToken;
+      if (saved) localStorage.removeItem(`fc_device_session_v1:${targetRoom}`);
     } catch (_) {}
     return headers;
   }

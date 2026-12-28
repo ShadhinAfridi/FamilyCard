@@ -538,13 +538,7 @@ async function logTelemetryError(level = 'error', stage = 'general', message = '
       if (list.length > 50) list.length = 50;
       localStorage.setItem('fc_error_logs', JSON.stringify(list));
     } catch (_) {}
-    const isLocalRelay = isLocalRoomRelay();
-    const logEp = isLocalRelay ? '/api/error-logs' : EDGE_ERROR_LOGS_API;
-    await fetch(logEp, {
-      method: 'POST',
-      headers: getRoomApiHeaders(elRoomCode?.value, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify(entry)
-    }).catch(() => null);
+    // /api/error-logs is strictly admin-only on Worker; keep non-admin telemetry local-only to avoid 403 noise
   } catch (_) {}
 }
 

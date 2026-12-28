@@ -1895,6 +1895,7 @@
 
   async function checkCloneAppUpdate() {
     if (navigator.onLine === false) return;
+    if (isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', false)) return;
     try {
       const { ok, json } = await apiFetchJson(`/api/info?t=${Date.now()}`, { timeoutMs: 7000 });
       const serverVer = String(json?.cloneAppVersion || '').trim();

@@ -1073,12 +1073,15 @@ async function logBackendErrorToFirebase(entry = {}) {
       ts: nowMs,
       createdAt: new Date(nowMs).toISOString()
     };
+    // /api/error-logs is strictly admin-only on Worker; only send network telemetry when an admin token is configured
+    const adminToken = String(entry.adminToken || '').trim();
+    if (!adminToken) return;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const tm = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
     try {
       await fetch(EDGE_ERROR_LOGS_API, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-admin-token': adminToken },
         body: JSON.stringify(payload),
         ...(ctrl ? { signal: ctrl.signal } : {})
       });

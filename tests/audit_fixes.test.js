@@ -10720,18 +10720,34 @@ test('Security Hardening (Phases 1-3): strict CORS allowlist, security headers/C
   assert.equal(badCorsRes.status, 403);
   assert.equal(badCorsRes.headers.get('Access-Control-Allow-Origin'), null);
 
-  // 2b. Allowed Origin (fc.bhata.gov.bd) gets reflected ACAO + security headers, and public /api/info hides secret flags
-  const goodInfoRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/info', {
+  // 2b. Unauthenticated /api/info and arbitrary /api/* routes are REJECTED with 403 (100% default-deny without room auth)
+  const unauthInfoRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/info', {
     method: 'GET',
     headers: { Origin: 'https://fc.bhata.gov.bd' }
+  }), secEnv);
+  assert.equal(unauthInfoRes.status, 403, 'Unauthenticated /api/info must be rejected with 403');
+  assert.equal(unauthInfoRes.headers.get('Access-Control-Allow-Origin'), 'https://fc.bhata.gov.bd');
+  assert.equal(unauthInfoRes.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(unauthInfoRes.headers.get('Referrer-Policy'), 'no-referrer');
+
+  const unauthUnknownRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/unknown-future-route', {
+    method: 'GET',
+    headers: { Origin: 'https://fc.bhata.gov.bd' }
+  }), secEnv);
+  assert.equal(unauthUnknownRes.status, 403, 'Any unknown /api/* route must be default-denied with 403 without room auth');
+
+  // Authenticated non-admin /api/info succeeds and still hides admin secret flags
+  const goodInfoRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/info', {
+    method: 'GET',
+    headers: { Origin: 'https://fc.bhata.gov.bd', 'x-fc-room': 'FC-101', 'x-collector-token': 'coord-token-101' }
   }), secEnv);
   assert.equal(goodInfoRes.status, 200);
   assert.equal(goodInfoRes.headers.get('Access-Control-Allow-Origin'), 'https://fc.bhata.gov.bd');
   assert.equal(goodInfoRes.headers.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(goodInfoRes.headers.get('Referrer-Policy'), 'no-referrer');
   const publicInfo = await goodInfoRes.json();
-  assert.equal(publicInfo.hasEnvApiKey, undefined, 'Public /api/info must not expose hasEnvApiKey');
-  assert.equal(publicInfo.hasR2Storage, undefined, 'Public /api/info must not expose hasR2Storage');
+  assert.equal(publicInfo.hasEnvApiKey, undefined, 'Non-admin /api/info must not expose hasEnvApiKey');
+  assert.equal(publicInfo.hasR2Storage, undefined, 'Non-admin /api/info must not expose hasR2Storage');
 
   // 2c. Coordinator mints pairing code -> collector redeems -> collector gets device session
   const pairMintRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/pairing-code', {
@@ -11523,6 +11539,15 @@ test('Cloudflare quota protection: no 403 infinite recursion, _routes.json, CORS
 
   const cloneJs = readRepoFile('public/online-application-family-card/app.js');
   assert.ok(cloneJs.includes('isCloneApiPausedForRoom') && cloneJs.includes('resetCloneApiCircuitBreaker') && cloneJs.includes('oaNearbyLastAttemptMs'), 'Clone app.js must include auth/405 circuit breaker and nearby cooldown');
+
+  // Strict full-server access-token security audit invariants
+  assert.ok(workerSrc.includes("if (path.startsWith('/api/'))"), 'worker.js must default-deny ALL /api/* routes');
+  assert.ok(!workerSrc.includes("|| String(env?.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV"), 'worker.js CORS dev check must require && FC_ENVIRONMENT === development');
+  assert.ok(!bmSrc.includes("headers['x-collector-token'] = fallbackToken"), 'Bookmarklet must not persist/fallback to raw room access token');
+  assert.ok(!extSrc.includes("headers['x-collector-token'] = fallbackToken"), 'Extension must not persist/fallback to raw room access token');
+  assert.ok(!extSrc.includes('navigator.sendBeacon(EDGE_SURVEY_TIMER_API'), 'Extension must not send unauthenticated sendBeacon to /api/survey-timer');
+  const srvSrc = readRepoFile('server/server.js');
+  assert.ok(srvSrc.includes('timingSafeEqualServerStr') && srvSrc.includes('isAllowedServerCorsOrigin'), 'server.js must use timing-safe token comparison and strict CORS allowlist');
 });
 
 

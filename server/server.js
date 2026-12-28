@@ -268,22 +268,49 @@ function computeScanUsageAndCost(modelId, rawApiRes = {}, nowMs = Date.now()) {
   };
 }
 
-app.use(cors());
+function timingSafeEqualServerStr(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb) return false;
+  const ha = crypto.createHash('sha256').update(sa).digest();
+  const hb = crypto.createHash('sha256').update(sb).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function isAllowedServerCorsOrigin(origin) {
+  const o = String(origin || '').trim();
+  if (!o) return true;
+  if (o === 'https://familycard-10n.pages.dev' || o === 'https://fc.bhata.gov.bd') return true;
+  if (/^https:\/\/[a-z0-9-]+\.familycard-10n\.pages\.dev$/i.test(o)) return true;
+  if (/^chrome-extension:\/\/[a-p]{32}$/i.test(o)) return true;
+  if (!productionMode && /^https?:\/\/(?:localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?$/i.test(o)) return true;
+  const extras = String(process.env.FC_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return extras.includes(o);
+}
+
+app.use(cors({
+  origin: (origin, cb) => cb(null, isAllowedServerCorsOrigin(origin)),
+  maxAge: 86400
+}));
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 const PROTECTED_API_PREFIXES = [
   '/api/cards', '/api/sync-card', '/api/houses', '/api/applications',
   '/api/room-messages', '/api/rooms', '/api/survey-timer', '/api/error-logs',
   '/api/events', '/api/events-ticket', '/api/pairing-code', '/api/collectors', '/api/ocr-nid', '/api/extract-nid',
-  '/api/supervisor-review'
+  '/api/supervisor-review', '/api/auth/logout', '/api/auth/revoke-room', '/api/info'
 ];
 const localDeviceSessions = new Map();
 const localEventTickets = new Map();
 
 app.use('/api', async (req, res, next) => {
   const requestPath = String(req.originalUrl || req.url || '').split('?')[0];
-  if (!PROTECTED_API_PREFIXES.some((prefix) => requestPath === prefix || requestPath.startsWith(`${prefix}/`))) {
-    return next();
+  const reqOrigin = String(req.headers.origin || '').trim();
+  if (reqOrigin && !isAllowedServerCorsOrigin(reqOrigin)) {
+    return res.status(403).json({ success: false, error: 'Cross-origin API access from this origin is not allowed.' });
+  }
+  if (requestPath === '/api/pairing-code' && String(req.method || 'GET').toUpperCase() === 'GET') {
+    if (!productionMode) return next();
   }
 
   if (productionMode) {
@@ -336,7 +363,7 @@ app.use('/api', async (req, res, next) => {
   const room = roomRaw ? normalizeRoomCode(roomRaw) : '';
   const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
   const suppliedAdmin = String(req.headers['x-admin-token'] || '').trim();
-  const isAdmin = Boolean(adminToken && suppliedAdmin && suppliedAdmin === adminToken);
+  const isAdmin = Boolean(adminToken && suppliedAdmin && timingSafeEqualServerStr(suppliedAdmin, adminToken));
   const requestedRoomRaw = String(
     req.query?.room ||
     req.body?.room ||
@@ -392,7 +419,7 @@ app.use('/api', async (req, res, next) => {
     .map((token) => String(token || '').trim())
     .filter(Boolean);
   const suppliedCollector = String(req.headers['x-collector-token'] || '').trim();
-  if (!authorized && room && suppliedCollector && allowed.includes(suppliedCollector)) authorized = true;
+  if (!authorized && room && suppliedCollector && allowed.some((tok) => timingSafeEqualServerStr(suppliedCollector, tok))) authorized = true;
   if (!authorized) {
     return res.status(403).json({ success: false, error: 'Protected API access requires a valid room-scoped device session or collector token.' });
   }

@@ -2196,17 +2196,14 @@
     }
   }
 
-  function saveRoomTokenToBrowser(room = '', token = '') {
+  function saveRoomTokenToBrowser(room = '') {
     try {
       const targetRoom = normalizeRoomCode(room || localStorage.getItem('fc_room_code') || 'FC-101');
-      const cleanToken = String(token || '').trim();
-      if (cleanToken) {
-        localStorage.setItem(`${ROOM_TOKEN_STORAGE_PREFIX}${targetRoom}`, cleanToken);
-      } else {
-        localStorage.removeItem(`${ROOM_TOKEN_STORAGE_PREFIX}${targetRoom}`);
-      }
+      // Security hardening: never persist raw master room access tokens in fc.bhata.gov.bd storage;
+      // only short-lived revocable x-device-session tokens are stored. Purge any legacy stored raw tokens.
+      localStorage.removeItem(`${ROOM_TOKEN_STORAGE_PREFIX}${targetRoom}`);
       if (typeof saveBmBrowserKv === 'function') {
-        saveBmBrowserKv(`${ROOM_TOKEN_STORAGE_PREFIX}${targetRoom}`, cleanToken).catch(() => {});
+        saveBmBrowserKv(`${ROOM_TOKEN_STORAGE_PREFIX}${targetRoom}`, '').catch(() => {});
       }
     } catch (_) {}
   }
@@ -2215,6 +2212,10 @@
     const targetRoom = normalizeRoomCode(room || localStorage.getItem('fc_room_code') || 'FC-101');
     const headers = { 'x-fc-room': targetRoom, 'x-fc-client': 'bookmarklet' };
     try {
+      // Purge any legacy raw room token so revoked/expired sessions cannot bypass logout
+      if (localStorage.getItem(`${ROOM_TOKEN_STORAGE_PREFIX}${targetRoom}`)) {
+        localStorage.removeItem(`${ROOM_TOKEN_STORAGE_PREFIX}${targetRoom}`);
+      }
       const persistentKey = `${ROOM_DEVICE_SESSION_PREFIX}${targetRoom}`;
       const isValid = (session) => session
         && session.token
@@ -2227,19 +2228,13 @@
       }
       if (saved) localStorage.removeItem(persistentKey);
       const session = JSON.parse(sessionStorage.getItem(BM_DEVICE_SESSION_KEY) || 'null');
-      if (
-        isValid(session)
-      ) {
+      if (isValid(session)) {
         localStorage.setItem(persistentKey, JSON.stringify(session));
         sessionStorage.removeItem(BM_DEVICE_SESSION_KEY);
         headers['x-device-session'] = session.token;
         return headers;
       } else if (session && Number(session.expiresAtMs || 0) <= Date.now()) {
         sessionStorage.removeItem(BM_DEVICE_SESSION_KEY);
-      }
-      const fallbackToken = getSavedRoomToken(targetRoom);
-      if (fallbackToken) {
-        headers['x-collector-token'] = fallbackToken;
       }
     } catch (_) {}
     return headers;
@@ -2315,7 +2310,10 @@
       if (typeof renderBmLogList === 'function') {
         try { renderBmLogList(); } catch (_) {}
       }
-      if (typeof fetch === 'function') {
+      const hasBmAuthHelper = typeof getBookmarkletApiHeaders === 'function';
+      const extraHeaders = hasBmAuthHelper ? getBookmarkletApiHeaders() : {};
+      // /api/error-logs is admin-only on Worker; skip non-admin network POSTs in live runtime
+      if (typeof fetch === 'function' && (!hasBmAuthHelper || Boolean(extraHeaders['x-admin-token']))) {
         const fetchWithTimeout = (url, opts) => {
           const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
           const tm = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
@@ -2323,14 +2321,12 @@
             .finally(() => { if (tm) clearTimeout(tm); })
             .catch(() => null);
         };
-        const extraHeaders = (typeof getBookmarkletApiHeaders === 'function') ? getBookmarkletApiHeaders() : {};
         const res = await fetchWithTimeout(EDGE_ERROR_LOGS_API, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...extraHeaders },
           body: JSON.stringify(entry)
         });
-        const synced = Boolean(res && res.ok);
-        if (synced) {
+        if (res && res.ok) {
           entry.synced = true;
           const listNow = getLocalErrorLogs();
           const found = listNow.find(x => x.id === entry.id);
@@ -6255,7 +6251,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         }
         throw new Error(pairResult?.error || `HTTP ${pairResponse.status}`);
       }
-      saveRoomTokenToBrowser(pairedRoom, token);
+      saveRoomTokenToBrowser(pairedRoom);
       saveBookmarkletDeviceSession(pairedRoom, {
         token: pairResult.sessionToken,
         room: pairedRoom,
@@ -6268,15 +6264,15 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       const aiRoomEl = document.getElementById('fc-bm-ai-room');
       if (aiRoomEl) aiRoomEl.value = pairedRoom;
       const aiTokEl = document.getElementById('fc-bm-ai-room-token');
-      if (aiTokEl) aiTokEl.value = token;
+      if (aiTokEl) aiTokEl.value = '';
       safeSetLocalStorage('fc_room_code', pairedRoom);
       myDeviceName = devName;
       safeSetLocalStorage('fc_device_name', myDeviceName);
       if (statusEl) {
         statusEl.style.color = '#047857';
-        statusEl.textContent = `✅ ${pairedRoom} রুমে সংযুক্ত ও টোকেন ব্রাউজারে সেভ হয়েছে।`;
+        statusEl.textContent = `✅ ${pairedRoom} রুমে সংযুক্ত (৮ ঘণ্টার নিরাপদ সেশন চালু — মূল টোকেন সংরক্ষণ করা হয়নি)।`;
       }
-      showToast(`✅ ${pairedRoom} রুমে সংযুক্ত ও সকল কী ব্রাউজারে সংরক্ষিত হয়েছে`);
+      showToast(`✅ ${pairedRoom} রুমে সংযুক্ত হয়েছে (৮ ঘণ্টার নিরাপদ সেশন)`);
       connectBmRoomEventStream(true);
       fetchRoomMessages(true);
       fetchTopQueueApplications(true);
@@ -6365,7 +6361,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       try {
         const lsKeys = Object.keys(localStorage || {});
         for (const k of lsKeys) {
-          if (/^(?:fc_device_session_v1:|fc_bm_queue_cache_|fc_queue_cache_|fc_gemini_api_key|fc_deepseek_api_key|fc_active_locked_app|fc_app_v19|fc_pending_submitted_apps|fc_preloaded_members_default)/.test(k)) {
+          if (/^(?:fc_device_session_v1:|fc_bm_room_token_v1:|fc_bm_queue_cache_|fc_queue_cache_|fc_gemini_api_key|fc_deepseek_api_key|fc_active_locked_app|fc_app_v19|fc_pending_submitted_apps|fc_preloaded_members_default)/.test(k)) {
             localStorage.removeItem(k);
           }
         }

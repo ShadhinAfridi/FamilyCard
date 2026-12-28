@@ -2894,6 +2894,28 @@ app.post('/api/supervisor-review', async (req, res) => {
     const s10 = p.step10_money || {};
     const normDigits = (v = '') => String(v || '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
     const isYes = (v = '') => ['হ্যাঁ', 'হ্যা', 'yes', 'true', '1'].includes(String(v || '').trim().toLowerCase());
+    const exactAge = (dobStr = '', fallback = '') => {
+      const raw = normDigits(dobStr || '').trim();
+      if (raw) {
+        let y = 0, m = 0, d = 0;
+        const iso = raw.match(/\b(19\d\d|20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})\b/);
+        const dmy = !iso ? raw.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](19\d\d|20\d\d)\b/) : null;
+        if (iso) { y = Number(iso[1]); m = Number(iso[2]); d = Number(iso[3]); }
+        else if (dmy) { d = Number(dmy[1]); m = Number(dmy[2]); y = Number(dmy[3]); }
+        else {
+          const yrOnly = raw.match(/\b(19\d\d|20\d\d)\b/);
+          if (yrOnly) return new Date().getFullYear() - Number(yrOnly[1]);
+        }
+        if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+          const now = new Date();
+          let age = now.getFullYear() - y;
+          if ((now.getMonth() + 1) < m || ((now.getMonth() + 1) === m && now.getDate() < d)) age--;
+          return age;
+        }
+      }
+      const fb = normDigits(String(fallback ?? '')).replace(/[^0-9]/g, '');
+      return fb ? Number(fb) : null;
+    };
     const blockers = [];
     const warnings = [];
     const autoFixes = {};
@@ -2951,15 +2973,19 @@ app.post('/api/supervisor-review', async (req, res) => {
       }
       seenDocs.add(num);
     }
-    if (s1.dob) {
-      const yrMatch = normDigits(s1.dob).match(/\b(19\d\d|20\d\d)\b/);
-      if (yrMatch) {
-        const approxAge = new Date().getFullYear() - Number(yrMatch[1]);
-        if (approxAge < 18) {
-          blockers.push({ step: 1, field: 'dob', reason_bn: `আবেদনকারীর বয়স ১৮ বছরের কম (${approxAge} বছর) — অপ্রাপ্তবয়স্ক প্রধান আবেদনকারী হতে পারেন না।`, fix_hint_bn: '১৮+ প্রাপ্তবয়স্ক নারীকে আবেদনকারী করুন।' });
-          score -= 25;
-        }
-      }
+    const appAgeSrv = exactAge(s1.dob, '');
+    if (!String(s1.dob || '').trim()) {
+      blockers.push({ step: 1, field: 'dob', reason_bn: 'আবেদনকারীর জন্ম তারিখ খালি রয়েছে।', fix_hint_bn: 'জন্ম তারিখ দিন।' });
+      score -= 20;
+    } else if (appAgeSrv !== null && appAgeSrv < 18) {
+      blockers.push({ step: 1, field: 'dob', reason_bn: `আবেদনকারীর বয়স ১৮ বছরের কম (${appAgeSrv} বছর) — অপ্রাপ্তবয়স্ক প্রধান আবেদনকারী হতে পারেন না।`, fix_hint_bn: '১৮+ প্রাপ্তবয়স্ক নারীকে আবেদনকারী করুন।' });
+      score -= 25;
+    }
+    const appNoSpouseSrv = /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(String(s2.maritalStatus || ''));
+    if (appNoSpouseSrv && String(s6.ownership || '').trim() === 'স্বামী') {
+      autoFixes.step6 = { ...(autoFixes.step6 || {}), ownership: 'নিজ' };
+      blockers.push({ step: 6, field: 'ownership', reason_bn: `ধাপ ২-এ "${s2.maritalStatus}" কিন্তু ধাপ ৬-এ হিসাবের মালিকানা "স্বামী" দেওয়া।` });
+      score -= 12;
     }
     if (s1.gender && !String(s1.gender).includes('নারী')) {
       autoFixes.step1 = { ...(s1 || {}), gender: 'নারী' };
@@ -2985,8 +3011,7 @@ app.post('/api/supervisor-review', async (req, res) => {
       const edu = String(m.education || '').trim();
       const lit = String(m.literacy || '').trim();
       const stuYes = m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা';
-      const yrM = m.dob ? normDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
-      const mAge = yrM ? (currentYear - Number(yrM[1])) : (Number.isFinite(Number(m.age)) && m.age !== '' ? Number(m.age) : null);
+      const mAge = exactAge(m.dob, m.age);
       if (householdReligion && mRel && mRel !== householdReligion) {
         mFix.religion = householdReligion;
         fixedThis = true;
@@ -3066,7 +3091,15 @@ app.post('/api/supervisor-review', async (req, res) => {
     const fuel = String(pickS8('cookingFuel', 'cooking_fuel'));
     const lpgAmt = normDigits(pickS8('lpgUsage', 'lpg_usage')).replace(/[^0-9]/g, '');
     if (fuel.includes('এলপিজি') && (!lpgAmt || Number(lpgAmt) === 0)) {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), lpgUsage: '১২ কেজি', lpg_usage: '১২ কেজি' };
       warnings.push({ step: 8, field: 'lpgUsage', reason_bn: 'রান্নার জ্বালানি এলপিজি গ্যাস কিন্তু গ্যাসের পরিমাণ ০ কেজি দেওয়া।' });
+      score -= 5;
+    }
+    const anySafetySrv = [p.selfMember, ...s9].some((m) => m && isYes(m.safetyNet));
+    const curS8SafetySrv = String(pickS8('safetyNet', 'safety_net')).trim();
+    if (anySafetySrv && curS8SafetySrv && !isYes(curS8SafetySrv)) {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), safetyNet: 'হ্যাঁ', safety_net: 'হ্যাঁ' };
+      warnings.push({ step: 8, field: 'safetyNet', reason_bn: 'ধাপ ৯-এ ভাতাভোগী সদস্য আছে কিন্তু ধাপ ৮-এ ভাতা "না" দেওয়া।' });
       score -= 5;
     }
     const s8RoomsRaw = pickS8('rooms', 'roomsVal', 'rooms_val');

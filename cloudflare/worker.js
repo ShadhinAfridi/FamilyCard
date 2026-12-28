@@ -2968,6 +2968,31 @@ function scopeDeterministicSupervisorAudit(detResult, targetStep = null) {
   };
 }
 
+function computeExactSupervisorAge(dobStr = '', fallbackAge = '') {
+  const raw = normalizeSupervisorDigits(dobStr || '').trim();
+  if (raw) {
+    let y = 0, m = 0, d = 0;
+    const iso = raw.match(/\b(19\d\d|20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})\b/);
+    const dmy = !iso ? raw.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](19\d\d|20\d\d)\b/) : null;
+    if (iso) { y = Number(iso[1]); m = Number(iso[2]); d = Number(iso[3]); }
+    else if (dmy) { d = Number(dmy[1]); m = Number(dmy[2]); y = Number(dmy[3]); }
+    else {
+      const yrOnly = raw.match(/\b(19\d\d|20\d\d)\b/);
+      if (yrOnly) return new Date().getFullYear() - Number(yrOnly[1]);
+    }
+    if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const now = new Date();
+      let age = now.getFullYear() - y;
+      const curM = now.getMonth() + 1;
+      const curD = now.getDate();
+      if (curM < m || (curM === m && curD < d)) age--;
+      return age;
+    }
+  }
+  const fb = normalizeSupervisorDigits(String(fallbackAge ?? '')).replace(/[^0-9]/g, '');
+  return fb ? Number(fb) : null;
+}
+
 function runDeterministicSupervisorAudit(payload = {}, context = {}) {
   const targetStep = parseSupervisorTargetStep(context);
   const p = (payload && typeof payload === 'object') ? payload : {};
@@ -2980,13 +3005,15 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
   const s8 = p.step8_eligibility || {};
   const s9 = Array.isArray(p.step9_members) ? p.step9_members : [];
   const s10 = p.step10_money || {};
+  const s11 = p.step11 || p.step11_notes || {};
+  const selfMem = (p.selfMember && typeof p.selfMember === 'object') ? p.selfMember : {};
 
   const blockers = [];
   const warnings = [];
   const autoFixes = {};
   let score = 100;
 
-  // 1. Identity & Contact (grounded in 463 real applications: 10/13/17 NID, 01[3-9] mobile)
+  // 1. Identity & Contact (grounded in real applications: 10/13/17 NID, 17 BRC matching birth year, 01[3-9] mobile)
   const docNum = normalizeSupervisorDigits(s1.docNumber || s1.docNum || '').replace(/[^0-9]/g, '');
   const docType = String(s1.docType || 'nid').toLowerCase();
   const validDoc = docType === 'birth_certificate'
@@ -2995,6 +3022,22 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
   if (!validDoc) {
     blockers.push({ step: 1, field: 'docNumber', _pts: 25, reason_bn: 'NID (১০/১৩/১৭ ডিজিট) বা জন্ম নিবন্ধন (১৭ ডিজিট) সঠিক নয়।', fix_hint_bn: 'মূল কার্ড দেখে নম্বর যাচাই করুন।' });
     score -= 25;
+  }
+  const appAge = computeExactSupervisorAge(s1.dob, '');
+  const appDobYear = s1.dob ? (normalizeSupervisorDigits(s1.dob).match(/\b(19\d\d|20\d\d)\b/)?.[1] || '') : '';
+  if (!String(s1.dob || '').trim()) {
+    blockers.push({ step: 1, field: 'dob', _pts: 20, reason_bn: 'আবেদনকারীর জন্ম তারিখ খালি রয়েছে।', fix_hint_bn: 'NID/জন্ম সনদ দেখে জন্ম তারিখ দিন।' });
+    score -= 20;
+  } else if (appAge !== null && appAge < 18) {
+    blockers.push({ step: 1, field: 'dob', _pts: 25, reason_bn: `আবেদনকারীর বয়স ১৮ বছরের কম (${appAge} বছর) — অপ্রাপ্তবয়স্ক প্রধান আবেদনকারী হতে পারেন না।`, fix_hint_bn: '১৮+ প্রাপ্তবয়স্ক নারীকে আবেদনকারী করুন।' });
+    score -= 25;
+  } else if (appAge !== null && appAge > 110) {
+    warnings.push({ step: 1, field: 'dob', _pts: 6, reason_bn: `আবেদনকারীর বয়স ${appAge} বছর — জন্ম সাল যাচাই করুন।` });
+    score -= 6;
+  }
+  if (docType === 'birth_certificate' && docNum.length === 17 && appDobYear && docNum.slice(0, 4) !== appDobYear) {
+    blockers.push({ step: 1, field: 'docNumber', _pts: 18, reason_bn: `জন্ম নিবন্ধন নম্বরের প্রথম ৪ ডিজিট (${docNum.slice(0, 4)}) জন্ম সাল (${appDobYear})-এর সাথে মিলছে না।`, fix_hint_bn: 'জন্ম নিবন্ধন নম্বর ও জন্ম তারিখ যাচাই করুন।' });
+    score -= 18;
   }
   const mobile = normalizeSupervisorDigits(s2.mobile || '').replace(/[^0-9]/g, '');
   if (!/^01[3-9]\d{8}$/.test(mobile)) {
@@ -3008,6 +3051,10 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
   if (!String(s4.village || '').trim()) {
     blockers.push({ step: 4, field: 'village', _pts: 10, reason_bn: 'গ্রাম/বাড়ি/রোড ঠিকানা খালি রয়েছে।', fix_hint_bn: 'সংগ্রহ ও স্থায়ী ঠিকানা পূরণ করুন।' });
     score -= 10;
+  }
+  if (s4.permSame === false && !String(s4.permVillage || '').trim()) {
+    warnings.push({ step: 4, field: 'permVillage', _pts: 6, reason_bn: 'স্থায়ী ঠিকানা আলাদা নির্বাচন করা আছে কিন্তু স্থায়ী গ্রাম/বাড়ি খালি রয়েছে।' });
+    score -= 6;
   }
 
   // 2. Member Count & Gender Parity
@@ -3043,11 +3090,12 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     autoFixes.step5 = { ...(s5 || {}), abroadTrans: '0' };
   }
 
-  // 3. Money Usage Exact 2500 BDT (99.4% of 463 real applications sum to exactly 2500)
+  // 3. Money Usage Exact 2500 BDT (reject negative buckets too)
   const moneyKeys = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other'];
+  const hasNegMoney = moneyKeys.some((k) => Number(s10[k] || 0) < 0);
   const moneySum = moneyKeys.reduce((acc, k) => acc + (Number(s10[k] || 0) || 0), 0);
-  if (moneySum !== 2500) {
-    const hasChild = s9.some((m) => /সন্তান|ছেলে|মেয়ে|নাতি/.test(String(m?.relation || '')));
+  if (moneySum !== 2500 || hasNegMoney) {
+    const hasChild = s9.some((m) => /সন্তান|ছেলে|মেয়ে|পুত্র|কন্যা|নাতি|নাতিন/.test(String(m?.relation || '')) || m?.isStudent === 'হ্যাঁ' || m?.isStudent === 'হ্যা');
     autoFixes.step10_money = {
       food: hasChild ? 1000 : 1200,
       health: 500,
@@ -3063,13 +3111,13 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
       step: 10,
       field: 'step10_money',
       _pts: 15,
-      reason_bn: `অর্থ ব্যবহারের যোগফল ৳${moneySum} — অবশ্যই ঠিক ৳২,৫০০ হতে হবে।`,
+      reason_bn: hasNegMoney ? 'অর্থ ব্যবহারের কোনো খাতে ঋণাত্মক মান থাকতে পারে না — মোট ঠিক ৳২,৫০০ হতে হবে।' : `অর্থ ব্যবহারের যোগফল ৳${moneySum} — অবশ্যই ঠিক ৳২,৫০০ হতে হবে।`,
       fix_hint_bn: 'অটো-ফিক্স দিয়ে ৳২,৫০০ ব্যালেন্স করুন।'
     });
     score -= 15;
   }
 
-  // 4. Duplicate IDs, Age & Applicant Female Gender Check
+  // 4. Duplicate IDs, Exact Calendar Age & Applicant Female Gender Check
   const seenDocs = new Set();
   for (const [idx, mem] of [s1, ...s9].entries()) {
     const num = normalizeSupervisorDigits(mem?.docNumber || mem?.docNum || '').replace(/[^0-9]/g, '');
@@ -3080,20 +3128,14 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     }
     seenDocs.add(num);
   }
-  const appAgeMatch = s1.dob ? normalizeSupervisorDigits(s1.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
-  if (appAgeMatch) {
-    const approxAge = new Date().getFullYear() - Number(appAgeMatch[1]);
-    if (approxAge < 18) {
-      blockers.push({ step: 1, field: 'dob', _pts: 25, reason_bn: `আবেদনকারীর বয়স ১৮ বছরের কম (${approxAge} বছর) — অপ্রাপ্তবয়স্ক প্রধান আবেদনকারী হতে পারেন না।`, fix_hint_bn: '১৮+ প্রাপ্তবয়স্ক নারীকে আবেদনকারী করুন।' });
-      score -= 25;
-    }
-  }
   if (s1.gender && !String(s1.gender).includes('নারী')) {
     autoFixes.step1 = { ...(s1 || {}), gender: 'নারী' };
     blockers.push({ step: 1, field: 'gender', _pts: 25, reason_bn: 'প্রধান আবেদনকারী অবশ্যই "নারী" হতে হবে — পুরুষ হলে সুপারভাইজার/পোর্টাল আবেদন রিজেক্ট করবে।', fix_hint_bn: 'আবেদনকারীর লিঙ্গ নারী করুন।' });
     score -= 25;
   }
-  if (String(s2.maritalStatus || '').includes('বিবাহিত') && !String(s2.maritalStatus || '').includes('অবিবাহিত') && !String(s2.spouseBn || '').trim()) {
+  const appMaritalStr = String(s2.maritalStatus || '').trim();
+  const appHasNoSpouse = /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(appMaritalStr);
+  if (appMaritalStr.includes('বিবাহিত') && !appMaritalStr.includes('অবিবাহিত') && !String(s2.spouseBn || '').trim()) {
     warnings.push({ step: 2, field: 'spouseBn', _pts: 5, reason_bn: 'বৈবাহিক অবস্থা "বিবাহিত" কিন্তু স্বামীর নাম খালি রয়েছে।' });
     score -= 5;
   }
@@ -3139,9 +3181,41 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     const edu = String(m.education || '').trim();
     const lit = String(m.literacy || '').trim();
     const stuYes = m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা';
-    const yrM = m.dob ? normalizeSupervisorDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
-    const mAge = yrM ? (currentYear - Number(yrM[1])) : (Number.isFinite(Number(m.age)) && m.age !== '' ? Number(m.age) : null);
+    const mAge = computeExactSupervisorAge(m.dob, m.age);
     if (rel === 'স্বামী' && edu) husbandEduSrv = edu;
+
+    // 5.0 Dependent member doc format & BRC birth-year check + age gap checks
+    const mDocNum = normalizeSupervisorDigits(m.docNumber || m.docNum || '').replace(/[^0-9]/g, '');
+    const mDocType = String(m.docType || 'nid').toLowerCase();
+    if (mDocNum) {
+      const mValidDoc = mDocType === 'birth_certificate' ? /^\d{17}$/.test(mDocNum) : /^(?:\d{10}|\d{13}|\d{17})$/.test(mDocNum);
+      if (!mValidDoc) {
+        blockers.push({ step: 9, field: `member_${idx}_doc`, _pts: 14, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর সনদ নম্বর (${mDocNum}) বৈধ ১০/১৩/১৭ ডিজিট নয়।`, fix_hint_bn: 'সঠিক NID/BRC নম্বর দিন।' });
+        score -= 14;
+      } else if (mDocType === 'birth_certificate' && m.dob) {
+        const mYr = normalizeSupervisorDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/)?.[1] || '';
+        if (mYr && mDocNum.slice(0, 4) !== mYr) {
+          blockers.push({ step: 9, field: `member_${idx}_brc_year`, _pts: 14, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর BRC প্রথম ৪ ডিজিট (${mDocNum.slice(0, 4)}) জন্ম সাল (${mYr})-এর সাথে মিলছে না।`, fix_hint_bn: 'BRC নম্বর ও জন্ম তারিখ মিলিয়ে নিন।' });
+          score -= 14;
+        }
+      }
+    }
+    if (appAge !== null && mAge !== null) {
+      if ((rel === 'পুত্র' || rel === 'কন্যা') && (appAge - mAge) < 13) {
+        blockers.push({ step: 9, field: `member_${idx}_age_gap`, _pts: 15, reason_bn: `আবেদনকারী (${appAge} বছর) ও সন্তান "${m.nameBn || (idx + 2)}" (${mAge} বছর)-এর বয়সের ব্যবধান ১৩ বছরের কম।`, fix_hint_bn: 'জন্ম তারিখ বা সম্পর্ক যাচাই করুন।' });
+        score -= 15;
+      } else if ((rel === 'পিতা' || rel === 'মাতা') && (mAge - appAge) < 13) {
+        blockers.push({ step: 9, field: `member_${idx}_age_gap`, _pts: 15, reason_bn: `"${rel}" "${m.nameBn || (idx + 2)}" (${mAge} বছর) আবেদনকারীর (${appAge} বছর) চেয়ে কমপক্ষে ১৩ বছর বড় হওয়া উচিত।`, fix_hint_bn: 'জন্ম তারিখ বা সম্পর্ক যাচাই করুন।' });
+        score -= 15;
+      } else if ((rel === 'দাদা' || rel === 'দাদী') && (mAge - appAge) < 26) {
+        warnings.push({ step: 9, field: `member_${idx}_age_gap`, _pts: 5, reason_bn: `"${rel}" "${m.nameBn || (idx + 2)}" (${mAge} বছর) ও আবেদনকারীর (${appAge} বছর) বয়সের ব্যবধান ২৬ বছরের কম।` });
+        score -= 5;
+      }
+    }
+    if (isSupervisorAffirmative(m.safetyNet) && !String(m.govCardType || '').trim()) {
+      warnings.push({ step: 9, field: `member_${idx}_govCard`, _pts: 4, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}" সামাজিক নিরাপত্তা ভাতা "হ্যাঁ" কিন্তু সরকারি কার্ডের ধরন নির্বাচন করা হয়নি।` });
+      score -= 4;
+    }
 
     // 5a. Religion Lock (Hindu family -> all Hindu, Muslim family -> all Muslim)
     if (householdReligion && mRel && mRel !== householdReligion) {
@@ -3206,7 +3280,27 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     autoFixes.step9_members = memberFixes;
   }
 
-  // 5g. Step 5 abroad subset & Step 8 physical/logical consistency (supports camelCase + snake_case)
+  // 5f-bis. Self-member (Applicant as Member 1) consistency checks
+  if (selfMem && Object.keys(selfMem).length) {
+    const selfOcc = String(selfMem.occupation || '').trim();
+    const selfEdu = String(selfMem.education || '').trim();
+    const selfLit = String(selfMem.literacy || '').trim();
+    if (isSupervisorAffirmative(selfMem.govtJob) && /বেসরকারি|দিনমজুর|শ্রম|ব্যবসা|গৃহিণী|ছাত্র|কৃষি|প্রযোজ্য|প্রবাসী|প্রবাসি|রিকশা|কর্মহীন/.test(selfOcc)) {
+      blockers.push({ step: 9, field: 'self_govtJob', _pts: 12, reason_bn: `মূল আবেদনকারীর পেশা "${selfOcc}" (সরকারি চাকরি নয়), কিন্তু সরকারি চাকরিজীবী "হ্যাঁ" দেওয়া আছে।`, fix_hint_bn: 'সদস্য ১-এ সরকারি চাকরিজীবী "না" করুন।' });
+      score -= 12;
+    }
+    if (isSupervisorAffirmative(selfMem.isStudent) && appAge !== null && appAge > 34) {
+      warnings.push({ step: 9, field: 'self_isStudent', _pts: 5, reason_bn: `মূল আবেদনকারীর বয়স ${appAge} বছর (>৩৪), কিন্তু "বর্তমান শিক্ষার্থী = হ্যাঁ" দেওয়া।` });
+      score -= 5;
+    }
+    const selfIllit = /নিরক্ষর|শিক্ষা\s*প্রতিষ্ঠানে\s*যায়নি|শিক্ষা\s*প্রতিষ্ঠানে\s*যায়নি/.test(selfEdu);
+    if (selfIllit && (selfLit.includes('পড়তে ও লিখতে') || selfLit.includes('পড়তে ও লিখতে'))) {
+      warnings.push({ step: 9, field: 'self_literacy', _pts: 4, reason_bn: 'মূল আবেদনকারী নিরক্ষর কিন্তু সাক্ষরতা "পড়তে ও লিখতে পারেন" দেওয়া।' });
+      score -= 4;
+    }
+  }
+
+  // 5g. Step 5 abroad subset & Step 8 physical/logical & cross-step consistency (supports camelCase + snake_case)
   const pickS8 = (...keys) => {
     for (const k of keys) {
       if (s8 && s8[k] !== undefined && s8[k] !== null && String(s8[k]).trim() !== '') return s8[k];
@@ -3218,8 +3312,7 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     score -= 12;
   }
   const childUnder18Count = s9.reduce((acc, m) => {
-    const mYr = m?.dob ? normalizeSupervisorDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
-    const ageVal = mYr ? (currentYear - Number(mYr[1])) : (Number.isFinite(Number(m?.age)) && String(m?.age ?? '').trim() !== '' ? Number(m.age) : null);
+    const ageVal = computeExactSupervisorAge(m?.dob, m?.age);
     return acc + (ageVal !== null && ageVal < 18 ? 1 : 0);
   }, 0);
   const s8ChildRaw = pickS8('childrenCount', 'children_count');
@@ -3232,6 +3325,39 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     };
     warnings.push({ step: 8, field: 'childrenCount', _pts: 6, reason_bn: `ধাপ ৮: খানার শিশু সংখ্যা (${s8ChildRaw}) ও ধাপ ৯-এর ১৮ বছরের কম সদস্য (${childUnder18Count} জন) মিলছে না।` });
     score -= 6;
+  }
+  // Cross-step: Step 2 Marital (no spouse) -> Step 8 spouseEducation & Step 6 ownership
+  if (appHasNoSpouse) {
+    const curSpEduNo = String(pickS8('spouseEducation', 'spouse_education')).trim();
+    if (curSpEduNo && !curSpEduNo.includes('স্বামী নেই') && !curSpEduNo.includes('প্রযোজ্য নয়')) {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), spouseEducation: 'স্বামী নেই/ প্রযোজ্য নয়', spouse_education: 'স্বামী নেই/ প্রযোজ্য নয়' };
+      warnings.push({ step: 8, field: 'spouseEducation', _pts: 5, reason_bn: `ধাপ ২-এ "${appMaritalStr}" কিন্তু ধাপ ৮-এ স্বামীর শিক্ষা "${curSpEduNo}" দেওয়া — "স্বামী নেই/ প্রযোজ্য নয়" করুন।` });
+      score -= 5;
+    }
+    if (String(s6.ownership || '').trim() === 'স্বামী') {
+      autoFixes.step6 = { ...(autoFixes.step6 || {}), ownership: 'নিজ' };
+      blockers.push({ step: 6, field: 'ownership', _pts: 12, reason_bn: `ধাপ ২-এ "${appMaritalStr}" কিন্তু ধাপ ৬-এ হিসাবের মালিকানা "স্বামী" দেওয়া — "নিজ" করুন।`, fix_hint_bn: 'অটো-ফিক্স দিয়ে মালিকানা "নিজ" সেট করুন।' });
+      score -= 12;
+    }
+  }
+  // Cross-step: Step 4 areaType/subLocation -> Step 8 residenceLocation
+  const areaHint = `${s4.areaType || ''} ${s4.subLocation || ''} ${s4.union || ''}`;
+  const expectedResLoc = /সিটি\s*কর্পোরেশন|city/i.test(areaHint)
+    ? 'সিটি কর্পোরেশন এলাকায়'
+    : (/পৌরসভা|municipality/i.test(areaHint) ? 'পৌরসভা এলাকায়' : (/ইউনিয়ন|ইউনিয়ন|union/i.test(areaHint) ? 'ইউনিয়ন/পল্লী এলাকায়' : ''));
+  const curResLoc = String(pickS8('residenceLocation', 'residence_location')).trim();
+  if (expectedResLoc && curResLoc && curResLoc !== expectedResLoc) {
+    autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), residenceLocation: expectedResLoc, residence_location: expectedResLoc };
+    warnings.push({ step: 8, field: 'residenceLocation', _pts: 5, reason_bn: `ধাপ ৪ ঠিকানা অনুযায়ী বাসস্থান "${expectedResLoc}" হওয়া উচিত (বর্তমানে "${curResLoc}")।` });
+    score -= 5;
+  }
+  // Cross-step: Any member safetyNet = হ্যাঁ -> Step 8 safetyNet = হ্যাঁ
+  const anySafetyMemberSrv = [selfMem, ...s9].some((m) => m && isSupervisorAffirmative(m.safetyNet));
+  const curS8Safety = String(pickS8('safetyNet', 'safety_net')).trim();
+  if (anySafetyMemberSrv && curS8Safety && !isSupervisorAffirmative(curS8Safety)) {
+    autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), safetyNet: 'হ্যাঁ', safety_net: 'হ্যাঁ' };
+    warnings.push({ step: 8, field: 'safetyNet', _pts: 5, reason_bn: 'ধাপ ৯-এ সামাজিক নিরাপত্তা ভাতাভোগী সদস্য আছে কিন্তু ধাপ ৮-এ ভাতা "না" দেওয়া — "হ্যাঁ" করুন।' });
+    score -= 5;
   }
   const roof = String(pickS8('roofMaterial', 'roof_material'));
   const wall = String(pickS8('wallMaterial', 'wall_material'));
@@ -3246,7 +3372,7 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
       autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), spouseEducation: husbandEduSrv, spouse_education: husbandEduSrv };
     }
   }
-  const hasProbashiMemberSrv = s9.some((m) => m && (m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(m.occupation || ''))));
+  const hasProbashiMemberSrv = [selfMem, ...s9].some((m) => m && (m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(m.occupation || ''))));
   const abroadTotalSrv = Number(s5.abroadMale || 0) + Number(s5.abroadFemale || 0) + Number(s5.abroadTrans || 0);
   if ((hasProbashiMemberSrv || abroadTotalSrv > 0) && String(pickS8('foreignRemittance', 'foreign_remittance')).trim() !== 'হ্যাঁ') {
     autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), foreignRemittance: 'হ্যাঁ', foreign_remittance: 'হ্যাঁ' };
@@ -3254,7 +3380,14 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
   const fuel = String(pickS8('cookingFuel', 'cooking_fuel'));
   const lpgAmt = normalizeSupervisorDigits(pickS8('lpgUsage', 'lpg_usage')).replace(/[^0-9]/g, '');
   if (fuel.includes('এলপিজি') && (!lpgAmt || Number(lpgAmt) === 0)) {
-    warnings.push({ step: 8, field: 'lpgUsage', _pts: 5, reason_bn: 'রান্নার জ্বালানি এলপিজি গ্যাস কিন্তু গ্যাসের পরিমাণ ০ কেজি দেওয়া।' });
+    autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), lpgUsage: '১২ কেজি', lpg_usage: '১২ কেজি' };
+    warnings.push({ step: 8, field: 'lpgUsage', _pts: 5, reason_bn: 'রান্নার জ্বালানি এলপিজি গ্যাস কিন্তু গ্যাসের পরিমাণ ০ কেজি দেওয়া — ১২ কেজি প্রস্তাবিত।' });
+    score -= 5;
+  }
+  const elecSrc = String(pickS8('electricitySource', 'electricity_source')).trim();
+  const s8Assets = Array.isArray(s8.assets_owned) ? s8.assets_owned : (Array.isArray(s8.assetsOwned) ? s8.assetsOwned : []);
+  if (elecSrc.includes('বিদ্যুৎ নেই') && s8Assets.some((a) => /বৈদ্যুতিক\s*পাখা|রেফ্রিজারেটর|টেলিভিশন|কম্পিউটার|হিটার/.test(String(a || '')))) {
+    warnings.push({ step: 8, field: 'electricitySource', _pts: 5, reason_bn: 'ধাপ ৮-এ "বিদ্যুৎ নেই" দেওয়া কিন্তু বৈদ্যুতিক পাখা/টিভি/ফ্রিজ নির্বাচিত আছে — যাচাই করুন।' });
     score -= 5;
   }
   const s8RoomsRaw = pickS8('rooms', 'roomsVal', 'rooms_val');
@@ -3265,10 +3398,34 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     score -= 5;
   }
 
-  // 6. Nominee & Bank/MFS completeness (skip empty-nominee warning on Migrated হালনাগাদ forms where Nominee tab is hidden)
-  if (!context?.isMigrated && !String(s7.nameBn || '').trim() && s9.length > 0) {
-    warnings.push({ step: 7, field: 'nominee', _pts: 5, reason_bn: 'নমিনীর তথ্য খালি রয়েছে; পরিবারের প্রাপ্তবয়স্ক সদস্যকে নমিনী হিসেবে যোগ করা নিরাপদ।' });
-    score -= 5;
+  // 6. Nominee (Step 7) & Bank/MFS (Step 6) & Consent (Step 11)
+  if (!context?.isMigrated) {
+    if (!String(s7.nameBn || '').trim() && s9.length > 0) {
+      warnings.push({ step: 7, field: 'nominee', _pts: 5, reason_bn: 'নমিনীর তথ্য খালি রয়েছে; পরিবারের প্রাপ্তবয়স্ক সদস্যকে নমিনী হিসেবে যোগ করা নিরাপদ।' });
+      score -= 5;
+    } else if (String(s7.nameBn || '').trim()) {
+      const nomDocNum = normalizeSupervisorDigits(s7.docNumber || '').replace(/[^0-9]/g, '');
+      const nomType = String(s7.docType || 'nid').toLowerCase();
+      if (nomDocNum && docNum && nomDocNum === docNum) {
+        blockers.push({ step: 7, field: 'docNumber', _pts: 15, reason_bn: 'আবেদনকারী নিজেই নমিনী হতে পারবেন না।', fix_hint_bn: 'পরিবারের অন্য প্রাপ্তবয়স্ক সদস্যকে নমিনী করুন।' });
+        score -= 15;
+      } else if (nomDocNum) {
+        const nomValid = nomType === 'birth_certificate' ? /^\d{17}$/.test(nomDocNum) : /^(?:\d{10}|\d{13}|\d{17})$/.test(nomDocNum);
+        if (!nomValid) {
+          blockers.push({ step: 7, field: 'docNumber', _pts: 12, reason_bn: 'নমিনীর NID/BRC নম্বরের ডিজিট সংখ্যা সঠিক নয়।', fix_hint_bn: '১০/১৩/১৭ ডিজিটের সঠিক সনদ দিন।' });
+          score -= 12;
+        }
+      }
+      const nomAge = computeExactSupervisorAge(s7.dob, '');
+      if (nomAge !== null && nomAge < 18) {
+        warnings.push({ step: 7, field: 'dob', _pts: 6, reason_bn: `নমিনীর বয়স ১৮ বছরের কম (${nomAge} বছর) — প্রাপ্তবয়স্ক নমিনী নির্বাচন করা নিরাপদ।` });
+        score -= 6;
+      }
+      if (appHasNoSpouse && String(s7.relation || '').trim() === 'স্বামী') {
+        warnings.push({ step: 7, field: 'relation', _pts: 6, reason_bn: `ধাপ ২-এ "${appMaritalStr}" কিন্তু ধাপ ৭ নমিনীর সম্পর্ক "স্বামী" দেওয়া।` });
+        score -= 6;
+      }
+    }
   }
   if (!String(s6.accountType || '').trim()) {
     warnings.push({ step: 6, field: 'accountType', _pts: 5, reason_bn: 'ব্যাংক বা এমএফএস হিসাবের ধরন নির্বাচন করা হয়নি।' });
@@ -3284,6 +3441,11 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
       warnings.push({ step: 6, field: 'accountNumber', _pts: 8, reason_bn: 'ব্যাংক নাম বা হিসাব নম্বর খালি রয়েছে।' });
       score -= 8;
     }
+  }
+  if (s11 && s11.consentAgreed === false) {
+    autoFixes.step11 = { ...(autoFixes.step11 || {}), consentAgreed: true };
+    blockers.push({ step: 11, field: 'consentAgreed', _pts: 15, reason_bn: 'ধাপ ১১: ঘোষণা ও সম্মতি চেকবক্সে টিক দেওয়া হয়নি।', fix_hint_bn: 'সম্মতি চেকবক্সে টিক দিন।' });
+    score -= 15;
   }
   if (context?.mediaFlags) {
     const mf = context.mediaFlags;
@@ -3329,34 +3491,85 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
   const prefDsModel = /deepseek-chat/i.test(String(context?.deepseekModel || '')) ? 'deepseek-chat' : 'deepseek-flash';
 
   const compact = {
-    applicant: {
+    step1: {
       docType: payload?.step1?.docType,
       docNumber: payload?.step1?.docNumber,
-      gender: payload?.step1?.gender,
       dob: payload?.step1?.dob,
-      marital: payload?.step2?.maritalStatus,
-      religion: payload?.step2?.religion,
-      occupation: payload?.step2?.occupation
+      exactAge: computeExactSupervisorAge(payload?.step1?.dob, ''),
+      gender: payload?.step1?.gender
     },
-    counts: payload?.step5,
-    bank: { type: payload?.step6?.accountType, provider: payload?.step6?.bankName || payload?.step6?.mfsName },
-    nominee: payload?.step7_nominee ? { relation: payload.step7_nominee.relation, hasDoc: Boolean(payload.step7_nominee.docNumber) } : null,
-    eligibility: payload?.step8_eligibility,
-    memberCount: Array.isArray(payload?.step9_members) ? payload.step9_members.length : 0,
-    membersSummary: (Array.isArray(payload?.step9_members) ? payload.step9_members : []).slice(0, 8).map((m) => ({
+    step2: {
+      nameBn: payload?.step2?.nameBn,
+      nameEn: payload?.step2?.nameEn,
+      fatherBn: payload?.step2?.fatherBn,
+      motherBn: payload?.step2?.motherBn,
+      spouseBn: payload?.step2?.spouseBn,
+      mobile: payload?.step2?.mobile,
+      marital: payload?.step2?.maritalStatus,
+      religion: payload?.step2?.religion
+    },
+    step3_media: context?.mediaFlags || null,
+    step4_address: payload?.step4 ? {
+      division: payload.step4.division,
+      district: payload.step4.district,
+      areaType: payload.step4.areaType,
+      upazila: payload.step4.upazila,
+      subLocation: payload.step4.subLocation,
+      union: payload.step4.union,
+      ward: payload.step4.ward,
+      postcode: payload.step4.postcode,
+      village: payload.step4.village,
+      permSame: payload.step4.permSame,
+      permVillage: payload.step4.permVillage
+    } : null,
+    step5_counts: payload?.step5,
+    step6_bank: payload?.step6 ? {
+      type: payload.step6.accountType || payload.step6.accountTypeText,
+      ownership: payload.step6.ownership,
+      provider: payload.step6.bankName || payload.step6.mfsName,
+      branch: payload.step6.branchText,
+      accountNumber: payload.step6.accountNumber
+    } : null,
+    step7_nominee: payload?.step7_nominee ? {
+      nameBn: payload.step7_nominee.nameBn,
+      relation: payload.step7_nominee.relation,
+      docType: payload.step7_nominee.docType,
+      docNumber: payload.step7_nominee.docNumber,
+      dob: payload.step7_nominee.dob,
+      exactAge: computeExactSupervisorAge(payload.step7_nominee.dob, '')
+    } : null,
+    step8_eligibility: payload?.step8_eligibility,
+    selfMember: payload?.selfMember || null,
+    step9_memberCount: Array.isArray(payload?.step9_members) ? payload.step9_members.length : 0,
+    step9_members: (Array.isArray(payload?.step9_members) ? payload.step9_members : []).slice(0, 12).map((m) => ({
+      nameBn: m?.nameBn,
       relation: m?.relation,
       gender: m?.gender,
+      marital: m?.maritalStatus,
+      religion: m?.religion,
       dob: m?.dob,
+      exactAge: computeExactSupervisorAge(m?.dob, m?.age),
+      docType: m?.docType,
+      docNum: m?.docNum || m?.docNumber,
+      education: m?.education,
+      literacy: m?.literacy,
+      occupation: m?.occupation,
       govtJob: m?.govtJob,
       safetyNet: m?.safetyNet,
+      govCardType: m?.govCardType,
+      disability: m?.disability,
+      healthStatus: m?.healthStatus,
       student: m?.isStudent,
+      livingAbroad: m?.livingAbroad,
       income: m?.annualIncome
     })),
-    money: payload?.step10_money,
+    step10_money: payload?.step10_money,
+    step11_entry: payload?.step11 || payload?.step11_notes || null,
     deterministic: {
       score: detResult.approval_score,
       blockersCount: detResult.blockers.length,
-      warningsCount: detResult.warnings.length
+      warningsCount: detResult.warnings.length,
+      alreadyCaughtFields: [...detResult.blockers, ...detResult.warnings].map((x) => `${x.step}:${x.field || ''}`).slice(0, 12)
     }
   };
 
@@ -3367,19 +3580,21 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
     ? 'PORTAL MODE: Migrated Application Update (পরিবার কার্ড তথ্য হালনাগাদ). Step 0 (NID Verify), Step 7 (Nominee), and Step 11 Entry User are portal-managed/omitted — do NOT warn about missing nominee or entry user.'
     : '';
   const systemPrompt = [
-    'You are an expert Bangladesh DSS Family Card (ফ্যামিলি কার্ড) Data Consistency Supervisor AI.',
-    'IMPORTANT: Do NOT judge who is eligible or poor enough to receive a Family Card (do NOT warn about land, vehicle, pension, or govt job eligibility). The authority decides eligibility.',
-    'Your ONLY job is to prevent human supervisor rejections by catching DATA ERRORS and INCONSISTENCIES across Steps 1-11:',
-    '1. Applicant gender MUST be নারী (Female) and age >= 18.',
-    '2. Household religion MUST be consistent (Hindu family -> all Hindu, Muslim family -> all Muslim).',
-    '3. ছেলের বউ (daughter-in-law) can NEVER be অবিবাহিত (unmarried).',
-    '4. If a member is <18 and বিবাহিত, do NOT hard-reject — flag as confirmation needed (rural child marriage verification).',
-    '5. Private job (বেসরকারি চাকরি), business, labor, housewife, or student must NEVER have সরকারি চাকরিজীবী = হ্যাঁ.',
-    '6. Children age 0-4 or age >34 or illiterate must NOT have বর্তমান শিক্ষার্থী = হ্যাঁ.',
-    '7. Names (Bangla + English), parent/husband names, DOB, 10/13/17 NID / 17 BRC, 11-digit mobile, physical house wall/roof consistency, and 2500 BDT sum must all match.',
+    'You are an expert Bangladesh DSS Family Card (ফ্যামিলি কার্ড) Full-Form (Steps 1-11) Data Consistency Supervisor AI.',
+    'CRITICAL: Do NOT judge poverty or card eligibility (never warn about owning land, motorbike, TV, pension, or govt job). Only catch DATA ERRORS & CROSS-STEP CONTRADICTIONS.',
+    'Cross-step dependency graph to verify across Steps 1-11:',
+    '1. Step 1: Applicant MUST be নারী (Female), exact calendar age >= 18, valid 10/13/17 NID or 17-digit BRC whose first 4 digits match DOB birth year.',
+    '2. Step 2 <-> 6 <-> 8 <-> 9: Bangla vs ALL-CAPS English purity, self != parent name, 11-digit 01[3-9] mobile; widowed/unmarried/divorced cannot have Step 6 ownership=স্বামী, Step 7 relation=স্বামী, Step 8 spouseEducation!=স্বামী নেই, or active স্বামী member; household religion must match across all members.',
+    '3. Step 4 <-> 8: Address completeness + 4-digit postcode; Step 4 areaType (Union/Pourashava/City Corp) must match Step 8 residenceLocation.',
+    '4. Step 5 <-> 6 <-> 8 <-> 9: totalMembers = 1 + step9_members.length = male+female+trans; abroad counts <= gender counts and >= probashi members -> Step 8 foreignRemittance=হ্যাঁ; Step 5 MFS matches Step 6 MFS provider & 11-digit accountNumber.',
+    '5. Step 7: Nominee cannot be applicant (self-nominee), should be age >= 18, valid NID/BRC.',
+    '6. Step 8 <-> 9: headAge matches Step 1 age, childrenCount matches under-18 count, spouseEducation matches husband card, headEducation matches selfMember, any safetyNet=হ্যাঁ member -> Step 8 safetyNet=হ্যাঁ; paka roof != mud wall; LPG fuel != 0 kg; no-electricity != electric fan/TV/fridge.',
+    '7. Step 9: Kinship gender lock, daughter-in-law/parents/grandparents never unmarried, <18 married = confirm_required (never hard-reject), parent age >= applicant+13, child age <= applicant-13, private/housewife/probashi != govtJob, 0-4/>34/illiterate != student, illiterate != can-read-write, disability=হ্যাঁ -> healthStatus=প্রতিবন্ধী.',
+    '8. Step 10 & 11: Money plan sum MUST equal exactly 2500 BDT with no negatives and no education spend if 0 children/students; consent MUST be agreed.',
+    'Do NOT duplicate issues already listed in deterministic.alreadyCaughtFields; report ONLY subtle cross-step inconsistencies missed by rules.',
     ...(migratedInstruction ? [migratedInstruction] : []),
     ...(scopeInstruction ? [scopeInstruction] : []),
-    'Return ONLY valid JSON: { "approval_score": number(0-100), "risk_level": "low"|"medium"|"high"|"critical", "summary_bn": "short Bangla summary (max 2 sentences)", "extra_warnings": [{"step": number, "reason_bn": "..."}] }'
+    'Return ONLY valid JSON: { "approval_score": number(0-100), "risk_level": "low"|"medium"|"high"|"critical", "summary_bn": "concise Bangla summary (max 2 sentences)", "extra_warnings": [{"step": number, "reason_bn": "..."}] }'
   ].join('\n');
 
   const userMsg = targetStep
@@ -3590,7 +3805,7 @@ async function handleSupervisorReview(payload, context = {}, env = {}) {
     auto_fixes: mergedAutoFixes,
     detected_wall_material: wallVision?.detected_wall_material || null,
     scoped_step: targetStep,
-    model_used: (ai && ai.model_used) || 'deterministic-consistency-v3',
+    model_used: (ai && ai.model_used) || 'deterministic-consistency-v4',
     context_mode: context?.mode || 'default'
   };
 }
@@ -6788,9 +7003,19 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    // AI-Powered Rejection-Prevention Supervisor Review (rate-limited & size-capped)
+    // AI-Powered Rejection-Prevention Supervisor Review (strictly token-authorized, admin kill-switch aware, rate-limited & size-capped)
     if (path === '/api/supervisor-review' && request.method === 'POST') {
       try {
+        const supAuthorized = authIsAdmin || authMethod === 'device_session' || authMethod === 'collector_token' || authMethod === 'local_dev';
+        if (!supAuthorized) {
+          return Response.json({ success: false, authRequired: true, error: '🔒 AI সুপারভাইজার ব্যবহার করতে বৈধ রুম টোকেন বা ডিভাইস সেশন প্রয়োজন।' }, { status: 403, headers: CORS_HEADERS });
+        }
+        if (!authIsAdmin) {
+          const supRemoteCfg = await readAdminRemoteConfig(env);
+          if (supRemoteCfg.features?.aiSupervisor === false) {
+            return Response.json({ success: false, disabled: true, error: 'AI সুপারভাইজার সাময়িকভাবে অ্যাডমিন কর্তৃক বন্ধ রাখা হয়েছে।' }, { status: 503, headers: CORS_HEADERS });
+          }
+        }
         const clSup = Number(request.headers.get('content-length') || 0);
         if (clSup > 3 * 1024 * 1024) {
           return Response.json({ success: false, error: 'Supervisor payload exceeds 3 MB limit.' }, { status: 413, headers: CORS_HEADERS });

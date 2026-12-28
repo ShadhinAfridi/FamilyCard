@@ -1176,3 +1176,197 @@ test('[UNIT] Clone App Cross-Check: Land Tiers, Daily/Monthly/Yearly Income Calc
   assert.equal(probAudit.auto_fixes.step8_eligibility.foreignRemittance, 'হ্যাঁ', 'Supervisor must auto-fix Step 8 foreignRemittance = হ্যাঁ');
   assert.equal(probAudit.auto_fixes.step9_members[0].govtJob, 'না', 'প্রবাসী must never have govtJob = হ্যাঁ');
 });
+
+test('[SECURITY + QA] AI-Powered Supervisor v4: strict token-only auth (client + Worker + kill-switch) & full Steps 1-11 cross-step dependencies', async () => {
+  // 1. Bookmarklet client-side token-only auth enforcement (NO unauthenticated local fallback, NO wasted 403 call!)
+  const authBmCode = extractDeclCode(bmSrc, [
+    'normalizeRoomCode',
+    'normalizeDigits',
+    'toBnDigits',
+    'normalizeBn',
+    'BM_SUP_STEP_FIX_KEYS',
+    'parseBmStepNum',
+    'scopeBmAutoFixes',
+    'scopeBmAuditToStep',
+    'isBmSupervisorAuthorized',
+    'runBookmarkletFullHumanAudit',
+    'applyBmPageAutoFixToPortal',
+    'bmSupervisorReviewCache',
+    'downscaleHouseImageForSupervisor',
+    'runBookmarkletAiSupervisorCheck',
+  ]);
+  let fetchCalledCount = 0;
+  let mockSession = '';
+  let mockFetchStatus = 200;
+  const authCtx = createSandbox({
+    window: {},
+    document: { querySelector: () => null },
+    roomCode: 'FC-101',
+    bmApiAuthBlockedRoom: '',
+    bmApiQuotaBackoffUntilMs: 0,
+    lastSupervisorReview: null,
+    activeLockedApp: { appId: 'APP_1' },
+    activeLockedMedia: null,
+    topQueueApps: [],
+    dbMemberProtectState: { conflicts: [] },
+    dbMatchedDraftState: { memberMatch: null },
+    buildMergedBookmarkletPayload: () => ({
+      step1: { docType: 'nid', docNumber: '5512912287', dob: '1985-01-01', gender: 'নারী' },
+      step2: { nameBn: 'মোছাঃ রাহেলা', mobile: '01712345678', maritalStatus: 'বিবাহিত', spouseBn: 'করিম' },
+      step4: { division: 'ঢাকা', district: 'রাজবাড়ী', upazila: 'পাংশা', union: 'কলিমহর', ward: '০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' },
+      step5: { totalMembers: 1, maleCount: 0, femaleCount: 1, transCount: 0 },
+      step10_money: { food: 1200, health: 500, education: 0, income: 800, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 },
+    }),
+    getBookmarkletApiHeaders: () => (mockSession ? { 'x-fc-room': 'FC-101', 'x-device-session': mockSession } : { 'x-fc-room': 'FC-101' }),
+    showToast: () => {},
+    fetch: async () => {
+      fetchCalledCount++;
+      return new Response(JSON.stringify(mockFetchStatus === 200
+        ? { success: true, approval_score: 96, risk_level: 'low', blockers: [], warnings: [], auto_fixes: {}, model_used: 'gemini-3.1-flash-lite' }
+        : { success: false, error: 'Unauthorized session' }), { status: mockFetchStatus, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  vm.runInContext(authBmCode, authCtx);
+
+  // 1a. No room token/session -> strictly blocked locally with ZERO fetch calls and NO local fallback
+  assert.equal(authCtx.isBmSupervisorAuthorized('FC-101'), false);
+  const unauthRes = await authCtx.runBookmarkletAiSupervisorCheck(null, { forceRefresh: true });
+  assert.equal(unauthRes.success, false);
+  assert.equal(unauthRes.authRequired, true);
+  assert.equal(unauthRes.model_used, 'auth-locked');
+  assert.equal(fetchCalledCount, 0, 'Unauthenticated client must not waste API quota');
+  assert.equal(await authCtx.applyBmPageAutoFixToPortal(1, { step1: { gender: 'নারী' } }), 0, 'Auto-fix must refuse unauthenticated caller');
+
+  // 1b. Revoked session (server 403) -> must NOT fall back to local human supervisor
+  mockSession = 'revoked_session_tok';
+  mockFetchStatus = 403;
+  const revokedRes = await authCtx.runBookmarkletAiSupervisorCheck(null, { forceRefresh: true });
+  assert.equal(revokedRes.success, false);
+  assert.equal(revokedRes.authRequired, true);
+  assert.equal(revokedRes.model_used, 'auth-rejected');
+  assert.equal(authCtx.bmApiAuthBlockedRoom, 'FC-101');
+
+  // 1c. Admin remote kill-switch -> blocked cleanly
+  authCtx.bmApiAuthBlockedRoom = '';
+  authCtx.window.__fcDisableAiSupervisor = true;
+  const killedRes = await authCtx.runBookmarkletAiSupervisorCheck(null, { forceRefresh: true });
+  assert.equal(killedRes.success, false);
+  assert.equal(killedRes.disabled, true);
+  authCtx.window.__fcDisableAiSupervisor = false;
+
+  // 1d. Valid authorized session -> succeeds cleanly
+  mockSession = 'valid_session_tok';
+  mockFetchStatus = 200;
+  const okRes = await authCtx.runBookmarkletAiSupervisorCheck(null, { forceRefresh: true });
+  assert.equal(okRes.success, true);
+  assert.equal(okRes.model_used, 'gemini-3.1-flash-lite');
+
+  // 2. Full Steps 1-11 Cross-Step Dependencies (Bookmarklet + Worker parity)
+  const now = new Date();
+  const futureMonth = now.getMonth() === 11 ? 12 : (now.getMonth() + 2);
+  const turning18LaterThisYearDob = `${now.getFullYear() - (now.getMonth() === 11 ? 17 : 18)}-${String(futureMonth).padStart(2, '0')}-28`;
+
+  const crossStepPayload = {
+    selfMember: { occupation: 'গৃহিণী', govtJob: 'হ্যাঁ', education: 'নিরক্ষর', literacy: 'পড়তে ও লিখতে পারেন', safetyNet: 'হ্যাঁ' },
+    step1: { docType: 'birth_certificate', docNumber: '19991234567890123', dob: turning18LaterThisYearDob, gender: 'নারী' }, // exact age 17 + BRC year mismatch!
+    step2: { nameBn: 'মোছাঃ রাহেলা', nameEn: 'MST. RAHELA', mobile: '01712345678', maritalStatus: 'বিধবা', religion: 'ইসলাম' },
+    step4: { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'পৌরসভা', upazila: 'পাংশা', union: 'পাংশা পৌরসভা', ward: '০১', postcode: '7721', village: 'পাংশা', permSame: false, permVillage: '' },
+    step5: { totalMembers: 2, maleCount: 1, femaleCount: 1, transCount: 0, mfsAccount: 'বিকাশ' },
+    step6: { accountType: 'এমএফএস', ownership: 'স্বামী', bankName: 'নগদ', accountNumber: '01712345678' }, // widowed cannot have স্বামী ownership + MFS mismatch!
+    step7_nominee: { nameBn: 'করিম', relation: 'স্বামী', docType: 'nid', docNumber: '12345', dob: `${now.getFullYear() - 15}-01-10` }, // invalid doc + minor nominee + widowed স্বামী!
+    step8_eligibility: {
+      residenceLocation: 'ইউনিয়ন/পল্লী এলাকায়', // mismatches পৌরসভা!
+      spouseEducation: 'মাধ্যমিক', // widowed must be স্বামী নেই/ প্রযোজ্য নয়!
+      safetyNet: 'না', // mismatches selfMember safetyNet=হ্যাঁ!
+      cookingFuel: 'এলপিজি গ্যাস',
+      lpgUsage: '০ কেজি',
+      electricitySource: 'বিদ্যুৎ নেই',
+      assets_owned: ['বৈদ্যুতিক পাখা', 'মোবাইল ফোন'],
+      rooms: '2'
+    },
+    step9_members: [
+      { nameBn: 'আব্দুল হক', relation: 'পিতা', gender: 'পুরুষ', dob: `${now.getFullYear() - 25}-01-01`, maritalStatus: 'বিবাহিত', religion: 'ইসলাম', docType: 'nid', docNumber: '123456', safetyNet: 'হ্যাঁ', govCardType: '' } // invalid doc + father age gap < 13 + empty govCardType!
+    ],
+    step10_money: { food: -100, health: 600, education: 0, income: 2000, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 }, // negative bucket!
+    step11: { entryMobile: '01712345678', consentAgreed: false }
+  };
+
+  const bmAudit = authCtx.runBookmarkletFullHumanAudit(crossStepPayload);
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-APPLICANT-MINOR'), 'Exact calendar age must catch 17-year-old minor');
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-BRC-YEAR'), 'Step 1 BRC birth-year prefix mismatch must block');
+  assert.ok(bmAudit.warnings.some((w) => w.id === 'SUP-PERM-ADDRESS'), 'Step 4 permSame=false with empty permVillage must warn');
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-S6-OWNERSHIP') && bmAudit.auto_fixes.step6.ownership === 'নিজ', 'Widowed Step 6 ownership=স্বামী must block & auto-fix to নিজ');
+  assert.equal(bmAudit.auto_fixes.step6.bankName, 'বিকাশ', 'Step 5 MFS বিকাশ must auto-sync Step 6 bankName');
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-NOMINEE-DOC'), 'Invalid nominee doc length must block');
+  assert.ok(bmAudit.warnings.some((w) => w.id === 'SUP-NOMINEE-MINOR'), 'Minor nominee (<18) must warn');
+  assert.ok(bmAudit.warnings.some((w) => w.id === 'SUP-NOMINEE-SPOUSE'), 'Widowed applicant with nominee relation=স্বামী must warn');
+  assert.equal(bmAudit.auto_fixes.step8_eligibility.residenceLocation, 'পৌরসভা এলাকায়', 'Step 4 পৌরসভা must auto-fix Step 8 residenceLocation');
+  assert.equal(bmAudit.auto_fixes.step8_eligibility.spouseEducation, 'স্বামী নেই/ প্রযোজ্য নয়', 'Widowed Step 2 must auto-fix Step 8 spouseEducation');
+  assert.equal(bmAudit.auto_fixes.step8_eligibility.safetyNet, 'হ্যাঁ', 'Member safetyNet=হ্যাঁ must auto-fix Step 8 safetyNet');
+  assert.equal(bmAudit.auto_fixes.step8_eligibility.lpgUsage, '১২ কেজি', 'LPG fuel with 0 kg must auto-fix to ১২ কেজি');
+  assert.ok(bmAudit.warnings.some((w) => w.id === 'SUP-ELEC-ASSETS'), 'No-electricity with electric fan must warn');
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-SELF-GOVT-JOB'), 'selfMember housewife with govtJob=হ্যাঁ must block');
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-MEMBER-DOC'), 'Dependent member invalid doc length must block');
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-AGE-GAP'), 'Father age gap < 13 years must block');
+  assert.ok(bmAudit.warnings.some((w) => w.id === 'SUP-MEMBER-GOVCARD'), 'Member safetyNet=হ্যাঁ without govCardType must warn');
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-MONEY-2500'), 'Negative money bucket must block & rebalance');
+  assert.ok(bmAudit.blockers.some((b) => b.id === 'SUP-CONSENT'), 'Unchecked Step 11 consent must block');
+
+  // 3. Worker /api/supervisor-review strict auth + full Steps 1-11 prompt payload + Admin kill-switch
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  let capturedAiPromptBody = '';
+  const wCtx = createSandbox({
+    Response, Request, Headers, AbortController, crypto: globalThis.crypto, TextEncoder,
+    fetch: async (_url, init) => {
+      capturedAiPromptBody = String(init?.body || '');
+      return new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ approval_score: 70, risk_level: 'critical', summary_bn: 'ধাপ ১–১১ অসঙ্গতি পাওয়া গেছে', extra_warnings: [] }) }] } }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  vm.runInContext(modBody, wCtx, { filename: 'cloudflare/worker.js' });
+  const r2Store = new Map();
+  const mockR2 = {
+    get: async (k) => (r2Store.has(k) ? { etag: 'e1', json: async () => JSON.parse(r2Store.get(k)), text: async () => r2Store.get(k) } : null),
+    put: async (k, v) => { r2Store.set(k, typeof v === 'string' ? v : JSON.stringify(v)); return { etag: 'e2' }; },
+    delete: async (k) => { r2Store.delete(k); }
+  };
+  const prodEnv = {
+    FC_ENVIRONMENT: 'production',
+    FC_ADMIN_TOKEN: 'TEST_ADM_SECRET',
+    FC_COLLECTOR_ROOM_TOKENS: JSON.stringify({ 'FC-101': ['AUTH_TOK_101'] }),
+    GEMINI_API_KEY: 'AIzaTestKey',
+    FC_MEDIA: mockR2
+  };
+  const callSup = (hdrs = {}, bodyObj = { payload: crossStepPayload, context: { aiProvider: 'gemini_free' } }) =>
+    wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/supervisor-review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...hdrs },
+      body: JSON.stringify(bodyObj)
+    }), prodEnv, { waitUntil() {} });
+
+  // 3a. Unauthenticated & wrong token strictly rejected (403)
+  assert.equal((await callSup({})).status, 403);
+  assert.equal((await callSup({ 'x-fc-room': 'FC-101', 'x-collector-token': 'WRONG' })).status, 403);
+
+  // 3b. Authorized token succeeds (200), catches cross-step rules, and sends rich Steps 1-11 snapshot to AI model
+  const srvRes = await callSup({ 'x-fc-room': 'FC-101', 'x-collector-token': 'AUTH_TOK_101' });
+  assert.equal(srvRes.status, 200);
+  const srvJson = await srvRes.json();
+  assert.equal(srvJson.success, true);
+  assert.equal(srvJson.auto_fixes.step6.ownership, 'নিজ');
+  assert.equal(srvJson.auto_fixes.step8_eligibility.residenceLocation, 'পৌরসভা এলাকায়');
+  assert.equal(srvJson.auto_fixes.step8_eligibility.safetyNet, 'হ্যাঁ');
+  assert.equal(srvJson.auto_fixes.step8_eligibility.lpgUsage, '১২ কেজি');
+  assert.ok(capturedAiPromptBody.includes('step4_address') && capturedAiPromptBody.includes('step7_nominee') && capturedAiPromptBody.includes('selfMember'), 'AI Supervisor prompt must receive complete Steps 1-11 context');
+
+  // 3c. Admin remote kill-switch (PUT /api/admin/config features.aiSupervisor = false) returns 503 for non-admin immediately
+  const killPut = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/admin/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'TEST_ADM_SECRET' },
+    body: JSON.stringify({ config: { features: { aiSupervisor: false } } })
+  }), prodEnv, { waitUntil() {} });
+  assert.equal(killPut.status, 200);
+  const disabledSrvRes = await callSup({ 'x-fc-room': 'FC-101', 'x-collector-token': 'AUTH_TOK_101' });
+  assert.equal(disabledSrvRes.status, 503);
+});

@@ -4557,6 +4557,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   const tabBtns = Array.from(modal.querySelectorAll('.fc-bm-tab-btn'));
   const tabPanes = Array.from(modal.querySelectorAll('.fc-bm-pane'));
   function switchBmTab(tabName) {
+    if (tabName === 'supervisor' && typeof isBmSupervisorAuthorized === 'function' && !isBmSupervisorAuthorized()) {
+      tabName = 'scan';
+    }
     tabBtns.forEach(b => b.classList.toggle('active', b.dataset.bmTab === tabName));
     tabPanes.forEach(p => p.classList.toggle('active', p.dataset.bmPane === tabName));
     if (tabName === 'ai') {
@@ -5993,7 +5996,11 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
 
   function openAssistantModalForTab(opts = {}) {
     const o = (opts && typeof opts === 'object' && !opts.nodeType && typeof opts.preventDefault !== 'function') ? opts : {};
-    const requestedTab = (typeof o.initialTab === 'string' && o.initialTab) ? o.initialTab : 'scan';
+    let requestedTab = (typeof o.initialTab === 'string' && o.initialTab) ? o.initialTab : 'scan';
+    if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
+    if (requestedTab === 'supervisor' && typeof isBmSupervisorAuthorized === 'function' && !isBmSupervisorAuthorized()) {
+      requestedTab = 'scan';
+    }
     try {
       if (dock && dock.isConnected === false && document.body) document.body.appendChild(dock);
       if (modal && modal.isConnected === false && document.body) document.body.appendChild(modal);
@@ -6201,6 +6208,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       connectBmRoomEventStream(true);
       fetchRoomMessages(true);
       fetchTopQueueApplications(true);
+      if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
       if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(true);
       if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
       return true;
@@ -6278,6 +6286,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       connectBmRoomEventStream(true);
       fetchRoomMessages(true);
       fetchTopQueueApplications(true);
+      if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
       if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(true);
       if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
       return true;
@@ -6374,6 +6383,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       } catch (_) {}
       if (typeof clearActiveLockedApp === 'function') clearActiveLockedApp();
       if (typeof saveBmBrowserKv === 'function') saveBmBrowserKv('fc_ai_settings_v1', { savedApiKey: '', savedDeepSeekKey: '' }).catch(() => {});
+      if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
+      if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(true, { skipFetch: true });
+      if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
       renderBmCostCard();
       showToast('🔒 নিরাপদ লগআউট সম্পন্ন — সেশন, API কী ও সব ক্যাশ মুছে ফেলা হয়েছে!', 5000);
     });
@@ -22395,7 +22407,7 @@ ${JSON.stringify(sourceOnly)}`;
       window.__fcAdminKillSwitch = false;
       if (maintEl) maintEl.remove();
       if (dockEl && dockEl.style.display === 'none') dockEl.style.display = '';
-      if (qBarEl && qBarEl.style.display === 'none') qBarEl.style.display = '';
+      if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
     }
 
     // 2. Global Announcement Banner
@@ -22438,6 +22450,7 @@ ${JSON.stringify(sourceOnly)}`;
     if (cfg.ai && cfg.ai.forceProvider && cfg.ai.defaultProvider) {
       try { localStorage.setItem('fc_bm_ai_provider', cfg.ai.defaultProvider); } catch (_) {}
     }
+    if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
   }
 
   function reconcileBmRoomMetaVersions(metaObj = {}, isInitial = false) {
@@ -24223,6 +24236,7 @@ ${JSON.stringify(sourceOnly)}`;
       </div>
     `;
     document.body.appendChild(bar);
+    if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
 
     bar.querySelector('#fc-tq-toggle').addEventListener('click', () => {
       topQueueCollapsed = !topQueueCollapsed;
@@ -24460,6 +24474,7 @@ ${JSON.stringify(sourceOnly)}`;
   let cachedTopQueueSupLabel = '';
   let pendingTopQueueSupAuditHandle = null;
   function renderTopQueueBar(opts = {}) {
+    if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
     const bar = document.getElementById('fc-bm-top-queue-bar');
     if (!bar) return;
     const countPill = bar.querySelector('#fc-tq-count-pill');
@@ -25058,6 +25073,7 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (res && (res.status === 401 || res.status === 403)) {
       bmApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+      if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
       if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(true, { skipFetch: true });
       if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
       topQueueConnState = {
@@ -26346,8 +26362,12 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function isBmRoomFeatureAuthorized(targetRoom = '') {
-    const rm = normalizeRoomCode(targetRoom || (typeof roomCode !== 'undefined' ? roomCode : '') || 'FC-101');
-    if (typeof bmApiAuthBlockedRoom !== 'undefined' && bmApiAuthBlockedRoom && bmApiAuthBlockedRoom === rm) return false;
+    let fallbackRoom = 'FC-101';
+    try { if (typeof roomCode !== 'undefined' && roomCode) fallbackRoom = roomCode; } catch (_) {}
+    const rm = normalizeRoomCode(targetRoom || fallbackRoom);
+    try {
+      if (typeof bmApiAuthBlockedRoom !== 'undefined' && bmApiAuthBlockedRoom && bmApiAuthBlockedRoom === rm) return false;
+    } catch (_) {}
     if (typeof getBookmarkletApiHeaders !== 'function') return false;
     const hdrs = getBookmarkletApiHeaders(rm) || {};
     return Boolean(hdrs['x-device-session']);
@@ -26356,6 +26376,44 @@ ${JSON.stringify(sourceOnly)}`;
   function isBmSupervisorAuthorized(targetRoom = '') {
     if (typeof window !== 'undefined' && window.__fcDisableAiSupervisor === true) return false;
     return isBmRoomFeatureAuthorized(targetRoom);
+  }
+
+  function syncBmUnauthorizedUiVisibility() {
+    if (typeof document === 'undefined') return;
+    let rm = 'FC-101';
+    try { if (typeof roomCode !== 'undefined' && roomCode) rm = roomCode; } catch (_) {}
+    const roomAuth = isBmRoomFeatureAuthorized(rm);
+    const supAuth = isBmSupervisorAuthorized(rm);
+    const killOn = typeof window !== 'undefined' && window.__fcAdminKillSwitch === true;
+
+    const qBar = document.getElementById('fc-bm-top-queue-bar');
+    if (qBar) qBar.style.display = (roomAuth && !killOn) ? '' : 'none';
+    const supTopBtn = document.getElementById('fc-tq-btn-supervisor');
+    if (supTopBtn) supTopBtn.style.display = supAuth ? '' : 'none';
+
+    const tabsEl = document.getElementById('fc-bm-tabs');
+    const supTabBtn = tabsEl ? tabsEl.querySelector('[data-bm-tab="supervisor"]') : null;
+    if (supTabBtn) supTabBtn.style.display = supAuth ? '' : 'none';
+    if (tabsEl) tabsEl.style.gridTemplateColumns = supAuth ? 'repeat(5, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))';
+    const supPane = document.getElementById('fc-bm-supervisor-pane');
+    if (!supAuth && supPane && supPane.classList.contains('active') && typeof switchBmTab === 'function') {
+      switchBmTab('scan');
+    }
+
+    ['fc-bm-hdr-chat', 'fc-bm-chat-btn', 'fc-bm-house-dock-btn', 'fc-bm-backup-dock-btn', 'fc-bm-btn-flush-offline', 'fc-bm-log-card'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = roomAuth ? '' : 'none';
+    });
+    const restoreInp = document.getElementById('fc-bm-restore-nid-input');
+    const restoreCard = restoreInp && typeof restoreInp.closest === 'function' ? restoreInp.closest('.fc-bm-section-card') : null;
+    if (restoreCard) restoreCard.style.display = roomAuth ? '' : 'none';
+
+    if (!roomAuth) {
+      ['fc-bm-chat-modal', 'fc-bm-house-modal', 'fc-bm-tbl-export-modal', 'fc-bm-not-submitted-modal'].forEach((id) => {
+        const m = document.getElementById(id);
+        if (m) m.style.display = 'none';
+      });
+    }
   }
 
   function buildMergedBookmarkletPayload() {
@@ -31080,6 +31138,7 @@ ${JSON.stringify(sourceOnly)}`;
         if (sawAuthError) {
           bmApiAuthBlockedRoom = targetRoom;
           portalTableFailCount = Math.min(4, portalTableFailCount + 1);
+          if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
           enhancePortalApplicationsTable(true, { skipFetch: true });
           enhanceNotListedDialog();
         } else if (sawQuotaOrHardFail) {

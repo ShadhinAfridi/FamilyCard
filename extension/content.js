@@ -4733,11 +4733,36 @@
   }
 
   function isExtRoomFeatureAuthorized(targetRoom = '') {
-    const rm = normalizeRoomCode(targetRoom || (typeof roomCode !== 'undefined' ? roomCode : '') || 'FC-101');
-    if (typeof extApiAuthBlockedRoom !== 'undefined' && extApiAuthBlockedRoom && extApiAuthBlockedRoom === rm) return false;
+    let fallbackRoom = 'FC-101';
+    try { if (typeof roomCode !== 'undefined' && roomCode) fallbackRoom = roomCode; } catch (_) {}
+    const rm = normalizeRoomCode(targetRoom || fallbackRoom);
+    try {
+      if (typeof extApiAuthBlockedRoom !== 'undefined' && extApiAuthBlockedRoom && extApiAuthBlockedRoom === rm) return false;
+    } catch (_) {}
     if (typeof getExtApiHeaders !== 'function') return false;
     const hdrs = getExtApiHeaders(rm) || {};
     return Boolean(hdrs['x-device-session']);
+  }
+
+  function syncExtUnauthorizedUiVisibility() {
+    if (typeof document === 'undefined') return;
+    let rm = 'FC-101';
+    try { if (typeof roomCode !== 'undefined' && roomCode) rm = roomCode; } catch (_) {}
+    const roomAuth = isExtRoomFeatureAuthorized(rm);
+    const killOn = typeof window !== 'undefined' && window.__fcAdminKillSwitch === true;
+
+    const qBar = document.getElementById('fc-ext-top-queue-bar');
+    if (qBar) qBar.style.display = (roomAuth && !killOn) ? '' : 'none';
+    ['fc-chat-btn', 'fc-house-note-btn', 'fc-backup-btn'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = roomAuth ? '' : 'none';
+    });
+    if (!roomAuth) {
+      ['fc-chat-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-ext-tbl-export-modal', 'fc-ext-not-submitted-modal'].forEach((id) => {
+        const m = document.getElementById(id);
+        if (m) m.style.display = 'none';
+      });
+    }
   }
 
   let _lastAppliedExtRemoteCfgVer = 0;
@@ -4771,7 +4796,7 @@
       if (maintEl) maintEl.remove();
       if (badgeEl && badgeEl.style.display === 'none') badgeEl.style.display = '';
       if (cardEl && cardEl.style.display === 'none') cardEl.style.display = '';
-      if (qBarEl && qBarEl.style.display === 'none') qBarEl.style.display = '';
+      if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
     }
 
     const banId = 'fc-ext-admin-banner';
@@ -14940,6 +14965,7 @@
       </div>
     `;
     document.body.appendChild(bar);
+    if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
 
     bar.querySelector('#fc-etq-toggle').addEventListener('click', () => {
       extTopQueueCollapsed = !extTopQueueCollapsed;
@@ -14984,6 +15010,7 @@
   }
 
   function renderExtTopQueueBar() {
+    if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
     const bar = document.getElementById('fc-ext-top-queue-bar');
     if (!bar) return;
     const countPill = bar.querySelector('#fc-etq-count-pill');
@@ -15123,6 +15150,7 @@
     if (mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
     if (res && (res.status === 401 || res.status === 403)) {
       extApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+      if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
       renderExtTopQueueBar();
       if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(true, { skipFetch: true });
       if (typeof enhanceExtNotListedDialog === 'function') enhanceExtNotListedDialog();
@@ -15761,6 +15789,7 @@
         if (sawAuthError) {
           extApiAuthBlockedRoom = targetRoom;
           extPortalTableFailCount = Math.min(4, extPortalTableFailCount + 1);
+          if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
           enhanceExtPortalApplicationsTable(true, { skipFetch: true });
           enhanceExtNotListedDialog();
         } else if (sawQuotaOrHardFail) {

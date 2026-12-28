@@ -1514,4 +1514,98 @@ test('[SECURITY] Unauthorized Users Ignore ALL Yesterday & Today Updates (Portal
   // Verify extension getPrimaryApplicantNid no longer contains stray fillExtNotListedEntryDialog reference
   const extGetNid = extractDeclCode(extSrc, ['getPrimaryApplicantNid']);
   assert.ok(!extGetNid.includes('fillExtNotListedEntryDialog'), 'getPrimaryApplicantNid must not contain stray Not-Listed dialog fill code');
+
+  // --- 3. Hide ALL unauthorized UI tabs, Top Queue Bar, Supervisor Tab & Server Dock Buttons (Bookmarklet + Extension) ---
+  const mkEl = (extra = {}) => ({ style: { display: '' }, classList: makeClassList(extra.classes || []), ...extra });
+  const bmRestoreCard = mkEl();
+  const bmSupTabBtn = mkEl();
+  const bmTabsEl = mkEl({ querySelector: (s) => (s.includes('supervisor') ? bmSupTabBtn : null) });
+  const bmUiEls = {
+    'fc-bm-top-queue-bar': mkEl(),
+    'fc-tq-btn-supervisor': mkEl(),
+    'fc-bm-tabs': bmTabsEl,
+    'fc-bm-supervisor-pane': mkEl({ classes: ['active'] }),
+    'fc-bm-hdr-chat': mkEl(),
+    'fc-bm-chat-btn': mkEl(),
+    'fc-bm-house-dock-btn': mkEl(),
+    'fc-bm-backup-dock-btn': mkEl(),
+    'fc-bm-btn-flush-offline': mkEl(),
+    'fc-bm-log-card': mkEl(),
+    'fc-bm-restore-nid-input': mkEl({ closest: () => bmRestoreCard }),
+    'fc-bm-chat-modal': mkEl({ style: { display: 'flex' } }),
+    'fc-bm-house-modal': mkEl({ style: { display: 'flex' } }),
+    'fc-bm-tbl-export-modal': mkEl({ style: { display: 'flex' } }),
+    'fc-bm-not-submitted-modal': mkEl({ style: { display: 'flex' } }),
+  };
+  let switchedTabTo = '';
+  const bmVisCtx = createSandbox({
+    roomCode: 'FC-101',
+    bmApiAuthBlockedRoom: '',
+    window: { __fcDisableAiSupervisor: false, __fcAdminKillSwitch: false },
+    getBookmarkletApiHeaders: () => ({ 'x-fc-room': 'FC-101' }),
+    switchBmTab: (t) => { switchedTabTo = t; bmUiEls['fc-bm-supervisor-pane'].classList.remove('active'); },
+    document: { getElementById: (id) => bmUiEls[id] || null },
+  });
+  vm.runInContext(extractDeclCode(bmSrc, [
+    'normalizeRoomCode',
+    'isBmRoomFeatureAuthorized',
+    'isBmSupervisorAuthorized',
+    'syncBmUnauthorizedUiVisibility',
+  ]), bmVisCtx);
+
+  bmVisCtx.syncBmUnauthorizedUiVisibility();
+  assert.equal(bmUiEls['fc-bm-top-queue-bar'].style.display, 'none', 'Top Queue Bar must be hidden for unauthorized user');
+  assert.equal(bmUiEls['fc-tq-btn-supervisor'].style.display, 'none', 'Top Supervisor button must be hidden');
+  assert.equal(bmSupTabBtn.style.display, 'none', 'Supervisor modal tab must be hidden');
+  assert.equal(bmTabsEl.style.gridTemplateColumns, 'repeat(4, minmax(0, 1fr))', 'Remaining 4 tabs must rebalance cleanly');
+  assert.equal(switchedTabTo, 'scan', 'Active supervisor pane must redirect to scan tab');
+  for (const id of ['fc-bm-hdr-chat', 'fc-bm-chat-btn', 'fc-bm-house-dock-btn', 'fc-bm-backup-dock-btn', 'fc-bm-btn-flush-offline', 'fc-bm-log-card', 'fc-bm-chat-modal', 'fc-bm-house-modal', 'fc-bm-tbl-export-modal', 'fc-bm-not-submitted-modal']) {
+    assert.equal(bmUiEls[id].style.display, 'none', `${id} must be hidden when unauthorized`);
+  }
+  assert.equal(bmRestoreCard.style.display, 'none', 'DB backup restore card must be hidden when unauthorized');
+
+  // Once authorized, all room tabs/buttons reappear immediately
+  bmVisCtx.getBookmarkletApiHeaders = () => ({ 'x-fc-room': 'FC-101', 'x-device-session': 'valid-sess' });
+  bmVisCtx.syncBmUnauthorizedUiVisibility();
+  assert.equal(bmUiEls['fc-bm-top-queue-bar'].style.display, '');
+  assert.equal(bmSupTabBtn.style.display, '');
+  assert.equal(bmTabsEl.style.gridTemplateColumns, 'repeat(5, minmax(0, 1fr))');
+  assert.equal(bmUiEls['fc-bm-chat-btn'].style.display, '');
+  assert.equal(bmRestoreCard.style.display, '');
+
+  // Extension UI visibility parity
+  const extUiEls = {
+    'fc-ext-top-queue-bar': mkEl(),
+    'fc-chat-btn': mkEl(),
+    'fc-house-note-btn': mkEl(),
+    'fc-backup-btn': mkEl(),
+    'fc-chat-modal': mkEl({ style: { display: 'flex' } }),
+    'fc-ext-house-modal': mkEl({ style: { display: 'flex' } }),
+    'fc-house-note-modal': mkEl({ style: { display: 'flex' } }),
+    'fc-ext-tbl-export-modal': mkEl({ style: { display: 'flex' } }),
+    'fc-ext-not-submitted-modal': mkEl({ style: { display: 'flex' } }),
+  };
+  const extVisCtx = createSandbox({
+    roomCode: 'FC-101',
+    extApiAuthBlockedRoom: '',
+    window: { __fcAdminKillSwitch: false },
+    getExtApiHeaders: () => ({ 'x-fc-room': 'FC-101' }),
+    document: { getElementById: (id) => extUiEls[id] || null },
+  });
+  vm.runInContext(extractDeclCode(extSrc, [
+    'normalizeRoomCode',
+    'isExtRoomFeatureAuthorized',
+    'syncExtUnauthorizedUiVisibility',
+  ]), extVisCtx);
+
+  extVisCtx.syncExtUnauthorizedUiVisibility();
+  for (const id of Object.keys(extUiEls)) {
+    assert.equal(extUiEls[id].style.display, 'none', `Extension ${id} must be hidden when unauthorized`);
+  }
+  extVisCtx.getExtApiHeaders = () => ({ 'x-fc-room': 'FC-101', 'x-device-session': 'valid-sess' });
+  extVisCtx.syncExtUnauthorizedUiVisibility();
+  assert.equal(extUiEls['fc-ext-top-queue-bar'].style.display, '');
+  assert.equal(extUiEls['fc-chat-btn'].style.display, '');
+  assert.equal(extUiEls['fc-house-note-btn'].style.display, '');
+  assert.equal(extUiEls['fc-backup-btn'].style.display, '');
 });

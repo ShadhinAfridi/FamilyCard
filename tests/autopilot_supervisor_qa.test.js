@@ -1188,6 +1188,7 @@ test('[SECURITY + QA] AI-Powered Supervisor v4: strict token-only auth (client +
     'parseBmStepNum',
     'scopeBmAutoFixes',
     'scopeBmAuditToStep',
+    'isBmRoomFeatureAuthorized',
     'isBmSupervisorAuthorized',
     'runBookmarkletFullHumanAudit',
     'applyBmPageAutoFixToPortal',
@@ -1369,4 +1370,148 @@ test('[SECURITY + QA] AI-Powered Supervisor v4: strict token-only auth (client +
   assert.equal(killPut.status, 200);
   const disabledSrvRes = await callSup({ 'x-fc-room': 'FC-101', 'x-collector-token': 'AUTH_TOK_101' });
   assert.equal(disabledSrvRes.status, 503);
+});
+
+test('[SECURITY] Unauthorized Users Ignore ALL Yesterday & Today Updates (Portal Tables, CSV Export, 18+ Not-Submitted, Not-Listed Scanner, AI Supervisor) in Bookmarklet & Extension', async () => {
+  const extSrc = fs.readFileSync(path.join(ROOT, 'extension/content.js'), 'utf8');
+
+  // --- 1. Bookmarklet unauthorized lockout + DOM cleanup ---
+  let bmFetchCount = 0;
+  let bmRemovedIds = [];
+  let bmModals = {
+    'fc-bm-tbl-export-modal': { style: { display: 'flex' } },
+    'fc-bm-not-submitted-modal': { style: { display: 'flex' } },
+  };
+  let bmCreatedEls = 0;
+  const makeRemovable = (id) => ({ id, remove: () => bmRemovedIds.push(id), classList: makeClassList(['fc-bm-tbl-row-hidden']), dataset: { fcTblSig: 'old' } });
+  const bmAuthCtx = createSandbox({
+    roomCode: 'FC-101',
+    bmApiAuthBlockedRoom: '',
+    window: { __fcDisableAiSupervisor: false },
+    portalTableHousesCache: { houses: [], cards: [], room: '', fetchedAtMs: 0 },
+    portalTableAllAppsCache: { apps: [], room: '', fetchedAtMs: 0 },
+    portalTableLastAttemptMs: 0,
+    portalTableFailCount: 0,
+    portalTableHousesPromise: null,
+    getBookmarkletApiHeaders: () => ({ 'x-fc-room': 'FC-101' }), // NO x-device-session!
+    isBmApiPausedForRoom: () => false,
+    fetchBookmarkletApi: async () => { bmFetchCount++; return { ok: true, status: 200, json: async () => ({}) }; },
+    callAppsApi: async () => { bmFetchCount++; return { ok: true, status: 200, json: {} }; },
+    detectPortalListPageContext: () => ({ listType: 'drafts', tableEl: {}, wrapEl: {} }),
+    getActiveNotListedDialog: () => ({ querySelector: () => ({ querySelector: () => null }) }),
+    ensurePortalTableStyles: () => { bmCreatedEls++; },
+    document: {
+      hidden: false,
+      body: { appendChild: () => { bmCreatedEls++; } },
+      createElement: () => { bmCreatedEls++; return { style: {}, querySelector: () => ({}) }; },
+      getElementById: (id) => bmModals[id] || null,
+      querySelectorAll: (sel) => {
+        if (sel.includes('#fc-bm-tbl-summary-bar')) return [makeRemovable('fc-bm-tbl-summary-bar'), makeRemovable('data-fc-tbl-col')];
+        if (sel.includes('#fc-bm-not-listed-toolbar')) return [makeRemovable('fc-bm-not-listed-toolbar')];
+        return [];
+      },
+    },
+  });
+  vm.runInContext(extractDeclCode(bmSrc, [
+    'normalizeRoomCode',
+    'isBmRoomFeatureAuthorized',
+    'isBmSupervisorAuthorized',
+    'openNotSubmitted18PlusModal',
+    'fillNotListedEntryDialog',
+    'enhanceNotListedDialog',
+    'openPortalCsvExportModal',
+    'fetchPortalTableServerData',
+    'enhancePortalApplicationsTable',
+  ]), bmAuthCtx);
+
+  assert.equal(bmAuthCtx.isBmRoomFeatureAuthorized('FC-101'), false);
+  assert.equal(bmAuthCtx.isBmSupervisorAuthorized('FC-101'), false);
+  assert.equal(bmAuthCtx.enhancePortalApplicationsTable(true), false, 'Portal table overlay must be ignored when unauthorized');
+  assert.ok(bmRemovedIds.includes('fc-bm-tbl-summary-bar') && bmRemovedIds.includes('data-fc-tbl-col'), 'Previously injected table bar/columns must be cleaned up');
+  assert.equal(bmModals['fc-bm-tbl-export-modal'].style.display, 'none', 'Export modal must be hidden when unauthorized');
+  assert.equal(bmModals['fc-bm-not-submitted-modal'].style.display, 'none', '18+ Not-Submitted modal must be hidden when unauthorized');
+  await bmAuthCtx.fetchPortalTableServerData(true);
+  bmAuthCtx.openPortalCsvExportModal();
+  bmAuthCtx.openNotSubmitted18PlusModal();
+  assert.equal(bmAuthCtx.enhanceNotListedDialog(), false, 'Not-Listed dialog scanner toolbar must be ignored when unauthorized');
+  assert.ok(bmRemovedIds.includes('fc-bm-not-listed-toolbar'), 'Pre-existing Not-Listed toolbar must be removed');
+  assert.equal(bmAuthCtx.fillNotListedEntryDialog({ name_bn: 'টেস্ট', doc_number: '1234567890' }), 0, 'Not-Listed auto-fill must be ignored when unauthorized');
+  assert.equal(bmFetchCount, 0, 'Unauthorized user must trigger ZERO table/server API fetches');
+  assert.equal(bmCreatedEls, 0, 'Unauthorized user must create ZERO modal/style DOM elements');
+
+  // Authorized session unlocks room features; Admin aiSupervisor=false disables only supervisor, NOT portal tables/CSV
+  bmAuthCtx.getBookmarkletApiHeaders = () => ({ 'x-fc-room': 'FC-101', 'x-device-session': 'valid-sess-token' });
+  assert.equal(bmAuthCtx.isBmRoomFeatureAuthorized('FC-101'), true);
+  assert.equal(bmAuthCtx.isBmSupervisorAuthorized('FC-101'), true);
+  bmAuthCtx.window.__fcDisableAiSupervisor = true;
+  assert.equal(bmAuthCtx.isBmSupervisorAuthorized('FC-101'), false, 'Admin kill-switch must still block AI Supervisor');
+  assert.equal(bmAuthCtx.isBmRoomFeatureAuthorized('FC-101'), true, 'Admin AI Supervisor kill-switch must not break authorized portal tables/CSV');
+  bmAuthCtx.bmApiAuthBlockedRoom = 'FC-101';
+  assert.equal(bmAuthCtx.isBmRoomFeatureAuthorized('FC-101'), false, '403 circuit breaker must immediately re-lock all yesterday/today features');
+
+  // --- 2. Chrome Extension unauthorized lockout + DOM cleanup ---
+  let extFetchCount = 0;
+  let extRemovedIds = [];
+  let extModals = {
+    'fc-ext-tbl-export-modal': { style: { display: 'flex' } },
+    'fc-ext-not-submitted-modal': { style: { display: 'flex' } },
+  };
+  let extCreatedEls = 0;
+  const makeExtRemovable = (id) => ({ id, remove: () => extRemovedIds.push(id), classList: makeClassList(['fc-ext-tbl-hidden']), dataset: { fcExtSig: 'old' } });
+  const extAuthCtx = createSandbox({
+    roomCode: 'FC-101',
+    extApiAuthBlockedRoom: '',
+    extPortalHousesCache: { houses: [], cards: [], room: '', fetchedAtMs: 0 },
+    extPortalAllAppsCache: { apps: [], room: '', fetchedAtMs: 0 },
+    extPortalTableLastAttemptMs: 0,
+    extPortalTableFailCount: 0,
+    extPortalTablePromise: null,
+    getExtApiHeaders: () => ({ 'x-fc-room': 'FC-101' }), // NO x-device-session!
+    isExtApiPausedForRoom: () => false,
+    callExtHousesApi: async () => { extFetchCount++; return { ok: true, status: 200, json: {} }; },
+    callExtAppsApi: async () => { extFetchCount++; return { ok: true, status: 200, json: {} }; },
+    detectExtPortalListContext: () => ({ listType: 'drafts', tableEl: {}, wrapEl: {} }),
+    getActiveExtNotListedDialog: () => ({ querySelector: () => ({ querySelector: () => null }) }),
+    ensureExtPortalTableStyles: () => { extCreatedEls++; },
+    document: {
+      hidden: false,
+      body: { appendChild: () => { extCreatedEls++; } },
+      createElement: () => { extCreatedEls++; return { style: {}, querySelector: () => ({}) }; },
+      getElementById: (id) => extModals[id] || null,
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        if (sel.includes('#fc-ext-tbl-summary-bar')) return [makeExtRemovable('fc-ext-tbl-summary-bar'), makeExtRemovable('data-fc-tbl-col')];
+        if (sel.includes('#fc-ext-not-listed-toolbar')) return [makeExtRemovable('fc-ext-not-listed-toolbar')];
+        return [];
+      },
+    },
+  });
+  vm.runInContext(extractDeclCode(extSrc, [
+    'normalizeRoomCode',
+    'isExtRoomFeatureAuthorized',
+    'fetchExtPortalTableServerData',
+    'enhanceExtPortalApplicationsTable',
+    'openExtPortalCsvExportModal',
+    'fillExtNotListedEntryDialog',
+    'enhanceExtNotListedDialog',
+    'openExtNotSubmitted18PlusModal',
+  ]), extAuthCtx);
+
+  assert.equal(extAuthCtx.isExtRoomFeatureAuthorized('FC-101'), false);
+  assert.equal(extAuthCtx.enhanceExtPortalApplicationsTable(true), false);
+  assert.ok(extRemovedIds.includes('fc-ext-tbl-summary-bar'));
+  assert.equal(extModals['fc-ext-tbl-export-modal'].style.display, 'none');
+  assert.equal(extModals['fc-ext-not-submitted-modal'].style.display, 'none');
+  await extAuthCtx.fetchExtPortalTableServerData(true);
+  extAuthCtx.openExtPortalCsvExportModal();
+  extAuthCtx.openExtNotSubmitted18PlusModal();
+  assert.equal(extAuthCtx.enhanceExtNotListedDialog(), false);
+  assert.ok(extRemovedIds.includes('fc-ext-not-listed-toolbar'));
+  assert.equal(extAuthCtx.fillExtNotListedEntryDialog({ name_bn: 'টেস্ট', doc_number: '1234567890' }), 0);
+  assert.equal(extFetchCount, 0);
+  assert.equal(extCreatedEls, 0);
+
+  // Verify extension getPrimaryApplicantNid no longer contains stray fillExtNotListedEntryDialog reference
+  const extGetNid = extractDeclCode(extSrc, ['getPrimaryApplicantNid']);
+  assert.ok(!extGetNid.includes('fillExtNotListedEntryDialog'), 'getPrimaryApplicantNid must not contain stray Not-Listed dialog fill code');
 });

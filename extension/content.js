@@ -4047,7 +4047,7 @@
 
         showModalOcrWarnings(warnings);
 
-        const activeExtNlDlg = typeof getActiveExtNotListedDialog === 'function' ? getActiveExtNotListedDialog() : null;
+        const activeExtNlDlg = (typeof isExtRoomFeatureAuthorized !== 'function' || isExtRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) && typeof getActiveExtNotListedDialog === 'function' ? getActiveExtNotListedDialog() : null;
         if (activeExtNlDlg) {
           data._scanned_from_image = true;
           lastExtractedData = data;
@@ -4730,6 +4730,14 @@
     if (extApiAuthBlockedRoom && extApiAuthBlockedRoom === norm) return true;
     if (Date.now() < extApiQuotaBackoffUntilMs) return true;
     return false;
+  }
+
+  function isExtRoomFeatureAuthorized(targetRoom = '') {
+    const rm = normalizeRoomCode(targetRoom || (typeof roomCode !== 'undefined' ? roomCode : '') || 'FC-101');
+    if (typeof extApiAuthBlockedRoom !== 'undefined' && extApiAuthBlockedRoom && extApiAuthBlockedRoom === rm) return false;
+    if (typeof getExtApiHeaders !== 'function') return false;
+    const hdrs = getExtApiHeaders(rm) || {};
+    return Boolean(hdrs['x-device-session']);
   }
 
   let _lastAppliedExtRemoteCfgVer = 0;
@@ -5989,7 +5997,7 @@
     let filledCount = 0;
 
     try {
-      const activeExtNlDlg = typeof getActiveExtNotListedDialog === 'function' ? getActiveExtNotListedDialog() : null;
+      const activeExtNlDlg = (typeof isExtRoomFeatureAuthorized !== 'function' || isExtRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) && typeof getActiveExtNotListedDialog === 'function' ? getActiveExtNotListedDialog() : null;
       if (activeExtNlDlg) {
         const nlCount = fillExtNotListedEntryDialog(data, activeExtNlDlg, { overwriteExisting });
         return nlCount > 0;
@@ -6845,11 +6853,6 @@
   function getPrimaryApplicantNid(backupData = null) {
     let domNid = '';
     try {
-      const activeExtNlDlg = typeof getActiveExtNotListedDialog === 'function' ? getActiveExtNotListedDialog() : null;
-      if (activeExtNlDlg) {
-        const nlCount = fillExtNotListedEntryDialog(data, activeExtNlDlg, { overwriteExisting });
-        return nlCount > 0;
-      }
       const tab0 = document.querySelector('[data-family-card-tab="0"]');
       if (tab0) {
         const entries = collectTabFieldEntries(tab0);
@@ -14951,7 +14954,9 @@
     });
     bar.querySelectorAll('[data-etq-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        extTopQueueFilter = btn.getAttribute('data-etq-filter') || 'queued';
+        const nextF = btn.getAttribute('data-etq-filter') || 'queued';
+        if (nextF === 'not_submitted_18' && typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(roomCode)) return;
+        extTopQueueFilter = nextF;
         if (extTopQueueFilter === 'not_submitted_18' && typeof fetchExtPortalTableServerData === 'function') {
           fetchExtPortalTableServerData(false).then(() => renderExtTopQueueBar()).catch(() => {});
         }
@@ -14960,7 +14965,7 @@
     });
     bar.querySelector('#fc-etq-chips').addEventListener('click', (e) => {
       const openNsBtn = e.target.closest('[data-etq-open-ns18]');
-      if (openNsBtn) { e.preventDefault(); e.stopPropagation(); if (typeof openExtNotSubmitted18PlusModal === 'function') openExtNotSubmitted18PlusModal(); return; }
+      if (openNsBtn) { e.preventDefault(); e.stopPropagation(); if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(roomCode)) return; if (typeof openExtNotSubmitted18PlusModal === 'function') openExtNotSubmitted18PlusModal(); return; }
       if (e.target.closest('a[data-etq-map]')) { e.stopPropagation(); return; }
       const chip = e.target.closest('[data-etq-appid]');
       if (!chip) return;
@@ -14987,10 +14992,14 @@
     const mismatchBanner = bar.querySelector('#fc-etq-mismatch-banner');
     const chipsWrap = bar.querySelector('#fc-etq-chips');
 
+    const extFeatAuth = typeof isExtRoomFeatureAuthorized !== 'function' || isExtRoomFeatureAuthorized(roomCode);
+    if (!extFeatAuth && extTopQueueFilter === 'not_submitted_18') extTopQueueFilter = 'queued';
     const queuedCount = extTopQueueApps.filter((a) => a.queueStatus === 'queued').length;
     if (countPill) countPill.textContent = toBnDigits(queuedCount);
     bar.querySelectorAll('[data-etq-filter]').forEach((b) => {
-      b.classList.toggle('primary', b.getAttribute('data-etq-filter') === extTopQueueFilter);
+      const fk = b.getAttribute('data-etq-filter');
+      if (fk === 'not_submitted_18') b.style.display = extFeatAuth ? '' : 'none';
+      b.classList.toggle('primary', fk === extTopQueueFilter);
     });
 
     if (activeLockedApp) {
@@ -15114,6 +15123,9 @@
     if (mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
     if (res && (res.status === 401 || res.status === 403)) {
       extApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+      renderExtTopQueueBar();
+      if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(true, { skipFetch: true });
+      if (typeof enhanceExtNotListedDialog === 'function') enhanceExtNotListedDialog();
       return;
     }
     if (!res || res.status === 405 || res.status === 429 || (res.ok && !res.json)) {
@@ -15682,6 +15694,7 @@
 
   async function fetchExtPortalTableServerData(forceRefresh = false) {
     const targetRoom = normalizeRoomCode(roomCode || 'FC-101');
+    if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(targetRoom)) return;
     if (document.hidden && !forceRefresh) return;
     if (isExtApiPausedForRoom(targetRoom, forceRefresh)) return;
     const now = Date.now();
@@ -15748,6 +15761,8 @@
         if (sawAuthError) {
           extApiAuthBlockedRoom = targetRoom;
           extPortalTableFailCount = Math.min(4, extPortalTableFailCount + 1);
+          enhanceExtPortalApplicationsTable(true, { skipFetch: true });
+          enhanceExtNotListedDialog();
         } else if (sawQuotaOrHardFail) {
           extPortalTableFailCount = Math.min(4, extPortalTableFailCount + 1);
           extApiQuotaBackoffUntilMs = Date.now() + 60000;
@@ -16028,6 +16043,16 @@
   }
 
   function enhanceExtPortalApplicationsTable(forceRedraw = false, opts = {}) {
+    if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
+      document.querySelectorAll('#fc-ext-tbl-summary-bar, [data-fc-tbl-col="1"]').forEach((el) => el.remove());
+      document.querySelectorAll('tr.fc-ext-tbl-hidden').forEach((tr) => tr.classList.remove('fc-ext-tbl-hidden'));
+      document.querySelectorAll('tr[data-fc-ext-sig]').forEach((tr) => delete tr.dataset.fcExtSig);
+      ['fc-ext-tbl-export-modal', 'fc-ext-not-submitted-modal'].forEach((id) => {
+        const m = document.getElementById(id);
+        if (m) m.style.display = 'none';
+      });
+      return false;
+    }
     // If the Bookmarklet already enhanced this table, avoid duplicate injection
     if (document.querySelector('.fc-bm-tbl-summary-bar')) return false;
     const ctx = detectExtPortalListContext(document);
@@ -16575,6 +16600,11 @@
   }
 
   function openExtPortalCsvExportModal() {
+    if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
+      const m = document.getElementById('fc-ext-tbl-export-modal');
+      if (m) m.style.display = 'none';
+      return;
+    }
     let modal = document.getElementById('fc-ext-tbl-export-modal');
     if (!modal) {
       modal = document.createElement('div');
@@ -16741,6 +16771,7 @@
   }
 
   function fillExtNotListedEntryDialog(rawData, dialogEl = null, opts = {}) {
+    if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) return 0;
     const dlg = dialogEl || getActiveExtNotListedDialog();
     if (!dlg || !rawData) return 0;
     const data = typeof normalizeApplicantPayload === 'function' ? normalizeApplicantPayload(rawData) : rawData;
@@ -16782,6 +16813,10 @@
   }
 
   function enhanceExtNotListedDialog() {
+    if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
+      document.querySelectorAll('#fc-ext-not-listed-toolbar').forEach((el) => el.remove());
+      return false;
+    }
     const dlg = getActiveExtNotListedDialog();
     if (!dlg) return false;
     const form = dlg.querySelector('form.v-form, form');
@@ -16943,6 +16978,11 @@
   }
 
   function openExtNotSubmitted18PlusModal() {
+    if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
+      const m = document.getElementById('fc-ext-not-submitted-modal');
+      if (m) m.style.display = 'none';
+      return;
+    }
     ensureExtPortalTableStyles();
     let modal = document.getElementById('fc-ext-not-submitted-modal');
     if (!modal) {

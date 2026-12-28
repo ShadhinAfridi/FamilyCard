@@ -6201,6 +6201,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       connectBmRoomEventStream(true);
       fetchRoomMessages(true);
       fetchTopQueueApplications(true);
+      if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(true);
+      if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
       return true;
     } catch (error) {
       if (typeof showToast === 'function') showToast(error?.message || 'পেয়ারিং ব্যর্থ হয়েছে');
@@ -6276,6 +6278,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       connectBmRoomEventStream(true);
       fetchRoomMessages(true);
       fetchTopQueueApplications(true);
+      if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(true);
+      if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
       return true;
     } catch (error) {
       if (statusEl) {
@@ -8468,7 +8472,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
       showModalOcrWarnings(bmWarnings);
 
-      const activeNotListedDlg = typeof getActiveNotListedDialog === 'function' ? getActiveNotListedDialog() : null;
+      const activeNotListedDlg = (typeof isBmRoomFeatureAuthorized !== 'function' || isBmRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) && typeof getActiveNotListedDialog === 'function' ? getActiveNotListedDialog() : null;
       if (activeNotListedDlg) {
         data._scanned_from_image = true;
         const normMobNl = normalizeMobileNumber(document.getElementById('fc-bm-mobile')?.value?.trim() || data.mobile_number || '');
@@ -13766,7 +13770,7 @@ ${JSON.stringify(sourceOnly)}`;
     let filledCount = 0;
     const runFill = (async () => {
     try {
-      const activeNotListedDlg = typeof getActiveNotListedDialog === 'function' ? getActiveNotListedDialog() : null;
+      const activeNotListedDlg = (typeof isBmRoomFeatureAuthorized !== 'function' || isBmRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) && typeof getActiveNotListedDialog === 'function' ? getActiveNotListedDialog() : null;
       if (activeNotListedDlg) {
         const nlCount = fillNotListedEntryDialog(data, activeNotListedDlg, { overwriteExisting, respectUserOnly });
         return nlCount > 0;
@@ -24287,7 +24291,11 @@ ${JSON.stringify(sourceOnly)}`;
     });
     bar.querySelectorAll('[data-tq-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        topQueueFilter = btn.getAttribute('data-tq-filter') || 'queued';
+        const nextF = btn.getAttribute('data-tq-filter') || 'queued';
+        if (nextF === 'not_submitted_18' && typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(roomCode)) {
+          return;
+        }
+        topQueueFilter = nextF;
         if (topQueueFilter === 'not_submitted_18' && typeof fetchPortalTableServerData === 'function') {
           fetchPortalTableServerData(false).then(() => renderTopQueueBar({ skipSupervisorAudit: true })).catch(() => {});
         }
@@ -24299,6 +24307,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (openNsModalBtn) {
         e.preventDefault();
         e.stopPropagation();
+        if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(roomCode)) return;
         if (typeof openNotSubmitted18PlusModal === 'function') openNotSubmitted18PlusModal();
         return;
       }
@@ -24306,6 +24315,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (dlNsCsvBtn) {
         e.preventDefault();
         e.stopPropagation();
+        if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(roomCode)) return;
         if (typeof collectNotSubmitted18PlusApps === 'function' && typeof buildNotSubmitted18PlusCsv === 'function') {
           const snap = typeof getPortalTableServerSnapshot === 'function' ? getPortalTableServerSnapshot() : { apps: topQueueApps, houses: [], cards: [] };
           const items = collectNotSubmitted18PlusApps(snap.apps, snap.houses, snap.cards, portalScrapedListsCache);
@@ -24592,8 +24602,10 @@ ${JSON.stringify(sourceOnly)}`;
     }
 
     let ns18List = [];
+    const roomFeatAuth = typeof isBmRoomFeatureAuthorized !== 'function' || isBmRoomFeatureAuthorized(roomCode);
+    if (!roomFeatAuth && topQueueFilter === 'not_submitted_18') topQueueFilter = 'queued';
     try {
-      if (typeof collectNotSubmitted18PlusApps === 'function') {
+      if (roomFeatAuth && typeof collectNotSubmitted18PlusApps === 'function') {
         const snap = typeof getPortalTableServerSnapshot === 'function'
           ? getPortalTableServerSnapshot()
           : { apps: topQueueApps || [], houses: [], cards: [] };
@@ -24607,6 +24619,7 @@ ${JSON.stringify(sourceOnly)}`;
       const fKey = b.getAttribute('data-tq-filter');
       b.classList.toggle('primary', fKey === topQueueFilter);
       if (fKey === 'not_submitted_18') {
+        b.style.display = roomFeatAuth ? '' : 'none';
         const nsCnt = ns18List.length;
         b.textContent = nsCnt > 0 ? `⏳ জমা বাকি ১৮+ (${toBnDigits(nsCnt)})` : '⏳ জমা বাকি (১৮+)';
         b.classList.toggle('warn', nsCnt > 0 && fKey !== topQueueFilter);
@@ -25045,6 +25058,8 @@ ${JSON.stringify(sourceOnly)}`;
     }
     if (res && (res.status === 401 || res.status === 403)) {
       bmApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+      if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(true, { skipFetch: true });
+      if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
       topQueueConnState = {
         state: 'auth_required',
         statusCode: res.status,
@@ -26330,13 +26345,17 @@ ${JSON.stringify(sourceOnly)}`;
     }
   }
 
-  function isBmSupervisorAuthorized(targetRoom = '') {
-    if (typeof window !== 'undefined' && window.__fcDisableAiSupervisor === true) return false;
+  function isBmRoomFeatureAuthorized(targetRoom = '') {
     const rm = normalizeRoomCode(targetRoom || (typeof roomCode !== 'undefined' ? roomCode : '') || 'FC-101');
     if (typeof bmApiAuthBlockedRoom !== 'undefined' && bmApiAuthBlockedRoom && bmApiAuthBlockedRoom === rm) return false;
     if (typeof getBookmarkletApiHeaders !== 'function') return false;
     const hdrs = getBookmarkletApiHeaders(rm) || {};
     return Boolean(hdrs['x-device-session']);
+  }
+
+  function isBmSupervisorAuthorized(targetRoom = '') {
+    if (typeof window !== 'undefined' && window.__fcDisableAiSupervisor === true) return false;
+    return isBmRoomFeatureAuthorized(targetRoom);
   }
 
   function buildMergedBookmarkletPayload() {
@@ -29991,6 +30010,11 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function openNotSubmitted18PlusModal() {
+    if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
+      const m = document.getElementById('fc-bm-not-submitted-modal');
+      if (m) m.style.display = 'none';
+      return;
+    }
     ensurePortalTableStyles();
     let modal = document.getElementById('fc-bm-not-submitted-modal');
     if (!modal) {
@@ -30236,6 +30260,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function fillNotListedEntryDialog(rawData, dialogEl = null, opts = {}) {
+    if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) return 0;
     const dlg = dialogEl || getActiveNotListedDialog();
     if (!dlg || !rawData) return 0;
     const data = typeof normalizeApplicantPayload === 'function' ? normalizeApplicantPayload(rawData) : rawData;
@@ -30304,6 +30329,10 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function enhanceNotListedDialog() {
+    if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
+      document.querySelectorAll('#fc-bm-not-listed-toolbar').forEach((el) => el.remove());
+      return false;
+    }
     const dlg = getActiveNotListedDialog();
     if (!dlg) return false;
     const form = dlg.querySelector('form.v-form, form');
@@ -30647,6 +30676,11 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function openPortalCsvExportModal() {
+    if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
+      const m = document.getElementById('fc-bm-tbl-export-modal');
+      if (m) m.style.display = 'none';
+      return;
+    }
     let modal = document.getElementById('fc-bm-tbl-export-modal');
     if (!modal) {
       modal = document.createElement('div');
@@ -30976,6 +31010,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function fetchPortalTableServerData(forceRefresh = false) {
     const targetRoom = normalizeRoomCode(roomCode || 'FC-101');
+    if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(targetRoom)) return;
     if (document.hidden && !forceRefresh) return;
     if (isBmApiPausedForRoom(targetRoom, forceRefresh)) return;
     const now = Date.now();
@@ -31045,6 +31080,8 @@ ${JSON.stringify(sourceOnly)}`;
         if (sawAuthError) {
           bmApiAuthBlockedRoom = targetRoom;
           portalTableFailCount = Math.min(4, portalTableFailCount + 1);
+          enhancePortalApplicationsTable(true, { skipFetch: true });
+          enhanceNotListedDialog();
         } else if (sawQuotaOrHardFail) {
           portalTableFailCount = Math.min(4, portalTableFailCount + 1);
           bmApiQuotaBackoffUntilMs = Date.now() + 60000;
@@ -31359,6 +31396,16 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function enhancePortalApplicationsTable(forceRedraw = false, opts = {}) {
+    if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
+      document.querySelectorAll('#fc-bm-tbl-summary-bar, [data-fc-tbl-col="1"]').forEach((el) => el.remove());
+      document.querySelectorAll('tr.fc-bm-tbl-row-hidden').forEach((tr) => tr.classList.remove('fc-bm-tbl-row-hidden'));
+      document.querySelectorAll('tr[data-fc-tbl-sig]').forEach((tr) => delete tr.dataset.fcTblSig);
+      ['fc-bm-tbl-export-modal', 'fc-bm-not-submitted-modal'].forEach((id) => {
+        const m = document.getElementById(id);
+        if (m) m.style.display = 'none';
+      });
+      return false;
+    }
     const ctx = detectPortalListPageContext(document);
     if (!ctx || !ctx.tableEl) return false;
     ensurePortalTableStyles();

@@ -1609,3 +1609,82 @@ test('[SECURITY] Unauthorized Users Ignore ALL Yesterday & Today Updates (Portal
   assert.equal(extUiEls['fc-house-note-btn'].style.display, '');
   assert.equal(extUiEls['fc-backup-btn'].style.display, '');
 });
+
+test('[REGRESSION] Step 3 Migrated House Slot Isolation & attachMediaGuardian Valid-File Passthrough', async () => {
+  // 1. Live Migrated DOM replica: Photo & Signature inside inner .v-card; House (#input-103) inside .row.mt-4 > .col.col-12 with NO inner .v-card (only outer .family-card-form-card.v-card!)
+  const photoImgDiv = { style: { backgroundImage: 'url("https://familycard-api.bhata.gov.bd/storage/photo.jpg")' } };
+  const photoVImg = { classList: makeClassList(['v-image']), querySelector: (s) => (s === '.v-image__image' ? photoImgDiv : null) };
+  const houseEmptyDiv = { style: { backgroundImage: '' } };
+  const houseVImg = { classList: makeClassList(['v-image']), querySelector: (s) => (s === '.v-image__image' ? houseEmptyDiv : null) };
+
+  const outerFormCard = {
+    classList: makeClassList(['family-card-form-card', 'v-card']),
+    querySelector: (s) => (s.includes('.v-image') ? photoVImg : null),
+  };
+  const houseCol12 = {
+    classList: makeClassList(['col', 'col-12']),
+    parentElement: outerFormCard,
+    querySelector: (s) => (s.includes('.v-image') ? houseVImg : null),
+  };
+  const houseRowInner = { classList: makeClassList(['row']), parentElement: houseCol12, querySelector: () => null };
+  const houseInput = {
+    id: 'input-103',
+    files: [],
+    parentElement: houseRowInner,
+    closest: (s) => (s.includes('.v-card') ? outerFormCard : (s.includes('.col') ? houseCol12 : null)),
+  };
+  const photoCard = {
+    classList: makeClassList(['v-card']),
+    parentElement: outerFormCard,
+    querySelector: (s) => (s.includes('.v-image') ? photoVImg : null),
+  };
+  const photoInput = {
+    id: 'input-89',
+    files: [],
+    parentElement: photoCard,
+    closest: (s) => (s.includes('.v-card') ? photoCard : null),
+  };
+  const sigCard = {
+    classList: makeClassList(['v-card']),
+    parentElement: outerFormCard,
+    querySelector: () => null,
+  };
+  const sigInput = { id: 'input-97', files: [], parentElement: sigCard, closest: () => sigCard };
+  const tab9 = {
+    classList: makeClassList(['halnagad-tab-pane']),
+    querySelector: () => null,
+    querySelectorAll: (s) => (s === 'input[type="file"]' ? [photoInput, sigInput, houseInput] : []),
+  };
+
+  const ctx = createSandbox({
+    document: { getElementById: () => null, querySelector: () => null },
+    Event: class MockEvent { constructor(t, o) { this.type = t; this.bubbles = Boolean(o?.bubbles); } },
+    traceSection3Media: () => {},
+    showToast: () => {},
+    compressAndFitImage: async () => { throw new Error('Should not run for valid small JPG'); },
+  });
+  vm.runInContext(extractDeclCode(bmSrc, [
+    'toBnDigits',
+    'FC_S3_SLOT_SPECS',
+    'attachMediaGuardian',
+    'inspectMediaSlot',
+    'inspectSection3Media',
+  ]), ctx);
+
+  const s3 = ctx.inspectSection3Media(tab9);
+  assert.equal(s3.photo.ok, true, 'Photo inside its own .v-card must be detected as uploaded');
+  assert.equal(s3.house.ok, false, 'Empty house slot must NEVER mistakenly read photo .v-image from outer .family-card-form-card.v-card');
+  assert.equal(s3.house.status, 'missing');
+
+  // 2. attachMediaGuardian must NOT call stopImmediatePropagation() on a valid <=198KB JPG upload
+  let changeHandler = null;
+  let stopped = false;
+  const mockInp = {
+    files: [{ name: 'applicant.jpg', type: 'image/jpeg', size: 65 * 1024 }],
+    addEventListener: (ev, fn) => { if (ev === 'change') changeHandler = fn; },
+    dispatchEvent: () => {},
+  };
+  ctx.attachMediaGuardian(mockInp, 'photo');
+  await changeHandler({ stopImmediatePropagation: () => { stopped = true; } });
+  assert.equal(stopped, false, 'Valid <=198KB JPG must pass natively to Vuetify without stopImmediatePropagation');
+});

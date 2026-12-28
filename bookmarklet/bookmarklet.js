@@ -15090,8 +15090,9 @@ ${JSON.stringify(sourceOnly)}`;
       const maxBytes = 198 * 1024;
       const needsFormatConvert = !/^image\/(jpeg|png)$/i.test(file.type || '') || !/\.(jpe?g|png)$/i.test(file.name || '');
 
-      // Intercept oversized, non-JPG/PNG, house, or uncropped applicant photos BEFORE Vue/Vuetify rejects them
-      if (file.size > maxBytes || slotType === 'house' || slotType === 'photo' || needsFormatConvert) {
+      // Only intercept files that actually violate portal limits (>198KB or non-JPG/PNG);
+      // NEVER block valid JPG/PNG uploads with stopImmediatePropagation() so Vuetify <v-file-input> previews work natively!
+      if (file.size > maxBytes || needsFormatConvert) {
         e.stopImmediatePropagation();
         try {
           inputEl.__isOptimizing = true;
@@ -15107,10 +15108,12 @@ ${JSON.stringify(sourceOnly)}`;
             showToast(`✅ ${label} যাচাইকৃত (${result.sizeKb} KB, ${result.width}×${result.height})`);
           }
 
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
           inputEl.dispatchEvent(new Event('change', { bubbles: true }));
         } catch (err) {
           console.warn('[MediaGuardian] Failed to optimize image:', err);
           showToast('⚠️ ছবিটি JPG/PNG ফরম্যাটে ২০০ KB-এর নিচে দিয়ে আবার চেষ্টা করুন।');
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
           inputEl.dispatchEvent(new Event('change', { bubbles: true }));
         } finally {
           inputEl.__isOptimizing = false;
@@ -15178,18 +15181,41 @@ ${JSON.stringify(sourceOnly)}`;
       ? Array.from(tab9Root.querySelectorAll('input[type="file"]'))
       : [];
     const inputEl = document.getElementById(inputId) || scopeFileInputs[slotIdx] || null;
-    // Prefer outer media card (.fc-media-col / .v-card) BEFORE inner .col-6 so Migrated (.halnagad) cards find sibling .v-image!
-    const cardWrap = inputEl?.closest?.('.fc-media-col, .v-card') || inputEl?.closest?.('.col, [class*="col-"]') || null;
+    // Find the tightest media card container for this slot; NEVER climb out to outer .family-card-form-card
+    // (Migrated house photo #input-103 lives inside .row.mt-4 > .col.col-12 with no inner .v-card!)
+    const isOuterFormEl = (el) => Boolean(
+      !el || el === tab9Root || el.classList?.contains('family-card-form-card')
+      || el.classList?.contains('halnagad-tab-pane') || el.classList?.contains('halnagad-step-panel')
+    );
+    let cardWrap = null;
+    if (inputEl && inputEl.parentElement) {
+      let cur = inputEl.parentElement;
+      for (let depth = 0; depth < 8 && cur && !isOuterFormEl(cur); depth++, cur = cur.parentElement) {
+        if (cur.querySelector?.('.v-image, img')) {
+          cardWrap = cur;
+          break;
+        }
+      }
+    }
+    if (!cardWrap) {
+      const candCard = inputEl?.closest?.('.fc-media-col, .v-card') || null;
+      cardWrap = (candCard && !isOuterFormEl(candCard))
+        ? candCard
+        : (inputEl?.closest?.('.col, [class*="col-"]') || null);
+    }
     const previewEl = (tab9Root && tab9Root.querySelector(previewSelector))
       || document.querySelector(previewSelector)
       || cardWrap?.querySelector?.('.v-image')
+      || cardWrap?.querySelector?.('img')
       || null;
-    const col = cardWrap || previewEl?.closest?.('.fc-media-col, .v-card') || previewEl?.closest?.('.col, [class*="col-"]') || null;
-    const imgDiv = previewEl?.querySelector('.v-image__image') || col?.querySelector('.v-image__image') || previewEl;
+    const rawPreviewCard = previewEl?.closest?.('.fc-media-col, .v-card') || null;
+    const col = cardWrap || ((rawPreviewCard && !isOuterFormEl(rawPreviewCard)) ? rawPreviewCard : null) || previewEl?.closest?.('.col, [class*="col-"]') || null;
+    const imgDiv = previewEl?.querySelector?.('.v-image__image') || col?.querySelector?.('.v-image__image') || previewEl;
+    const imgTag = (previewEl?.tagName === 'IMG' ? previewEl : null) || previewEl?.querySelector?.('img') || col?.querySelector?.('img') || null;
     const styleAttrBg = (imgDiv?.getAttribute?.('style') || '').match(/background-image\s*:\s*url\(["']?([^"')]+)["']?\)/i)?.[1] || '';
     const bg = imgDiv?.style?.backgroundImage || '';
     const urlMatch = bg.match(/url\(["']?([^"')]+)["']?\)/);
-    let url = ((urlMatch && urlMatch[1].includes('base64,') ? urlMatch[1] : '') || styleAttrBg || (urlMatch ? urlMatch[1] : '')).replace(/&quot;/g, '').trim();
+    let url = ((urlMatch && urlMatch[1].includes('base64,') ? urlMatch[1] : '') || styleAttrBg || (urlMatch ? urlMatch[1] : '') || (imgTag?.getAttribute?.('src') || imgTag?.src || '')).replace(/&quot;/g, '').trim();
     const isPlaceholderClass = Boolean(
       previewEl?.classList?.contains('fc-signature-preview--placeholder') ||
       previewEl?.classList?.contains('fc-photo-preview--placeholder') ||
@@ -26632,14 +26658,18 @@ ${JSON.stringify(sourceOnly)}`;
 
     // 3. Step 3 Media Check (server availability + live Step 3 upload parity)
     if (typeof activeLockedMedia !== 'undefined' && activeLockedMedia) {
-      const miss = [!activeLockedMedia.photoData && 'আবেদনকারীর ছবি', !activeLockedMedia.signatureData && 'স্বাক্ষর', !activeLockedMedia.houseData && 'বাড়ির ছবি'].filter(Boolean);
+      const tab9Live = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('9') : (typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="9"]') : null);
+      const s3Live = (tab9Live && typeof inspectSection3Media === 'function') ? inspectSection3Media(tab9Live) : null;
+      const miss = [
+        (!activeLockedMedia.photoData && !s3Live?.photo?.ok) && 'আবেদনকারীর ছবি',
+        (!activeLockedMedia.signatureData && !s3Live?.signature?.ok) && 'স্বাক্ষর',
+        (!activeLockedMedia.houseData && !s3Live?.house?.ok) && 'বাড়ির ছবি'
+      ].filter(Boolean);
       if (miss.length) {
         warnings.push({ id: 'SUP-MEDIA-MISSING', step: 3, text: `ধাপ ৩: ${miss.join(', ')} সংযুক্ত নেই।` });
         score -= 8;
       }
-      const tab9Live = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('9') : (typeof document !== 'undefined' ? document.querySelector('[data-family-card-tab="9"]') : null);
-      if (tab9Live && typeof inspectSection3Media === 'function') {
-        const s3Live = inspectSection3Media(tab9Live);
+      if (s3Live) {
         const needsAttach = Boolean(
           (activeLockedMedia.photoData && !s3Live?.photo?.ok && s3Live?.photo?.status !== 'uploading')
           || (activeLockedMedia.signatureData && !s3Live?.signature?.ok && s3Live?.signature?.status !== 'uploading')
@@ -27781,14 +27811,20 @@ ${JSON.stringify(sourceOnly)}`;
           ${fieldRow('step2.religion', 'ধর্ম (লক)', s2.religion || 'ইসলাম')}
         </div>
       </div>` : ''}
-      ${showStepCard(3) ? `<div class="fc-bm-section-card">
+      ${showStepCard(3) ? (() => {
+        const liveS3 = typeof inspectSection3Media === 'function' ? inspectSection3Media() : null;
+        const fmtSlot = (srvData, liveSlot) => srvData
+          ? `${Math.round(srvData.length * 0.75 / 1024)} KB ✅`
+          : (liveSlot?.ok ? 'ফর্মে আছে ✅' : 'নেই ⚠️');
+        return `<div class="fc-bm-section-card">
         <b style="font-size:11.5px; color:#0f172a;">৩. ছবি ও সনাক্তকরণ (step3)</b>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:5px; font-size:10.5px;">
-          <span>👤 ছবি: <b>${activeLockedMedia?.photoData ? `${Math.round(activeLockedMedia.photoData.length * 0.75 / 1024)} KB ✅` : 'নেই ⚠️'}</b></span>
-          <span>✍️ স্বাক্ষর: <b>${activeLockedMedia?.signatureData ? `${Math.round(activeLockedMedia.signatureData.length * 0.75 / 1024)} KB ✅` : 'নেই ⚠️'}</b></span>
-          <span>🏠 বাড়ি: <b>${activeLockedMedia?.houseData ? `${Math.round(activeLockedMedia.houseData.length * 0.75 / 1024)} KB ✅` : 'নেই ⚠️'}</b></span>
+          <span>👤 ছবি: <b>${fmtSlot(activeLockedMedia?.photoData, liveS3?.photo)}</b></span>
+          <span>✍️ স্বাক্ষর: <b>${fmtSlot(activeLockedMedia?.signatureData, liveS3?.signature)}</b></span>
+          <span>🏠 বাড়ি: <b>${fmtSlot(activeLockedMedia?.houseData, liveS3?.house)}</b></span>
         </div>
-      </div>` : ''}
+      </div>`;
+      })() : ''}
       ${showStepCard(4) ? `<div class="fc-bm-section-card">
         <b style="font-size:11.5px; color:#0f172a;">৪. যোগাযোগের ঠিকানা (step4)</b>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:5px;">

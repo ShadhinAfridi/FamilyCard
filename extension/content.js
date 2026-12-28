@@ -8628,7 +8628,7 @@
       const maxBytes = 190 * 1024;
       const needsFormatConvert = !/^image\/(jpeg|png)$/i.test(file.type || '') || !/\.(jpe?g|png)$/i.test(file.name || '');
 
-      if (file.size > maxBytes || isHouse || needsFormatConvert) {
+      if (file.size > maxBytes || needsFormatConvert) {
         e.stopImmediatePropagation();
         try {
           inputEl.__isOptimizing = true;
@@ -8644,10 +8644,12 @@
             showToast(`✅ ${label} যাচাইকৃত (${result.sizeKb} KB, ${result.width}×${result.height})`);
           }
 
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
           inputEl.dispatchEvent(new Event('change', { bubbles: true }));
         } catch (err) {
           console.warn('[MediaGuardian] Failed to optimize image:', err);
           showToast('⚠️ ছবিটি JPG/PNG ফরম্যাটে ২০০ KB-এর নিচে দিয়ে আবার চেষ্টা করুন।');
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
           inputEl.dispatchEvent(new Event('change', { bubbles: true }));
         } finally {
           inputEl.__isOptimizing = false;
@@ -8709,13 +8711,43 @@
   let lastHudMediaHash = '';
 
   function inspectMediaSlot(tab9Root, slotKey, inputId, previewSelector, labelBn) {
-    const inputEl = document.getElementById(inputId);
-    const previewEl = (tab9Root && tab9Root.querySelector(previewSelector)) || document.querySelector(previewSelector);
-    const col = inputEl?.closest('.fc-media-col, .col, [class*="col-"]') || previewEl?.closest('.fc-media-col, .col, [class*="col-"]') || null;
-    const imgDiv = previewEl?.querySelector('.v-image__image') || col?.querySelector('.v-image__image') || previewEl;
+    const slotIdx = slotKey === 'signature' ? 1 : (slotKey === 'house' ? 2 : 0);
+    const scopeFileInputs = (tab9Root && typeof tab9Root.querySelectorAll === 'function')
+      ? Array.from(tab9Root.querySelectorAll('input[type="file"]'))
+      : [];
+    const inputEl = document.getElementById(inputId) || scopeFileInputs[slotIdx] || null;
+    const isOuterFormEl = (el) => Boolean(
+      !el || el === tab9Root || el.classList?.contains('family-card-form-card')
+      || el.classList?.contains('halnagad-tab-pane') || el.classList?.contains('halnagad-step-panel')
+    );
+    let cardWrap = null;
+    if (inputEl && inputEl.parentElement) {
+      let cur = inputEl.parentElement;
+      for (let depth = 0; depth < 8 && cur && !isOuterFormEl(cur); depth++, cur = cur.parentElement) {
+        if (cur.querySelector?.('.v-image, img')) {
+          cardWrap = cur;
+          break;
+        }
+      }
+    }
+    if (!cardWrap) {
+      const candCard = inputEl?.closest?.('.fc-media-col, .v-card') || null;
+      cardWrap = (candCard && !isOuterFormEl(candCard))
+        ? candCard
+        : (inputEl?.closest?.('.col, [class*="col-"]') || null);
+    }
+    const previewEl = (tab9Root && tab9Root.querySelector(previewSelector))
+      || document.querySelector(previewSelector)
+      || cardWrap?.querySelector?.('.v-image')
+      || cardWrap?.querySelector?.('img')
+      || null;
+    const rawPreviewCard = previewEl?.closest?.('.fc-media-col, .v-card') || null;
+    const col = cardWrap || ((rawPreviewCard && !isOuterFormEl(rawPreviewCard)) ? rawPreviewCard : null) || previewEl?.closest?.('.col, [class*="col-"]') || null;
+    const imgDiv = previewEl?.querySelector?.('.v-image__image') || col?.querySelector?.('.v-image__image') || previewEl;
+    const imgTag = (previewEl?.tagName === 'IMG' ? previewEl : null) || previewEl?.querySelector?.('img') || col?.querySelector?.('img') || null;
     const bg = imgDiv?.style?.backgroundImage || '';
     const urlMatch = bg.match(/url\(["']?([^"')]+)["']?\)/);
-    let url = urlMatch ? urlMatch[1].replace(/&quot;/g, '').trim() : '';
+    let url = ((urlMatch ? urlMatch[1] : '') || (imgTag?.getAttribute?.('src') || imgTag?.src || '')).replace(/&quot;/g, '').trim();
     const isPlaceholderClass = Boolean(
       previewEl?.classList?.contains('fc-signature-preview--placeholder') ||
       previewEl?.classList?.contains('fc-photo-preview--placeholder') ||

@@ -58,8 +58,8 @@ document.addEventListener('DOMContentLoaded', () => {
         ? `<b>🆓 ফ্রি মোড (৳০):</b> ${gem.label} (${gem.rpm}) • 3.1 + 3.5 Lite (১,০০০/দিন) + Gemma 4`
         : `<b>সক্রিয়:</b> ${gem.label} — <b>~$${gem.est1k.toFixed(2)}</b> (~৳${Math.round(gem.est1k * 122)}) / ১,০০০ NID (${gem.rpm})`);
 
-    const spendLine = stats && stats.totalScans > 0
-      ? `<br>💰 মোট খরচ: <b>$${Number(stats.totalUsd || 0).toFixed(5)}</b> (~৳${(Number(stats.totalUsd || 0) * 122).toFixed(2)}) • ${stats.totalScans} স্ক্যান`
+    const spendLine = stats && Number(stats.totalScans || 0) > 0
+      ? `<br>💰 মোট খরচ: <b>$${Number(stats.totalUsd || 0).toFixed(5)}</b> (~৳${(Number(stats.totalUsd || 0) * 122).toFixed(2)}) • ${Number(stats.totalScans || 0)} স্ক্যান`
       : `<br>📉 তুলনা: DeepSeek $${dsIn}/$${dsOut} প্রতি 1M | ${gem.label} $${gem.inM}/$${gem.outM} প্রতি 1M`;
 
     elCostCard.innerHTML = `${primaryLine}${spendLine}`;

@@ -111,7 +111,7 @@
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
     });
     const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
-    if (res.status === 403 && !opts.skipAuth) {
+    if ((res.status === 401 || res.status === 403) && !opts.skipAuth) {
       clearStoredSession();
       showLoginGate('সেশনের মেয়াদ শেষ হয়েছে বা বাতিল করা হয়েছে — আবার লগইন করুন।');
       throw new Error(data.error || 'অ্যাডমিন সেশন বাতিল হয়েছে।');
@@ -201,7 +201,7 @@
     $('ovConfigVerChip').textContent = `Config v${ov.config?.configVer || 1}`;
     const byS = ov.appStats?.byStatus || {};
     $('kpiTotalApps').textContent = ov.appStats?.total ?? 0;
-    $('kpiAppsBreakdown').textContent = `সাবমিট: ${byS.submitted || 0} • কিউ: ${byS.queued || 0} • ড্রাফট: ${byS.draft || 0} • ফিক্স: ${byS.needs_fix || 0}`;
+    $('kpiAppsBreakdown').textContent = `সাবমিট: ${byS.submitted || 0} • কিউ: ${byS.queued || 0} • চলমান: ${(byS.in_progress || 0) + (byS.claimed || 0)} • ড্রাফট: ${byS.draft || 0} • ফিক্স: ${byS.needs_fix || 0}`;
 
     $('kpiTotalHouses').textContent = ov.houseStats?.total ?? 0;
     $('kpiHousesBreakdown').textContent = `GPS আছে: ${ov.houseStats?.withGps || 0} • কার্ড: ${ov.houseStats?.cardCount || 0}`;
@@ -435,11 +435,12 @@
                 <img src="${esc(qrUrl)}" alt="Pairing QR" width="220" height="220">
                 <div style="font-size:22px;font-weight:800;letter-spacing:0.12em;color:#0b1e3b;">${esc(res.code)}</div>
                 <small style="color:#475569;">মেয়াদ: ৫ মিনিট (${esc(fmtTime(res.expiresAtMs))})</small>
-                <input type="text" readonly value="${esc(res.pairUrl)}" onclick="this.select()">
+                <input type="text" id="adminPairUrlInput" readonly value="${esc(res.pairUrl)}">
               </div>`,
               `<button type="button" class="btn btn-primary" id="btnCopyPairUrl">📋 লিংক কপি</button>
                <button type="button" class="btn btn-ghost" id="btnCloseQrModal">বন্ধ করুন</button>`
             );
+            $('adminPairUrlInput')?.addEventListener('click', (e) => e.currentTarget.select());
             $('btnCopyPairUrl')?.addEventListener('click', () => navigator.clipboard?.writeText(res.pairUrl).then(() => showToast('📋 পেয়ারিং লিংক কপি হয়েছে!')));
             $('btnCloseQrModal')?.addEventListener('click', closeModal);
             return;
@@ -613,7 +614,7 @@
       return;
     }
     const statusChip = (st) => {
-      const map = { submitted: 'chip-ok', queued: 'chip-info', claimed: 'chip-warn', needs_fix: 'chip-danger', draft: '' };
+      const map = { submitted: 'chip-ok', queued: 'chip-info', in_progress: 'chip-warn', claimed: 'chip-warn', needs_fix: 'chip-danger', draft: '' };
       return `<span class="chip ${map[st] || ''}">${esc(st || 'queued')}</span>`;
     };
     wrap.innerHTML = `<table><thead><tr>
@@ -661,7 +662,7 @@
           `<div class="stack-form">
             <div class="field-group"><label>স্ট্যাটাস</label>
               <select id="editAppStatus">
-                ${['draft', 'queued', 'claimed', 'submitted', 'needs_fix'].map((s) => `<option value="${s}" ${app.queueStatus === s ? 'selected' : ''}>${s}</option>`).join('')}
+                ${['draft', 'queued', 'in_progress', 'submitted', 'needs_fix'].map((s) => `<option value="${s}" ${(app.queueStatus === s || (s === 'in_progress' && app.queueStatus === 'claimed')) ? 'selected' : ''}>${s}</option>`).join('')}
               </select>
             </div>
             <div class="field-group"><label>রুম কোড</label><input id="editAppRoom" type="text" value="${esc(app.roomCode || 'FC-101')}"></div>
@@ -811,7 +812,11 @@
   }
 
   function downloadCsv(filename, headers, rows) {
-    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const cell = (v) => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
     const csv = '\uFEFF' + [headers.map(cell).join(','), ...rows.map((r) => r.map(cell).join(','))].join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
@@ -1138,6 +1143,9 @@
     $('btnCloseAdminModal')?.addEventListener('click', closeModal);
     $('adminModalOverlay')?.addEventListener('click', (e) => {
       if (e.target === $('adminModalOverlay')) closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('adminModalOverlay')?.style.display !== 'none') closeModal();
     });
   }
 

@@ -166,10 +166,16 @@
     return typeof d === 'object' ? d : null;
   }
 
+  function findReqEl(reqId) {
+    const id = String(reqId || '');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
+    try { return document.querySelector(`[data-fc-vue-req="${id}"]`); } catch (_) { return null; }
+  }
+
   window.addEventListener('fc-ext-vue-select', (ev) => {
     const req = parseDetail(ev);
     if (!req || !req.reqId) return;
-    const el = document.querySelector(`[data-fc-vue-req="${req.reqId}"]`);
+    const el = findReqEl(req.reqId);
     if (!el) return;
 
     const writeRes = (obj) => {
@@ -320,7 +326,7 @@
   window.addEventListener('fc-ext-vue-datepicker-check', (ev) => {
     const req = parseDetail(ev);
     if (!req || !req.reqId) return;
-    const el = document.querySelector(`[data-fc-vue-req="${req.reqId}"]`);
+    const el = findReqEl(req.reqId);
     if (!el) return;
     const writeRes = (obj) => {
       try { el.setAttribute('data-fc-vue-res', JSON.stringify(obj)); } catch (_) {}
@@ -350,7 +356,7 @@
   window.addEventListener('fc-ext-vue-emit', (ev) => {
     const req = parseDetail(ev);
     if (!req || !req.reqId) return;
-    const el = document.querySelector(`[data-fc-vue-req="${req.reqId}"]`);
+    const el = findReqEl(req.reqId);
     if (!el) return;
 
     const writeRes = (obj) => {
@@ -432,7 +438,7 @@
   window.addEventListener('fc-ext-vue-catalog', (ev) => {
     const req = parseDetail(ev);
     if (!req || !req.reqId) return;
-    const scope = document.querySelector(`[data-fc-vue-req="${req.reqId}"]`) || document;
+    const scope = findReqEl(req.reqId) || document;
     try {
       const entries = [];
       scope.querySelectorAll('.v-select').forEach((sel) => {

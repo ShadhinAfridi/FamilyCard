@@ -1,6 +1,11 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { createBLAKE3 } from 'hash-wasm';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
 
 const envJwt = process.env.CF_PAGES_UPLOAD_JWT;
 const argvArgs = process.argv.slice(2);
@@ -15,7 +20,7 @@ if (!JWT) {
   process.exit(1);
 }
 
-const PUBLIC_DIR = path.resolve('public');
+const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 
 function getMimeType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
@@ -69,7 +74,7 @@ async function main() {
 
   for (const f of files) {
     const base64Contents = fs.readFileSync(f.full).toString('base64');
-    const ext = path.extname(f.full).substring(1);
+    const ext = path.extname(f.full).substring(1).toLowerCase();
     const hash = hasher.init().update(base64Contents).update(ext).digest('hex').slice(0, 32);
     manifest[f.rel] = hash;
     fileEntries.push({
@@ -97,6 +102,9 @@ async function main() {
   }
 
   const checkData = await checkRes.json();
+  if (checkData && checkData.success === false) {
+    throw new Error(`check-missing rejected: ${JSON.stringify(checkData.errors || checkData)}`);
+  }
   const missingHashes = FORCE_UPLOAD
     ? new Set(allHashes)
     : new Set(checkData.result || []);
@@ -160,7 +168,7 @@ async function main() {
   }
   console.log('Upsert hashes completed successfully!');
 
-  fs.writeFileSync('scripts/manifest.json', JSON.stringify(manifest, null, 2), 'utf8');
+  fs.writeFileSync(path.join(ROOT_DIR, 'scripts', 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
   console.log('\nManifest saved to scripts/manifest.json:');
   console.log(JSON.stringify(manifest, null, 2));
 }

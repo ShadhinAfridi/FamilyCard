@@ -833,7 +833,7 @@
     const fid = normalizeDigits(familyId || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (!fid) return null;
     try {
-      const res = await fetch(`${CARDS_API_BASE}?fid=${encodeURIComponent(fid)}`, { cache: 'no-store' });
+      const res = await fetchExtApi(`${CARDS_API_BASE}?fid=${encodeURIComponent(fid)}`, { cache: 'no-store' });
       if (!res.ok) return null;
       const json = await res.json().catch(() => null);
       const f = json?.card;
@@ -899,10 +899,13 @@
 
   const BDT_PER_USD = 122;
   const MODAL_MODEL_PRICING = {
+    'gemini-3.1-flash-lite': { label: 'Gemini 3.1 Flash-Lite', inM: 0.25, outM: 1.50, est1k: 0.78, rpm: '4K' },
     'gemini-3.5-flash-lite': { label: 'Gemini 3.5 Flash-Lite', inM: 0.30, outM: 2.50, est1k: 1.11, rpm: '4K' },
+    'gemini-3-flash-preview': { label: 'Gemini 3 Flash (Free)', inM: 0.50, outM: 3.00, est1k: 1.50, rpm: '5 RPM' },
+    'gemma-4-26b-a4b-it': { label: 'Gemma 4 26B (Free)', inM: 0, outM: 0, est1k: 0, rpm: '30 RPM' },
+    'gemma-4-31b-it': { label: 'Gemma 4 31B (Free)', inM: 0, outM: 0, est1k: 0, rpm: '30 RPM' },
     'gemini-3.8-flash': { label: 'Gemini 3.8 Flash', inM: 0.75, outM: 3.75, est1k: 2.53, rpm: '1K' },
     'gemini-4-argon': { label: 'Gemini 4 Argon', inM: 2.00, outM: 10.00, est1k: 6.50, rpm: '500' },
-    'gemini-3.1-flash-lite': { label: 'Gemini 3.1 Flash-Lite', inM: 0.25, outM: 1.50, est1k: 0.78, rpm: '4K' },
     'deepseek-flash': { label: 'DeepSeek Flash', offInM: 0.15, offOutM: 0.60, peakInM: 0.30, peakOutM: 1.20 }
   };
 
@@ -1012,25 +1015,7 @@
           if (changes.roomCode && changes.roomCode.newValue) {
             const nextRoom = normalizeRoomCode(changes.roomCode.newValue);
             if (nextRoom !== roomCode) {
-              roomCode = nextRoom;
-              localStorage.setItem('fc_room_code', roomCode);
-              const roomEl = document.getElementById('fc-ui-room');
-              if (roomEl) roomEl.textContent = roomCode;
-              const chatRoomInp = document.getElementById('fc-chat-room-input');
-              if (chatRoomInp) chatRoomInp.value = roomCode;
-              roomMsgMap.clear();
-              lastRoomMetaSig = '';
-              lastRoomClearedMs = 0;
-              roomBootstrapped = false;
-              roomUnreadCount = 0;
-              pendingReplyMsg = null;
-              if (typeof updateChatBadge === 'function') updateChatBadge();
-              if (typeof renderChatFeed === 'function') renderChatFeed();
-              if (socket && socket.connected) {
-                socket.emit('join-room', { room: roomCode, clientName: myDeviceName, clientType: 'extension' });
-              }
-              if (typeof fetchRoomMessages === 'function') fetchRoomMessages(true);
-              if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
+              if (typeof handleExtRoomCodeChanged === 'function') handleExtRoomCodeChanged(nextRoom);
             }
           }
           if (changes.deviceName && changes.deviceName.newValue) myDeviceName = changes.deviceName.newValue;
@@ -1093,6 +1078,7 @@
           <div class="fc-pair-box">
             <span>অন্য ফোন পেয়ার রুম:</span>
             <span id="fc-ui-room" style="color: #1c3b68;">${escapeHtml(roomCode)}</span>
+            <button id="fc-btn-ext-pair-room" type="button" style="margin-left:auto;background:#0f766e;color:#fff;border:none;border-radius:6px;padding:3px 8px;font-size:11px;font-weight:700;cursor:pointer;">🔑 পেয়ার</button>
           </div>
           <div class="fc-preview-box">
             <div class="fc-preview-row">
@@ -1176,9 +1162,16 @@
     const backupBtn = document.getElementById('fc-backup-btn');
     if (backupBtn) {
       backupBtn.addEventListener('click', async () => {
+        if (!isExtRoomFeatureAuthorized()) { showToast('🔒 অনুমোদিত রুম সেশন প্রয়োজন।'); return; }
         showToast('⏳ ধাপ ১-১১ ব্যাকআপ নেওয়া হচ্ছে...');
-        await triggerSmartCloudBackup('extension_dock_btn', true);
-        showToast('☁️ ধাপ ১-১১ ফায়ারবেস ব্যাকআপ সম্পন্ন!');
+        const ok = await triggerSmartCloudBackup('extension_dock_btn', true);
+        showToast(ok ? '☁️ ধাপ ১-১১ ক্লাউড ব্যাকআপ সম্পন্ন!' : '⚠️ ব্যাকআপ অফলাইন কিউতে রাখা হয়েছে বা ব্যর্থ হয়েছে।');
+      });
+    }
+    const pairRoomBtn = document.getElementById('fc-btn-ext-pair-room');
+    if (pairRoomBtn) {
+      pairRoomBtn.addEventListener('click', () => {
+        if (typeof promptAndRedeemExtPairingCode === 'function') promptAndRedeemExtPairingCode();
       });
     }
     if (chatBtn) chatBtn.addEventListener('click', openChatModal);
@@ -1227,6 +1220,7 @@
         alert('ক্লিপবোর্ডে বৈধ NID JSON পাওয়া যায়নি: ' + e.message);
       }
     });
+    if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
   }
 
   // --- In-Page Single Device Scanner Modal ---
@@ -1463,6 +1457,7 @@
               <div class="fc-modal-field">
                 <label for="fc-modal-ai-provider">🧠 AI কৌশল:</label>
                 <select id="fc-modal-ai-provider">
+                  <option value="gemini_free" ${aiProvider === 'gemini_free' ? 'selected' : ''}>🆓 Gemini ফ্রি মোড (3.1 + 3.5 Lite + Gemma 4)</option>
                   <option value="economy" ${aiProvider === 'economy' ? 'selected' : ''}>💸 সাশ্রয়ী অটো (DeepSeek Flash মূল → Gemini 3.8)</option>
                   <option value="deepseek" ${aiProvider === 'deepseek' ? 'selected' : ''}>🐋 DeepSeek Flash (~$0.38/1K)</option>
                   <option value="gemini_lite" ${aiProvider === 'gemini_lite' ? 'selected' : ''}>⚡ Gemini Lite (~$0.78–$1.11/1K)</option>
@@ -1483,10 +1478,13 @@
               <div class="fc-modal-field">
                 <label for="fc-modal-gemini-model">✨ Gemini মডেল:</label>
                 <select id="fc-modal-gemini-model">
-                  <option value="gemini-3.5-flash-lite" ${geminiModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>3.5 Lite ($0.30/$2.50)</option>
+                  <option value="gemini-3.1-flash-lite" ${geminiModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>🆓 3.1 Lite ($0.25/$1.50)</option>
+                  <option value="gemini-3.5-flash-lite" ${geminiModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>🆓 3.5 Lite ($0.30/$2.50)</option>
+                  <option value="gemini-3-flash-preview" ${geminiModel === 'gemini-3-flash-preview' ? 'selected' : ''}>🆓 3 Flash Preview</option>
+                  <option value="gemma-4-26b-a4b-it" ${geminiModel === 'gemma-4-26b-a4b-it' ? 'selected' : ''}>🆓 Gemma 4 26B</option>
+                  <option value="gemma-4-31b-it" ${geminiModel === 'gemma-4-31b-it' ? 'selected' : ''}>🆓 Gemma 4 31B</option>
                   <option value="gemini-3.8-flash" ${geminiModel === 'gemini-3.8-flash' ? 'selected' : ''}>3.8 Flash ($0.75/$3.75)</option>
                   <option value="gemini-4-argon" ${geminiModel === 'gemini-4-argon' ? 'selected' : ''}>4 Argon ($2.00/$10.00)</option>
-                  <option value="gemini-3.1-flash-lite" ${geminiModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>3.1 Lite ($0.25/$1.50)</option>
                 </select>
               </div>
               <div class="fc-modal-field">
@@ -2510,7 +2508,8 @@
   }
 
   function setScanTarget(target, memberCard = null, memberIdx = null) {
-    activeScanTarget.type = target;
+    const normTarget = target === 'self' ? 'applicant' : target;
+    activeScanTarget.type = normTarget;
     activeScanTarget.card = memberCard;
     activeScanTarget.index = memberIdx || 'auto';
     confirmedExtRescanSlotKey = '';
@@ -3703,7 +3702,7 @@
         spouse_name_en: memberData.spouse_name_en || '',
         ocr_model_used: memberData.ocr_model_used || ''
       };
-      const res = await fetch(CARDS_API_BASE, {
+      const res = await fetchExtApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -4054,7 +4053,7 @@
           closeScannerModal();
           updateWidgetPreview(data);
           const filledNl = fillExtNotListedEntryDialog(data, activeExtNlDlg, { overwriteExisting: true });
-          if (typeof setScanTarget === 'function') setScanTarget('self');
+          if (typeof setScanTarget === 'function') setScanTarget('applicant');
           showToast(filledNl > 0
             ? `✅ বাদ পড়া তালিকার ফর্মে ${toBnDigits(filledNl)}টি তথ্য বসানো হয়েছে (${data.name_bn || data.doc_number || ''})!${costTag ? ` ${costTag}` : ''}`
             : `⚠️ স্ক্যান সম্পন্ন হয়েছে, কিন্তু ডায়ালগ ফিল্ড পূরণ করা যায়নি।`);
@@ -4755,10 +4754,12 @@
     if (qBar) qBar.style.display = (roomAuth && !killOn) ? '' : 'none';
     ['fc-chat-btn', 'fc-house-note-btn', 'fc-backup-btn'].forEach((id) => {
       const el = document.getElementById(id);
-      if (el) el.style.display = roomAuth ? '' : 'none';
+      if (el) el.style.display = (roomAuth && !killOn) ? '' : 'none';
     });
+    const pairBtn = document.getElementById('fc-btn-ext-pair-room');
+    if (pairBtn) pairBtn.textContent = roomAuth ? '✅ পেয়ারড' : '🔑 পেয়ার';
     if (!roomAuth) {
-      ['fc-chat-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-ext-tbl-export-modal', 'fc-ext-not-submitted-modal'].forEach((id) => {
+      ['fc-chat-modal', 'fc-ext-house-modal', 'fc-house-note-modal', 'fc-ext-tbl-export-modal', 'fc-ext-not-submitted-modal', 'fc-ext-tbl-detail-modal', 'fc-ext-tbl-gps-modal'].forEach((id) => {
         const m = document.getElementById(id);
         if (m) m.style.display = 'none';
       });
@@ -4779,11 +4780,17 @@
     const badgeEl = document.getElementById('fc-assistant-badge');
     const cardEl = document.getElementById('fc-assistant-card');
     const qBarEl = document.getElementById('fc-ext-top-queue-bar');
+    const widgetEl = document.getElementById('fc-assistant-widget');
+    const s3HudEl = document.getElementById('fc-section3-hud');
+    const cmHudEl = document.getElementById('fc-crossmatch-hud');
     if (cfg.surfaces && cfg.surfaces.extension === false) {
       window.__fcAdminKillSwitch = true;
+      if (widgetEl) widgetEl.style.display = 'none';
       if (badgeEl) badgeEl.style.display = 'none';
       if (cardEl) cardEl.style.display = 'none';
       if (qBarEl) qBarEl.style.display = 'none';
+      if (s3HudEl) s3HudEl.style.display = 'none';
+      if (cmHudEl) cmHudEl.style.display = 'none';
       if (!maintEl) {
         maintEl = document.createElement('div');
         maintEl.id = maintId;
@@ -4794,6 +4801,7 @@
     } else {
       window.__fcAdminKillSwitch = false;
       if (maintEl) maintEl.remove();
+      if (widgetEl && widgetEl.style.display === 'none') widgetEl.style.display = '';
       if (badgeEl && badgeEl.style.display === 'none') badgeEl.style.display = '';
       if (cardEl && cardEl.style.display === 'none') cardEl.style.display = '';
       if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
@@ -4831,7 +4839,13 @@
     window.__fcDisableAutoPilot = feats.autoPilot === false;
     window.__fcDisableAiSupervisor = feats.aiSupervisor === false;
     const fabBtn = document.getElementById('fc-fab-scan-btn');
-    if (fabBtn) fabBtn.style.display = feats.ocrEnabled === false ? 'none' : '';
+    if (fabBtn && !window.__fcAdminKillSwitch) fabBtn.style.display = feats.ocrEnabled === false ? 'none' : '';
+    if (cfg.ai && cfg.ai.forceProvider && cfg.ai.defaultProvider) {
+      aiProvider = cfg.ai.defaultProvider;
+      try { localStorage.setItem('fc_ai_provider', aiProvider); } catch (_) {}
+      const mp = document.getElementById('fc-modal-ai-provider');
+      if (mp) mp.value = aiProvider;
+    }
   }
 
   async function fetchRoomMessages(forceFull = false) {
@@ -4908,7 +4922,7 @@
 
             let listPayload = ej;
             if (useMetaOnly) {
-              const fullRes = await fetchRoomTimeout(`${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=0&t=${Date.now()}`, { cache: 'no-store' }, 8000);
+              const fullRes = await fetchRoomTimeout(`${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=0&t=${Date.now()}`, { cache: 'no-store', headers: roomAuthHdrs }, 8000);
               if (targetRoom !== roomCode) return;
               listPayload = fullRes.ok ? await fullRes.json().catch(() => ({})) : {};
               if (Array.isArray(listPayload.peers)) renderPeersStatus(listPayload.peers, targetRoom);
@@ -5899,7 +5913,7 @@
         return false;
       }
       const familyId = scrapeFamilyId() || data.family_id || '';
-      const res = await fetch(CARDS_API_BASE, {
+      const res = await fetchExtApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -6394,7 +6408,7 @@
       updated_at: nowIso
     };
     try {
-      const hRes = await fetch(HOUSES_API_BASE, {
+      const hRes = await fetchExtApi(HOUSES_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ docId, house: housePayload, emitRoom: false })
@@ -6446,7 +6460,7 @@
     } else {
       try {
         const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
-        const r1 = await fetch(HOUSES_API_BASE, {
+        const r1 = await fetchExtApi(HOUSES_API_BASE, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -6638,7 +6652,7 @@
         }
         const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
         const bodyStr = JSON.stringify({ fields });
-        const hRes = await fetch(HOUSES_API_BASE, {
+        const hRes = await fetchExtApi(HOUSES_API_BASE, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -6951,7 +6965,7 @@
       try {
         const ac = new AbortController();
         const tm = setTimeout(() => ac.abort(), 7000);
-        const resp = await fetch(`${CARDS_API_BASE}?nid=${encodeURIComponent(nid)}`, { cache: 'no-store', signal: ac.signal });
+        const resp = await fetchExtApi(`${CARDS_API_BASE}?nid=${encodeURIComponent(nid)}`, { cache: 'no-store', signal: ac.signal });
         clearTimeout(tm);
         if (resp.ok) {
           const j = await resp.json().catch(() => null);
@@ -7107,7 +7121,7 @@
       const ac = new AbortController();
       const tm = setTimeout(() => ac.abort(), 8500);
 
-      const resp = await fetch(CARDS_API_BASE, {
+      const resp = await fetchExtApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -7757,7 +7771,7 @@
           const nidVal = normalizeDigits(item.fields?.nid_number?.stringValue || '').replace(/[^0-9]/g, '');
           const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
           const tm = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
-          const r = await fetch(CARDS_API_BASE, {
+          const r = await fetchExtApi(CARDS_API_BASE, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -7802,8 +7816,8 @@
     }
   }
 
-  window.addEventListener('online', () => flushOfflineBackupQueue(false));
-  setInterval(() => flushOfflineBackupQueue(false), 15000);
+  window.addEventListener('online', () => { if (isExtRoomFeatureAuthorized()) flushOfflineBackupQueue(false); });
+  setInterval(() => { if (!document.hidden && isExtRoomFeatureAuthorized()) flushOfflineBackupQueue(false); }, 15000);
 
   // Restore All Steps from Smart Cloud Backup
   async function restorePortalFromSmartBackup(customFid = '') {
@@ -7819,7 +7833,7 @@
     // 1. Try authenticated cloud backup API first (/api/cards)
     const cleanFid = normalizeDigits(fid).replace(/[^0-9A-Za-z_-]/g, '');
     try {
-      const res = await fetch(`${CARDS_API_BASE}?fid=${encodeURIComponent(cleanFid)}`, { cache: 'no-store' });
+      const res = await fetchExtApi(`${CARDS_API_BASE}?fid=${encodeURIComponent(cleanFid)}`, { cache: 'no-store' });
       if (res.ok) {
         const json = await res.json().catch(() => null);
         if (json?.latestBackup) backupObj = json.latestBackup;
@@ -8851,8 +8865,8 @@
       <div class="fc-s3v-grid">${chipHtml}</div>
       ${mediaState.issues.length ? `<div style="font-size:11px; color:#b45309; font-weight:700;">⏳ করণীয়: ${escapeHtml(mediaState.issues.join(' • '))}</div>` : '<div style="font-size:11px; color:#15803d; font-weight:700;">✅ ৩টি প্রয়োজনীয় ছবিই সরকারি শর্ত অনুযায়ী ১০০% আপলোড সম্পন্ন!</div>'}
       <div class="fc-s2-actions">
-        <button type="button" class="fc-s2-btn" style="background:#0f766e;" data-s3-act="capture-photo">📷 আবেদনকারীর ছবি তুলুন</button>
-        <button type="button" class="fc-s2-btn" style="background:#0284c7;" data-s3-act="pick-photo">🖼️ গ্যালারি থেকে ছবি</button>
+        <button type="button" class="fc-s2-btn" style="background:#0f766e;color:#fff;" data-s3-act="capture-photo">📷 আবেদনকারীর ছবি তুলুন</button>
+        <button type="button" class="fc-s2-btn" style="background:#0284c7;color:#fff;" data-s3-act="pick-photo">🖼️ গ্যালারি থেকে ছবি</button>
         <button type="button" class="fc-s2-btn primary" data-s3-act="validate">🔍 স্টেপ ৩ যাচাই করুন</button>
       </div>
     `;
@@ -9141,7 +9155,7 @@
         updateMask.push('updateMask.fieldPaths=house_photo_url');
       }
 
-      const res = await fetch(CARDS_API_BASE, {
+      const res = await fetchExtApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ familyId: cleanId, fields })
@@ -9149,7 +9163,7 @@
       console.log('[FamilyCard Extension] Section 3 media synced to R2 for family ID:', cleanId, res.ok);
 
       const cloudStatEl = document.getElementById('fc-s3-cloud-stat');
-      if (cloudStatEl) {
+      if (cloudStatEl && res.ok) {
         cloudStatEl.textContent = `☁️ ক্লাউডে সংরক্ষিত (আইডি: ${cleanId})`;
         cloudStatEl.style.color = '#166534';
       }
@@ -10865,7 +10879,7 @@
         updateMask.push('updateMask.fieldPaths=section5_abroad_trans');
       }
 
-      const res = await fetch(CARDS_API_BASE, {
+      const res = await fetchExtApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ familyId: cleanId, fields })
@@ -12664,7 +12678,7 @@
       if (hash === lastMoneySyncHash) return true;
       lastMoneySyncHash = hash;
 
-      const res = await fetch(CARDS_API_BASE, {
+      const res = await fetchExtApi(CARDS_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ familyId: cleanId, fields })
@@ -13978,7 +13992,7 @@
         fields.plus_code = { stringValue: lastCapturedHouseGps.plusCode || '' };
       }
       try {
-        const resp = await fetch(CARDS_API_BASE, {
+        const resp = await fetchExtApi(CARDS_API_BASE, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fid: docId, fields, snapshot: false })
@@ -14792,7 +14806,7 @@
 
   function getExtApiHeaders(targetRoomRaw = roomCode) {
     const targetRoom = normalizeRoomCode(targetRoomRaw || localStorage.getItem('fc_room_code') || 'FC-101');
-    const headers = { 'x-fc-room': targetRoom, 'x-fc-client': 'bookmarklet' };
+    const headers = { 'x-fc-room': targetRoom, 'x-fc-client': 'extension' };
     try {
       // Purge any legacy raw room access token; only valid 8-hour revocable device sessions are allowed
       if (localStorage.getItem(`fc_bm_room_token_v1:${targetRoom}`)) {
@@ -14806,6 +14820,127 @@
       if (saved) localStorage.removeItem(`fc_device_session_v1:${targetRoom}`);
     } catch (_) {}
     return headers;
+  }
+
+  function saveExtDeviceSession(targetRoomRaw, session) {
+    const targetRoom = normalizeRoomCode(targetRoomRaw || roomCode || 'FC-101');
+    if (!session || !session.token) return;
+    try {
+      localStorage.setItem(`fc_device_session_v1:${targetRoom}`, JSON.stringify({
+        token: session.token,
+        room: targetRoom,
+        expiresAtMs: Number(session.expiresAtMs || (Date.now() + 8 * 3600 * 1000))
+      }));
+    } catch (_) {}
+  }
+
+  async function fetchExtApi(url, options = {}, targetRoomRaw = roomCode) {
+    const hdrs = getExtApiHeaders(targetRoomRaw);
+    if (!hdrs['x-device-session']) {
+      return { ok: false, status: 401, json: async () => ({ success: false, error: 'Unauthorized' }) };
+    }
+    const mergedHeaders = { ...hdrs, ...(options.headers || {}) };
+    const res = await fetch(url, { ...options, headers: mergedHeaders });
+    if (res.status === 401 || res.status === 403) {
+      extApiAuthBlockedRoom = normalizeRoomCode(targetRoomRaw || roomCode || 'FC-101');
+      if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
+    }
+    return res;
+  }
+
+  function handleExtRoomCodeChanged(nextRoomRaw) {
+    const nextRoom = normalizeRoomCode(nextRoomRaw || 'FC-101');
+    roomCode = nextRoom;
+    try { localStorage.setItem('fc_room_code', roomCode); } catch (_) {}
+    const roomEl = document.getElementById('fc-ui-room');
+    if (roomEl) roomEl.textContent = roomCode;
+    const chatRoomInp = document.getElementById('fc-chat-room-input');
+    if (chatRoomInp) chatRoomInp.value = roomCode;
+    roomMsgMap.clear();
+    lastRoomMetaSig = '';
+    lastRoomClearedMs = 0;
+    roomBootstrapped = false;
+    roomUnreadCount = 0;
+    pendingReplyMsg = null;
+    extTopQueueApps = [];
+    extPortalAllAppsCache = { apps: [], room: '', fetchedAtMs: 0 };
+    extPortalHousesCache = { houses: [], cards: [], room: '', fetchedAtMs: 0 };
+    if (typeof resetExtApiCircuitBreaker === 'function') resetExtApiCircuitBreaker();
+    if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
+    if (typeof updateChatBadge === 'function') updateChatBadge();
+    if (typeof renderChatFeed === 'function') renderChatFeed();
+    if (typeof renderExtTopQueueBar === 'function') renderExtTopQueueBar();
+    if (socket && socket.connected) {
+      socket.emit('join-room', { room: roomCode, clientName: myDeviceName, clientType: 'extension' });
+    }
+    if (isExtRoomFeatureAuthorized(roomCode)) {
+      if (typeof fetchRoomMessages === 'function') fetchRoomMessages(true);
+      if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
+      if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(true);
+      if (typeof enhanceExtNotListedDialog === 'function') enhanceExtNotListedDialog();
+    }
+  }
+
+  async function promptAndRedeemExtPairingCode() {
+    const curRoom = normalizeRoomCode(roomCode || 'FC-101');
+    const rawInput = window.prompt(
+      `🔑 রুম ${curRoom}-এর ১২-অক্ষরের পেয়ারিং কোড অথবা কোঅর্ডিনেটর অ্যাক্সেস টোকেন দিন:`,
+      ''
+    );
+    const val = String(rawInput || '').trim();
+    if (!val) return false;
+    const pairingBase = 'https://familycard-10n.pages.dev/api/pairing-code';
+    try {
+      let res;
+      if (/^[A-Za-z0-9]{6,16}$/.test(val) && !val.includes('-') && !val.includes('_')) {
+        res = await fetch(`${pairingBase}?code=${encodeURIComponent(val.toUpperCase())}`, { cache: 'no-store' });
+        if (!res.ok) {
+          const mintRes = await fetch(pairingBase, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-fc-room': curRoom, 'x-collector-token': val },
+            body: JSON.stringify({ room: curRoom, collectorName: myDeviceName })
+          });
+          const mj = await mintRes.json().catch(() => null);
+          if (mintRes.ok && mj?.code) {
+            res = await fetch(`${pairingBase}?code=${encodeURIComponent(mj.code)}`, { cache: 'no-store' });
+          }
+        }
+      } else {
+        const mintRes = await fetch(pairingBase, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-fc-room': curRoom, 'x-collector-token': val },
+          body: JSON.stringify({ room: curRoom, collectorName: myDeviceName })
+        });
+        const mj = await mintRes.json().catch(() => null);
+        if (!mintRes.ok || !mj?.code) {
+          showToast(`❌ পেয়ারিং ব্যর্থ: ${mj?.error || 'টোকেন সঠিক নয়'}`);
+          return false;
+        }
+        res = await fetch(`${pairingBase}?code=${encodeURIComponent(mj.code)}`, { cache: 'no-store' });
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !data?.sessionToken) {
+        showToast(`❌ পেয়ারিং ব্যর্থ: ${data?.error || 'কোড/টোকেন সঠিক নয় বা মেয়াদ শেষ'}`);
+        return false;
+      }
+      const pairedRoom = normalizeRoomCode(data.room || curRoom);
+      saveExtDeviceSession(pairedRoom, { token: data.sessionToken, expiresAtMs: data.expiresAtMs });
+      if (typeof resetExtApiCircuitBreaker === 'function') resetExtApiCircuitBreaker();
+      if (pairedRoom !== roomCode) {
+        handleExtRoomCodeChanged(pairedRoom);
+      } else {
+        syncExtUnauthorizedUiVisibility();
+        fetchRoomMessages(true);
+        fetchExtTopQueueApplications(true);
+        enhanceExtPortalApplicationsTable(true);
+        enhanceExtNotListedDialog();
+      }
+      showToast(`✅ রুম ${pairedRoom} নিরাপদে পেয়ার হয়েছে (৮ ঘণ্টা)!`);
+      return true;
+    } catch (err) {
+      showToast(`❌ নেটওয়ার্ক ত্রুটি: ${err?.message || 'সংযোগ ব্যর্থ'}`);
+      return false;
+    }
   }
 
   function getExtApiBases(apiPath = '/api/applications') {
@@ -15333,9 +15468,9 @@
 
   function dataUrlToExtFile(dataUrl, filename = 'upload.jpg') {
     try {
-      const m = String(dataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
+      const m = String(dataUrl || '').match(/^data:([^;]+);base64,([\s\S]+)$/);
       if (!m) return null;
-      const bin = atob(m[2]);
+      const bin = atob(m[2].replace(/\s+/g, ''));
       const arr = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
       return new File([arr], filename, { type: m[1] || 'image/jpeg' });
@@ -15527,7 +15662,7 @@
       const s1Doc = normalizeDigits(lastExtractedData?.nid_number || lastExtractedData?.birth_reg_no || lastExtractedData?.doc_number || '').replace(/[^0-9]/g, '');
       const s1Dob = lastExtractedData?.dob || '';
       if (!s1Doc || s1Doc.length < 10) return false;
-      const matched = (topQueueApps || []).find((a) => a && a.canonicalDocNumber && docVariantsOverlap(a.canonicalDocNumber, a.dob || '', s1Doc, s1Dob));
+      const matched = (extTopQueueApps || []).find((a) => a && a.canonicalDocNumber && docVariantsOverlap(a.canonicalDocNumber, a.dob || '', s1Doc, s1Dob));
       if (matched && matched.appId) {
         const res = await callExtAppsApi('', {
           method: 'POST',
@@ -15549,7 +15684,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'upsert',
-          source: 'bookmarklet',
+          source: 'extension',
           queueStatus: 'submitted',
           govFamilyId,
           roomCode: roomCode || 'FC-101',
@@ -15745,6 +15880,10 @@
       .fc-ext-tbl-btn.sync { background: #fffbeb; border-color: #f59e0b; color: #92400e !important; }
       .fc-ext-tbl-btn.lock { background: #eef2ff; border-color: #818cf8; color: #3730a3 !important; }
       tr.fc-ext-tbl-row-hidden { display: none !important; }
+      .fc-ext-tbl-modal { position: fixed; inset: 0; z-index: 2147483644; background: rgba(15,23,42,0.72); display: none; align-items: center; justify-content: center; padding: 12px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif; }
+      .fc-ext-tbl-modal > .fc-ext-tbl-card { background: #fff; width: 100%; max-width: 920px; max-height: 90dvh; display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.42); border: 2px solid #0f766e; color: #0f172a; }
+      .fc-ext-tbl-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 11px 15px; background: #0f766e; color: #fff; font-weight: 800; font-size: 13.5px; }
+      .fc-ext-tbl-body { padding: 12px 14px; overflow-y: auto; font-size: 12.5px; }
     `;
     (document.head || document.documentElement).appendChild(st);
   }
@@ -16084,7 +16223,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         action: isSub ? 'submitted' : 'link_family_id',
-        source: 'bookmarklet',
+        source: 'extension',
         appId: rp.appId,
         govFamilyId: rp.portalId || '',
         reason: isSub ? 'portal_list_table_sync' : 'portal_draft_link_gid'
@@ -16106,9 +16245,9 @@
   function enhanceExtPortalApplicationsTable(forceRedraw = false, opts = {}) {
     if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(typeof roomCode !== 'undefined' ? roomCode : '')) {
       document.querySelectorAll('#fc-ext-tbl-summary-bar, [data-fc-tbl-col="1"]').forEach((el) => el.remove());
-      document.querySelectorAll('tr.fc-ext-tbl-hidden').forEach((tr) => tr.classList.remove('fc-ext-tbl-hidden'));
-      document.querySelectorAll('tr[data-fc-ext-sig]').forEach((tr) => delete tr.dataset.fcExtSig);
-      ['fc-ext-tbl-export-modal', 'fc-ext-not-submitted-modal'].forEach((id) => {
+      document.querySelectorAll('tr.fc-ext-tbl-row-hidden').forEach((tr) => tr.classList.remove('fc-ext-tbl-row-hidden'));
+      document.querySelectorAll('tr[data-fc-ext-tbl-sig]').forEach((tr) => delete tr.dataset.fcExtTblSig);
+      ['fc-ext-tbl-export-modal', 'fc-ext-not-submitted-modal', 'fc-ext-tbl-detail-modal', 'fc-ext-tbl-gps-modal'].forEach((id) => {
         const m = document.getElementById(id);
         if (m) m.style.display = 'none';
       });
@@ -16914,8 +17053,8 @@
       if (!ab) return;
       const act = ab.getAttribute('data-ext-nl');
       if (act === 'scan') {
-        if (typeof setScanTarget === 'function') setScanTarget('self');
-        if (typeof openScannerModal === 'function') openScannerModal({ targetType: 'self' });
+        if (typeof setScanTarget === 'function') setScanTarget('applicant');
+        if (typeof openScannerModal === 'function') openScannerModal({ targetType: 'applicant' });
       } else if (act === 'last') {
         if (!lastExtractedData) { showToast('⚠️ কোনো স্ক্যানকৃত ডাটা নেই — আগে স্ক্যান করুন।'); return; }
         const n = fillExtNotListedEntryDialog(lastExtractedData, dlg, { overwriteExisting: true });
@@ -17081,7 +17220,7 @@
                 <td style="padding:5px 7px;"><b>${escapeHtml(it.nameBn || it.nameEn)}</b><div style="font-size:10px;color:#0f766e;">🎂 ${it.age !== null ? `${toBnDigits(it.age)} বছর` : '১৮+'}${it.dobIso ? ` (${escapeHtml(it.dobIso)})` : ''}</div></td>
                 <td style="padding:5px 7px;font-family:monospace;font-weight:800;">${escapeHtml(it.nid)}</td>
                 <td style="padding:5px 7px;"><div>📍 ${escapeHtml(it.addressLine || 'ঠিকানা নেই')}</div>${it.hasLocation ? `<a href="${escapeHtml(it.mapsUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0369a1;font-weight:700;">🗺️ ${it.lat.toFixed(5)}, ${it.lng.toFixed(5)}</a>` : '<span style="color:#d97706;">GPS নেই</span>'}</td>
-                <td style="padding:5px 7px;"><button type="button" class="fc-ext-tbl-btn pri" data-ext-ns-load="${escapeHtml(it.appId)}">⚡ লোড</button></td>
+                <td style="padding:5px 7px;"><button type="button" class="fc-ext-tbl-btn primary" data-ext-ns-load="${escapeHtml(it.appId)}">⚡ লোড</button></td>
               </tr>`).join('')}
             </tbody>
           </table>
@@ -17225,6 +17364,7 @@
           updateSummaryBadge(false);
           return;
         }
+        traceSection3Media();
         await applyExtActiveAppForVisibleTabs(false);
       }
 
@@ -17468,16 +17608,7 @@
         const chatNameInp = document.getElementById('fc-chat-device-name');
         if (chatNameInp) chatNameInp.value = myDeviceName;
         if (prevRoom !== roomCode) {
-          roomMsgMap.clear();
-          lastRoomMetaSig = '';
-          lastRoomClearedMs = 0;
-          roomBootstrapped = false;
-          roomUnreadCount = 0;
-          pendingReplyMsg = null;
-          if (typeof updateChatBadge === 'function') updateChatBadge();
-          renderChatFeed();
-          fetchRoomMessages(true);
-          if (typeof fetchExtTopQueueApplications === 'function') fetchExtTopQueueApplications(true);
+          handleExtRoomCodeChanged(roomCode);
         }
         if (socket) {
           socket.disconnect();

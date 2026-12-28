@@ -143,7 +143,7 @@
         <div id="dropZone" class="drop-zone">
           <span class="upload-icon">📄</span>
           <p>ছবি বা PDF নির্বাচন করুন (NID / জন্ম নিবন্ধন)</p>
-          <button type="button" class="btn btn-outline" onclick="document.getElementById('fileInput').click()">
+          <button type="button" id="btnPickUploadFile" class="btn btn-outline">
             ফাইল / PDF বাছাই করুন
           </button>
         </div>
@@ -416,7 +416,7 @@
         <button type="button" class="chat-chip-btn" data-quick-msg="দয়া করে আবেদনকারীর মোবাইল নম্বরটি পাঠান 📱">📱 নম্বর দিন</button>
       </div>
       <div class="chat-compose-row">
-        <input type="text" id="chatMsgInput" placeholder="একই রুমে মেসেজ, মোবাইল নম্বর বা নোট লিখুন...">
+        <input type="text" id="chatMsgInput" aria-label="রুম মেসেজ লিখুন" placeholder="একই রুমে মেসেজ, মোবাইল নম্বর বা নোট লিখুন...">
         <button id="btnChatSend" type="button" class="btn btn-primary" style="padding:8px 14px; font-size:0.85rem;">📤 পাঠান</button>
       </div>
     </section>
@@ -452,7 +452,7 @@
         <div class="map-action-bar">
           <div class="search-input-wrap">
             <span class="search-icon" aria-hidden="true">🔍</span>
-            <input type="text" id="houseSearchInput" placeholder="প্রধান নারীর নাম, NID, মোবাইল বা হোল্ডিং খুঁজুন...">
+            <input type="text" id="houseSearchInput" aria-label="বাড়ি খুঁজুন" placeholder="প্রধান নারীর নাম, NID, মোবাইল বা হোল্ডিং খুঁজুন...">
             <button type="button" id="btnClearHouseSearch" class="search-clear-btn" aria-label="খোঁজা মুছুন" style="display:none;">✕</button>
           </div>
           <div class="map-btns-row">
@@ -608,7 +608,7 @@
 
         <div class="search-input-wrap" style="margin-bottom:8px;">
           <span class="search-icon" aria-hidden="true">🔍</span>
-          <input type="text" id="obsSearchInput" placeholder="নাম, NID/BRC, মোবাইল, গ্রাম, ওয়ার্ড বা সংগ্রহকারীর নাম খুঁজুন...">
+          <input type="text" id="obsSearchInput" aria-label="আবেদন খুঁজুন" placeholder="নাম, NID/BRC, মোবাইল, গ্রাম, ওয়ার্ড বা সংগ্রহকারীর নাম খুঁজুন...">
           <button type="button" id="btnClearObsSearch" class="search-clear-btn" aria-label="খোঁজা মুছুন" style="display:none;">✕</button>
         </div>
 

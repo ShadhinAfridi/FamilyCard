@@ -1926,6 +1926,7 @@ test('Map system & GPS tracking audit fixes: ghost prevention, R2 lossless merge
       document: { getElementById: () => null },
       fetch: async (u) => { patchUrls.push(String(u)); return { ok: true }; },
       fetchBookmarkletApi: async (u) => { patchUrls.push(String(u)); return { ok: true }; },
+      fetchExtApi: async (u) => { patchUrls.push(String(u)); return { ok: true }; },
       navigator: {
         geolocation: {
           watchPosition: (ok, err) => {
@@ -11833,6 +11834,148 @@ test('Clone App Full QA: Queue plate hydration (Portal & Clone schemas), zero st
   assert.equal(j.application.roomCode, 'FC-101');
   assert.equal(j.media.photoData, 'data:image/jpeg;base64,FALLBACKMEDIA');
 });
+
+test('Full-Project Expert QA Regressions: Cross-room isolation, ReferenceError fixes, DAG, Admin, Bookmarklet & Extension', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const serverSrc = readRepoFile('server/server.js');
+  const appSrc = readRepoFile('app.js');
+  const indexHtml = readRepoFile('index.html');
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  const adminJs = readRepoFile('public/admin/app.js');
+  const adminHtml = readRepoFile('public/admin/index.html');
+  const adminCss = readRepoFile('public/admin/style.css');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+  const bgSrc = readRepoFile('extension/background.js');
+  const mbSrc = readRepoFile('extension/main_bridge.js');
+  const popupHtml = readRepoFile('extension/popup.html');
+
+  // 1. Worker cross-room isolation, admin status parity, broadcast return & supervisor bucket mapping
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const r2 = createMockR2Bucket();
+  await r2.put('cards/docs/nid_1234567890.json', JSON.stringify({ docId: 'nid_1234567890', room_code: 'FC-202', name_bn: 'অন্য রুম' }));
+  await r2.put('indexes/houses_compact.json', JSON.stringify({
+    houses: { nid_1234567890: { docId: 'nid_1234567890', room_code: 'FC-202', lady_name: 'অন্য রুম' } },
+    cards: { nid_1234567890: { docId: 'nid_1234567890', room_code: 'FC-202', nid_number: '1234567890', name_bn: 'অন্য রুম' } }
+  }));
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('ok') });
+  vm.runInContext(modBody, wCtx);
+  const env = {
+    FC_ADMIN_TOKEN: 'ADM_SECRET_TEST',
+    FC_COLLECTOR_ROOM_TOKENS: JSON.stringify({ 'FC-101': ['TOK_101'], 'FC-202': ['TOK_202'] }),
+    FC_MEDIA: r2
+  };
+  const waitList = [];
+  const ctx = { waitUntil(p) { if (p) waitList.push(p); } };
+
+  // 1a. POST /api/cards cannot hijack room_code via body.fields
+  const cardHijackRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/cards', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-collector-token': 'TOK_101' },
+    body: JSON.stringify({ familyId: 'FAM_101', nid: '9876543210', fields: { room_code: 'FC-202', name_bn: 'রুম ১০১' } })
+  }), env, ctx);
+  assert.equal(cardHijackRes.status, 200);
+  await Promise.all(waitList);
+  const readR2Obj = (k) => {
+    const raw = r2._store.get(k);
+    return JSON.parse(typeof raw === 'string' ? raw : raw.body);
+  };
+  const savedCard101 = readR2Obj('cards/docs/FAM_101.json');
+  assert.equal(savedCard101.room_code, 'FC-101', 'body.fields.room_code must NOT override authorized room');
+  const savedNid101 = readR2Obj('cards/docs/nid_9876543210.json');
+  assert.equal(savedNid101.room_code, 'FC-101', 'Secondary nid_* backup doc must carry room_code');
+
+  // 1b. POST /api/houses rejects conflicting body.room vs raw.room_code
+  const houseConflictRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/houses', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-collector-token': 'TOK_101' },
+    body: JSON.stringify({ room: 'FC-202', house: { docId: 'nid_1111111111', room_code: 'FC-101', lady_name: 'টেস্ট' } })
+  }), env, ctx);
+  assert.equal(houseConflictRes.status, 403, 'Conflicting body.room vs authorized room must be rejected with 403');
+
+  // 1c. POST /api/ocr-nid rejects mismatched body.roomCode
+  const ocrConflictRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/ocr-nid', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-collector-token': 'TOK_101' },
+    body: JSON.stringify({ roomCode: 'FC-202', imageBase64: 'data:image/jpeg;base64,/9j/4AAQ' })
+  }), env, ctx);
+  assert.equal(ocrConflictRes.status, 403, 'Mismatched body.roomCode on /api/ocr-nid must be rejected with 403');
+
+  // 1d. GET /api/applications?memberDocs=... does not leak cards from another room
+  const memLeakRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/applications?room=FC-101&memberDocs=1234567890', {
+    headers: { 'x-fc-room': 'FC-101', 'x-collector-token': 'TOK_101' }
+  }), env, ctx);
+  assert.equal(memLeakRes.status, 200);
+  const memLeakJson = await memLeakRes.json();
+  assert.equal(memLeakJson.conflicts.length, 0, 'Cross-room card must not leak into FC-101 memberDocs check');
+
+  // 1e. Worker Supervisor Review maps spouseEducation to Step 8 bucket & recognizes হিজড়া
+  const supRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/supervisor-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-fc-room': 'FC-101', 'x-collector-token': 'TOK_101' },
+    body: JSON.stringify({
+      room: 'FC-101',
+      payload: {
+        step1: { docType: 'nid', docNumber: '1234567890', dob: '1988-05-10', gender: 'নারী' },
+        step2: { nameBn: 'ফাতেমা বেগম', mobile: '01711112222', maritalStatus: 'বিবাহিত', religion: 'ইসলাম', spouseBn: 'আব্দুল করিম' },
+        step4: { village: 'বসাকুষ্টিয়া' },
+        step5: { totalMembers: 1, maleCount: 0, femaleCount: 1, transCount: 0 },
+        step8_eligibility: { spouseEducation: '' },
+        step9_members: [
+          { relation: 'স্বামী', nameBn: 'আব্দুল করিম', gender: 'পুরুষ', dob: '1982-01-01', maritalStatus: 'বিবাহিত', religion: 'ইসলাম', education: 'এসএসসি / দাখিল / ও-লেভেল' },
+          { relation: 'অন্যান্য', nameBn: 'রানা', gender: 'হিজড়া', dob: '1995-03-04', maritalStatus: 'অবিবাহিত', religion: 'ইসলাম' }
+        ],
+        step10_money: { food: 1500, health: 500, education: 500 }
+      }
+    })
+  }), env, ctx);
+  assert.equal(supRes.status, 200);
+  const supJson = await supRes.json();
+  assert.equal(supJson.auto_fixes?.step8_eligibility?.spouseEducation, 'ক্লাস ৬-১২ এর মধ্যে', 'spouseEducation must map to valid Step 8 bucket');
+  assert.equal(supJson.auto_fixes?.step5?.transCount, 1, 'হিজড়া must be counted in transCount');
+
+  // 2. shared/household_dag.js regressions
+  const dagCtx = createSandbox({ module: { exports: {} } });
+  vm.runInContext(readRepoFile('shared/household_dag.js'), dagCtx, { filename: 'shared/household_dag.js' });
+  const dag = dagCtx.module.exports;
+  const bdrisGeo = dag.validateBdrisAgainstDob('20150412199912345', '2015-08-20');
+  assert.equal(bdrisGeo.valid, true);
+  assert.equal(bdrisGeo.mmddMismatch, false, 'BBS District/Upazila digits 0412 must not trigger false MMDD mismatch');
+  assert.ok(dag.computeAgeYears('15.06.1990') >= 35, 'Dot-separated DD.MM.YYYY DOB must parse');
+  const negGate = dag.validateHouseholdGate({
+    step1: { docType: 'nid', docNumber: '1234567890', dob: '1988-05-10', gender: 'নারী' },
+    step2: { nameBn: 'ফাতেমা', maritalStatus: 'বিবাহিত', religion: 'ইসলাম' },
+    step5: { totalMembers: 1, maleCount: 0, femaleCount: 1, transCount: 0 },
+    step7_nominee: { dob: '2016-05-10', isAdult: true },
+    step8_eligibility: { cookingFuel: 'এলপিজি গ্যাস', lpgUsage: '0' },
+    step10_money: { food: 3000, health: -500 }
+  });
+  assert.ok(negGate.blockers.some((b) => b.id === 'BLK-4'), 'Negative money buckets must trigger BLK-4');
+  assert.ok(negGate.pmtWarnings.some((w) => w.id === 'PMT-1'), 'camelCase Step 8 cookingFuel/lpgUsage must trigger PMT-1');
+  assert.ok(negGate.pmtWarnings.some((w) => w.id === 'PMT-9'), 'Stale isAdult=true must not suppress minor nominee PMT-9');
+
+  // 3. Server, Web App, Clone App, Admin Panel, Bookmarklet & Extension regression checks
+  assert.ok(serverSrc.includes('function stripLargePayloadFields('), 'server.js must define stripLargePayloadFields');
+  assert.ok(serverSrc.includes('function verifyCollectorTokenIfConfigured('), 'server.js must define verifyCollectorTokenIfConfigured');
+  assert.ok(serverSrc.includes("'x-admin-session'"), 'server.js production edge proxy must forward x-admin-session');
+  assert.ok(!appSrc.includes('EDGE_BASE') && !appSrc.includes('getWebApiAuthHeaders'), 'app.js must not reference undefined EDGE_BASE/getWebApiAuthHeaders');
+  assert.ok(appSrc.includes("getElementById('liveNearbyRadarCard')") && appSrc.includes("getElementById('btnCapture')"), 'app.js remote config must target real DOM IDs');
+  assert.ok(!indexHtml.includes('onclick='), 'index.html must have zero inline onclick handlers');
+  assert.ok(cloneSrc.includes('function getActiveRoomCode()') && cloneSrc.includes('function getCloneApiAuthHeaders(') && cloneSrc.includes('let openCloneNearbyRadarPanel ='), 'Clone App must define hoisted logout/radar helpers');
+  assert.ok(adminJs.includes('/^[=+\\-@\\t\\r]/'), 'Admin CSV export must guard against Excel formula injection');
+  assert.ok(adminHtml.includes('value="in_progress"') && adminCss.includes(':focus-visible'), 'Admin panel must use canonical in_progress status and :focus-visible styles');
+  assert.ok(!bmSrc.includes('if (!st.required || st.solved || scrapeFamilyId())'), 'Bookmarklet Step 11 Turnstile timer must not re-trigger infinitely via scrapeFamilyId()');
+  assert.ok(bmSrc.includes('.fc-bm-tbl-modal-ov') && !bmSrc.includes("localStorage.setItem('fc_bm_ai_provider'"), 'Bookmarklet must define 18+ modal CSS and use fc_ai_provider');
+  assert.ok(!extSrc.includes('(topQueueApps || [])') && extSrc.includes('(extTopQueueApps || [])'), 'Extension must use extTopQueueApps, not undefined topQueueApps');
+  assert.ok(extSrc.includes('async function fetchExtApi(') && extSrc.includes('async function promptAndRedeemExtPairingCode('), 'Extension must wrap API calls with auth & expose pairing flow');
+  assert.ok(bgSrc.includes('/^(?:gemini-|gemma-)/i.test(normModel)'), 'Extension background.js must allow Gemma 4 models');
+  assert.ok(mbSrc.includes('function findReqEl('), 'Extension main_bridge.js must sanitize reqId selectors');
+  assert.ok(popupHtml.includes('name="viewport"'), 'Extension popup.html must include viewport meta');
+});
+
+
+
+
 
 
 

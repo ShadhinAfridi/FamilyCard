@@ -838,13 +838,21 @@ if (elBtnFreeGeminiPreset) {
 if (elBtnSaveDefaults) {
   elBtnSaveDefaults.addEventListener('click', () => saveAiPreferences(true));
 }
+const elBtnPickUploadFile = document.getElementById('btnPickUploadFile');
+if (elBtnPickUploadFile) {
+  elBtnPickUploadFile.addEventListener('click', () => {
+    const fi = document.getElementById('fileInput');
+    if (fi) fi.click();
+  });
+}
 const elBtnSecureLogoutWeb = document.getElementById('btnSecureLogoutWeb');
 if (elBtnSecureLogoutWeb) {
   elBtnSecureLogoutWeb.addEventListener('click', async () => {
     const curRoom = normalizeRoomCode(elRoomCode ? elRoomCode.value : 'FC-101');
     try {
-      const hdrs = typeof getWebApiAuthHeaders === 'function' ? getWebApiAuthHeaders(curRoom) : {};
-      await fetch(`${EDGE_BASE}/api/auth/logout`, {
+      const hdrs = getRoomApiHeaders(curRoom);
+      const logoutUrl = isStaticHost ? 'https://familycard-10n.pages.dev/api/auth/logout' : '/api/auth/logout';
+      await fetch(logoutUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...hdrs },
         body: JSON.stringify({ room: curRoom })
@@ -1106,21 +1114,24 @@ function applyWebRemoteAdminConfig(cfg) {
 
   // 3. Feature Flags & Forced AI Policy
   const feats = cfg.features || {};
-  const radarSec = document.getElementById('nearbyRadarSection');
+  const radarSec = document.getElementById('liveNearbyRadarCard');
   if (radarSec) radarSec.style.display = feats.nearbyRadar === false ? 'none' : '';
-  const ocrBtn = document.getElementById('btnScanNid');
+  const ocrBtn = document.getElementById('btnCapture');
   if (ocrBtn) ocrBtn.disabled = feats.ocrEnabled === false;
+  const provSel = document.getElementById('aiProvider');
+  const modSel = document.getElementById('geminiModel');
   if (cfg.ai && cfg.ai.forceProvider) {
-    const provSel = document.getElementById('aiProviderSelect');
     if (provSel && cfg.ai.defaultProvider) {
       provSel.value = cfg.ai.defaultProvider;
       provSel.disabled = true;
     }
-    const modSel = document.getElementById('geminiModelSelect');
     if (modSel && cfg.ai.defaultGeminiModel) {
       modSel.value = cfg.ai.defaultGeminiModel;
       modSel.disabled = true;
     }
+  } else {
+    if (provSel) provSel.disabled = false;
+    if (modSel) modSel.disabled = false;
   }
 }
 

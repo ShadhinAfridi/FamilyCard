@@ -1570,3 +1570,9 @@
   background: linear-gradient(135deg, #0284c7, #0369a1);
   box-shadow: 0 4px 12px rgba(2, 132, 199, 0.38);
 }
+#fc-assistant-widget button:focus-visible,
+#fc-ext-top-queue-bar button:focus-visible,
+.fc-ext-tbl-modal button:focus-visible {
+  outline: 2.5px solid #38bdf8;
+  outline-offset: 2px;
+}

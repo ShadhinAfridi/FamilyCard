@@ -70,11 +70,11 @@
     const clean = _dagNormalizeDigits(String(dobStr || '')).trim();
     if (!clean) return null;
     let y = 0, m = 0, d = 0;
-    let match = clean.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+    let match = clean.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
     if (match) {
       y = Number(match[1]); m = Number(match[2]); d = Number(match[3]);
     } else {
-      match = clean.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+      match = clean.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
       if (match) {
         d = Number(match[1]); m = Number(match[2]); y = Number(match[3]);
       }
@@ -177,18 +177,12 @@
       };
     }
 
-    // Modern BDRIS encodes YYYYMMDD + RMO in digits 0..8; legacy BDRIS encodes YYYY + BBS GeoCode (e.g., 2014269450...)
-    const candMonth = Number(digits.slice(4, 6));
-    const candDay = Number(digits.slice(6, 8));
+    // Bangladeshi 17-digit BDRIS layout: YYYY (0..3) + BBS GeoCode (District 4..5 + Upazila 6..7) + RMO (8) + Union/Seq (9..16)
+    // Do NOT flag digits 4..7 as MMDD mismatch because Districts 01-12 and Upazilas 01-31 overlap calendar dates.
     const rmoChar = digits.charAt(8);
-    const isModernDateEncoded = candMonth >= 1 && candMonth <= 12 && candDay >= 1 && candDay <= 31 && Boolean(BDRIS_RMO_MAP[rmoChar]);
-    const rmoInfo = isModernDateEncoded ? BDRIS_RMO_MAP[rmoChar] : null;
-
-    let mmddMismatch = false;
-    if (dob && isModernDateEncoded && (candMonth !== dob.month || candDay !== dob.day)) {
-      // Only treat as mismatch if digits 4..7 look like a valid calendar date AND RMO is valid (some legacy GeoCodes like 04/12 can overlap, so emit soft warning)
-      mmddMismatch = true;
-    }
+    const rmoInfo = BDRIS_RMO_MAP[rmoChar] || null;
+    const isModernDateEncoded = Boolean(rmoInfo);
+    const mmddMismatch = false;
 
     return {
       valid: true,
@@ -202,7 +196,7 @@
       rmoCode: rmoInfo ? rmoChar : '',
       rmoLabel: rmoInfo ? rmoInfo.label : '',
       inferredResidenceLocation: rmoInfo ? rmoInfo.residenceLocation : '',
-      reason: mmddMismatch ? `BDRIS তারিখ অংশ (${digits.slice(4, 8)}) ও জন্ম তারিখ যাচাই করুন` : ''
+      reason: ''
     };
   }
 
@@ -621,8 +615,16 @@
         const m = membersList[i];
         if (!m || typeof m !== 'object' || m.relationUserEdited === true) continue;
         const curRel = canonicalizePortalRelation(m.relation || m.relationship || '');
-        if (curRel === 'নিজে' || curRel === 'স্বামী' || curRel === 'স্ত্রী') continue;
+        if (curRel === 'নিজে' || curRel === 'স্ত্রী') continue;
         const others = membersList.filter((_, j) => j !== i);
+        // Only lock 'স্বামী' when it's backed by spouse name match or no other member matches the applicant's spouse
+        if (curRel === 'স্বামী') {
+          const spBn = _dagNormalizeBn(applicantData?.spouse_name_bn || applicantData?.spouseBn || '');
+          const spEn = String(applicantData?.spouse_name_en || applicantData?.spouseEn || '').trim();
+          const mMatchesSpouse = (spBn || spEn) && _dagIsSamePersonName(m.nameBn || m.name_bn, spBn, m.nameEn || m.name_en, spEn);
+          const anotherMatchesSpouse = (spBn || spEn) && others.some((o) => o && _dagIsSamePersonName(o.nameBn || o.name_bn, spBn, o.nameEn || o.name_en, spEn));
+          if (mMatchesSpouse || !anotherMatchesSpouse) continue;
+        }
         const inferred = inferKinshipRelationGraph(m, applicantData, others);
         if (inferred && inferred !== curRel) {
           // Only upgrade when the inferred relation is backed by graph evidence or fixes a wrong fallback
@@ -825,7 +827,7 @@
   function applyMemberDomainRules(rawMember = {}, opts = {}) {
     const m = { ...rawMember };
     const isSelf = Boolean(opts && opts.isSelf);
-    const relNorm = _dagNormalizeBn(m.relation || m.relationship || '');
+    const relNorm = canonicalizePortalRelation(m.relation || m.relationship || '') || _dagNormalizeBn(m.relation || m.relationship || '');
     const age = computeAgeYears(m.dob || '', m.age ?? '');
     const isDisabled = m.disability === 'হ্যাঁ' || m.disability === 'হ্যা';
 
@@ -1144,11 +1146,22 @@
       blockers.push({ id: 'BLK-2', step: 5, text: 'বিদেশে বসবাসরত সদস্য সংখ্যা মোট সদস্য সংখ্যার চেয়ে বেশি হতে পারে না!' });
     }
 
-    // BLK-4: Exact 2500 BDT sum
+    // BLK-4: Exact 2500 BDT sum (normalize Bangla digits & reject negative buckets)
     if (s10 && Object.keys(s10).length > 0) {
-      const mSum = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other']
-        .reduce((acc, k) => acc + (Number(s10[k] || 0) || 0), 0);
-      if (mSum > 0 && mSum !== 2500) {
+      const mKeys = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other'];
+      let hasNeg = false;
+      let mSum = 0;
+      for (const k of mKeys) {
+        const rawV = _dagNormalizeDigits(String(s10[k] ?? '0')).trim();
+        const n = Number(rawV);
+        if (Number.isFinite(n)) {
+          if (n < 0) hasNeg = true;
+          mSum += n;
+        }
+      }
+      if (hasNeg) {
+        blockers.push({ id: 'BLK-4', step: 10, text: 'অর্থ ব্যবহারের কোনো খাতে ঋণাত্মক (মাইনাস) টাকা দেওয়া যাবে না!' });
+      } else if (mSum > 0 && mSum !== 2500) {
         blockers.push({ id: 'BLK-4', step: 10, text: `অর্থ ব্যবহারের যোগফল ৳${_dagToBnDigits(mSum)} (অবশ্যই ঠিক ৳২,৫০০ হতে হবে)` });
       }
     }
@@ -1202,7 +1215,7 @@
     for (let i = 0; i < proj.allMembers.length; i++) {
       const m = proj.allMembers[i];
       const mAge = computeAgeYears(m.dob || '', m.age ?? '');
-      const mRelNorm = _dagNormalizeBn(m.relation || m.relationship || '');
+      const mRelNorm = canonicalizePortalRelation(m.relation || m.relationship || '') || _dagNormalizeBn(m.relation || m.relationship || '');
       const mMaritalNorm = _dagNormalizeBn(m.maritalStatus || '');
       const mReligionNorm = _dagNormalizeBn(m.religion || '');
       const mOccNorm = _dagNormalizeBn(m.occupation || '');
@@ -1246,30 +1259,36 @@
     }
 
     // Physical & Logical Data Consistency Checks (Anti-Rejection)
-    const assets = Array.isArray(s8.assets_owned) ? s8.assets_owned.map(_dagNormalizeBn) : [];
-    const fuelNorm = _dagNormalizeBn(s8.cooking_fuel || '');
-    const lpgDigits = _dagNormalizeDigits(s8.lpg_usage || '').replace(/[^0-9]/g, '');
+    const pickS8Val = (camel, snake) => {
+      if (s8 && s8[camel] !== undefined && s8[camel] !== null && String(s8[camel]).trim() !== '') return s8[camel];
+      if (s8 && s8[snake] !== undefined && s8[snake] !== null && String(s8[snake]).trim() !== '') return s8[snake];
+      return '';
+    };
+    const rawAssets = Array.isArray(s8.assetsOwned) ? s8.assetsOwned : (Array.isArray(s8.assets_owned) ? s8.assets_owned : []);
+    const assets = rawAssets.map(_dagNormalizeBn);
+    const fuelNorm = _dagNormalizeBn(pickS8Val('cookingFuel', 'cooking_fuel'));
+    const lpgDigits = _dagNormalizeDigits(pickS8Val('lpgUsage', 'lpg_usage')).replace(/[^0-9]/g, '');
     if (fuelNorm.includes('এলপিজি') && (!lpgDigits || Number(lpgDigits) === 0)) {
       pmtWarnings.push({ id: 'PMT-1', step: 8, text: 'রান্নার জ্বালানি "এলপিজি গ্যাস" কিন্তু এলপিজি পরিমাণ ০ কেজি দেওয়া!' });
     }
-    const roofNorm = _dagNormalizeBn(s8.roof_material || '');
-    const wallNorm = _dagNormalizeBn(s8.wall_material || '');
+    const roofNorm = _dagNormalizeBn(pickS8Val('roofMaterial', 'roof_material'));
+    const wallNorm = _dagNormalizeBn(pickS8Val('wallMaterial', 'wall_material'));
     if (roofNorm.includes('পাকা') && (wallNorm.includes('মাটি') || wallNorm.includes('বাঁশ'))) {
       pmtWarnings.push({ id: 'PMT-2', step: 8, text: 'পাকা/ছাদের ঘরের দেয়াল মাটি/বাঁশ হতে পারে না — ছাদ বা দেয়াল যাচাই করুন' });
     }
-    const elecNorm = _dagNormalizeBn(s8.electricity_source || '');
+    const elecNorm = _dagNormalizeBn(pickS8Val('electricitySource', 'electricity_source'));
     if (elecNorm.includes('বিদ্যুৎ নেই') && assets.some((a) => /বৈদ্যুতিক পাখা|টেলিভিশন|রেফ্রিজারেটর|হিটার|কম্পিউটার/.test(a))) {
       pmtWarnings.push({ id: 'PMT-3', step: 8, text: 'বিদ্যুৎ নেই অথচ ফ্যান/টিভি/ফ্রিজ টিক দেওয়া আছে!' });
     }
-    const waterNorm = _dagNormalizeBn(s8.water_source || '');
+    const waterNorm = _dagNormalizeBn(pickS8Val('waterSource', 'water_source'));
     if (assets.includes(_dagNormalizeBn('টিউবওয়েল')) && waterNorm.includes('পুকুর')) {
       pmtWarnings.push({ id: 'PMT-4', step: 8, text: 'নিজস্ব টিউবওয়েল আছে অথচ খাবার পানির উৎস পুকুর/নদী দেওয়া!' });
     }
     const abrSum = Number(s5.abroadMale || 0) + Number(s5.abroadFemale || 0) + Number(s5.abroadTrans || 0);
-    if (abrSum > 0 && _dagNormalizeBn(s8.foreign_remittance || '') === 'না') {
+    if (abrSum > 0 && _dagNormalizeBn(pickS8Val('foreignRemittance', 'foreign_remittance')) === 'না') {
       pmtWarnings.push({ id: 'PMT-5', step: 8, text: `বিদেশে ${_dagToBnDigits(abrSum)} জন সদস্য আছেন অথচ রেমিট্যান্স "না" দেওয়া!` });
     }
-    if (s7.dob && !s7.isAdult) {
+    if (s7.dob) {
       const nAge = computeAgeYears(s7.dob, '');
       if (nAge !== null && nAge < 18) {
         pmtWarnings.push({ id: 'PMT-9', step: 7, text: `নমিনীর বয়স ${_dagToBnDigits(nAge)} বছর (<১৮) — প্রাপ্তবয়স্ক নমিনী দেওয়া উত্তম` });

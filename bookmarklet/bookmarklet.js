@@ -40,19 +40,19 @@
   // 4-Tier Provenance Precedence: Tier 1 (user) > Tier 2 (verified/OCR) > Tier 3 (derived) > Tier 4 (default)
   (function (root) {
     'use strict';
-  
+
     const _DAG_BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
-  
+
     function _dagNormalizeDigits(str) {
       if (str === undefined || str === null) return '';
       return String(str).replace(/[০-৯]/g, (d) => String(_DAG_BN_DIGITS.indexOf(d)));
     }
-  
+
     function _dagToBnDigits(str) {
       if (str === undefined || str === null) return '';
       return String(str).replace(/[0-9]/g, (d) => _DAG_BN_DIGITS[Number(d)]);
     }
-  
+
     function _dagNormalizeBn(str) {
       if (!str) return '';
       return String(str)
@@ -64,7 +64,7 @@
         .replace(/\s+/g, ' ')
         .trim();
     }
-  
+
     function _dagStripPersonNameForMatch(raw) {
       return _dagNormalizeBn(raw || '')
         .replace(/[.:ঃ,'"()\-_/]+/g, ' ')
@@ -73,7 +73,7 @@
         .trim()
         .toLowerCase();
     }
-  
+
     const _DAG_GENERIC_SURNAME_TOKENS = new Set([
       'বেগম', 'খাতুন', 'আক্তার', 'আকতার', 'ইসলাম', 'হোসেন', 'হোসাইন', 'উদ্দিন', 'উদ্দীন',
       'রহমান', 'আহমেদ', 'আহম্মদ', 'আলী', 'আলি', 'মিয়া', 'মিয়া', 'শেখ', 'খান', 'দাস', 'দাশ',
@@ -81,7 +81,7 @@
       'islam', 'hossain', 'hosen', 'uddin', 'rahman', 'ahmed', 'ali', 'mia', 'miah', 'sheikh',
       'khan', 'das', 'rani', 'devi', 'pal', 'roy'
     ]);
-  
+
     function _dagIsSamePersonName(bn1, bn2, en1 = '', en2 = '') {
       const checkPair = (aRaw, bRaw) => {
         const a = _dagStripPersonNameForMatch(aRaw);
@@ -102,16 +102,16 @@
       };
       return checkPair(bn1, bn2) || checkPair(en1, en2);
     }
-  
+
     function _dagParseDobParts(dobStr) {
       const clean = _dagNormalizeDigits(String(dobStr || '')).trim();
       if (!clean) return null;
       let y = 0, m = 0, d = 0;
-      let match = clean.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+      let match = clean.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
       if (match) {
         y = Number(match[1]); m = Number(match[2]); d = Number(match[3]);
       } else {
-        match = clean.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        match = clean.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
         if (match) {
           d = Number(match[1]); m = Number(match[2]); y = Number(match[3]);
         }
@@ -121,7 +121,7 @@
       if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
       return { year: y, month: m, day: d };
     }
-  
+
     function computeAgeYears(dobStr, fallbackAge = '') {
       const p = _dagParseDobParts(dobStr);
       if (p) {
@@ -134,7 +134,7 @@
       const n = parseInt(_dagNormalizeDigits(String(fallbackAge ?? '')).replace(/[^0-9]/g, ''), 10);
       return Number.isFinite(n) && n >= 0 && n <= 125 ? n : null;
     }
-  
+
     // --- 1. BDRIS 17-Digit Birth Registration Structural Validator ---
     // Standard BDRIS layout: YYYY (0..3) + MM (4..5) + DD (6..7) + RMO (8) + GeoCode/Seq (9..16)
     // Note: Older legacy BDRIS numbers may have YYYY (0..3) + 2-digit District + 2-digit Upazila + ...
@@ -146,7 +146,7 @@
       '9': { label: 'সিটি কর্পোরেশন', residenceLocation: 'সিটি কর্পোরেশন এলাকায়' },
       '0': { label: 'বিদেশি মিশন', residenceLocation: '' }
     };
-  
+
     function validateBdrisAgainstDob(rawDoc, dobStr = '') {
       const digits = _dagNormalizeDigits(String(rawDoc || '')).replace(/[^0-9]/g, '');
       const dob = _dagParseDobParts(dobStr);
@@ -213,20 +213,14 @@
           reason: `জন্ম নিবন্ধনের প্রথম ৪ অঙ্ক (${_dagToBnDigits(brcYear)}) ও জন্মসাল (${_dagToBnDigits(dob.year)}) মিলছে না (পুরনো নিবন্ধন সাল হতে পারে — যাচাই করুন)`
         };
       }
-  
-      // Modern BDRIS encodes YYYYMMDD + RMO in digits 0..8; legacy BDRIS encodes YYYY + BBS GeoCode (e.g., 2014269450...)
-      const candMonth = Number(digits.slice(4, 6));
-      const candDay = Number(digits.slice(6, 8));
+
+      // Bangladeshi 17-digit BDRIS layout: YYYY (0..3) + BBS GeoCode (District 4..5 + Upazila 6..7) + RMO (8) + Union/Seq (9..16)
+      // Do NOT flag digits 4..7 as MMDD mismatch because Districts 01-12 and Upazilas 01-31 overlap calendar dates.
       const rmoChar = digits.charAt(8);
-      const isModernDateEncoded = candMonth >= 1 && candMonth <= 12 && candDay >= 1 && candDay <= 31 && Boolean(BDRIS_RMO_MAP[rmoChar]);
-      const rmoInfo = isModernDateEncoded ? BDRIS_RMO_MAP[rmoChar] : null;
-  
-      let mmddMismatch = false;
-      if (dob && isModernDateEncoded && (candMonth !== dob.month || candDay !== dob.day)) {
-        // Only treat as mismatch if digits 4..7 look like a valid calendar date AND RMO is valid (some legacy GeoCodes like 04/12 can overlap, so emit soft warning)
-        mmddMismatch = true;
-      }
-  
+      const rmoInfo = BDRIS_RMO_MAP[rmoChar] || null;
+      const isModernDateEncoded = Boolean(rmoInfo);
+      const mmddMismatch = false;
+
       return {
         valid: true,
         is17: true,
@@ -239,16 +233,16 @@
         rmoCode: rmoInfo ? rmoChar : '',
         rmoLabel: rmoInfo ? rmoInfo.label : '',
         inferredResidenceLocation: rmoInfo ? rmoInfo.residenceLocation : '',
-        reason: mmddMismatch ? `BDRIS তারিখ অংশ (${digits.slice(4, 8)}) ও জন্ম তারিখ যাচাই করুন` : ''
+        reason: ''
       };
     }
-  
+
     // --- 2. Religion Classifier (Prevents silent 'ইসলাম' leakage onto Hindu/Sanatan households) ---
     const ISLAMIC_NAME_RE = /(?:^|\s)(?:মোঃ|মো:|মোছাঃ|মোছা:|মোসাঃ|মোসা:|মোসাম্মৎ|মোসাম্মত|ইসলাম|খাতুন|বেগম|আক্তার|আকতার|হোসেন|হোসাইন|রহমান|উদ্দিন|উদ্দীন|আহমেদ|আহম্মদ|আলী|আলি|মিয়া|মিয়া|শেখ|ফাতেমা|আয়েশা|খাদিজা|সালমা|হালিমা|রহিমা|আমেনা|নুরজাহান|নূরজাহান|সুমাইয়া|আব্দুল|আবদুল|মাহমুদ|ইব্রাহিম|ইসমাইল|ইউসুফ|আবুল|md\.?|mst\.?|most\.?|islam|khatun|begum|akter|akhter|hossain|rahman|uddin|ahmed|sheikh|fatema|ayesha|khadija|abdul)(?=\s|$)/i;
     const HINDU_NAME_RE = /(?:^|\s)(?:শ্রী|শ্রীমতী|শ্রীমতি|দেবী|রানী|রাণী|দাস|দাশ|পাল|রায়|রায়|সেন|ঘোষ|বসু|বর্মন|দত্ত|হালদার|চক্রবর্তী|শর্মা|ভট্টাচার্য|মুখার্জি|ব্যানার্জি|চ্যাটার্জি|ঠাকুর|সাহা|কুন্ডু|মজুমদার|সূত্রধর|কর্মকার|কুমার|চন্দ্র|নারায়ণ|নারায়ন|গোপাল|কৃষ্ণ|সুশান্ত|সুবল|সুব্রত|অমিত|অনিতা|সুনীতা|সবিতা|কবিতা|মমতা|লক্ষ্মী|দুর্গা|সরস্বতী|sri|srimati|devi|rani|das|dash|pal|roy|sen|ghosh|basu|barman|dutta|halder|chakraborty|sharma|saha|kundu|kumar|chandra)(?=\s|$)/i;
     const CHRISTIAN_NAME_RE = /(?:^|\s)(?:রোজারিও|ডি\s*কস্তা|গোমেজ|পেরেরা|ক্রুজ|ডিকস্তা|কস্তা|গমেজ|rosario|costa|gomes|pereira|cruz|gregory|francis|joseph|maria)(?=\s|$)/i;
     const BUDDHIST_NAME_RE = /(?:^|\s)(?:বড়ুয়া|বড়ুয়া|চাকমা|মারমা|ত্রিপুরা|তঞ্চঙ্গ্যা|barua|chakma|marma|tripura)(?=\s|$)/i;
-  
+
     function inferReligionFromNames(profile = {}) {
       const blob = _dagNormalizeBn([
         profile.name_bn, profile.nameBn, profile.name_en, profile.nameEn,
@@ -262,7 +256,7 @@
       if (HINDU_NAME_RE.test(blob)) return { religion: 'হিন্দু', confidence: 'high', aliases: ['হিন্দু', 'সনাতন'] };
       return { religion: 'ইসলাম', confidence: 'default', aliases: ['ইসলাম'] };
     }
-  
+
     // Exact 20 portal dropdown options for "খানাপ্রধানের সাথে সম্পর্ক*"
     const PORTAL_RELATION_OPTIONS = [
       'পিতা', 'মাতা', 'স্বামী', 'পুত্র', 'কন্যা',
@@ -271,7 +265,7 @@
       'ছেলের বউ', 'নাতি', 'নাতিন', 'জামাতা',
       'বেতনভুক্ত গৃহকর্মী', 'অন্যান্য আত্মীয়', 'অনাত্মীয়'
     ];
-  
+
     function canonicalizePortalRelation(rawRel = '') {
       const n = _dagNormalizeBn(rawRel || '');
       if (!n) return '';
@@ -299,7 +293,7 @@
       if (/ভাবি|ভাবী|^জা$|ভাতিজা|ভাতিজি|ভাতিজী|ভাগিনা|ভাগিনি|ভাগ্নে|ভাগ্নি|নানা|নানী|নানি|চাচা|চাচী|চাচি|ফুফু|ফুফা|মামা|মামী|মামি|খালা|খালু|দুলাভাই|নন্দাই|শ্যালক|শ্যালিকা|আত্মীয়|আত্মীয়|অন্যান্য/.test(n)) return 'অন্যান্য আত্মীয়';
       return rawRel;
     }
-  
+
     function expandOptionAliases(kind, rawVal) {
       const n = _dagNormalizeBn(rawVal || '');
       if (!n) return [];
@@ -352,7 +346,7 @@
       }
       return [rawVal];
     }
-  
+
     // --- 3. 15-Edge Deterministic Bangladeshi NID/BRC Kinship Graph (All 20 Portal Options) ---
     function _dagParentsMatch(mParents, refParents, memAge = null, refAge = null) {
       const hasMF = Boolean(mParents.fBn || mParents.fEn);
@@ -363,7 +357,7 @@
       const mMatch = hasMM && hasRM && _dagIsSamePersonName(mParents.mBn, refParents.mBn, mParents.mEn, refParents.mEn);
       const fConflict = hasMF && hasRF && !fMatch;
       const mConflict = hasMM && hasRM && !mMatch;
-  
+
       // 1. Both father and mother match
       if (fMatch && mMatch) return true;
       // 2. Single-parent match when the other parent is missing on either side
@@ -372,7 +366,7 @@
       if (fMatch && mConflict && memAge !== null && refAge !== null && Math.abs(memAge - refAge) <= 22) return true;
       return false;
     }
-  
+
     function _dagExtractPersonNames(obj = {}) {
       return {
         nBn: obj?.name_bn || obj?.nameBn || '',
@@ -385,7 +379,7 @@
         sEn: obj?.spouse_name_en || obj?.spouseEn || ''
       };
     }
-  
+
     function _dagMatchesAnyPerson(targetBn, targetEn, cards = []) {
       if (!targetBn && !targetEn) return false;
       return cards.some((c) => {
@@ -393,7 +387,7 @@
         return (p.nBn || p.nEn) && _dagIsSamePersonName(targetBn, p.nBn, targetEn, p.nEn);
       });
     }
-  
+
     function _dagMatchesAnyCardSpouse(memberBn, memberEn, cards = []) {
       if (!memberBn && !memberEn) return false;
       return cards.some((c) => {
@@ -401,7 +395,7 @@
         return (p.sBn || p.sEn) && _dagIsSamePersonName(memberBn, p.sBn, memberEn, p.sEn);
       });
     }
-  
+
     function inferKinshipRelationGraph(memberData = {}, applicantData = {}, existingMembers = []) {
       const mGenderRaw = _dagNormalizeBn(String(memberData.gender || ''));
       const m = _dagExtractPersonNames(memberData);
@@ -411,13 +405,13 @@
       const grandChildRel = isFemale ? 'নাতিন' : 'নাতি';
       const siblingRel = isFemale ? 'বোন' : 'ভাই';
       const husbandSiblingRel = isFemale ? 'ননদ' : 'দেবর';
-  
+
       const app = _dagExtractPersonNames(applicantData);
       const appGender = _dagNormalizeBn(applicantData.gender || 'নারী');
       const appIsMale = appGender.includes('পুরুষ');
       const memAge = computeAgeYears(memberData.dob || '', memberData.age ?? '');
       const appAge = computeAgeYears(applicantData.dob || '', applicantData.age ?? applicantData.ageText ?? '');
-  
+
       const list = (Array.isArray(existingMembers) ? existingMembers : []).filter((item) => {
         if (!item || typeof item !== 'object') return false;
         // Exclude the member itself if existingMembers includes the full household array
@@ -430,7 +424,7 @@
             _dagIsSamePersonName(m.nBn, p.nBn, m.nEn, p.nEn)) return false;
         return true;
       });
-  
+
       const relOf = (item) => canonicalizePortalRelation(item?.relation || item?.relationship || '');
       const spouseCard = list.find((x) => ['স্বামী', 'স্ত্রী'].includes(relOf(x))) || null;
       const fatherCard = list.find((x) => relOf(x) === 'পিতা') || null;
@@ -448,15 +442,15 @@
       const grandpaCards = list.filter((x) => relOf(x) === 'দাদা');
       const grandmaCards = list.filter((x) => relOf(x) === 'দাদী');
       const grandchildCards = list.filter((x) => ['নাতি', 'নাতিন'].includes(relOf(x)));
-  
+
       const sp = spouseCard ? _dagExtractPersonNames(spouseCard) : _dagExtractPersonNames({});
       const spouseRefBn = app.sBn || sp.nBn || '';
       const spouseRefEn = app.sEn || sp.nEn || '';
       const spouseAge = spouseCard ? computeAgeYears(spouseCard.dob || '', spouseCard.age ?? '') : null;
-  
+
       const isSameAsApplicant = Boolean((m.nBn || m.nEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.nBn, app.nBn, m.nEn, app.nEn));
       const isSameAsSpouse = Boolean((m.nBn || m.nEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(m.nBn, spouseRefBn, m.nEn, spouseRefEn));
-  
+
       // Resolve Applicant's parents from Step 2, পিতা/মাতা cards, or existing ভাই/বোন cards
       const appFatherRef = _dagExtractPersonNames(fatherCard || {});
       const appMotherRef = _dagExtractPersonNames(motherCard || {});
@@ -467,7 +461,7 @@
         mBn: app.mBn || appMotherRef.nBn || appSibSample.mBn || '',
         mEn: app.mEn || appMotherRef.nEn || appSibSample.mEn || ''
       };
-  
+
       // Resolve Husband's parents from স্বামী card, শ্বশুর/শ্বাশুড়ি cards, or existing দেবর/ননদ cards
       const filRef = _dagExtractPersonNames(filCard || {});
       const milRef = _dagExtractPersonNames(milCard || {});
@@ -478,12 +472,12 @@
         mBn: sp.mBn || milRef.nBn || husSibSample.mBn || '',
         mEn: sp.mEn || milRef.nEn || husSibSample.mEn || ''
       };
-  
+
       // Edge 1: Spouse (স্বামী / স্ত্রী) — checked before child/sibling so husband is never misclassified
       if (isSameAsSpouse || ((m.sBn || m.sEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.sBn, app.nBn, m.sEn, app.nEn))) {
         return isFemale ? 'স্ত্রী' : 'স্বামী';
       }
-  
+
       // Edge 2: Applicant's Children (পুত্র / কন্যা)
       if (!appIsMale && (m.mBn || m.mEn) && (app.nBn || app.nEn) && _dagIsSamePersonName(m.mBn, app.nBn, m.mEn, app.nEn)) {
         return childRel;
@@ -497,7 +491,7 @@
       if (appIsMale && (m.mBn || m.mEn) && (spouseRefBn || spouseRefEn) && _dagIsSamePersonName(m.mBn, spouseRefBn, m.mEn, spouseRefEn)) {
         return childRel;
       }
-  
+
       // Edge 3: Applicant's Parents (পিতা / মাতা) — direct name match OR spouse of existing পিতা/মাতা
       if ((applicantParents.fBn || applicantParents.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, applicantParents.fBn, m.nEn, applicantParents.fEn)) {
         return 'পিতা';
@@ -507,7 +501,7 @@
       }
       if (isFemale && fatherCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [fatherCard])) return 'মাতা';
       if (!isFemale && motherCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [motherCard])) return 'পিতা';
-  
+
       // Edge 4: Husband's Parents / In-Laws (শ্বশুর / শ্বাশুড়ি) — from স্বামী or দেবর/ননদ parents OR spouse of existing শ্বশুর/শ্বাশুড়ি
       if ((husbandParents.fBn || husbandParents.fEn) && (m.nBn || m.nEn) && _dagIsSamePersonName(m.nBn, husbandParents.fBn, m.nEn, husbandParents.fEn)) {
         return 'শ্বশুর';
@@ -517,7 +511,7 @@
       }
       if (isFemale && filCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [filCard])) return 'শ্বাশুড়ি';
       if (!isFemale && milCard && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, [milCard])) return 'শ্বশুর';
-  
+
       // Edge 5: Daughter-in-Law (ছেলের বউ) — spouse of any পুত্র OR mother of a পুত্র's child
       if (isFemale && ((m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, sonCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, sonCards))) {
         return 'ছেলের বউ';
@@ -528,7 +522,7 @@
       })) {
         return 'ছেলের বউ';
       }
-  
+
       // Edge 6: Son-in-Law (জামাতা) — spouse of any কন্যা OR father of a কন্যা's child
       if (!isFemale && ((m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, daughterCards) || _dagMatchesAnyCardSpouse(m.nBn, m.nEn, daughterCards))) {
         return 'জামাতা';
@@ -539,7 +533,7 @@
       })) {
         return 'জামাতা';
       }
-  
+
       // Edge 7: Grandchildren (নাতি / নাতিন) — child of পুত্র, কন্যা, ছেলের বউ, or জামাতা
       if ((m.fBn || m.fEn) && (_dagMatchesAnyPerson(m.fBn, m.fEn, sonCards) || _dagMatchesAnyPerson(m.fBn, m.fEn, silCards))) {
         return grandChildRel;
@@ -547,17 +541,17 @@
       if ((m.mBn || m.mEn) && (_dagMatchesAnyPerson(m.mBn, m.mEn, daughterCards) || _dagMatchesAnyPerson(m.mBn, m.mEn, dilCards))) {
         return grandChildRel;
       }
-  
+
       // Edge 8: Husband's Brother / Sister (দেবর / ননদ) — member's parents match স্বামী / শ্বশুর / শ্বাশুড়ি parents
       if (!isSameAsSpouse && !isSameAsApplicant && _dagParentsMatch(m, husbandParents, memAge, spouseAge ?? appAge)) {
         return appIsMale ? 'অন্যান্য আত্মীয়' : husbandSiblingRel;
       }
-  
+
       // Edge 9: Applicant's Brother / Sister (ভাই / বোন) — member's parents match আবেদনকারী / পিতা / মাতা parents
       if (!isSameAsApplicant && !isSameAsSpouse && _dagParentsMatch(m, applicantParents, memAge, appAge)) {
         return siblingRel;
       }
-  
+
       // Edge 10: Grandparents (দাদা / দাদী) — পিতা's parents OR শ্বশুর's parents (joint Bangladeshi family) OR spouse of দাদা/দাদী
       const paternalElderAnchors = [fatherCard, filCard].filter(Boolean);
       for (const anc of paternalElderAnchors) {
@@ -567,7 +561,7 @@
       }
       if (isFemale && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, grandpaCards)) return 'দাদী';
       if (!isFemale && (m.sBn || m.sEn) && _dagMatchesAnyPerson(m.sBn, m.sEn, grandmaCards)) return 'দাদা';
-  
+
       // Edge 11: Extended Bangladeshi Relatives (অন্যান্য আত্মীয়)
       // 11a. ভাবি (ভাইয়ের বউ), জা (দেবর/ভাশুরের বউ), দুলাভাই (বোনের স্বামী), নন্দাই (ননদের স্বামী), নাতির বউ / নাতিনের জামাই
       if (isFemale && ((m.sBn || m.sEn) && (_dagMatchesAnyPerson(m.sBn, m.sEn, brotherCards) || _dagMatchesAnyPerson(m.sBn, m.sEn, deborCards)) ||
@@ -605,25 +599,25 @@
           return 'অন্যান্য আত্মীয়';
         }
       }
-  
+
       // Edge 12: Paid Domestic Worker (বেতনভুক্ত গৃহকর্মী)
       const occNorm = _dagNormalizeBn(memberData.occupation || '');
       if (/গৃহকর্মী|গৃহপরিচারিকা|বুয়া|বুয়া|কাজের লোক|কাজের মেয়ে|কাজের মেয়ে|housemaid|maid|domestic/.test(occNorm)) {
         return 'বেতনভুক্ত গৃহকর্মী';
       }
-  
+
       // Edge 13: OCR explicit relation suggestion (canonicalized onto the 20 exact portal options; excluding self)
       const docSugRaw = _dagNormalizeBn(memberData.relation_suggestion || '');
       if (docSugRaw && docSugRaw !== 'নিজে' && docSugRaw !== 'নিজ') {
         return canonicalizePortalRelation(memberData.relation_suggestion);
       }
-  
+
       // Edge 14: Safe Bangladeshi cultural age-bracket fallback
       const appMarital = _dagNormalizeBn(applicantData.maritalStatus || applicantData.marital_status || '');
       const hasSpouseInList = Boolean(spouseCard);
       const isUnmarriedHead = appMarital === 'অবিবাহিত';
       const noSpouseAllowed = /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(appMarital);
-  
+
       if (memAge !== null && memAge < 18) return childRel;
       if (appAge !== null && memAge !== null && memAge - appAge >= 40) {
         return isFemale ? 'দাদী' : 'দাদা';
@@ -646,7 +640,7 @@
       }
       return childRel;
     }
-  
+
     // Retroactive multi-pass kinship reconciler: fixes scan-order dependencies
     // (e.g. scanning দেবর/ননদ/শ্বশুর BEFORE স্বামী, or নাতি BEFORE পুত্র, or জামাতা BEFORE কন্যা)
     function reconcileHouseholdRelations(membersList = [], applicantData = {}) {
@@ -658,8 +652,16 @@
           const m = membersList[i];
           if (!m || typeof m !== 'object' || m.relationUserEdited === true) continue;
           const curRel = canonicalizePortalRelation(m.relation || m.relationship || '');
-          if (curRel === 'নিজে' || curRel === 'স্বামী' || curRel === 'স্ত্রী') continue;
+          if (curRel === 'নিজে' || curRel === 'স্ত্রী') continue;
           const others = membersList.filter((_, j) => j !== i);
+          // Only lock 'স্বামী' when it's backed by spouse name match or no other member matches the applicant's spouse
+          if (curRel === 'স্বামী') {
+            const spBn = _dagNormalizeBn(applicantData?.spouse_name_bn || applicantData?.spouseBn || '');
+            const spEn = String(applicantData?.spouse_name_en || applicantData?.spouseEn || '').trim();
+            const mMatchesSpouse = (spBn || spEn) && _dagIsSamePersonName(m.nameBn || m.name_bn, spBn, m.nameEn || m.name_en, spEn);
+            const anotherMatchesSpouse = (spBn || spEn) && others.some((o) => o && _dagIsSamePersonName(o.nameBn || o.name_bn, spBn, o.nameEn || o.name_en, spEn));
+            if (mMatchesSpouse || !anotherMatchesSpouse) continue;
+          }
           const inferred = inferKinshipRelationGraph(m, applicantData, others);
           if (inferred && inferred !== curRel) {
             // Only upgrade when the inferred relation is backed by graph evidence or fixes a wrong fallback
@@ -673,7 +675,7 @@
       }
       return changedIndices;
     }
-  
+
     // --- 4. Ranked Adult Non-Self Nominee Selector (Fixes D1 & D13) ---
     function selectBestNominee(model = {}) {
       const s1 = model.step1 || {};
@@ -682,7 +684,7 @@
       const appDoc = _dagNormalizeDigits(s1.docNumber || '').replace(/[^0-9]/g, '');
       const appNameBn = s2.nameBn || '';
       const appMobile = _dagNormalizeDigits(s2.mobile || '').replace(/[^0-9]/g, '');
-  
+
       // Respect explicit user-filled nominee (must have real nameBn AND either docNumber or relation — NOT just auto-copied mobile!)
       const exDoc = _dagNormalizeDigits(existing.docNumber || '').replace(/[^0-9]/g, '');
       if (existing.nameBn && (exDoc || existing.userEdited) && (!appDoc || !exDoc || exDoc !== appDoc)) {
@@ -693,7 +695,7 @@
           warnings: []
         };
       }
-  
+
       const rawMembers = Array.isArray(model.members) ? model.members : (Array.isArray(model.step9_members) ? model.step9_members : []);
       const candidates = rawMembers.filter((m) => {
         if (!m || (!m.nameBn && !m.docNum)) return false;
@@ -717,7 +719,7 @@
         else rank = 10; // minor (<18) — never preferred over any adult
         return { m, rel, age, abroad, isAdult, rank };
       }).sort((a, b) => a.rank - b.rank);
-  
+
       const best = candidates[0] || null;
       if (best) {
         const warnings = [];
@@ -737,7 +739,7 @@
           warnings
         };
       }
-  
+
       // Fallback to Step 2 Spouse name (only if marital allows spouse)
       const appMarital = _dagNormalizeBn(s2.maritalStatus || '');
       if (s2.spouseBn && !/বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(appMarital)) {
@@ -754,7 +756,7 @@
           warnings: ['নমিনীর NID নম্বর ও জন্ম তারিখ এখনো পাওয়া যায়নি']
         };
       }
-  
+
       return {
         nameBn: '',
         nameEn: '',
@@ -768,7 +770,7 @@
         warnings: ['প্রাপ্তবয়স্ক কোনো নমিনী পাওয়া যায়নি — বিকল্প প্রাপ্তবয়স্ক নমিনী দিন']
       };
     }
-  
+
     // --- 5. Exact Weighted 2,500 BDT Money Distribution (Fixes D15) ---
     function computeWeighted2500Plan(ctx = {}) {
       const totalMembers = Math.max(1, Number(ctx.totalMembers || 1));
@@ -778,7 +780,7 @@
       const hasInfant = Boolean(ctx.hasInfant);
       const isRented = Boolean(ctx.isRented || _dagNormalizeBn(ctx.landOwnership || '') === 'ভাড়া' || _dagNormalizeBn(ctx.landOwnership || '') === 'ভাড়া');
       const isAgriLabor = Boolean(ctx.isAgriLabor);
-  
+
       const dist = {
         food: hasStudents ? 500 : 600,
         health: 500,
@@ -790,11 +792,11 @@
         debt: 0,
         other: 0
       };
-  
+
       if (totalMembers >= 6) dist.food += 200;
       if (hasDisabledOrElderly) dist.health += 200;
       else if (hasInfant) dist.health += 100;
-  
+
       // Balance exact remainder into income (or adjust food/health if over 2500)
       const nonIncomeSum = dist.food + dist.health + dist.education + dist.housing + dist.clothing + dist.savings + dist.debt + dist.other;
       if (nonIncomeSum <= 2500) {
@@ -810,29 +812,29 @@
         }
         dist.income = 2500 - (dist.food + dist.health + dist.education + dist.housing + dist.clothing + dist.savings + dist.debt + dist.other);
       }
-  
+
       if (isAgriLabor && dist.income < 600 && dist.clothing >= 100) {
         dist.clothing -= 100;
         dist.income += 100;
       }
-  
+
       dist.total = dist.food + dist.health + dist.education + dist.housing + dist.clothing + dist.income + dist.savings + dist.debt + dist.other;
       return dist;
     }
-  
+
     // --- 6. Education Bucket, Literacy, Husband Marital & Age/Student Domain Helpers ---
     function isIlliterateEducation(rawEdu = '') {
       const n = _dagNormalizeBn(rawEdu || '');
       if (!n) return false;
       return n.includes('নিরক্ষর') || n.includes('অক্ষরজ্ঞানহীন') || n.includes('কোনো শিক্ষা') || n.includes('কোনো প্রাতিষ্ঠানিক') || n.includes('যায়নি') || n.includes('যায়নি');
     }
-  
+
     function deriveLiteracyFromEducation(rawEdu = '') {
       const n = _dagNormalizeBn(rawEdu || '');
       if (!n) return '';
       return isIlliterateEducation(n) ? 'কোনোটিই পারেন না' : 'পড়তে ও লিখতে পারেন';
     }
-  
+
     function mapMemberEduToStep8Bucket(rawEdu = '') {
       const n = _dagNormalizeBn(rawEdu || '');
       if (!n) return '';
@@ -848,7 +850,7 @@
       }
       return '';
     }
-  
+
     function mapStep8BucketToMemberEdu(bucket = '') {
       const n = _dagNormalizeBn(bucket || '');
       if (!n || n.includes('স্বামী নেই') || n.includes('প্রযোজ্য নয়') || n.includes('প্রযোজ্য নয়')) return '';
@@ -858,20 +860,20 @@
       if (n.includes('৬-১২') || n.includes('6-12') || n.includes('মাধ্যমিক')) return 'এসএসসি / দাখিল / ও-লেভেল';
       return '';
     }
-  
+
     function applyMemberDomainRules(rawMember = {}, opts = {}) {
       const m = { ...rawMember };
       const isSelf = Boolean(opts && opts.isSelf);
-      const relNorm = _dagNormalizeBn(m.relation || m.relationship || '');
+      const relNorm = canonicalizePortalRelation(m.relation || m.relationship || '') || _dagNormalizeBn(m.relation || m.relationship || '');
       const age = computeAgeYears(m.dob || '', m.age ?? '');
       const isDisabled = m.disability === 'হ্যাঁ' || m.disability === 'হ্যা';
-  
+
       // Rule: খানাপ্রধানের সাথে সম্পর্ক == স্বামী -> বৈবাহিক অবস্থা ALWAYS বিবাহিত (and লিঙ্গ = পুরুষ)
       if (!isSelf && relNorm === 'স্বামী') {
         m.gender = 'পুরুষ';
         m.maritalStatus = 'বিবাহিত';
       }
-  
+
       if (relNorm === 'ছেলের বউ') {
         m.gender = 'নারী';
         if (!m.maritalStatus || _dagNormalizeBn(m.maritalStatus) === 'অবিবাহিত') {
@@ -898,7 +900,7 @@
       if (/বেসরকারি/i.test(_dagNormalizeBn(m.occupation || ''))) {
         m.govtJob = 'না';
       }
-  
+
       // Rule: Age 0 to 4 years (never a current student; not in school)
       if (age !== null && age >= 0 && age <= 4) {
         m.literacy = 'কোনোটিই পারেন না';
@@ -913,11 +915,11 @@
         }
         return m;
       }
-  
+
       if (age !== null && age > 34 && (m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা')) {
         m.isStudent = 'না';
       }
-  
+
       // Rule: বর্তমানে শিক্ষার্থী? (৩–৩৪ বছর) == হ্যাঁ/হ্যা (for age >= 5 or unknown age)
       const isStuYes = m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা';
       if (isStuYes) {
@@ -932,14 +934,14 @@
         }
         return m;
       }
-  
+
       // Rule: শিক্ষাগত যোগ্যতা -> পড়তে লিখতে পারেন sync
       if (m.education) {
         m.literacy = deriveLiteracyFromEducation(m.education);
       }
       return m;
     }
-  
+
     function deriveResidenceLocation(step4 = {}, bdrisHint = '') {
       const sub = _dagNormalizeBn(`${step4.subLocation || ''} ${step4.areaType || ''} ${step4.union || ''}`);
       if (sub.includes('সিটি কর্পোরেশন') || sub.includes('সিটি করপোরেশন')) return 'সিটি কর্পোরেশন এলাকায়';
@@ -947,7 +949,7 @@
       if (sub.includes('ইউনিয়ন') || sub.includes('ইউনিয়ন') || sub.includes('উপজেলা')) return 'ইউনিয়ন/পল্লী এলাকায়';
       return bdrisHint || 'ইউনিয়ন/পল্লী এলাকায়';
     }
-  
+
     function deriveLaborSectorFromMembers(allMembers = []) {
       const adults = allMembers.filter((m) => {
         const age = computeAgeYears(m.dob || '', m.age ?? '');
@@ -960,7 +962,7 @@
       if (occs.every((o) => !o || /গৃহিণী|গৃহিনী|ছাত্র|শিক্ষার্থী|বয়স্ক|বয়স্ক|অক্ষম|অসুস্থ|শিশু|প্রযোজ্য/.test(o))) return 'প্রযোজ্য নয়';
       return 'অকৃষি খাতে শ্রম';
     }
-  
+
     // --- 7. Full Topological Household Projection (Layer 0 -> Layer 3) ---
     function deriveHouseholdProjections(model = {}) {
       const s1 = model.step1 || {};
@@ -971,11 +973,11 @@
       const s8In = model.step8_eligibility || {};
       const selfOverrides = model.selfMember || {};
       const depMembers = Array.isArray(model.members) ? model.members : (Array.isArray(model.step9_members) ? model.step9_members : []);
-  
+
       const appAge = computeAgeYears(s1.dob || '', s2.age ?? '');
       const appDoc = _dagNormalizeDigits(s1.docNumber || '').replace(/[^0-9]/g, '');
       const bdrisCheck = s1.docType === 'birth_certificate' ? validateBdrisAgainstDob(appDoc, s1.dob || '') : null;
-  
+
       // Layer 1: Canonical full member array [Member 1 (Self), ...Dependents 2..N]
       const selfInitEdu = selfOverrides.education || mapStep8BucketToMemberEdu(s8In.head_education || '');
       const selfMember = {
@@ -1015,21 +1017,21 @@
         return m;
       });
       const allMembers = [selfMember, ...filteredDeps];
-  
+
       // Layer 2A: Step 5 Counts & DSS Training
       let maleCount = 0, femaleCount = 0, transCount = 0;
       let abroadMale = 0, abroadFemale = 0, abroadTrans = 0;
       let minorCount = 0, studentCount = 0, infantCount = 0, disabledOrElderlyCount = 0;
       let anyTraining = false, anySafetyNet = false, anyGovtJob = false;
       let totalAnnualIncome = 0;
-  
+
       for (const m of allMembers) {
         const g = _dagNormalizeBn(m.gender || '');
         const abroad = m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(m.occupation || ''));
         if (g.includes('পুরুষ')) { maleCount++; if (abroad) abroadMale++; }
         else if (g.includes('হিজ') || g.includes('তৃতীয়') || g.includes('তৃতীয়') || g === 'অন্যান্য') { transCount++; if (abroad) abroadTrans++; }
         else { femaleCount++; if (abroad) abroadFemale++; }
-  
+
         const age = computeAgeYears(m.dob || '', m.age ?? '');
         if (age !== null && age < 18) minorCount++;
         if (age !== null && age < 5) infantCount++;
@@ -1052,30 +1054,30 @@
         const inc = Number(_dagNormalizeDigits(String(m.annualIncome ?? '0')).replace(/[^0-9.]/g, '')) || 0;
         totalAnnualIncome += inc;
       }
-  
+
       const totalMembers = allMembers.length;
       const abroadTotal = abroadMale + abroadFemale + abroadTrans;
-  
+
       // Layer 2B: Step 6 Guardrails (Ownership + MFS bidirectional coupling)
       const appMarital = _dagNormalizeBn(s2.maritalStatus || '');
       const noSpouse = /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test(appMarital) || _dagNormalizeBn(s1.gender || '') === 'পুরুষ';
       let safeOwnership = s6In.ownership || 'নিজ';
       if (_dagNormalizeBn(safeOwnership) === 'স্বামী' && noSpouse) safeOwnership = 'নিজ';
-  
+
       const s5MfsNorm = _dagNormalizeBn(s5In.mfsAccount || '');
       const isNegativeMfs = /^(না|প্রযোজ্য নয়|প্রযোজ্য নয়|নেই|নাই|কোনোটিই নয়|কোনটিই নয়)$/.test(s5MfsNorm);
       const derivedAccountType = isNegativeMfs ? 'ব্যাংক অ্যাকাউন্ট' : (s6In.accountType || 'ব্যাংক অ্যাকাউন্ট');
-  
+
       // Layer 2C: Step 7 Nominee
       const nominee = selectBestNominee({ step1: s1, step2: s2, step7_nominee: model.step7_nominee, members: filteredDeps });
-  
+
       // Layer 2D: Step 8 PMT Derived Projections (Strict one-way DAG!)
       const spouseMember = filteredDeps.find((m) => ['স্বামী', 'স্ত্রী'].includes(_dagNormalizeBn(m.relation || m.relationship || ''))) || null;
       const derivedHeadEdu = mapMemberEduToStep8Bucket(selfMember.education) || s8In.head_education || 'নিরক্ষর';
       const derivedSpouseEdu = noSpouse
         ? 'স্বামী নেই/ প্রযোজ্য নয়'
         : (mapMemberEduToStep8Bucket(spouseMember?.education || '') || s8In.spouse_education || 'নিরক্ষর');
-  
+
       const derivedLocation = deriveResidenceLocation(s4, bdrisCheck?.inferredResidenceLocation || '');
       const derivedRemittance = abroadTotal > 0 ? 'হ্যাঁ' : (s8In.foreign_remittance || 'না');
       const derivedSafetyNet = anySafetyNet ? 'হ্যাঁ' : (s8In.safety_net || 'না');
@@ -1089,7 +1091,7 @@
         ...(Array.isArray(s8In.assets_owned) ? s8In.assets_owned : []),
         ...(validMobile ? ['মোবাইল ফোন'] : [])
       ]));
-  
+
       // Layer 3: Weighted 2,500 BDT Plan
       const moneyPlan = computeWeighted2500Plan({
         totalMembers,
@@ -1100,7 +1102,7 @@
         landOwnership: s8In.land_ownership || '',
         isAgriLabor: derivedLabor === 'কৃষি খাতে শ্রম'
       });
-  
+
       return {
         bdrisCheck,
         religionInference: inferReligionFromNames({ ...s2, ...s1 }),
@@ -1148,13 +1150,13 @@
         }
       };
     }
-  
+
     // --- 8. Pre-Submit Quality, Contradiction & Policy Disqualifier Gate ---
     function validateHouseholdGate(model = {}) {
       const blockers = [];
       const disqualifiers = [];
       const pmtWarnings = [];
-  
+
       const s1 = model.step1 || {};
       const s2 = model.step2 || {};
       const s5 = model.step5 || {};
@@ -1163,7 +1165,7 @@
       const s8 = model.step8_eligibility || {};
       const s10 = model.step10_money || {};
       const proj = deriveHouseholdProjections(model);
-  
+
       // BLK-1: Step 5 count vs Step 9 members
       const s5Sum = Number(s5.maleCount || 0) + Number(s5.femaleCount || 0) + Number(s5.transCount || 0);
       if (s5Sum > 0 && s5Sum !== proj.metrics.totalMembers) {
@@ -1173,30 +1175,41 @@
           text: `ধাপ ৫ মোট সদস্য (${_dagToBnDigits(s5Sum)}) ও সদস্য তালিকা (${_dagToBnDigits(proj.metrics.totalMembers)} জন) মিলছে না!`
         });
       }
-  
+
       // BLK-2: Abroad subset check
       if (Number(s5.abroadMale || 0) > Number(s5.maleCount || 0) ||
           Number(s5.abroadFemale || 0) > Number(s5.femaleCount || 0) ||
           Number(s5.abroadTrans || 0) > Number(s5.transCount || 0)) {
         blockers.push({ id: 'BLK-2', step: 5, text: 'বিদেশে বসবাসরত সদস্য সংখ্যা মোট সদস্য সংখ্যার চেয়ে বেশি হতে পারে না!' });
       }
-  
-      // BLK-4: Exact 2500 BDT sum
+
+      // BLK-4: Exact 2500 BDT sum (normalize Bangla digits & reject negative buckets)
       if (s10 && Object.keys(s10).length > 0) {
-        const mSum = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other']
-          .reduce((acc, k) => acc + (Number(s10[k] || 0) || 0), 0);
-        if (mSum > 0 && mSum !== 2500) {
+        const mKeys = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other'];
+        let hasNeg = false;
+        let mSum = 0;
+        for (const k of mKeys) {
+          const rawV = _dagNormalizeDigits(String(s10[k] ?? '0')).trim();
+          const n = Number(rawV);
+          if (Number.isFinite(n)) {
+            if (n < 0) hasNeg = true;
+            mSum += n;
+          }
+        }
+        if (hasNeg) {
+          blockers.push({ id: 'BLK-4', step: 10, text: 'অর্থ ব্যবহারের কোনো খাতে ঋণাত্মক (মাইনাস) টাকা দেওয়া যাবে না!' });
+        } else if (mSum > 0 && mSum !== 2500) {
           blockers.push({ id: 'BLK-4', step: 10, text: `অর্থ ব্যবহারের যোগফল ৳${_dagToBnDigits(mSum)} (অবশ্যই ঠিক ৳২,৫০০ হতে হবে)` });
         }
       }
-  
+
       // BLK-5: Self-nomination guard
       const appDoc = _dagNormalizeDigits(s1.docNumber || '').replace(/[^0-9]/g, '');
       const nomDoc = _dagNormalizeDigits(s7.docNumber || '').replace(/[^0-9]/g, '');
       if (appDoc && nomDoc && appDoc === nomDoc) {
         blockers.push({ id: 'BLK-5', step: 7, text: 'মূল আবেদনকারী নিজেই নিজের নমিনী হতে পারবেন না!' });
       }
-  
+
       // BLK-6: Member safetyNet <-> govCardType consistency + BDRIS DOB check
       for (let i = 0; i < proj.allMembers.length; i++) {
         const m = proj.allMembers[i];
@@ -1224,7 +1237,7 @@
           pmtWarnings.push({ id: 'BLK-7NW', step: 7, text: `নমিনী "${s7.nameBn || ''}": ${nomChk.reason}`.trim() });
         }
       }
-  
+
       // Data Consistency & Anti-Rejection Rules (Zero card-eligibility/PMT rejection scoring)
       const appGenderNorm = _dagNormalizeBn(s1.gender || '');
       if (appGenderNorm && !appGenderNorm.includes('নারী')) {
@@ -1234,17 +1247,17 @@
           text: 'মূল আবেদনকারী অবশ্যই নারী হতে হবে — পুরুষ আবেদনকারী হলে সুপারভাইজার/পোর্টাল রিজেক্ট করবে!'
         });
       }
-  
+
       const householdRelNorm = _dagNormalizeBn(s2.religion || '');
       for (let i = 0; i < proj.allMembers.length; i++) {
         const m = proj.allMembers[i];
         const mAge = computeAgeYears(m.dob || '', m.age ?? '');
-        const mRelNorm = _dagNormalizeBn(m.relation || m.relationship || '');
+        const mRelNorm = canonicalizePortalRelation(m.relation || m.relationship || '') || _dagNormalizeBn(m.relation || m.relationship || '');
         const mMaritalNorm = _dagNormalizeBn(m.maritalStatus || '');
         const mReligionNorm = _dagNormalizeBn(m.religion || '');
         const mOccNorm = _dagNormalizeBn(m.occupation || '');
         const mStuYes = m.isStudent === 'হ্যাঁ' || m.isStudent === 'হ্যা';
-  
+
         if (i > 0 && householdRelNorm && mReligionNorm && mReligionNorm !== householdRelNorm) {
           blockers.push({
             id: 'SUP-RELIGION-LOCK',
@@ -1281,32 +1294,38 @@
           });
         }
       }
-  
+
       // Physical & Logical Data Consistency Checks (Anti-Rejection)
-      const assets = Array.isArray(s8.assets_owned) ? s8.assets_owned.map(_dagNormalizeBn) : [];
-      const fuelNorm = _dagNormalizeBn(s8.cooking_fuel || '');
-      const lpgDigits = _dagNormalizeDigits(s8.lpg_usage || '').replace(/[^0-9]/g, '');
+      const pickS8Val = (camel, snake) => {
+        if (s8 && s8[camel] !== undefined && s8[camel] !== null && String(s8[camel]).trim() !== '') return s8[camel];
+        if (s8 && s8[snake] !== undefined && s8[snake] !== null && String(s8[snake]).trim() !== '') return s8[snake];
+        return '';
+      };
+      const rawAssets = Array.isArray(s8.assetsOwned) ? s8.assetsOwned : (Array.isArray(s8.assets_owned) ? s8.assets_owned : []);
+      const assets = rawAssets.map(_dagNormalizeBn);
+      const fuelNorm = _dagNormalizeBn(pickS8Val('cookingFuel', 'cooking_fuel'));
+      const lpgDigits = _dagNormalizeDigits(pickS8Val('lpgUsage', 'lpg_usage')).replace(/[^0-9]/g, '');
       if (fuelNorm.includes('এলপিজি') && (!lpgDigits || Number(lpgDigits) === 0)) {
         pmtWarnings.push({ id: 'PMT-1', step: 8, text: 'রান্নার জ্বালানি "এলপিজি গ্যাস" কিন্তু এলপিজি পরিমাণ ০ কেজি দেওয়া!' });
       }
-      const roofNorm = _dagNormalizeBn(s8.roof_material || '');
-      const wallNorm = _dagNormalizeBn(s8.wall_material || '');
+      const roofNorm = _dagNormalizeBn(pickS8Val('roofMaterial', 'roof_material'));
+      const wallNorm = _dagNormalizeBn(pickS8Val('wallMaterial', 'wall_material'));
       if (roofNorm.includes('পাকা') && (wallNorm.includes('মাটি') || wallNorm.includes('বাঁশ'))) {
         pmtWarnings.push({ id: 'PMT-2', step: 8, text: 'পাকা/ছাদের ঘরের দেয়াল মাটি/বাঁশ হতে পারে না — ছাদ বা দেয়াল যাচাই করুন' });
       }
-      const elecNorm = _dagNormalizeBn(s8.electricity_source || '');
+      const elecNorm = _dagNormalizeBn(pickS8Val('electricitySource', 'electricity_source'));
       if (elecNorm.includes('বিদ্যুৎ নেই') && assets.some((a) => /বৈদ্যুতিক পাখা|টেলিভিশন|রেফ্রিজারেটর|হিটার|কম্পিউটার/.test(a))) {
         pmtWarnings.push({ id: 'PMT-3', step: 8, text: 'বিদ্যুৎ নেই অথচ ফ্যান/টিভি/ফ্রিজ টিক দেওয়া আছে!' });
       }
-      const waterNorm = _dagNormalizeBn(s8.water_source || '');
+      const waterNorm = _dagNormalizeBn(pickS8Val('waterSource', 'water_source'));
       if (assets.includes(_dagNormalizeBn('টিউবওয়েল')) && waterNorm.includes('পুকুর')) {
         pmtWarnings.push({ id: 'PMT-4', step: 8, text: 'নিজস্ব টিউবওয়েল আছে অথচ খাবার পানির উৎস পুকুর/নদী দেওয়া!' });
       }
       const abrSum = Number(s5.abroadMale || 0) + Number(s5.abroadFemale || 0) + Number(s5.abroadTrans || 0);
-      if (abrSum > 0 && _dagNormalizeBn(s8.foreign_remittance || '') === 'না') {
+      if (abrSum > 0 && _dagNormalizeBn(pickS8Val('foreignRemittance', 'foreign_remittance')) === 'না') {
         pmtWarnings.push({ id: 'PMT-5', step: 8, text: `বিদেশে ${_dagToBnDigits(abrSum)} জন সদস্য আছেন অথচ রেমিট্যান্স "না" দেওয়া!` });
       }
-      if (s7.dob && !s7.isAdult) {
+      if (s7.dob) {
         const nAge = computeAgeYears(s7.dob, '');
         if (nAge !== null && nAge < 18) {
           pmtWarnings.push({ id: 'PMT-9', step: 7, text: `নমিনীর বয়স ${_dagToBnDigits(nAge)} বছর (<১৮) — প্রাপ্তবয়স্ক নমিনী দেওয়া উত্তম` });
@@ -1321,7 +1340,7 @@
       if (relInf.confidence === 'high' && relInf.religion !== 'ইসলাম' && _dagNormalizeBn(s2.religion || '') === 'ইসলাম') {
         pmtWarnings.push({ id: 'PMT-11', step: 2, text: `নাম অনুযায়ী ধর্ম "${relInf.religion}" হতে পারে, কিন্তু "ইসলাম" নির্বাচিত আছে — যাচাই করুন` });
       }
-  
+
       return {
         ok: blockers.length === 0,
         blockers,
@@ -1330,7 +1349,7 @@
         projections: proj
       };
     }
-  
+
     const api = {
       VERSION: '2.0.0',
       PORTAL_RELATION_OPTIONS,
@@ -1359,7 +1378,7 @@
       deriveHouseholdProjections,
       validateHouseholdGate
     };
-  
+
     if (typeof module !== 'undefined' && module.exports) {
       module.exports = api;
     }
@@ -5874,9 +5893,10 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
   }
 
   function setScanTarget(type, card = null, index = 1) {
-    activeScanTarget = { type, card, index };
+    const normType = type === 'self' ? 'applicant' : type;
+    activeScanTarget = { type: normType, card, index };
     confirmedRescanSlotKey = '';
-    if (type === 'applicant') {
+    if (normType === 'applicant') {
       btnTargetSelf.style.background = '#0284c7';
       btnTargetSelf.style.color = '#fff';
       btnTargetMember.style.background = '#e2e8f0';
@@ -11911,8 +11931,10 @@ ${JSON.stringify(sourceOnly)}`;
     const { docType, docNumber } = resolveDocNumberAndType(data);
     const isBirthReg = docType === 'birth_certificate';
 
-    // 1. Verification Type Radio (NID vs Birth Certificate) — scoped strictly to .v-radio
-    await ensureVerificationRadio(card, isBirthReg);
+    // 1. Verification Type Radio (NID vs Birth Certificate) — only when docType/docNumber is explicitly provided
+    if (docNumber || data.doc_type) {
+      await ensureVerificationRadio(card, isBirthReg);
+    }
 
     function findCardInput(specOrKeywords, extraOpts = {}) {
       return findInputByLabel(specOrKeywords, card, extraOpts);
@@ -12098,8 +12120,12 @@ ${JSON.stringify(sourceOnly)}`;
     const defaultMarital = isHusbandCard
       ? 'বিবাহিত'
       : ((cardAge !== null && cardAge <= 18) ? 'অবিবাহিত' : (spouseOrParent ? 'বিবাহিত' : (memDef.adultMarital || s2Def.marital || 'বিবাহিত')));
+    const hasExplicitMarital = Boolean(isHusbandCard || data.marital_status || data.marital_status_suggestion);
+    const isSelfPortalCardCheck = Boolean(card.classList?.contains('fm-member-card--self') || (normalizeBn(card.textContent).includes('সদস্য - ১') && normalizeBn(card.textContent).includes('নিজ')));
     const marital = isHusbandCard ? 'বিবাহিত' : (data.marital_status || data.marital_status_suggestion || defaultMarital);
-    await selectCardDropdown(['বৈবাহিক অবস্থা'], [marital]);
+    if (!isSelfPortalCardCheck || hasExplicitMarital) {
+      await selectCardDropdown(['বৈবাহিক অবস্থা'], [marital], { respectNonEmpty: !hasExplicitMarital });
+    }
 
     // 11. Religion (inherit Step 2 religion or saved member/Step 2 default)
     const appRel = getApplicantProfileSignals().religion;
@@ -14695,10 +14721,8 @@ ${JSON.stringify(sourceOnly)}`;
         <div class="fc-s2-actions">
           <button type="button" id="fc-s2-fill-btn" class="fc-s2-btn" style="background:#0284c7;">⚡ স্ক্যান ডাটা বসাও</button>
           <button type="button" id="fc-s2-clean-btn" class="fc-s2-btn" style="background:#0f766e;">📱 নম্বর / CAPS ঠিক</button>
-          <button type="button" id="fc-s2-house-note-btn" class="fc-s2-btn" style="background:#d97706; font-weight:800;">📍 বাড়ি নোট</button>
-          <button type="button" id="fc-s2-backup-btn" class="fc-s2-btn" style="background:#2563eb; font-weight:700;">☁️ ক্লাউড ব্যাকআপ</button>
-          <button type="button" id="fc-s2-restore-btn" class="fc-s2-btn" style="background:#059669; font-weight:700;">♻️ রিস্টোর</button>
-          ${fid ? '<button type="button" id="fc-s2-cloud-btn" class="fc-s2-btn" style="background:#4f46e5;">☁️ ক্লাউড লোড</button>' : ''}
+          ${isBmRoomFeatureAuthorized() ? '<button type="button" id="fc-s2-house-note-btn" class="fc-s2-btn" style="background:#d97706; font-weight:800;">📍 বাড়ি নোট</button><button type="button" id="fc-s2-backup-btn" class="fc-s2-btn" style="background:#2563eb; font-weight:700;">☁️ ক্লাউড ব্যাকআপ</button><button type="button" id="fc-s2-restore-btn" class="fc-s2-btn" style="background:#059669; font-weight:700;">♻️ রিস্টোর</button>' : ''}
+          ${(fid && isBmRoomFeatureAuthorized()) ? '<button type="button" id="fc-s2-cloud-btn" class="fc-s2-btn" style="background:#4f46e5;">☁️ ক্লাউড লোড</button>' : ''}
           <button type="button" id="fc-s2-scan-btn" class="fc-s2-btn" style="background:#1c3b68;">📸 স্ক্যান</button>
         </div>
       </div>
@@ -18702,7 +18726,22 @@ ${JSON.stringify(sourceOnly)}`;
       if (!slot) return resolve(false);
 
       const listId = slot.getAttribute('aria-owns') || col.querySelector('[aria-owns]')?.getAttribute('aria-owns');
+      const suppressKb = Boolean((typeof isRunningAutoPilot !== 'undefined' && isRunningAutoPilot) || (typeof autoPilotActive !== 'undefined' && autoPilotActive));
+      const innerInp = col.querySelector('input');
+      const prevIm = (suppressKb && innerInp) ? innerInp.getAttribute('inputmode') : null;
+      if (suppressKb && innerInp) {
+        try { innerInp.setAttribute('inputmode', 'none'); } catch (_) {}
+      }
       if (slot.getAttribute('aria-expanded') !== 'true') slot.click();
+      if (suppressKb && innerInp) {
+        try { innerInp.blur(); } catch (_) {}
+        setTimeout(() => {
+          try {
+            if (prevIm === null) innerInp.removeAttribute('inputmode');
+            else innerInp.setAttribute('inputmode', prevIm);
+          } catch (_) {}
+        }, 650);
+      }
 
       const normCands = effectiveCands.map(c => normalizeBn(c));
       const pollMs = 40;
@@ -20383,7 +20422,8 @@ ${JSON.stringify(sourceOnly)}`;
         pane.setAttribute('data-family-card-tab', matchedTab);
         mapped += 1;
       } else if (typeof pane.setAttribute === 'function') {
-        pane.setAttribute('data-fc-halnagad-scanned', '1');
+        const paneLen = normalizeBn(pane.textContent || '').length;
+        if (headingTxt || paneLen >= 20) pane.setAttribute('data-fc-halnagad-scanned', '1');
       }
     });
     return mapped;
@@ -22407,7 +22447,13 @@ ${JSON.stringify(sourceOnly)}`;
     if (ts <= lastRoomClearedMs) return false;
     if (ts > lastSeenBmRoomMsgTs) lastSeenBmRoomMsgTs = ts;
     const isNew = !roomMsgMap.has(msg.id);
-    roomMsgMap.set(msg.id, msg);
+    if (!SILENT_ROOM_MSG_TYPES.has(msg.type)) {
+      roomMsgMap.set(msg.id, msg);
+      if (roomMsgMap.size > 250) {
+        const oldestKey = roomMsgMap.keys().next().value;
+        if (oldestKey !== undefined) roomMsgMap.delete(oldestKey);
+      }
+    }
     if (isNew && !isBootstrap && msg.senderId !== myClientId) {
       if (msg.type === 'application_queued' || msg.type === 'application_status' || msg.type === 'survey_house_saved' || msg.type === 'collector_access') {
         scheduleBmQueueRefresh(60);
@@ -22525,7 +22571,10 @@ ${JSON.stringify(sourceOnly)}`;
     const fabBtn = document.getElementById('fc-bm-fab');
     if (fabBtn) fabBtn.style.display = feats.ocrEnabled === false ? 'none' : '';
     if (cfg.ai && cfg.ai.forceProvider && cfg.ai.defaultProvider) {
-      try { localStorage.setItem('fc_bm_ai_provider', cfg.ai.defaultProvider); } catch (_) {}
+      safeSetLocalStorage('fc_ai_provider', cfg.ai.defaultProvider);
+      savedAiProvider = cfg.ai.defaultProvider;
+      if (selectAiProvider) selectAiProvider.value = savedAiProvider;
+      if (typeof renderBmCostCard === 'function') renderBmCostCard();
     }
     if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
   }
@@ -22585,6 +22634,7 @@ ${JSON.stringify(sourceOnly)}`;
   async function connectBmRoomEventStream(forceReconnect = false) {
     if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
     const targetRoom = roomCode;
+    if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(targetRoom)) return;
     if (isBmApiPausedForRoom(targetRoom, false)) return;
     if (!forceReconnect && bmEventSource && bmEventSourceRoom === targetRoom && bmEventSource.readyState !== 2) {
       return;
@@ -22601,6 +22651,7 @@ ${JSON.stringify(sourceOnly)}`;
       if (!ticketResponse.ok || !ticketResult?.success || !ticketResult.ticket) {
         if (ticketResponse.status === 401 || ticketResponse.status === 403) {
           bmApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+          if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
           const status = document.getElementById('fc-bm-chat-status');
           if (status) {
             status.style.color = '#92400e';
@@ -22667,6 +22718,7 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function fetchRoomMessages(forceFull = false) {
     if (document.hidden && !forceFull) return;
+    if (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized(roomCode)) return;
     if (isBmApiPausedForRoom(roomCode, forceFull)) return;
     if (!forceFull && roomBootstrapped && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 18000) {
       return;
@@ -22699,6 +22751,7 @@ ${JSON.stringify(sourceOnly)}`;
         if (targetRoom !== roomCode) return;
         if (er.status === 401 || er.status === 403) {
           bmApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+          if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
           const status = document.getElementById('fc-bm-chat-status');
           if (status) {
             status.style.color = '#92400e';
@@ -26135,14 +26188,14 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 8 (Step 7: Nominee — uses p.step7_nominee first and fills missing fields from Step 9/Step 2)
-      const tab8 = document.querySelector('[data-family-card-tab="8"]');
+      const tab8 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('8') : document.querySelector('[data-family-card-tab="8"]');
       if (tab8 && isPanelActiveVisible(tab8) && (p.step7_nominee || (Array.isArray(p.step9_members) && p.step9_members.length > 0) || p.step2?.spouseBn) && (forceRefill || !activeStepDoneFlags[`${appId}_tab8`])) {
         await applyActiveAppNominee(tab8, p.step7_nominee, { force: forceRefill });
         activeStepDoneFlags[`${appId}_tab8`] = true;
       }
 
       // Tab 5 (Step 7/8: Eligibility — apply ALL server-supplied fields first, then fill only remaining empty fields via Bookmarklet defaults)
-      const tab5 = document.querySelector('[data-family-card-tab="5"]');
+      const tab5 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('5') : document.querySelector('[data-family-card-tab="5"]');
       if (tab5 && isPanelActiveVisible(tab5) && (forceRefill || !activeStepDoneFlags[`${appId}_tab5`])) {
         const s8 = p.step8_eligibility || {};
         const memberTotal = p.step5?.totalMembers || (Array.isArray(p.step9_members) ? (1 + p.step9_members.length) : 1);
@@ -26252,7 +26305,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 6 (Step 8/9: Family Members — ignore Member 1 preloaded entry; portal auto-loads Card 1 from Main Applicant)
-      const tab6 = document.querySelector('[data-family-card-tab="6"]');
+      const tab6 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('6') : document.querySelector('[data-family-card-tab="6"]');
       const appMembers = Array.isArray(p.step9_members) ? p.step9_members : [];
       const hasSelfMemberPayload = p.selfMember && typeof p.selfMember === 'object' && Object.keys(p.selfMember).length > 0;
       const hasSelfEducationOrReligion = Boolean(p.step2?.religion || p.step8_eligibility?.head_education || p.step8_eligibility?.headEducation);
@@ -26385,7 +26438,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 10 (Step 10: 2500 BDT Money Distribution — server data wins first if valid 2500; auto-fill only if missing)
-      const tab10 = document.querySelector('[data-family-card-tab="10"]');
+      const tab10 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('10') : document.querySelector('[data-family-card-tab="10"]');
       if (tab10 && isPanelActiveVisible(tab10) && (forceRefill || !activeStepDoneFlags[`${appId}_tab10`])) {
         const s9Elems = typeof getSection9MoneyElements === 'function' ? getSection9MoneyElements() : null;
         if (s9Elems && typeof applyMoneyDistribution === 'function') {
@@ -26413,7 +26466,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       // Tab 7 (Step 10: Entry User / Extra Info)
-      const tab7 = document.querySelector('[data-family-card-tab="7"]');
+      const tab7 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('7') : document.querySelector('[data-family-card-tab="7"]');
       if (tab7 && isPanelActiveVisible(tab7) && (forceRefill || !activeStepDoneFlags[`${appId}_tab7`])) {
         if (typeof handleSection10EntryUser === 'function') await handleSection10EntryUser(Boolean(forceRefill));
         activeStepDoneFlags[`${appId}_tab7`] = true;
@@ -27633,7 +27686,7 @@ ${JSON.stringify(sourceOnly)}`;
       const tab11 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
       if (tab11) {
         tab11.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-          if (!cb.checked && !cb.disabled) { cb.click(); cb.dispatchEvent(new Event('change', { bubbles: true })); fixedCount++; }
+          if (!cb.closest?.('[id^="fc-"], [class*="fc-bm-"]') && !cb.checked && !cb.disabled) { cb.click(); cb.dispatchEvent(new Event('change', { bubbles: true })); fixedCount++; }
         });
       }
     }
@@ -28037,10 +28090,15 @@ ${JSON.stringify(sourceOnly)}`;
 
   function detectHumanVerificationChallenge(container) {
     const scopeRoot = container || document;
-    const turnstileInput = scopeRoot.querySelector?.('input[name="cf-turnstile-response"], input[id^="cf-chl-widget-"][id$="_response"]')
-      || (container && typeof document !== 'undefined' ? document.querySelector('.cf-turnstile-mount input[name="cf-turnstile-response"], .cf-turnstile input[name="cf-turnstile-response"], .captcha--turnstile input[name="cf-turnstile-response"]') : null);
+    const pickVisibleDoc = (sel) => {
+      if (!container || typeof document === 'undefined') return null;
+      const el = document.querySelector(sel);
+      return (el && (typeof isElementVisible !== 'function' || isElementVisible(el))) ? el : null;
+    };
     const turnstileEl = scopeRoot.querySelector?.('.cf-turnstile, .cf-turnstile-mount, .captcha--turnstile, .manual-captcha, .captcha-checkbox, [id^="cf-chl-widget-"], iframe[src*="challenges.cloudflare.com"]')
-      || (container && typeof document !== 'undefined' ? document.querySelector('.cf-turnstile-mount, .cf-turnstile, .captcha--turnstile') : null);
+      || pickVisibleDoc('.cf-turnstile-mount, .cf-turnstile, .captcha--turnstile');
+    const turnstileInput = scopeRoot.querySelector?.('input[name="cf-turnstile-response"], input[id^="cf-chl-widget-"][id$="_response"]')
+      || (turnstileEl ? turnstileEl.querySelector?.('input[name="cf-turnstile-response"], input[id^="cf-chl-widget-"][id$="_response"]') : null);
     if (turnstileEl || turnstileInput) {
       const token = String(turnstileInput?.value || '').trim();
       const verifiedUi = Boolean(
@@ -28150,6 +28208,7 @@ ${JSON.stringify(sourceOnly)}`;
           if (tm) clearTimeout(tm);
           if (res.status === 401 || res.status === 403) {
             if (typeof bmApiAuthBlockedRoom !== 'undefined') bmApiAuthBlockedRoom = normalizeRoomCode(roomCode);
+            if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
             const errJson = await res.json().catch(() => null);
             const errTxt = errJson?.error || '🔒 Unauthorized session.';
             return { success: false, authRequired: true, scoped_step: targetStep || null, approval_score: 0, risk_level: 'critical', summary_bn: errTxt, blockers: [{ step: targetStep || 1, reason_bn: errTxt }], warnings: [], auto_fixes: {}, model_used: 'auth-rejected' };
@@ -28481,6 +28540,7 @@ ${JSON.stringify(sourceOnly)}`;
       return;
     }
     if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
+    isRunningAutoPilot = true;
     const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"], .halnagad-tab-pane');
     if (tab0 && isPanelActiveVisible(tab0)) {
       await waitForApplyingStepIdle(2200);
@@ -28526,6 +28586,7 @@ ${JSON.stringify(sourceOnly)}`;
             }
           }, 650);
         }
+        isRunningAutoPilot = false;
         return;
       }
       const hadPreFid = Boolean(scrapeFamilyId());
@@ -28537,6 +28598,7 @@ ${JSON.stringify(sourceOnly)}`;
           setAutoPilotActiveState(false);
           renderTopQueueBar();
           showToast('⚠️ ধাপ ১ যাচাইয়ে পোর্টাল ত্রুটি দেখা দিয়েছে — অনুগ্রহ করে NID/জন্ম তারিখ দেখে নিন।', 6500);
+          isRunningAutoPilot = false;
           return;
         }
         if (!isPanelActiveVisible(tab0) || getActivePortalTabAttr() !== '0' || (!hadPreFid && scrapeFamilyId())) break;
@@ -28545,11 +28607,11 @@ ${JSON.stringify(sourceOnly)}`;
         showToast(hadPreFid
           ? '🧩 ধাপ ১ থেকে "পরবর্তী ধাপ" কাজ করেনি — অনুগ্রহ করে ধাপ ১ যাচাই করুন।'
           : '🧩 ধাপ ১ যাচাই শেষ হলে "জাতীয় পরিচয়পত্র যাচাই করুন" চাপুন — পরের ধাপগুলো অটো-পাইলট পূরণ করবে!');
+        isRunningAutoPilot = false;
         return;
       }
     }
 
-    isRunningAutoPilot = true;
     const isMigratedPortal = Boolean(typeof document !== 'undefined' && document.querySelector?.('.halnagad-tab-pane, .halnagad-identity-block'));
     const modeTag = isMigratedPortal ? 'হালনাগাদ' : 'নতুন';
     const autoFixedSteps = new Set();
@@ -28688,10 +28750,10 @@ ${JSON.stringify(sourceOnly)}`;
                 }
                 const curPanel11 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('11') : document.querySelector('[data-family-card-tab="11"]');
                 const st = detectHumanVerificationChallenge(curPanel11);
-                if (!st.required || st.solved || scrapeFamilyId()) {
+                if (!curPanel11 || !isPanelActiveVisible(curPanel11) || !st.required || st.solved) {
                   clearInterval(turnstileResumeTimer);
                   turnstileResumeTimer = null;
-                  if (!isRunningAutoPilot) runGuidedAutoPilot();
+                  if (curPanel11 && isPanelActiveVisible(curPanel11) && !isRunningAutoPilot) runGuidedAutoPilot();
                 }
               }, 650);
             }
@@ -29143,18 +29205,19 @@ ${JSON.stringify(sourceOnly)}`;
   async function hydrateBmBrowserStorageOnBoot() {
     try {
       loadQueueCacheFromBrowser(roomCode);
+      let restoredActiveRoomSession = false;
       if (typeof readAllBmBrowserKv === 'function') {
         const rows = await readAllBmBrowserKv();
         for (const row of rows) {
           if (!row || !row.k) continue;
           if (row.k === 'fc_ai_settings_v1' && row.value && typeof row.value === 'object') {
             const v = row.value;
-            if (!localStorage.getItem('fc_gemini_api_key') && v.savedApiKey) {
+            if (!savedEphemeralKeys && !localStorage.getItem('fc_gemini_api_key') && v.savedApiKey) {
               safeSetLocalStorage('fc_gemini_api_key', v.savedApiKey);
               savedApiKey = v.savedApiKey;
               if (inputApiKey) inputApiKey.value = savedApiKey;
             }
-            if (!localStorage.getItem('fc_deepseek_api_key') && v.savedDeepSeekKey) {
+            if (!savedEphemeralKeys && !localStorage.getItem('fc_deepseek_api_key') && v.savedDeepSeekKey) {
               safeSetLocalStorage('fc_deepseek_api_key', v.savedDeepSeekKey);
               savedDeepSeekKey = v.savedDeepSeekKey;
               if (inputDeepSeekKey) inputDeepSeekKey.value = savedDeepSeekKey;
@@ -29173,9 +29236,16 @@ ${JSON.stringify(sourceOnly)}`;
           } else if (String(row.k).startsWith(ROOM_DEVICE_SESSION_PREFIX) && row.value && !localStorage.getItem(row.k)) {
             if (Number(row.value.expiresAtMs || 0) > Date.now()) {
               safeSetLocalStorage(row.k, JSON.stringify(row.value));
+              if (row.k === `${ROOM_DEVICE_SESSION_PREFIX}${normalizeRoomCode(roomCode)}`) restoredActiveRoomSession = true;
             }
           }
         }
+      }
+      if (restoredActiveRoomSession) {
+        if (typeof resetBmApiCircuitBreaker === 'function') resetBmApiCircuitBreaker();
+        if (typeof syncBmUnauthorizedUiVisibility === 'function') syncBmUnauthorizedUiVisibility();
+        if (typeof fetchTopQueueApplications === 'function') fetchTopQueueApplications(true);
+        if (typeof connectBmRoomEventStream === 'function') connectBmRoomEventStream(true);
       }
       if (activeLockedApp?.appId && !activeLockedMedia && typeof getBmAppRecordFromIdb === 'function') {
         const cachedRec = await getBmAppRecordFromIdb(activeLockedApp.appId).catch(() => null);
@@ -29904,10 +29974,13 @@ ${JSON.stringify(sourceOnly)}`;
         nameEn: a.applicantNameEn || '',
         dobIso: parseBnPortalDateToIso(a.dob || '')
       };
-      const merged = resolvePortalRowServerInfo(fakeRow, {
-        ...idx,
-        byDoc: new Map([...idx.byDoc, [fakeRow.canonicalDocNumber, { ...(idx.byDoc.get(fakeRow.canonicalDocNumber) || {}), app: a }]])
-      }, 'generic');
+      const prevDocRec = fakeRow.canonicalDocNumber ? idx.byDoc.get(fakeRow.canonicalDocNumber) : null;
+      if (fakeRow.canonicalDocNumber) idx.byDoc.set(fakeRow.canonicalDocNumber, { ...(prevDocRec || {}), app: a });
+      const merged = resolvePortalRowServerInfo(fakeRow, idx, 'generic');
+      if (fakeRow.canonicalDocNumber) {
+        if (prevDocRec) idx.byDoc.set(fakeRow.canonicalDocNumber, prevDocRec);
+        else idx.byDoc.delete(fakeRow.canonicalDocNumber);
+      }
       const s4 = a.payload?.step4 || {};
       const fmtIso = (ms) => (Number(ms) > 0 ? new Date(Number(ms)).toISOString().replace('T', ' ').slice(0, 19) : '');
       lines.push([
@@ -30147,10 +30220,11 @@ ${JSON.stringify(sourceOnly)}`;
         nameEn,
         dobIso: check.dobIso
       };
-      const locInfo = resolvePortalRowServerInfo(fakeRow, {
-        ...idx,
-        byDoc: new Map([...idx.byDoc, [check.nid, { ...(idx.byDoc.get(check.nid) || {}), app: a }]])
-      }, 'generic');
+      const prevDocRec2 = idx.byDoc.get(check.nid);
+      idx.byDoc.set(check.nid, { ...(prevDocRec2 || {}), app: a });
+      const locInfo = resolvePortalRowServerInfo(fakeRow, idx, 'generic');
+      if (prevDocRec2) idx.byDoc.set(check.nid, prevDocRec2);
+      else idx.byDoc.delete(check.nid);
 
       const mob = normalizeDigits(locInfo.mobileNumber || a.mobileNumber || a.payload?.step2?.mobile || '').replace(/[^0-9]/g, '');
       const dupMob = mob.length === 11 ? submittedMobiles.get(mob) : null;
@@ -30263,16 +30337,34 @@ ${JSON.stringify(sourceOnly)}`;
       document.body.appendChild(modal);
     }
 
+    let crawlAbort = null;
+    const closeNsModal = () => {
+      modal.style.display = 'none';
+      if (crawlAbort) { try { crawlAbort.abort(); } catch (_) {} crawlAbort = null; }
+      if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
+    };
+    modal.onclick = (e) => { if (e.target === modal) closeNsModal(); };
+    modal.querySelector('#fc-bm-ns18-close').onclick = closeNsModal;
+
     let filterMode = 'all';
     let searchTerm = '';
     let crawling = false;
     let statusMsg = '';
+    let cachedEntries = null;
+    let nsSearchTimer = null;
 
-    const renderBody = () => {
+    const getEntries = (recompute = false) => {
+      if (recompute || !cachedEntries) {
+        const snap = getPortalTableServerSnapshot();
+        cachedEntries = collectNotSubmitted18PlusApps(snap.apps, snap.houses, snap.cards, portalScrapedListsCache);
+      }
+      return cachedEntries;
+    };
+
+    const renderBody = (recompute = false) => {
       const body = modal.querySelector('#fc-bm-ns18-body');
       if (!body) return;
-      const snap = getPortalTableServerSnapshot();
-      const entries = collectNotSubmitted18PlusApps(snap.apps, snap.houses, snap.cards, portalScrapedListsCache);
+      const entries = getEntries(recompute);
       const q = normalizeDigits(searchTerm).toLowerCase();
       const filtered = entries.filter((it) => {
         if (filterMode === 'has_loc' && !it.hasLocation) return false;
@@ -30287,7 +30379,25 @@ ${JSON.stringify(sourceOnly)}`;
       const dupCnt = entries.filter((x) => x.duplicateMobileHint).length;
       const portalVerifiedCount = (portalScrapedListsCache.applied?.rows?.length || 0) + (portalScrapedListsCache.migrated?.rows?.length || 0);
 
-      body.innerHTML = `
+      let shell = body.querySelector('#fc-bm-ns18-shell');
+      if (!shell) {
+        body.innerHTML = `<div id="fc-bm-ns18-shell"><div id="fc-bm-ns18-top"></div><div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;"><input type="text" id="fc-bm-ns18-search" placeholder="🔍 নাম, NID, গ্রাম, মোবাইল বা সংগ্রহকারী খুঁজুন..." style="flex:1 1 200px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;"><div id="fc-bm-ns18-flts" style="display:flex;flex-wrap:wrap;gap:5px;"></div></div><div id="fc-bm-ns18-list"></div></div>`;
+        shell = body.querySelector('#fc-bm-ns18-shell');
+        const sInp = shell.querySelector('#fc-bm-ns18-search');
+        if (sInp) {
+          sInp.value = searchTerm;
+          sInp.oninput = (ev) => {
+            searchTerm = ev.target.value || '';
+            clearTimeout(nsSearchTimer);
+            nsSearchTimer = setTimeout(() => renderBody(false), 120);
+          };
+        }
+      }
+      const topEl = shell.querySelector('#fc-bm-ns18-top');
+      const fltsEl = shell.querySelector('#fc-bm-ns18-flts');
+      const listEl = shell.querySelector('#fc-bm-ns18-list');
+      if (topEl) {
+        topEl.innerHTML = `
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:8px 10px;margin-bottom:8px;">
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;">
             <span class="fc-bm-tbl-stat-chip warn">⏳ মোট জমা বাকি (১৮+): ${toBnDigits(entries.length)}</span>
@@ -30302,16 +30412,18 @@ ${JSON.stringify(sourceOnly)}`;
             <button type="button" class="fc-bm-tbl-fbtn sync-all" data-ns18-act="export_csv" ${filtered.length === 0 ? 'disabled' : ''}>📥 CSV (${toBnDigits(filtered.length)})</button>
           </div>
         </div>
-        ${statusMsg ? `<div style="font-size:11.5px;color:#0369a1;background:#e0f2fe;border:1px solid #7dd3fc;border-radius:7px;padding:5px 9px;margin-bottom:8px;font-weight:700;">${escapeHtml(statusMsg)}</div>` : ''}
-        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
-          <input type="text" id="fc-bm-ns18-search" value="${escapeHtml(searchTerm)}" placeholder="🔍 নাম, NID, গ্রাম, মোবাইল বা সংগ্রহকারী খুঁজুন..." style="flex:1 1 200px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;">
+        ${statusMsg ? `<div style="font-size:11.5px;color:#0369a1;background:#e0f2fe;border:1px solid #7dd3fc;border-radius:7px;padding:5px 9px;margin-bottom:8px;font-weight:700;">${escapeHtml(statusMsg)}</div>` : ''}`;
+      }
+      if (fltsEl) {
+        fltsEl.innerHTML = `
           <button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'all' ? 'active' : ''}" data-ns18-flt="all">সব (${toBnDigits(entries.length)})</button>
           <button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'has_loc' ? 'active' : ''}" data-ns18-flt="has_loc">📍 GPS আছে (${toBnDigits(gpsCnt)})</button>
           <button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'no_loc' ? 'active' : ''}" data-ns18-flt="no_loc">⚠️ GPS নেই (${toBnDigits(entries.length - gpsCnt)})</button>
           ${draftCnt > 0 ? `<button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'in_draft' ? 'active' : ''}" data-ns18-flt="in_draft">📝 ড্রাফটে (${toBnDigits(draftCnt)})</button>` : ''}
-          ${dupCnt > 0 ? `<button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'no_dup' ? 'active' : ''}" data-ns18-flt="no_dup">✨ ডুপ্লিকেট বাদে</button>` : ''}
-        </div>
-        ${filtered.length === 0
+          ${dupCnt > 0 ? `<button type="button" class="fc-bm-tbl-fbtn ${filterMode === 'no_dup' ? 'active' : ''}" data-ns18-flt="no_dup">✨ ডুপ্লিকেট বাদে</button>` : ''}`;
+      }
+      if (listEl) {
+        listEl.innerHTML = filtered.length === 0
           ? `<div style="padding:20px;text-align:center;color:#64748b;font-weight:700;">এই ফিল্টারে কোনো জমা বাকি ১৮+ বৈধ NID পাওয়া যায়নি।</div>`
           : `<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;max-height:54vh;overflow-y:auto;">
               <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
@@ -30351,7 +30463,7 @@ ${JSON.stringify(sourceOnly)}`;
                         ${it.houseNotes ? `<div style="font-size:10px;color:#475569;margin-top:2px;">📝 ${escapeHtml(it.houseNotes.slice(0, 75))}</div>` : ''}
                       </td>
                       <td style="padding:6px 8px;">
-                        <span class="fc-bm-tbl-pill ${it.queueStatus === 'needs_fix' ? 'st-fix' : (it.queueStatus === 'submitted' ? 'st-prog' : 'st-q')}">${escapeHtml(it.statusLabelBn)}</span>
+                        <span class="fc-bm-tbl-pill ${it.queueStatus === 'needs_fix' ? 'st-fix' : (it.queueStatus === 'submitted' ? 'st-prog' : 'st-que')}">${escapeHtml(it.statusLabelBn)}</span>
                         ${it.portalDraftLabel ? `<div style="font-size:10.5px;color:#0369a1;font-weight:700;margin-top:2px;">📝 ${escapeHtml(it.portalDraftLabel)}</div>` : ''}
                         <div style="font-size:10.5px;color:#475569;margin-top:2px;">👤 ${escapeHtml(it.collectorName || '-')}</div>
                         ${it.duplicateMobileHint ? `<div style="font-size:10px;color:#b91c1c;font-weight:700;margin-top:2px;">⚠️ ${escapeHtml(it.duplicateMobileHint)}</div>` : ''}
@@ -30367,22 +30479,12 @@ ${JSON.stringify(sourceOnly)}`;
                   `).join('')}
                 </tbody>
               </table>
-            </div>`}
-      `;
-
-      const sInp = body.querySelector('#fc-bm-ns18-search');
-      if (sInp) {
-        sInp.oninput = (ev) => {
-          searchTerm = ev.target.value || '';
-          const pos = ev.target.selectionStart || searchTerm.length;
-          renderBody();
-          const newInp = modal.querySelector('#fc-bm-ns18-search');
-          if (newInp) { newInp.focus(); try { newInp.setSelectionRange(pos, pos); } catch (_) {} }
-        };
+            </div>`;
       }
+
       body.onclick = async (ev) => {
         const flt = ev.target.closest('[data-ns18-flt]');
-        if (flt) { filterMode = flt.getAttribute('data-ns18-flt') || 'all'; renderBody(); return; }
+        if (flt) { filterMode = flt.getAttribute('data-ns18-flt') || 'all'; renderBody(false); return; }
         const cp = ev.target.closest('[data-ns18-copy]');
         if (cp) {
           const val = cp.getAttribute('data-ns18-copy') || '';
@@ -30393,7 +30495,7 @@ ${JSON.stringify(sourceOnly)}`;
         const ld = ev.target.closest('[data-ns18-load]');
         if (ld) {
           const appId = ld.getAttribute('data-ns18-load');
-          modal.style.display = 'none';
+          closeNsModal();
           if (appId) selectAndClaimApplication(appId);
           return;
         }
@@ -30406,28 +30508,31 @@ ${JSON.stringify(sourceOnly)}`;
           showToast(`📥 ${toBnDigits(filtered.length)}টি জমা বাকি (১৮+) আবেদনের CSV ডাউনলোড হয়েছে!`);
         } else if (act === 'verify_portal' && !crawling) {
           crawling = true;
+          crawlAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
           statusMsg = '⏳ পোর্টালের সব তালিকা (জমাকৃত ও ড্রাফট) স্ক্যান করে মিলিয়ে দেখা হচ্ছে...';
-          renderBody();
+          renderBody(false);
           try {
             await fetchPortalTableServerData(true);
             await scrapeAllPortalListsAllStatuses((p) => {
-              statusMsg = `⏳ ${p.title || p.listKey || 'তালিকা'}: ${toBnDigits(p.scraped || 0)}/${toBnDigits(p.total || 0)} স্ক্যান হচ্ছে...`;
-              renderBody();
-            });
+              statusMsg = `⏳ ${p.title || p.listType || 'তালিকা'}: ${toBnDigits(p.collected ?? p.scraped ?? 0)}/${toBnDigits(p.total || 0)} স্ক্যান হচ্ছে...`;
+              renderBody(false);
+            }, crawlAbort ? crawlAbort.signal : null);
             statusMsg = '✅ পোর্টালের সব তালিকা মিলানো সম্পন্ন! এখন শুধু আসল জমা বাকি (১৮+) আবেদন দেখাচ্ছে।';
             renderTopQueueBar({ skipSupervisorAudit: true });
           } catch (err) {
             statusMsg = `⚠️ পোর্টাল স্ক্যান আংশিক: ${err?.message || 'ত্রুটি'}`;
           } finally {
             crawling = false;
-            renderBody();
+            crawlAbort = null;
+            renderBody(true);
           }
         }
       };
     };
 
-    renderBody();
+    renderBody(true);
     modal.style.display = 'flex';
+    if (typeof syncBmModalBodyLock === 'function') syncBmModalBodyLock();
     fetchPortalTableServerData(false).then(() => { if (modal.style.display === 'flex') renderBody(); }).catch(() => {});
   }
 
@@ -30647,9 +30752,9 @@ ${JSON.stringify(sourceOnly)}`;
             ? {
                 name_bn: picked.item.applicantNameBn || picked.item.payload?.step2?.nameBn || '',
                 name_en: picked.item.applicantNameEn || picked.item.payload?.step2?.nameEn || '',
-                father_name_bn: picked.item.payload?.step2?.fatherNameBn || '',
-                mother_name_bn: picked.item.payload?.step2?.motherNameBn || '',
-                spouse_name_bn: picked.item.payload?.step2?.spouseNameBn || '',
+                father_name_bn: picked.item.payload?.step2?.fatherBn || picked.item.payload?.step2?.fatherNameBn || '',
+                mother_name_bn: picked.item.payload?.step2?.motherBn || picked.item.payload?.step2?.motherNameBn || '',
+                spouse_name_bn: picked.item.payload?.step2?.spouseBn || picked.item.payload?.step2?.spouseNameBn || '',
                 nid_number: picked.item.canonicalDocNumber || '',
                 dob: picked.item.dob || picked.item.payload?.step1?.dob || '',
                 mobile_number: picked.item.mobileNumber || picked.item.payload?.step2?.mobile || '',
@@ -30690,11 +30795,11 @@ ${JSON.stringify(sourceOnly)}`;
       if (!actBtn) return;
       const act = actBtn.getAttribute('data-nl-act');
       if (act === 'open_scan') {
-        if (typeof setScanTarget === 'function') setScanTarget('self');
-        if (typeof openAssistantModalForTab === 'function') openAssistantModalForTab({ targetType: 'self', initialTab: 'scan' });
+        if (typeof setScanTarget === 'function') setScanTarget('applicant');
+        if (typeof openAssistantModalForTab === 'function') openAssistantModalForTab({ targetType: 'applicant', initialTab: 'scan' });
       } else if (act === 'pick_file') {
-        if (typeof setScanTarget === 'function') setScanTarget('self');
-        if (typeof openAssistantModalForTab === 'function') openAssistantModalForTab({ targetType: 'self', initialTab: 'scan' });
+        if (typeof setScanTarget === 'function') setScanTarget('applicant');
+        if (typeof openAssistantModalForTab === 'function') openAssistantModalForTab({ targetType: 'applicant', initialTab: 'scan' });
         setTimeout(() => { document.getElementById('fc-bm-file-input')?.click(); }, 120);
       } else if (act === 'apply_last') {
         if (!lastExtractedData) {
@@ -31151,11 +31256,14 @@ ${JSON.stringify(sourceOnly)}`;
   let portalTableHousesCache = { houses: [], cards: [], room: '', fetchedAtMs: 0 };
   let portalTableAllAppsCache = { apps: [], room: '', fetchedAtMs: 0 };
   function getPortalTableServerSnapshot() {
-    const apps = (portalTableAllAppsCache && Array.isArray(portalTableAllAppsCache.apps) && portalTableAllAppsCache.apps.length >= (topQueueApps || []).length)
+    const curRoom = normalizeRoomCode(roomCode || 'FC-101');
+    const appsOk = portalTableAllAppsCache && portalTableAllAppsCache.room === curRoom && Array.isArray(portalTableAllAppsCache.apps);
+    const housesOk = portalTableHousesCache && portalTableHousesCache.room === curRoom;
+    const apps = (appsOk && portalTableAllAppsCache.apps.length >= (topQueueApps || []).length)
       ? portalTableAllAppsCache.apps
       : (topQueueApps || []);
-    const houses = (portalTableHousesCache && Array.isArray(portalTableHousesCache.houses)) ? portalTableHousesCache.houses : [];
-    const cards = (portalTableHousesCache && Array.isArray(portalTableHousesCache.cards)) ? portalTableHousesCache.cards : [];
+    const houses = (housesOk && Array.isArray(portalTableHousesCache.houses)) ? portalTableHousesCache.houses : [];
+    const cards = (housesOk && Array.isArray(portalTableHousesCache.cards)) ? portalTableHousesCache.cards : [];
     return { apps, houses, cards };
   }
   let portalTableHousesPromise = null;
@@ -31231,6 +31339,10 @@ ${JSON.stringify(sourceOnly)}`;
       .fc-bm-tbl-btn.sync { background: #fffbeb; border-color: #f59e0b; color: #92400e !important; }
       .fc-bm-tbl-btn.lock { background: #eef2ff; border-color: #818cf8; color: #3730a3 !important; }
       tr.fc-bm-tbl-row-hidden { display: none !important; }
+      .fc-bm-tbl-modal-ov { position: fixed; inset: 0; z-index: 2147483644; background: rgba(15,23,42,0.72); display: none; align-items: center; justify-content: center; padding: 12px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif; }
+      .fc-bm-tbl-modal-card { background: #fff; width: 100%; max-width: 960px; max-height: 90dvh; display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.42); border: 2px solid #0f766e; color: #0f172a; }
+      .fc-bm-tbl-modal-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 11px 15px; background: #0f766e; color: #fff; font-weight: 800; font-size: 13.5px; }
+      .fc-bm-tbl-modal-body { padding: 12px 14px; overflow-y: auto; font-size: 12.5px; }
     `;
     (document.head || document.documentElement).appendChild(st);
   }
@@ -31345,7 +31457,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   async function openPortalTableDetailModal(appId) {
-    if (!appId) return;
+    if (!appId || (typeof isBmRoomFeatureAuthorized === 'function' && !isBmRoomFeatureAuthorized())) return;
     let modal = document.getElementById('fc-bm-tbl-detail-modal');
     if (!modal) {
       modal = document.createElement('div');
@@ -31403,11 +31515,17 @@ ${JSON.stringify(sourceOnly)}`;
       ];
       for (const [lbl, src] of mSpecs) {
         if (isSafeMediaSrc(src)) {
-          mediaTiles.push(`<div style="border:1px solid #cbd5e1;border-radius:8px;padding:4px;text-align:center;background:#f8fafc;"><img src="${escapeHtml(src)}" alt="${escapeHtml(lbl)}" style="width:110px;height:78px;object-fit:cover;border-radius:5px;cursor:pointer;" onclick="if(window.__fcOpenLightbox)window.__fcOpenLightbox(this.src,'${escapeHtml(lbl)}')"><div style="font-size:10.5px;font-weight:700;margin-top:2px;">${escapeHtml(lbl)}</div></div>`);
+          mediaTiles.push(`<div style="border:1px solid #cbd5e1;border-radius:8px;padding:4px;text-align:center;background:#f8fafc;"><img src="${escapeHtml(src)}" alt="${escapeHtml(lbl)}" data-fc-lb-src="${escapeHtml(src)}" data-fc-lb-title="${escapeHtml(lbl)}" style="width:110px;height:78px;object-fit:cover;border-radius:5px;cursor:pointer;"><div style="font-size:10.5px;font-weight:700;margin-top:2px;">${escapeHtml(lbl)}</div></div>`);
         }
       }
     }
-    try { window.__fcOpenLightbox = (src, title) => showNidRefLightbox(src, title); } catch (_) {}
+    if (!bodyEl._fcLbBound) {
+      bodyEl._fcLbBound = true;
+      bodyEl.addEventListener('click', (ev) => {
+        const img = ev.target.closest('img[data-fc-lb-src]');
+        if (img) showNidRefLightbox(img.getAttribute('data-fc-lb-src'), img.getAttribute('data-fc-lb-title') || '');
+      });
+    }
 
     bodyEl.innerHTML = `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:12px;">
@@ -31986,15 +32104,16 @@ ${JSON.stringify(sourceOnly)}`;
           isSendingClaimHeartbeat = false;
         });
       }
+      if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
       await applyActiveAppForVisibleTabs(false);
       if (autoPilotActive && !isRunningAutoPilot && scrapeFamilyId()) {
         runGuidedAutoPilot();
       }
     }
 
+    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
     if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(false);
     if (typeof enhanceNotListedDialog === 'function') enhanceNotListedDialog();
-    if (typeof syncHalnagadTabAttributes === 'function') syncHalnagadTabAttributes();
     if (typeof checkPortalDraftAndMemberDbProtections === 'function') checkPortalDraftAndMemberDbProtections(false);
     const curFid = scrapeFamilyId() || '';
     const unclaimedPortalMatch = (!activeLockedApp && lastExtractedData)

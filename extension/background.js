@@ -2427,7 +2427,7 @@ async function runMultiProviderOCR({
   const mode = ['economy', 'auto', 'gemini', 'gemini_lite', 'gemini_free', 'deepseek'].includes(aiProvider) ? aiProvider : 'economy';
   const keySlot = ['auto', 'gemini', 'deepseek'].includes(defaultKeySlot) ? defaultKeySlot : 'auto';
   const normModel = normalizeModelId(geminiModel);
-  const prefGemModel = normModel.startsWith('gemini-') ? normModel : DEFAULT_GEMINI_MODEL;
+  const prefGemModel = /^(?:gemini-|gemma-)/i.test(normModel) ? normModel : DEFAULT_GEMINI_MODEL;
 
   const finalizeWithDeepSeekIfNeeded = async (resObj) => {
     let cur = resObj;
@@ -2586,6 +2586,8 @@ async function runMultiProviderOCR({
 
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+    if (!req || typeof req !== 'object') return false;
+    if (sender && sender.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return false;
     if (req.action === 'ocr_nid_direct') {
       handleDirectOCR(req, sender)
         .then((res) => sendResponse(res))

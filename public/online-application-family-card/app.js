@@ -77,6 +77,20 @@
     try { sessionStorage.removeItem(STORAGE_KEYS.deviceSession); } catch (_) {}
   }
 
+  function getActiveRoomCode() {
+    return normalizeRoomCode($('oaRoomCode')?.value || localStorage.getItem(STORAGE_KEYS.room) || 'FC-101');
+  }
+
+  function getCloneApiAuthHeaders(room) {
+    const targetRoom = normalizeRoomCode(room || getActiveRoomCode());
+    const headers = { 'x-fc-room': targetRoom };
+    const sess = getDeviceSession(targetRoom);
+    if (sess && sess.token) headers['x-device-session'] = sess.token;
+    return headers;
+  }
+
+  let openCloneNearbyRadarPanel = () => {};
+
   function setApiConnectionStatus(kind, message) {
     const el = $('oaApiConnectionStatus');
     if (!el) return;
@@ -6384,13 +6398,18 @@
     if (sendBtn) sendBtn.disabled = feats.allowNewSubmissions === false;
     const radarPanel = document.getElementById('oaNearbyPanel');
     const radarToggle = document.getElementById('btnToggleNearbyRadar');
+    const wizNearbyBtn = document.getElementById('btnWizardOpenNearby');
     if (radarPanel && feats.nearbyRadar === false) radarPanel.style.display = 'none';
     if (radarToggle) radarToggle.style.display = feats.nearbyRadar === false ? 'none' : '';
+    if (wizNearbyBtn) wizNearbyBtn.style.display = feats.nearbyRadar === false ? 'none' : '';
+    const pSel = document.getElementById('oaAiProvider');
+    const mSel = document.getElementById('oaGeminiModel');
     if (cfg.ai && cfg.ai.forceProvider) {
-      const pSel = document.getElementById('oaAiProvider');
       if (pSel && cfg.ai.defaultProvider) { pSel.value = cfg.ai.defaultProvider; pSel.disabled = true; }
-      const mSel = document.getElementById('oaGeminiModel');
       if (mSel && cfg.ai.defaultGeminiModel) { mSel.value = cfg.ai.defaultGeminiModel; mSel.disabled = true; }
+    } else {
+      if (pSel) pSel.disabled = false;
+      if (mSel) mSel.disabled = false;
     }
   }
 
@@ -8978,7 +8997,7 @@
       showOaToast(ok ? `✅ "${rec.name}"-এর GPS আপডেট হয়েছে (${plus})` : '⚠️ সার্ভার আপডেট ব্যর্থ — পরে আবার চেষ্টা করুন', ok ? 'ok' : 'warn');
     }
 
-    function openCloneNearbyRadarPanel(autoStartLive = false) {
+    openCloneNearbyRadarPanel = function (autoStartLive = false) {
       const p = $('oaNearbyPanel');
       if (!p) return;
       p.style.display = 'block';

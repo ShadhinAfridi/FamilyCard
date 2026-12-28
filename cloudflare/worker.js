@@ -2465,8 +2465,10 @@ async function emitWorkerRoomSyncSignal(env, roomCode, type, text, payloadObj = 
       };
       return { data: next, result: msg };
     }, 8);
+    return true;
   } catch (err) {
     console.warn('[WorkerRoomSignal] error:', err?.message || err);
+    return false;
   }
 }
 
@@ -2553,8 +2555,11 @@ async function syncWorkerToR2(data = {}, body = {}, env = {}) {
     if (!rawId || (!data.name_bn && !data.name_en)) return false;
     const nowIso = new Date().toISOString();
     const existing = await r2ReadJson(env, `cards/docs/${rawId}.json`, null).catch(() => null);
-    const roomCode = body.roomCode || body.room_code ? normalizeWorkerRoomCode(body.roomCode || body.room_code) : '';
-    if (roomCode && existing && normalizeWorkerRoomCode(existing.room_code || '') !== roomCode) return false;
+    const roomCode = (body.roomCode || body.room_code || body.room)
+      ? normalizeWorkerRoomCode(body.roomCode || body.room_code || body.room)
+      : '';
+    if (!roomCode) return false;
+    if (existing && normalizeWorkerRoomCode(existing.room_code || '') !== roomCode) return false;
     const patch = {
       ...(existing && typeof existing === 'object' ? existing : {}),
       docId: rawId,
@@ -3036,8 +3041,14 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     score -= 6;
   }
   if (docType === 'birth_certificate' && docNum.length === 17 && appDobYear && docNum.slice(0, 4) !== appDobYear) {
-    blockers.push({ step: 1, field: 'docNumber', _pts: 18, reason_bn: `জন্ম নিবন্ধন নম্বরের প্রথম ৪ ডিজিট (${docNum.slice(0, 4)}) জন্ম সাল (${appDobYear})-এর সাথে মিলছে না।`, fix_hint_bn: 'জন্ম নিবন্ধন নম্বর ও জন্ম তারিখ যাচাই করুন।' });
-    score -= 18;
+    const appDobYrNum = Number(appDobYear);
+    if (Number.isFinite(appDobYrNum) && appDobYrNum < 2012) {
+      warnings.push({ step: 1, field: 'docNumber', _pts: 4, reason_bn: `জন্ম নিবন্ধন নম্বরের প্রথম ৪ ডিজিট (${docNum.slice(0, 4)}) জন্ম সাল (${appDobYear})-এর সাথে মিলছে না (২০১২ পূর্ববর্তী লিগ্যাসি সনদ হলে স্বাভাবিক)।` });
+      score -= 4;
+    } else {
+      blockers.push({ step: 1, field: 'docNumber', _pts: 18, reason_bn: `জন্ম নিবন্ধন নম্বরের প্রথম ৪ ডিজিট (${docNum.slice(0, 4)}) জন্ম সাল (${appDobYear})-এর সাথে মিলছে না।`, fix_hint_bn: 'জন্ম নিবন্ধন নম্বর ও জন্ম তারিখ যাচাই করুন।' });
+      score -= 18;
+    }
   }
   const mobile = normalizeSupervisorDigits(s2.mobile || '').replace(/[^0-9]/g, '');
   if (!/^01[3-9]\d{8}$/.test(mobile)) {
@@ -3068,7 +3079,7 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     : '0';
   if (declaredTotal !== expectedTotal || (male + female + trans) !== expectedTotal) {
     const fixedMale = [s1, ...s9].filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
-    const fixedTrans = [s1, ...s9].filter((m) => String(m?.gender || '').includes('তৃতীয়')).length;
+    const fixedTrans = [s1, ...s9].filter((m) => /হিজ|তৃত[ীি]য়|তৃতীয়|অন্যান্য/.test(String(m?.gender || ''))).length;
     const fixedFemale = Math.max(0, expectedTotal - fixedMale - fixedTrans);
     autoFixes.step5 = {
       ...(s5 || {}),
@@ -3195,8 +3206,14 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
       } else if (mDocType === 'birth_certificate' && m.dob) {
         const mYr = normalizeSupervisorDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/)?.[1] || '';
         if (mYr && mDocNum.slice(0, 4) !== mYr) {
-          blockers.push({ step: 9, field: `member_${idx}_brc_year`, _pts: 14, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর BRC প্রথম ৪ ডিজিট (${mDocNum.slice(0, 4)}) জন্ম সাল (${mYr})-এর সাথে মিলছে না।`, fix_hint_bn: 'BRC নম্বর ও জন্ম তারিখ মিলিয়ে নিন।' });
-          score -= 14;
+          const mYrNum = Number(mYr);
+          if (Number.isFinite(mYrNum) && mYrNum < 2012) {
+            warnings.push({ step: 9, field: `member_${idx}_brc_year`, _pts: 4, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর BRC প্রথম ৪ ডিজিট (${mDocNum.slice(0, 4)}) জন্ম সাল (${mYr})-এর সাথে মিলছে না (২০১২ পূর্ববর্তী লিগ্যাসি সনদ হলে স্বাভাবিক)।` });
+            score -= 4;
+          } else {
+            blockers.push({ step: 9, field: `member_${idx}_brc_year`, _pts: 14, reason_bn: `সদস্য "${m.nameBn || (idx + 2)}"-এর BRC প্রথম ৪ ডিজিট (${mDocNum.slice(0, 4)}) জন্ম সাল (${mYr})-এর সাথে মিলছে না।`, fix_hint_bn: 'BRC নম্বর ও জন্ম তারিখ মিলিয়ে নিন।' });
+            score -= 14;
+          }
         }
       }
     }
@@ -3367,9 +3384,20 @@ function runDeterministicSupervisorAudit(payload = {}, context = {}) {
     score -= 6;
   }
   if (husbandEduSrv) {
+    const mapMemberEduToStep8BucketSrv = (rawEdu) => {
+      const e = String(rawEdu || '').trim();
+      if (!e) return '';
+      if (/স্বামী\s*নেই|প্রযোজ্য\s*নয়/.test(e)) return 'স্বামী নেই/ প্রযোজ্য নয়';
+      if (/নিরক্ষর|প্রাক-প্রাথমিক|প্লে|নার্সারি|কেজি/.test(e)) return 'নিরক্ষর';
+      if (/স্নাতক|স্নাতকোত্তর|কামিল|অনার্স|মাস্টার্স|১৩\s*এর\s*উপরে/.test(e)) return 'ক্লাস ১৩ এর উপরে';
+      if (/৬ষ্ঠ|৭ম|অষ্টম|জেএসসি|জেডিসি|৯ম|এসএসসি|দাখিল|ও-লেভেল|এইচএসসি|আলিম|এ-লেভেল|৬-১২|৬–১২/.test(e)) return 'ক্লাস ৬-১২ এর মধ্যে';
+      if (/১ম|৪র্থ|৫ম|পিইসি|ইবতেদ|১-৫|১–৫/.test(e)) return 'ক্লাস ১-৫ এর মধ্যে';
+      return '';
+    };
+    const mappedHusbandEduSrv = mapMemberEduToStep8BucketSrv(husbandEduSrv);
     const curSpEduSrv = String(pickS8('spouseEducation', 'spouse_education')).trim();
-    if (!curSpEduSrv || curSpEduSrv !== husbandEduSrv) {
-      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), spouseEducation: husbandEduSrv, spouse_education: husbandEduSrv };
+    if (mappedHusbandEduSrv && (!curSpEduSrv || curSpEduSrv !== mappedHusbandEduSrv)) {
+      autoFixes.step8_eligibility = { ...(autoFixes.step8_eligibility || {}), spouseEducation: mappedHusbandEduSrv, spouse_education: mappedHusbandEduSrv };
     }
   }
   const hasProbashiMemberSrv = [selfMem, ...s9].some((m) => m && (m.livingAbroad === 'হ্যাঁ' || m.livingAbroad === 'হ্যা' || /প্রবাসী|প্রবাসি|expat|abroad/i.test(String(m.occupation || ''))));
@@ -3670,10 +3698,10 @@ async function callSupervisorAiModel(payload, detResult, env = {}, targetStep = 
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 5000);
       try {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
           method: 'POST',
           signal: ctrl.signal,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemPrompt }] },
             contents: [{ role: 'user', parts: [{ text: userMsg }] }],
@@ -3717,10 +3745,10 @@ async function scanHouseWallWithVision(houseImageDataUrl, currentWall = '', env 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
         signal: controller.signal,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
         body: JSON.stringify({
           contents: [{
             role: 'user',
@@ -4162,7 +4190,8 @@ async function handleWorkerFetch(request, env, ctx) {
             headers: { ...CORS_HEADERS, 'Retry-After': '3600' }
           });
         }
-        const aiProvider = ['economy', 'gemini', 'gemini_lite', 'gemini_free', 'deepseek', 'auto'].includes(body.aiProvider) ? body.aiProvider : 'economy';
+        const allowedProviders = ['economy', 'gemini', 'gemini_lite', 'gemini_free', 'deepseek', 'auto'];
+        let aiProvider = allowedProviders.includes(body.aiProvider) ? body.aiProvider : 'economy';
         const keySlot = ['auto', 'gemini', 'deepseek'].includes(body.defaultKeySlot) ? body.defaultKeySlot : 'deepseek';
         const rawUserApiKey = String(body.apiKey || '').trim();
         const rawUserDsKey = String(body.deepseekApiKey || '').trim();
@@ -4170,12 +4199,13 @@ async function handleWorkerFetch(request, env, ctx) {
         const userDKey = rawUserDsKey || (/^sk-/i.test(rawUserApiKey) ? rawUserApiKey : '');
         const envGKey = String(env.GEMINI_API_KEY || '').trim();
         const envDKey = String(env.DEEPSEEK_API_KEY || '').trim();
-        const ocrRoom = authIsAdmin
-          ? normalizeWorkerRoomCode(body.room || body.roomCode || authRoom)
-          : authRoom;
-        if (!authIsAdmin && body.room && normalizeWorkerRoomCode(body.room) !== authRoom) {
+        const suppliedOcrRooms = [body.room, body.roomCode, body.room_code].filter((r) => String(r || '').trim());
+        if (!authIsAdmin && suppliedOcrRooms.some((r) => normalizeWorkerRoomCode(r) !== authRoom)) {
           return Response.json({ success: false, error: 'এই রুমের OCR অনুমোদিত নয়।' }, { status: 403, headers: CORS_HEADERS });
         }
+        const ocrRoom = authIsAdmin
+          ? normalizeWorkerRoomCode(body.room || body.roomCode || body.room_code || authRoom || 'FC-101')
+          : (authRoom || 'FC-101');
 
         const reqColName = String(body.collectorName || body.collector_name || '').trim();
         if (reqColName && ocrRoom) {
@@ -4190,7 +4220,15 @@ async function handleWorkerFetch(request, env, ctx) {
         let dsCompletionAlreadyRan = false;
         let gemCompletionAlreadyRan = false;
         const docType = body.docType || 'auto';
-        const prefGemRaw = normalizeModelId(body.geminiModel || DEFAULT_GEMINI_MODEL);
+        let prefGemRaw = normalizeModelId(body.geminiModel || DEFAULT_GEMINI_MODEL);
+        if (!authIsAdmin && ocrRemoteCfg.ai?.forceProvider) {
+          if (allowedProviders.includes(ocrRemoteCfg.ai.defaultProvider)) {
+            aiProvider = ocrRemoteCfg.ai.defaultProvider;
+          }
+          if (ocrRemoteCfg.ai.defaultGeminiModel) {
+            prefGemRaw = normalizeModelId(ocrRemoteCfg.ai.defaultGeminiModel);
+          }
+        }
         const prefGemModel = /^(?:gemini-|gemma-)/i.test(prefGemRaw) ? prefGemRaw : DEFAULT_GEMINI_MODEL;
         const prefDsModel = /chat/i.test(String(body.deepseekModel || '')) ? 'deepseek-chat' : DEFAULT_MAIN_MODEL;
 
@@ -4960,7 +4998,7 @@ ${JSON.stringify(sourceOnly)}`;
         }
         if (parsed && '_dsCompletionDone' in parsed) delete parsed._dsCompletionDone;
         validateAndNormalizeOcrData(parsed, body);
-        const syncPromise = syncWorkerToR2(parsed, body, env);
+        const syncPromise = syncWorkerToR2(parsed, { ...body, roomCode: ocrRoom, room: ocrRoom }, env);
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(syncPromise);
         return Response.json({ success: true, data: parsed }, { headers: CORS_HEADERS });
       } catch (err) {
@@ -5136,11 +5174,25 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: true, room, presence: true, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
           }
 
-          const msg = normalizeWorkerRoomMsg({ ...body, room }, room, { useServerTs: true, authoritativeTs: nowMs });
+          const sanitizedRoomBody = { ...body, room };
+          if (!authIsAdmin) {
+            const rawType = String(sanitizedRoomBody.type || '').trim();
+            if (rawType === 'remote_config_updated' || rawType === 'collector_access') {
+              sanitizedRoomBody.type = 'text';
+            }
+            if (sanitizedRoomBody.payload && typeof sanitizedRoomBody.payload === 'object' && sanitizedRoomBody.payload.adminBroadcast) {
+              sanitizedRoomBody.payload = { ...sanitizedRoomBody.payload, adminBroadcast: false };
+            }
+          }
+          const msg = normalizeWorkerRoomMsg(sanitizedRoomBody, room, { useServerTs: true, authoritativeTs: nowMs });
           const preview = clampUtf8String((msg.text || (msg.type === 'nid_data' ? (msg.payload?.name_bn || msg.payload?.doc_number || 'NID ডেটা') : 'বার্তা')).slice(0, 120), 340);
           const savedState = await r2UpdateJsonWithCas(env, roomStateKey(msg.room), () => defaultRoomState(msg.room), (state) => {
             const next = state && typeof state === 'object' ? { ...defaultRoomState(msg.room), ...state } : defaultRoomState(msg.room);
-            const msgs = Array.isArray(next.messages) ? next.messages.filter((m) => m && m.id !== msg.id) : [];
+            const curMsgs = Array.isArray(next.messages) ? next.messages : [];
+            if (curMsgs.some((m) => m && m.id === msg.id)) {
+              return { abort: true, result: next };
+            }
+            const msgs = curMsgs.slice();
             msgs.push(msg);
             next.messages = compactWorkerRoomMessages(msgs);
             const prevMeta = next.meta || {};
@@ -5281,6 +5333,7 @@ ${JSON.stringify(sourceOnly)}`;
             roomCode: authIsAdmin
               ? (suppliedRoom ? normalizeWorkerRoomCode(suppliedRoom) : '')
               : authRoom,
+            collectorName: String(raw.collectorName || raw.collector_name || raw.deviceName || raw.device_name || '').trim().slice(0, 64),
             deviceName: String(raw.deviceName || raw.device_name || '').trim().slice(0, 60),
             surveyStatus: String(raw.surveyStatus || raw.survey_status || 'COMPLETED').trim().slice(0, 40),
             status,
@@ -5474,9 +5527,10 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: false, error: 'এই রুমের রেকর্ড সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: CARD_HEADERS });
           }
           let nextCard = { ...(existing && typeof existing === 'object' ? existing : {}), docId, updated_at: nowIso };
-          if (requestedRoom) nextCard.room_code = requestedRoom;
           if (body.fields && typeof body.fields === 'object') {
             for (const [k, v] of Object.entries(body.fields)) {
+              if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+              if (!authIsAdmin && (k === 'room_code' || k === 'docId')) continue;
               if (v && typeof v === 'object' && ('stringValue' in v || 'integerValue' in v || 'doubleValue' in v || 'booleanValue' in v || 'timestampValue' in v)) {
                 if (v.stringValue !== undefined) nextCard[k] = v.stringValue;
                 else if (v.integerValue !== undefined) nextCard[k] = Number(v.integerValue);
@@ -5530,6 +5584,8 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: syncedOk, docId }, { status: syncedOk ? 200 : 502, headers: CARD_HEADERS });
           }
 
+          nextCard.docId = docId;
+          if (requestedRoom) nextCard.room_code = requestedRoom;
           await r2PutJson(env, `cards/docs/${docId}.json`, nextCard);
 
           const bgWork = (async () => {
@@ -5538,34 +5594,43 @@ ${JSON.stringify(sourceOnly)}`;
               const cards = { ...(idx?.cards || {}) };
               cards[docId] = compactSummaryEntry(docId, nextCard);
               if (rawNid.length >= 10 && docId !== `nid_${rawNid}`) {
-                const nidEntry = {
-                  nid_number: rawNid,
-                  family_id: docId,
-                  ...(nextCard.name_bn ? { name_bn: nextCard.name_bn } : {}),
-                  ...(nextCard.dob ? { dob: nextCard.dob } : {}),
-                  ...(nextCard.mobile_number ? { mobile_number: nextCard.mobile_number } : {}),
-                  ...(nextCard.summary_readiness_pct !== undefined ? { summary_readiness_pct: nextCard.summary_readiness_pct } : {}),
-                  backup_timestamp: nextCard.backup_timestamp || nowIso
-                };
-                cards[`nid_${rawNid}`] = compactSummaryEntry(`nid_${rawNid}`, nidEntry);
+                const existingNidIdx = cards[`nid_${rawNid}`];
+                const canUpdateNidIdx = authIsAdmin || !existingNidIdx || normalizeWorkerRoomCode(existingNidIdx.room_code || '') === requestedRoom;
+                if (canUpdateNidIdx) {
+                  const nidEntry = {
+                    nid_number: rawNid,
+                    family_id: docId,
+                    ...(requestedRoom ? { room_code: requestedRoom } : {}),
+                    ...(nextCard.name_bn ? { name_bn: nextCard.name_bn } : {}),
+                    ...(nextCard.dob ? { dob: nextCard.dob } : {}),
+                    ...(nextCard.mobile_number ? { mobile_number: nextCard.mobile_number } : {}),
+                    ...(nextCard.summary_readiness_pct !== undefined ? { summary_readiness_pct: nextCard.summary_readiness_pct } : {}),
+                    backup_timestamp: nextCard.backup_timestamp || nowIso
+                  };
+                  cards[`nid_${rawNid}`] = compactSummaryEntry(`nid_${rawNid}`, nidEntry);
+                }
               }
               return { data: { houses, cards }, result: { ok: true } };
             }).catch(() => {});
 
             if (rawNid.length >= 10 && docId !== `nid_${rawNid}`) {
               const prevNidDoc = await r2ReadJson(env, `cards/docs/nid_${rawNid}.json`, null).catch(() => null);
-              await r2PutJson(env, `cards/docs/nid_${rawNid}.json`, {
-                ...(prevNidDoc && typeof prevNidDoc === 'object' ? prevNidDoc : {}),
-                docId: `nid_${rawNid}`,
-                nid_number: rawNid,
-                family_id: docId,
-                ...(nextCard.name_bn ? { name_bn: nextCard.name_bn } : {}),
-                ...(nextCard.dob ? { dob: nextCard.dob } : {}),
-                ...(nextCard.mobile_number ? { mobile_number: nextCard.mobile_number } : {}),
-                ...(nextCard.summary_readiness_pct !== undefined ? { summary_readiness_pct: nextCard.summary_readiness_pct } : {}),
-                backup_timestamp: nextCard.backup_timestamp || nowIso,
-                ...(nextCard.latest_backup_json ? { latest_backup_json: nextCard.latest_backup_json } : {})
-              }).catch(() => {});
+              const canUpdateNidDoc = authIsAdmin || !prevNidDoc || normalizeWorkerRoomCode(prevNidDoc.room_code || '') === requestedRoom;
+              if (canUpdateNidDoc) {
+                await r2PutJson(env, `cards/docs/nid_${rawNid}.json`, {
+                  ...(prevNidDoc && typeof prevNidDoc === 'object' ? prevNidDoc : {}),
+                  docId: `nid_${rawNid}`,
+                  ...(requestedRoom ? { room_code: requestedRoom } : {}),
+                  nid_number: rawNid,
+                  family_id: docId,
+                  ...(nextCard.name_bn ? { name_bn: nextCard.name_bn } : {}),
+                  ...(nextCard.dob ? { dob: nextCard.dob } : {}),
+                  ...(nextCard.mobile_number ? { mobile_number: nextCard.mobile_number } : {}),
+                  ...(nextCard.summary_readiness_pct !== undefined ? { summary_readiness_pct: nextCard.summary_readiness_pct } : {}),
+                  backup_timestamp: nextCard.backup_timestamp || nowIso,
+                  ...(nextCard.latest_backup_json ? { latest_backup_json: nextCard.latest_backup_json } : {})
+                }).catch(() => {});
+              }
             }
 
             if (body.snapshot !== false && body.backup && typeof body.backup === 'object') {
@@ -5663,10 +5728,11 @@ ${JSON.stringify(sourceOnly)}`;
           if (!docId) {
             return Response.json({ success: false, error: 'house docId প্রয়োজন।' }, { status: 400, headers: HOUSE_HEADERS });
           }
-          const suppliedRoom = raw.room_code || body.room || body.roomCode || '';
-          if (!authIsAdmin && suppliedRoom && normalizeWorkerRoomCode(suppliedRoom) !== authRoom) {
+          const suppliedHouseRooms = [raw.room_code, body.room, body.roomCode].filter((r) => String(r || '').trim());
+          if (!authIsAdmin && suppliedHouseRooms.some((r) => normalizeWorkerRoomCode(r) !== authRoom)) {
             return Response.json({ success: false, error: 'এই রুমের রেকর্ড সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: HOUSE_HEADERS });
           }
+          const suppliedRoom = raw.room_code || body.room || body.roomCode || '';
           const requestedRoom = authIsAdmin
             ? normalizeWorkerRoomCode(suppliedRoom || 'FC-101')
             : authRoom;
@@ -5722,7 +5788,9 @@ ${JSON.stringify(sourceOnly)}`;
             houses[docId] = compactSummaryEntry(docId, { ...(houses[docId] || {}), ...patch });
             cards[docId] = compactSummaryEntry(docId, { ...(cards[docId] || {}), ...patch });
             if (cleanFid && cleanNid && docId !== `nid_${cleanNid}` && houses[`nid_${cleanNid}`]) {
-              houses[`nid_${cleanNid}`] = { ...houses[`nid_${cleanNid}`], family_id: cleanFid, updated_at: nowIso };
+              if (authIsAdmin || normalizeWorkerRoomCode(houses[`nid_${cleanNid}`].room_code || '') === requestedRoom) {
+                houses[`nid_${cleanNid}`] = { ...houses[`nid_${cleanNid}`], family_id: cleanFid, updated_at: nowIso };
+              }
             }
             return { data: { houses, cards }, result: { ok: true } };
           });
@@ -5749,12 +5817,12 @@ ${JSON.stringify(sourceOnly)}`;
           const postWork = (async () => {
             if (cleanFid && cleanNid && docId !== `nid_${cleanNid}`) {
               const nidHouse = await r2ReadJson(env, `houses/docs/nid_${cleanNid}.json`, null).catch(() => null);
-              if (nidHouse) {
+              if (nidHouse && (authIsAdmin || normalizeWorkerRoomCode(nidHouse.room_code || '') === requestedRoom)) {
                 await r2PutJson(env, `houses/docs/nid_${cleanNid}.json`, { ...nidHouse, family_id: cleanFid, updated_at: nowIso }).catch(() => {});
               }
             }
             if (body.room || raw.room_code) {
-              const rCode = normalizeWorkerRoomCode(body.room || raw.room_code);
+              const rCode = requestedRoom;
               if (body.emitRoom !== false) {
                 await emitWorkerRoomSyncSignal(env, rCode, 'survey_house_saved', `📍 লোকেশন আপডেট: ${cleanName || docId}`, {
                   docId,
@@ -5895,7 +5963,7 @@ ${JSON.stringify(sourceOnly)}`;
                 }
               }
               const hIdx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} })).catch(() => ({ cards: {} }));
-              const cardsList = Object.entries(hIdx?.cards || {}).map(([id, c]) => compactSummaryEntry(id, c)).filter((c) => authIsAdmin || !c.room_code || normalizeWorkerRoomCode(c.room_code) === authRoom);
+              const cardsList = Object.entries(hIdx?.cards || {}).map(([id, c]) => compactSummaryEntry(id, c)).filter((c) => authIsAdmin || normalizeWorkerRoomCode(c.room_code || '') === authRoom);
               for (const c of cardsList) {
                 const cNid = normalizeDigits(c.nid_number || c.doc_number || '').replace(/[^0-9]/g, '');
                 if (!cNid) continue;
@@ -6160,8 +6228,11 @@ ${JSON.stringify(sourceOnly)}`;
 
           let pageApps = filtered.slice(startIdx, startIdx + limit);
           if (!liteMode && pageApps.some((a) => !a.payload || (!a.payload.step5 && !a.payload.step8_eligibility && !a.payload.step9_members))) {
+            let hydrateCount = 0;
             pageApps = await Promise.all(pageApps.map(async (a) => {
               if (a.payload && (a.payload.step5 || a.payload.step8_eligibility || a.payload.step9_members)) return a;
+              if (hydrateCount >= 25) return a;
+              hydrateCount += 1;
               const fullRaw = await r2ReadJson(env, `apps/docs/${a.appId}.json`, null).catch(() => null);
               return fullRaw ? parseSurveyApplicationDoc(fullRaw) : a;
             }));
@@ -6824,13 +6895,20 @@ ${JSON.stringify(sourceOnly)}`;
                   ...(Number.isFinite(Number(savedParsed.accuracy)) && Number(savedParsed.accuracy) > 0 ? { accuracy: Math.round(Number(savedParsed.accuracy)) } : {})
                 };
                 const prevH = await r2ReadJson(env, `houses/docs/${houseDocId}.json`, null).catch(() => null);
-                await r2PutJson(env, `houses/docs/${houseDocId}.json`, { ...(prevH || {}), ...housePatch }).catch(() => {});
-                await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
-                  const houses = { ...(idx?.houses || {}) };
-                  const cards = { ...(idx?.cards || {}) };
-                  houses[houseDocId] = compactSummaryEntry(houseDocId, { ...(houses[houseDocId] || {}), ...housePatch });
-                  return { data: { houses, cards }, result: { ok: true } };
-                }).catch(() => {});
+                const appHouseRoom = normalizeWorkerRoomCode(savedParsed.roomCode || 'FC-101');
+                if (authIsAdmin || !prevH || normalizeWorkerRoomCode(prevH.room_code || '') === appHouseRoom) {
+                  await r2PutJson(env, `houses/docs/${houseDocId}.json`, { ...(prevH || {}), ...housePatch }).catch(() => {});
+                  await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+                    const houses = { ...(idx?.houses || {}) };
+                    const cards = { ...(idx?.cards || {}) };
+                    const existingIdxH = houses[houseDocId];
+                    if (!authIsAdmin && existingIdxH && normalizeWorkerRoomCode(existingIdxH.room_code || '') !== appHouseRoom) {
+                      return { abort: true, result: { ok: false } };
+                    }
+                    houses[houseDocId] = compactSummaryEntry(houseDocId, { ...(existingIdxH || {}), ...housePatch });
+                    return { data: { houses, cards }, result: { ok: true } };
+                  }).catch(() => {});
+                }
               } else {
                 await mirrorApplicationStatusToHouseAndCard(env, savedParsed);
               }
@@ -7151,12 +7229,20 @@ ${JSON.stringify(sourceOnly)}`;
         }
         const ipHash = await hashWorkerDeviceSessionToken(String(request.headers.get('CF-Connecting-IP') || 'unknown'));
         const rateKey = `security/rate/admin_login/${ipHash}.json`;
-        const rateRes = await r2UpdateJsonWithCas(env, rateKey, () => ({ windowStartMs: now, count: 0 }), (cur) => {
-          const ws = Number(cur?.windowStartMs || 0);
-          const cnt = now - ws >= 15 * 60 * 1000 ? 0 : Number(cur?.count || 0);
-          if (cnt >= 6) return { abort: true, result: { limited: true } };
-          return { data: { windowStartMs: cnt ? ws : now, count: cnt + 1 }, result: { limited: false } };
-        }).catch(() => ({ limited: false }));
+        let rateRes = null;
+        try {
+          rateRes = await r2UpdateJsonWithCas(env, rateKey, () => ({ windowStartMs: now, count: 0 }), (cur) => {
+            const ws = Number(cur?.windowStartMs || 0);
+            const cnt = now - ws >= 15 * 60 * 1000 ? 0 : Number(cur?.count || 0);
+            if (cnt >= 6) return { abort: true, result: { limited: true } };
+            return { data: { windowStartMs: cnt ? ws : now, count: cnt + 1 }, result: { limited: false } };
+          });
+        } catch (_) {
+          return Response.json(
+            { success: false, error: 'লগইন রেট-লিমিট যাচাই সাময়িকভাবে ব্যর্থ — কিছুক্ষণ পর চেষ্টা করুন।' },
+            { status: 503, headers: { ...ADMIN_HEADERS, 'Retry-After': '15' } }
+          );
+        }
         if (rateRes?.limited) {
           return Response.json(
             { success: false, error: 'অতিরিক্ত ভুল লগইন চেষ্টা — ১৫ মিনিট পর আবার চেষ্টা করুন।' },
@@ -7212,7 +7298,7 @@ ${JSON.stringify(sourceOnly)}`;
           ]);
           const appsArr = Object.values(appIdx?.apps || {}).map((a) => parseSurveyApplicationDoc(a));
           const rooms = await buildAdminRoomRoster(appsArr);
-          const byStatus = { draft: 0, queued: 0, claimed: 0, submitted: 0, needs_fix: 0 };
+          const byStatus = { draft: 0, queued: 0, in_progress: 0, submitted: 0, needs_fix: 0 };
           const appsByRoom = {};
           for (const a of appsArr) {
             const st = String(a.queueStatus || 'queued');
@@ -7576,46 +7662,68 @@ ${JSON.stringify(sourceOnly)}`;
           if (!targetIds.length) {
             return Response.json({ success: false, error: 'appId বা appIds প্রয়োজন।' }, { status: 400, headers: ADMIN_HEADERS });
           }
-          const allowedStatuses = new Set(['draft', 'queued', 'claimed', 'submitted', 'needs_fix']);
-          const nextStatus = body.queueStatus !== undefined ? String(body.queueStatus || '').trim().toLowerCase() : null;
-          if (nextStatus !== null && !allowedStatuses.has(nextStatus)) {
+          const allowedStatuses = new Set(['draft', 'queued', 'in_progress', 'claimed', 'submitted', 'needs_fix']);
+          const rawNextStatus = body.queueStatus !== undefined ? String(body.queueStatus || '').trim().toLowerCase() : null;
+          if (rawNextStatus !== null && !allowedStatuses.has(rawNextStatus)) {
             return Response.json({ success: false, error: 'অবৈধ queueStatus।' }, { status: 400, headers: ADMIN_HEADERS });
           }
+          const nextStatus = rawNextStatus === 'claimed' ? 'in_progress' : rawNextStatus;
           const nextRoom = body.roomCode !== undefined ? normalizeWorkerRoomCode(body.roomCode) : null;
           const nextGovId = body.govFamilyId !== undefined ? normalizeDigits(body.govFamilyId).replace(/[^0-9A-Za-z_-]/g, '').slice(0, 64) : null;
           const nextFixNote = body.fixNote !== undefined ? String(body.fixNote || '').trim().slice(0, 400) : null;
           const nextClaimedBy = body.claimedBy !== undefined ? String(body.claimedBy || '').trim().slice(0, 64) : null;
 
-          const updatedIds = [];
-          const touchedRooms = new Set();
-          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+          const casPatchRes = await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
             const appsMap = { ...(idx?.apps || {}) };
+            const iterUpdated = [];
+            const iterRooms = new Set();
             for (const tid of targetIds) {
               const cur = appsMap[tid];
               if (!cur) continue;
+              const prevRoom = normalizeWorkerRoomCode(cur.room_code || cur.roomCode || 'FC-101');
               const nextEntry = { ...cur, updated_at_ms: now, updatedAtMs: now };
-              if (nextStatus !== null) { nextEntry.queue_status = nextStatus; nextEntry.queueStatus = nextStatus; }
+              if (nextStatus !== null) {
+                nextEntry.queue_status = nextStatus;
+                nextEntry.queueStatus = nextStatus;
+                if (nextStatus === 'submitted' && !nextEntry.submitted_at_ms) {
+                  nextEntry.submitted_at_ms = now;
+                  nextEntry.submittedAtMs = now;
+                }
+              }
               if (nextRoom !== null) { nextEntry.room_code = nextRoom; nextEntry.roomCode = nextRoom; }
               if (nextGovId !== null) { nextEntry.gov_family_id = nextGovId; nextEntry.govFamilyId = nextGovId; }
               if (nextFixNote !== null) { nextEntry.fix_note = nextFixNote; nextEntry.fixNote = nextFixNote; }
               if (nextClaimedBy !== null) { nextEntry.claimed_by = nextClaimedBy; nextEntry.claimedBy = nextClaimedBy; }
               appsMap[tid] = nextEntry;
-              updatedIds.push(tid);
-              touchedRooms.add(normalizeWorkerRoomCode(nextEntry.room_code || nextEntry.roomCode || 'FC-101'));
+              iterUpdated.push(tid);
+              iterRooms.add(prevRoom);
+              iterRooms.add(normalizeWorkerRoomCode(nextEntry.room_code || nextEntry.roomCode || 'FC-101'));
             }
-            return { data: { apps: appsMap }, result: { ok: true } };
+            return { data: { apps: appsMap }, result: { updatedIds: iterUpdated, touchedRooms: Array.from(iterRooms) } };
           });
+          const updatedIds = Array.isArray(casPatchRes?.updatedIds) ? casPatchRes.updatedIds : [];
+          const touchedRooms = new Set(Array.isArray(casPatchRes?.touchedRooms) ? casPatchRes.touchedRooms : []);
 
           for (const tid of updatedIds) {
             const fullDoc = await r2ReadJson(env, `apps/docs/${tid}.json`, null).catch(() => null);
             if (fullDoc) {
               const nextDoc = { ...fullDoc, updated_at_ms: now, updatedAtMs: now };
-              if (nextStatus !== null) { nextDoc.queue_status = nextStatus; nextDoc.queueStatus = nextStatus; }
+              if (nextStatus !== null) {
+                nextDoc.queue_status = nextStatus;
+                nextDoc.queueStatus = nextStatus;
+                if (nextStatus === 'submitted' && !nextDoc.submitted_at_ms) {
+                  nextDoc.submitted_at_ms = now;
+                  nextDoc.submittedAtMs = now;
+                }
+              }
               if (nextRoom !== null) { nextDoc.room_code = nextRoom; nextDoc.roomCode = nextRoom; }
               if (nextGovId !== null) { nextDoc.gov_family_id = nextGovId; nextDoc.govFamilyId = nextGovId; }
               if (nextFixNote !== null) { nextDoc.fix_note = nextFixNote; nextDoc.fixNote = nextFixNote; }
               if (nextClaimedBy !== null) { nextDoc.claimed_by = nextClaimedBy; nextDoc.claimedBy = nextClaimedBy; }
               await r2PutJson(env, `apps/docs/${tid}.json`, nextDoc).catch(() => {});
+              if (nextStatus !== null || nextGovId !== null) {
+                await mirrorApplicationStatusToHouseAndCard(env, parseSurveyApplicationDoc(nextDoc)).catch(() => {});
+              }
             }
           }
           for (const rc of touchedRooms) {
@@ -7640,19 +7748,21 @@ ${JSON.stringify(sourceOnly)}`;
           if (!targetIds.length) {
             return Response.json({ success: false, error: 'মুছতে appId বা appIds প্রয়োজন।' }, { status: 400, headers: ADMIN_HEADERS });
           }
-          const deletedIds = [];
-          const touchedRooms = new Set();
-          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+          const casDelRes = await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
             const appsMap = { ...(idx?.apps || {}) };
+            const iterDeleted = [];
+            const iterRooms = new Set();
             for (const tid of targetIds) {
               if (appsMap[tid]) {
-                touchedRooms.add(normalizeWorkerRoomCode(appsMap[tid].room_code || appsMap[tid].roomCode || 'FC-101'));
+                iterRooms.add(normalizeWorkerRoomCode(appsMap[tid].room_code || appsMap[tid].roomCode || 'FC-101'));
                 delete appsMap[tid];
-                deletedIds.push(tid);
+                iterDeleted.push(tid);
               }
             }
-            return { data: { apps: appsMap }, result: { ok: true } };
+            return { data: { apps: appsMap }, result: { deletedIds: iterDeleted, touchedRooms: Array.from(iterRooms) } };
           });
+          const deletedIds = Array.isArray(casDelRes?.deletedIds) ? casDelRes.deletedIds : [];
+          const touchedRooms = new Set(Array.isArray(casDelRes?.touchedRooms) ? casDelRes.touchedRooms : []);
           const bucket = getMediaBucket(env);
           if (typeof bucket.delete === 'function') {
             for (const tid of targetIds) {
@@ -7760,13 +7870,13 @@ ${JSON.stringify(sourceOnly)}`;
         const timers = Array.isArray(timersDoc?.timers) ? timersDoc.timers : [];
         const byCol = new Map();
         for (const t of timers) {
-          const name = String(t?.collector_name || t?.collectorName || 'অজানা').trim() || 'অজানা';
+          const name = String(t?.collector_name || t?.collectorName || t?.deviceName || t?.device_name || 'অজানা').trim() || 'অজানা';
           const dur = Math.max(0, Number(t?.duration_sec ?? t?.durationSec ?? 0) || 0);
           const rec = byCol.get(name) || { collectorName: name, count: 0, totalSec: 0, rooms: new Set(), lastAt: '' };
           rec.count += 1;
           rec.totalSec += dur;
           if (t?.room_code || t?.roomCode) rec.rooms.add(normalizeWorkerRoomCode(t.room_code || t.roomCode));
-          const tsStr = String(t?.ended_at || t?.created_at || '');
+          const tsStr = String(t?.endedAt || t?.ended_at || t?.created_at || '');
           if (tsStr > rec.lastAt) rec.lastAt = tsStr;
           byCol.set(name, rec);
         }
@@ -7971,7 +8081,7 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
-    if (path === '/bookmarklet/extension.zip' || path === '/extension.zip') {
+    if ((path === '/bookmarklet/extension.zip' || path === '/extension.zip') && (url.origin !== PRIMARY_ORIGIN || path !== '/extension.zip')) {
       return Response.redirect(PRIMARY_ORIGIN + '/extension.zip', 302);
     }
 
@@ -7980,9 +8090,18 @@ ${JSON.stringify(sourceOnly)}`;
 
 export default {
   async fetch(request, env, ctx) {
-    const res = await handleWorkerFetch(request, env, ctx);
     const url = new URL(request.url);
     const isBookmarkletAsset = url.pathname.startsWith('/bookmarklet/') || url.pathname === '/bookmarklet.min.js';
+    let res;
+    try {
+      res = await handleWorkerFetch(request, env, ctx);
+    } catch (err) {
+      const status = Number(err?.statusCode) >= 400 && Number(err?.statusCode) < 600 ? Number(err.statusCode) : 500;
+      res = Response.json(
+        { success: false, error: String(err?.message || 'Internal Server Error').slice(0, 300) },
+        { status }
+      );
+    }
     const secHeaders = buildSecurityResponseHeaders(res.headers, request, env, isBookmarkletAsset);
     return new Response(res.body, {
       status: res.status,

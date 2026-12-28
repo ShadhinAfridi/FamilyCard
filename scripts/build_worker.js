@@ -1,10 +1,15 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import * as Terser from 'terser';
 
-const sourcePath = path.resolve('cloudflare/worker.js');
-const pagesWorkerPath = path.resolve('public/_worker.js');
-const minifiedPath = path.resolve('scripts/worker.min.js');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
+
+const sourcePath = path.join(rootDir, 'cloudflare', 'worker.js');
+const pagesWorkerPath = path.join(rootDir, 'public', '_worker.js');
+const minifiedPath = path.join(rootDir, 'scripts', 'worker.min.js');
 
 const workerCode = fs.readFileSync(sourcePath, 'utf8');
 if (!workerCode.trim()) {

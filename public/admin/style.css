@@ -133,6 +133,10 @@ input:focus, select:focus, textarea:focus {
   border-color: var(--sky);
   box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.14);
 }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2.5px solid var(--sky);
+  outline-offset: 2px;
+}
 .btn {
   display: inline-flex;
   align-items: center;

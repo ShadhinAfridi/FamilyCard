@@ -266,9 +266,9 @@
           <div class="card">
             <div class="card-head"><h3>➕ নতুন রুম তৈরি করুন (Cloudflare রি-ডিপ্লয় ছাড়াই)</h3></div>
             <form id="createRoomForm" class="inline-form">
-              <input id="newRoomCode" type="text" placeholder="রুম কোড (যেমন: FC-102)" required maxlength="32">
-              <input id="newRoomLabel" type="text" placeholder="এলাকা / লেবেল (যেমন: ওয়ার্ড ২ উত্তর)" maxlength="80">
-              <input id="newRoomToken" type="text" placeholder="কাস্টম টোকেন (খালি রাখলে অটো তৈরি হবে)">
+              <input id="newRoomCode" type="text" aria-label="নতুন রুম কোড" placeholder="রুম কোড (যেমন: FC-102)" required maxlength="32">
+              <input id="newRoomLabel" type="text" aria-label="এলাকা বা লেবেল" placeholder="এলাকা / লেবেল (যেমন: ওয়ার্ড ২ উত্তর)" maxlength="80">
+              <input id="newRoomToken" type="text" aria-label="কাস্টম টোকেন" placeholder="কাস্টম টোকেন (খালি রাখলে অটো তৈরি হবে)">
               <button type="submit" class="btn btn-primary">✨ রুম ও টোকেন তৈরি</button>
             </form>
           </div>
@@ -319,13 +319,13 @@
           <div id="subpane-apps" class="subpane active">
             <div class="card">
               <div class="filter-bar">
-                <input id="filterAppsSearch" type="search" placeholder="নাম, NID, মোবাইল, Govt ID, সহকারী, গ্রাম খুঁজুন...">
-                <select id="filterAppsRoom"><option value="">সকল রুম</option></select>
-                <select id="filterAppsStatus">
+                <input id="filterAppsSearch" type="search" aria-label="আবেদন খুঁজুন" placeholder="নাম, NID, মোবাইল, Govt ID, সহকারী, গ্রাম খুঁজুন...">
+                <select id="filterAppsRoom" aria-label="রুম ফিল্টার"><option value="">সকল রুম</option></select>
+                <select id="filterAppsStatus" aria-label="স্ট্যাটাস ফিল্টার">
                   <option value="all">সকল স্ট্যাটাস</option>
                   <option value="draft">ড্রাফট (draft)</option>
                   <option value="queued">কিউ (queued)</option>
-                  <option value="claimed">ক্লেইমড (claimed)</option>
+                  <option value="in_progress">এন্ট্রি চলছে (in_progress)</option>
                   <option value="submitted">সাবমিটেড (submitted)</option>
                   <option value="needs_fix">সংশোধন (needs_fix)</option>
                 </select>
@@ -333,9 +333,10 @@
               </div>
               <div id="bulkAppsBar" class="bulk-bar" style="display:none;">
                 <span>নির্বাচিত: <b id="bulkAppsSelectedCount">0</b>টি</span>
-                <select id="bulkAppsStatusSel">
+                <select id="bulkAppsStatusSel" aria-label="বাল্ক স্ট্যাটাস পরিবর্তন">
                   <option value="">স্ট্যাটাস পরিবর্তন...</option>
                   <option value="queued">queued</option>
+                  <option value="in_progress">in_progress</option>
                   <option value="submitted">submitted</option>
                   <option value="needs_fix">needs_fix</option>
                   <option value="draft">draft</option>
@@ -351,9 +352,9 @@
           <div id="subpane-houses" class="subpane">
             <div class="card">
               <div class="filter-bar">
-                <input id="filterHousesSearch" type="search" placeholder="নাম, NID, গ্রাম, ফোন, ডক আইডি খুঁজুন...">
-                <select id="filterHousesRoom"><option value="">সকল রুম</option></select>
-                <select id="filterHousesGps">
+                <input id="filterHousesSearch" type="search" aria-label="বাড়ি খুঁজুন" placeholder="নাম, NID, গ্রাম, ফোন, ডক আইডি খুঁজুন...">
+                <select id="filterHousesRoom" aria-label="বাড়ি রুম ফিল্টার"><option value="">সকল রুম</option></select>
+                <select id="filterHousesGps" aria-label="GPS ফিল্টার">
                   <option value="all">সব বাড়ি</option>
                   <option value="with">GPS আছে</option>
                   <option value="without">GPS নেই</option>

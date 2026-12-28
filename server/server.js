@@ -20,7 +20,7 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: '*',
+    origin: (origin, cb) => cb(null, isAllowedServerCorsOrigin(origin)),
     methods: ['GET', 'POST']
   },
   maxHttpBufferSize: 25 * 1024 * 1024 // 25 MB for high-res images
@@ -321,25 +321,37 @@ app.use('/api', async (req, res, next) => {
     try {
       const target = new URL(req.originalUrl || req.url, `${edgeOrigin}/`);
       const headers = {};
-      for (const name of ['content-type', 'authorization', 'x-admin-token', 'x-collector-token', 'x-device-session', 'x-fc-room', 'x-fc-client']) {
+      for (const name of ['content-type', 'authorization', 'x-admin-token', 'x-admin-session', 'x-collector-token', 'x-device-session', 'x-fc-room', 'x-fc-client', 'last-event-id']) {
         const value = req.headers[name];
         if (value) headers[name] = value;
       }
       const method = String(req.method || 'GET').toUpperCase();
       const body = ['GET', 'HEAD'].includes(method) ? undefined : JSON.stringify(req.body || {});
-      const edgeResponse = await fetch(target, {
-        method,
-        headers,
-        body,
-        signal: AbortSignal.timeout(30000)
-      });
+      const isLongEdgeRoute = requestPath === '/api/events' || requestPath === '/api/ocr-nid' || requestPath === '/api/extract-nid';
+      const proxyCtrl = new AbortController();
+      const proxyTimeout = setTimeout(() => proxyCtrl.abort(), isLongEdgeRoute ? 65000 : 30000);
+      req.on('close', () => { try { proxyCtrl.abort(); } catch (_) {} });
+      let edgeResponse;
+      try {
+        edgeResponse = await fetch(target, {
+          method,
+          headers,
+          body,
+          signal: proxyCtrl.signal
+        });
+      } finally {
+        clearTimeout(proxyTimeout);
+      }
       res.status(edgeResponse.status);
       for (const name of ['content-type', 'cache-control', 'retry-after']) {
         const value = edgeResponse.headers.get(name);
         if (value) res.setHeader(name, value);
       }
       if (String(edgeResponse.headers.get('content-type') || '').includes('text/event-stream') && edgeResponse.body) {
-        Readable.fromWeb(edgeResponse.body).pipe(res);
+        const nodeStream = Readable.fromWeb(edgeResponse.body);
+        nodeStream.on('error', () => { try { res.end(); } catch (_) {} });
+        req.on('close', () => { try { nodeStream.destroy(); } catch (_) {} });
+        nodeStream.pipe(res);
         return;
       }
       return res.send(await edgeResponse.text());
@@ -352,8 +364,11 @@ app.use('/api', async (req, res, next) => {
   const isPairingExchange = requestPath === '/api/pairing-code' && String(req.method).toUpperCase() === 'GET';
   if (isPairingExchange) return next();
 
+  const pathRoomMatch = requestPath.match(/^\/api\/rooms\/([^/]+)\//i);
+  const pathRoomRaw = pathRoomMatch ? decodeURIComponent(pathRoomMatch[1]) : '';
   const roomRaw = String(
     req.headers['x-fc-room'] ||
+    pathRoomRaw ||
     req.query?.room ||
     req.body?.room ||
     req.body?.roomCode ||
@@ -365,6 +380,7 @@ app.use('/api', async (req, res, next) => {
   const suppliedAdmin = String(req.headers['x-admin-token'] || '').trim();
   const isAdmin = Boolean(adminToken && suppliedAdmin && timingSafeEqualServerStr(suppliedAdmin, adminToken));
   const requestedRoomRaw = String(
+    pathRoomRaw ||
     req.query?.room ||
     req.body?.room ||
     req.body?.roomCode ||
@@ -419,10 +435,14 @@ app.use('/api', async (req, res, next) => {
     .map((token) => String(token || '').trim())
     .filter(Boolean);
   const suppliedCollector = String(req.headers['x-collector-token'] || '').trim();
-  if (!authorized && room && suppliedCollector && allowed.some((tok) => timingSafeEqualServerStr(suppliedCollector, tok))) authorized = true;
+  const isCollectorAuth = Boolean(room && suppliedCollector && allowed.some((tok) => timingSafeEqualServerStr(suppliedCollector, tok)));
+  if (!authorized && isCollectorAuth) authorized = true;
   if (!authorized) {
     return res.status(403).json({ success: false, error: 'Protected API access requires a valid room-scoped device session or collector token.' });
   }
+  req.authRoom = room || 'FC-101';
+  req.authIsAdmin = isAdmin;
+  req.authMethod = isAdmin ? 'admin' : (isCollectorAuth ? 'collector_token' : (localDevelopmentAllowed ? 'local_dev' : 'device_session'));
   if (requestPath === '/api/error-logs' && !isAdmin) {
     return res.status(403).json({ success: false, error: 'Admin access is required.' });
   }
@@ -2948,7 +2968,7 @@ app.post('/api/supervisor-review', async (req, res) => {
       : '0';
     if (Number(s5.totalMembers || 0) !== expectedTotal || (Number(s5.maleCount || 0) + Number(s5.femaleCount || 0) + Number(s5.transCount || 0)) !== expectedTotal) {
       const fixedMale = [s1, ...s9].filter((m) => String(m?.gender || '').includes('পুরুষ')).length;
-      const fixedTrans = [s1, ...s9].filter((m) => String(m?.gender || '').includes('তৃতীয়')).length;
+      const fixedTrans = [s1, ...s9].filter((m) => /হিজ|তৃত[ীি]য়|তৃতীয়|অন্যান্য/.test(String(m?.gender || ''))).length;
       const fixedFemale = Math.max(0, expectedTotal - fixedMale - fixedTrans);
       autoFixes.step5 = { ...(s5 || {}), totalMembers: expectedTotal, maleCount: fixedMale, femaleCount: fixedFemale, transCount: fixedTrans, abroadTrans: normAbroadTrans };
       blockers.push({ step: 5, field: 'totalMembers', reason_bn: `খানার মোট সদস্য (${Number(s5.totalMembers || 0)}) ও তালিকাভুক্ত সদস্য (${expectedTotal}) মিলছে না।`, fix_hint_bn: `মোট ${expectedTotal} জন সেট করুন।` });
@@ -3066,8 +3086,7 @@ app.post('/api/supervisor-review', async (req, res) => {
       return '';
     };
     const childUnder18Count = s9.reduce((acc, m) => {
-      const mYr = m?.dob ? normDigits(m.dob).match(/\b(19\d\d|20\d\d)\b/) : null;
-      const ageVal = mYr ? (currentYear - Number(mYr[1])) : (Number.isFinite(Number(m?.age)) && String(m?.age ?? '').trim() !== '' ? Number(m.age) : null);
+      const ageVal = exactAge(m?.dob, m?.age);
       return acc + (ageVal !== null && ageVal < 18 ? 1 : 0);
     }, 0);
     const s8ChildRaw = pickS8('childrenCount', 'children_count');
@@ -3207,8 +3226,8 @@ app.post('/api/supervisor-review', async (req, res) => {
             const c = new AbortController();
             const tm = setTimeout(() => c.abort(), 5000);
             try {
-              const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
-                method: 'POST', signal: c.signal, headers: { 'Content-Type': 'application/json' },
+              const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+                method: 'POST', signal: c.signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
                 body: JSON.stringify({ systemInstruction: { parts: [{ text: sysP }] }, contents: [{ role: 'user', parts: [{ text: usrM }] }], generationConfig: { maxOutputTokens: 450, responseMimeType: 'application/json' } })
               });
               if (r.ok) {
@@ -3234,8 +3253,8 @@ app.post('/api/supervisor-review', async (req, res) => {
           const c = new AbortController();
           const tm = setTimeout(() => c.abort(), 5000);
           try {
-            const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
-              method: 'POST', signal: c.signal, headers: { 'Content-Type': 'application/json' },
+            const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+              method: 'POST', signal: c.signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
               body: JSON.stringify({
                 contents: [{ role: 'user', parts: [{ text: 'Inspect this house photo and identify exterior WALL material. Reply ONLY JSON: {"wall_material":"ইট/সিমেন্ট"|"টিন/কাঠ"|"মাটি/বাঁশ/ছন","confidence":"high"|"medium"|"low"}' }, { inline_data: { mime_type: m[1], data: m[2] } }] }],
                 generationConfig: { maxOutputTokens: 120, responseMimeType: 'application/json' }
@@ -4567,7 +4586,7 @@ app.get('/api/applications', async (req, res) => {
 
     if (nidCheck || govFidCheck || String(req.query.doc || '').trim()) {
       const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
-      const isAdmin = Boolean(adminToken && String(req.headers['x-admin-token'] || '').trim() === adminToken);
+      const isAdmin = Boolean(adminToken && timingSafeEqualServerStr(String(req.headers['x-admin-token'] || '').trim(), adminToken));
       const nidRoomFilter = (!isAdmin && (req.headers['x-fc-room'] || req.query.room))
         ? normalizeRoomCode(req.headers['x-fc-room'] || req.query.room)
         : '';
@@ -4800,6 +4819,52 @@ app.get('/api/applications', async (req, res) => {
     res.status(500).json({ success: false, error: err.message, applications: [] });
   }
 });
+
+function stripLargePayloadFields(obj, depth = 0) {
+  if (depth > 8 || obj === null || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) {
+    return obj.map((item) => stripLargePayloadFields(item, depth + 1));
+  }
+  const out = {};
+  const mediaKeys = new Set(['media', 'photoData', 'signatureData', 'houseData', 'nidFrontData', 'nidBackData', 'photo_data', 'signature_data', 'house_data', 'nid_front_data', 'nid_back_data', 'imageBase64']);
+  for (const [k, v] of Object.entries(obj)) {
+    if (mediaKeys.has(k)) continue;
+    if (typeof v === 'string' && v.length > 12000 && (/^data:[^;]+;base64,/i.test(v) || /^[A-Za-z0-9+/=\s]{12000,}$/.test(v))) {
+      continue;
+    }
+    out[k] = stripLargePayloadFields(v, depth + 1);
+  }
+  return out;
+}
+
+function verifyCollectorTokenIfConfigured(payload = {}, requireWhenConfigured = true) {
+  const localDevOpen = !productionMode && String(process.env.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV || '').toLowerCase() === 'true';
+  if (localDevOpen) return true;
+  const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
+  const suppliedAdmin = String(payload.adminToken || payload.admin_token || '').trim();
+  if (adminToken && suppliedAdmin && timingSafeEqualServerStr(suppliedAdmin, adminToken)) return true;
+
+  const targetRoom = normalizeRoomCode(payload.room || payload.roomCode || payload.room_code || 'FC-101');
+  const suppliedSession = String(payload.deviceSession || payload.device_session || '').trim();
+  if (suppliedSession && targetRoom) {
+    const tokenHash = crypto.createHash('sha256').update(suppliedSession).digest('hex');
+    const sess = localDeviceSessions.get(tokenHash);
+    if (sess && sess.room === targetRoom && sess.expiresAtMs > Date.now()) return true;
+  }
+
+  let tokenMap = {};
+  try {
+    const parsed = JSON.parse(String(process.env.FC_COLLECTOR_ROOM_TOKENS || '{}'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) tokenMap = parsed;
+  } catch (_) {}
+  const roomTokens = Object.entries(tokenMap).find(([k]) => normalizeRoomCode(k) === targetRoom)?.[1];
+  const allowed = (Array.isArray(roomTokens) ? roomTokens : [roomTokens])
+    .map((t) => String(t || '').trim())
+    .filter(Boolean);
+  if (!allowed.length) return !productionMode && !requireWhenConfigured;
+  const suppliedTok = String(payload.collectorToken || payload.collector_token || '').trim();
+  return Boolean(suppliedTok && allowed.some((tok) => timingSafeEqualServerStr(suppliedTok, tok)));
+}
 
 async function handleApplicationsWriteRoute(req, res) {
   try {
@@ -5246,7 +5311,7 @@ app.delete('/api/applications', async (req, res) => {
     }
     const existing = normalizeStoredSurveyApplication(existingRaw, targetId);
     const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
-    const isAdmin = Boolean(adminToken && String(req.headers['x-admin-token'] || '').trim() === adminToken);
+    const isAdmin = Boolean(adminToken && timingSafeEqualServerStr(String(req.headers['x-admin-token'] || '').trim(), adminToken));
     const reqRoomRaw = String(req.headers['x-fc-room'] || req.query?.room || raw.room || '').trim();
     const reqRoom = reqRoomRaw ? normalizeRoomCode(reqRoomRaw) : '';
     if (!isAdmin && reqRoom && existing.roomCode !== reqRoom) {
@@ -5296,7 +5361,7 @@ app.delete('/api/applications', async (req, res) => {
 app.get('/api/collectors', async (req, res) => {
   try {
     const adminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
-    const isAdmin = Boolean(adminToken && String(req.headers['x-admin-token'] || '').trim() === adminToken);
+    const isAdmin = Boolean(adminToken && timingSafeEqualServerStr(String(req.headers['x-admin-token'] || '').trim(), adminToken));
     const room = isAdmin
       ? normalizeRoomCode(req.query.room || 'FC-101')
       : normalizeRoomCode(req.headers['x-fc-room'] || req.query.room || 'FC-101');
@@ -5312,7 +5377,7 @@ app.post('/api/collectors', async (req, res) => {
     const body = req.body || {};
     const expectedAdminToken = String(process.env.FC_ADMIN_TOKEN || '').trim();
     const suppliedAdminToken = String(req.headers['x-admin-token'] || '').trim();
-    const isAuthorizedAdmin = Boolean(expectedAdminToken && suppliedAdminToken && expectedAdminToken === suppliedAdminToken);
+    const isAuthorizedAdmin = Boolean(expectedAdminToken && suppliedAdminToken && timingSafeEqualServerStr(suppliedAdminToken, expectedAdminToken));
     if (!isAuthorizedAdmin) {
       return res.status(403).json({ success: false, error: 'কোঅর্ডিনেটর অ্যাডমিন টোকেন সঠিক নয়।' });
     }
@@ -5396,7 +5461,10 @@ app.post('/api/pairing-code', (req, res) => {
   }
   const body = req.body || {};
   const room = normalizeRoomCode(body.room || body.roomCode || req.headers['x-fc-room'] || 'FC-101');
-  if (String(req.headers['x-admin-token'] || '').trim() !== String(process.env.FC_ADMIN_TOKEN || '').trim()) {
+  if (req.authMethod === 'device_session') {
+    return res.status(403).json({ success: false, error: 'পেয়ারিং কোড তৈরির জন্য কোঅর্ডিনেটর অ্যাক্সেস টোকেন প্রয়োজন।' });
+  }
+  if (!req.authIsAdmin) {
     const headerRoom = String(req.headers['x-fc-room'] || '').trim();
     if (headerRoom && normalizeRoomCode(headerRoom) !== room) {
       return res.status(403).json({ success: false, error: 'এই রুমের পেয়ারিং অনুমোদিত নয়।' });
@@ -5458,9 +5526,11 @@ app.get('/api/info', (req, res) => {
     cloneAppVersion: '3.2.0',
     primaryOrigin: 'https://familycard-10n.pages.dev',
     port: PORT,
-    localIps: getLocalIpAddresses(),
-    hasEnvApiKey: Boolean(process.env.GEMINI_API_KEY),
-    hasDeepSeekKey: Boolean(process.env.DEEPSEEK_API_KEY),
+    ...(req.authIsAdmin ? {
+      localIps: getLocalIpAddresses(),
+      hasEnvApiKey: Boolean(process.env.GEMINI_API_KEY),
+      hasDeepSeekKey: Boolean(process.env.DEEPSEEK_API_KEY)
+    } : {}),
     bdtPerUsd: BDT_PER_USD,
     deepSeekPeakNow: isDeepSeekPeakUtc(),
     pricing: AI_MODEL_CATALOG,
@@ -5531,34 +5601,35 @@ io.on('connection', (socket) => {
 
   // Mobile device sending image for processing and forwarding
   socket.on('scan-nid', async (payload) => {
-    if (!payload || typeof payload !== 'object') {
-      socket.emit('ocr-status', { status: 'error', error: 'Invalid OCR payload.' });
-      return;
-    }
-    const { image, room, apiKey, deepseekApiKey, aiProvider, defaultKeySlot, geminiModel, deepseekModel } = payload;
-    const targetRoom = normalizeRoomCode(room);
-    if (!image) {
-      socket.emit('ocr-status', { status: 'error', error: 'No image provided.' });
-      return;
-    }
-    const usingServerKey = !String(apiKey || '').trim() && !String(deepseekApiKey || '').trim();
-    if (!verifyCollectorTokenIfConfigured(payload, usingServerKey)) {
-      socket.emit('ocr-status', { status: 'error', error: 'অ্যাসিস্ট্যান্ট টোকেন সঠিক নয় বা বাতিল করা হয়েছে।' });
-      return;
-    }
-    const colName = String(payload.collectorName || payload.collector_name || payload.senderName || '').trim();
-    if (colName && targetRoom) {
-      const blocked = await getRoomBlockedCollectors(targetRoom).catch(() => []);
-      if (blocked.some(b => b.toLowerCase() === colName.toLowerCase())) {
-        socket.emit('ocr-status', { status: 'error', error: `সহকারী "${colName}"-এর এক্সেস কোঅর্ডিনেটর কর্তৃক স্থগিত করা হয়েছে।` });
+    let targetRoom = 'FC-101';
+    try {
+      if (!payload || typeof payload !== 'object') {
+        socket.emit('ocr-status', { status: 'error', error: 'Invalid OCR payload.' });
         return;
       }
-    }
+      const { image, room, apiKey, deepseekApiKey, aiProvider, defaultKeySlot, geminiModel, deepseekModel } = payload;
+      targetRoom = normalizeRoomCode(room);
+      if (!image) {
+        socket.emit('ocr-status', { status: 'error', error: 'No image provided.' });
+        return;
+      }
+      const usingServerKey = !String(apiKey || '').trim() && !String(deepseekApiKey || '').trim();
+      if (!verifyCollectorTokenIfConfigured(payload, usingServerKey)) {
+        socket.emit('ocr-status', { status: 'error', error: 'অ্যাসিস্ট্যান্ট টোকেন সঠিক নয় বা বাতিল করা হয়েছে।' });
+        return;
+      }
+      const colName = String(payload.collectorName || payload.collector_name || payload.senderName || '').trim();
+      if (colName && targetRoom) {
+        const blocked = await getRoomBlockedCollectors(targetRoom).catch(() => []);
+        if (blocked.some(b => b.toLowerCase() === colName.toLowerCase())) {
+          socket.emit('ocr-status', { status: 'error', error: `সহকারী "${colName}"-এর এক্সেস কোঅর্ডিনেটর কর্তৃক স্থগিত করা হয়েছে।` });
+          return;
+        }
+      }
 
-    console.log(`[OCR Request] Received image for room: ${targetRoom}`);
-    socket.emit('ocr-status', { status: 'processing', message: 'AI ডকুমেন্ট বিশ্লেষণ করছে...' });
+      console.log(`[OCR Request] Received image for room: ${targetRoom}`);
+      socket.emit('ocr-status', { status: 'processing', message: 'AI ডকুমেন্ট বিশ্লেষণ করছে...' });
 
-    try {
       const extracted = await extractNidWithAI(image, apiKey, {
         mimeType: payload.mimeType,
         docType: payload.docType,

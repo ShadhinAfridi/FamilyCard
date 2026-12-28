@@ -11729,5 +11729,111 @@ test('Full /admin Control Panel: zero-trust auth, dynamic room tokens, room paus
   assert.ok(readRepoFile('extension/content.js').includes('applyExtRemoteAdminConfig'));
 });
 
+test('Clone App Full QA: Queue plate hydration (Portal & Clone schemas), zero stale field leakage, selfMember livingAbroad & Worker fallback', async () => {
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public/online-application-family-card/app.js')], { stdio: 'pipe' });
+
+  // 1. Verify duplicate livingAbroad key bug is fixed in buildSelfMemberEntry
+  const selfEntryCode = extractDeclCode(cloneJs, ['buildSelfMemberEntry']);
+  const livingAbroadMatches = selfEntryCode.match(/\blivingAbroad\s*:/g) || [];
+  assert.equal(livingAbroadMatches.length, 1, 'buildSelfMemberEntry must not duplicate livingAbroad key and overwrite প্রবাসী auto-detection');
+
+  // 2. Verify normalizeLoadedApplicationPayload adapts Portal/Bookmarklet backup schema seamlessly
+  const normSnippet = extractDeclCode(cloneJs, [
+    'normalizeDigits',
+    'normalizeBn',
+    'isValidCalendarDate',
+    'standardizeDate',
+    'computeAgeFromDob',
+    'canonicalizeDocNumber',
+    'normalizeLoadedApplicationPayload'
+  ]);
+  const normSandbox = createSandbox({});
+  vm.runInContext(normSnippet, normSandbox);
+
+  const portalBackupApp = {
+    appId: 'APP_19862611234567890',
+    canonicalDocNumber: '19862611234567890',
+    queueStatus: 'queued',
+    roomCode: 'fc-101',
+    payload: {
+      step1: { docType: 'nid', docNumber: '2611234567890', dob: '1986-04-12', gender: 'নারী' },
+      step2: { nameBn: 'রাহেলা বেগম', nameEn: 'RAHELA BEGUM', mobile: '01711223344', maritalStatus: 'বিবাহিত' },
+      step3: { photoUrl: 'data:image/jpeg;base64,PORTALPHOTO' },
+      step4: { village: 'চর কলিমহর', postcode: '7721' },
+      step5: { totalMembers: 0, maleCount: 0, femaleCount: 0, transCount: 0, abroadMale: 0, abroadFemale: 0, abroadTrans: 0 },
+      step6: { isBankAccount: false, accountTypeText: 'এমএফএস', bankName: 'বিকাশ', accountNumber: '01711223344' },
+      step7: {
+        roomsVal: '4',
+        headEducation: 'মাধ্যমিক',
+        spouseEducation: 'প্রাথমিক',
+        answers: [
+          { question: 'পায়খানার ধরন', value: 'স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)' },
+          { question: 'অন্য কোনো ভাতা পান?', value: 'হ্যাঁ' }
+        ]
+      },
+      step8_members: {
+        members: [
+          { relation: 'নিজে', name_bn: 'রাহেলা বেগম', docNumber: '19862611234567890', occupation: 'দর্জির কাজ', annual_income: '96000' },
+          { relation: 'স্বামী', name_bn: 'করিম মিয়া', name_en: 'KARIM MIA', docNumber: '19801234567890123', dob: '1980-05-10', gender: 'পুরুষ', occupation: 'কৃষিকাজ' }
+        ]
+      },
+      step9_money: { total: 0, food: 0, health: 0, education: 0, income: 0, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 },
+      step10_user: { fields: { entryUser: 'Afridi' } },
+      step11_consent: { agreed: true },
+      gps: { lat: 23.7712, lng: 89.3245, accuracy: 12 }
+    }
+  };
+
+  const normalized = normSandbox.normalizeLoadedApplicationPayload(portalBackupApp, null);
+  assert.equal(normalized.appCanonDoc, '19862611234567890');
+  assert.equal(normalized.s6.accountType, 'এমএফএস');
+  assert.equal(normalized.s8.rooms_val, '4');
+  assert.equal(normalized.s8.head_education, 'মাধ্যমিক');
+  assert.equal(normalized.s8.toilet_type, 'স্যানিটারি ল্যাট্রিন (রিং স্ল্যাব)');
+  assert.equal(normalized.s8.safety_net, 'হ্যাঁ');
+  assert.equal(normalized.selfMember.occupation, 'দর্জির কাজ');
+  assert.equal(normalized.selfMember.annualIncome, '96000');
+  assert.equal(normalized.dependents.length, 1);
+  assert.equal(normalized.dependents[0].nameBn, 'করিম মিয়া');
+  assert.equal(normalized.dependents[0].docNum, '19801234567890123');
+  assert.equal(normalized.s10, null, 'All-zero portal step9_money should fall back to default 2500 split');
+  assert.equal(normalized.s11.entryUser, 'Afridi');
+  assert.equal(normalized.s11.gps.lat, 23.7712);
+  assert.equal(normalized.resolvedMedia.photoData, 'data:image/jpeg;base64,PORTALPHOTO');
+
+  // 3. Verify Queue Plate error & loading UX and concurrency lock exist
+  assert.ok(cloneJs.includes('function renderQueueStatusMessage('), 'Queue plate must render explicit loading/auth/error states');
+  assert.ok(cloneJs.includes('let loadSingleAppSeq = 0;'), 'loadSingleApplication must guard against race conditions');
+  assert.ok(cloneJs.includes('data-queue-action="settings"') && cloneJs.includes('data-queue-action="retry"'), 'Queue plate errors must expose Settings & Retry actions');
+
+  // 4. Verify Worker GET /api/applications?id=... normalizes roomCode & falls back to doc.media
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const r2 = createMockR2Bucket();
+  await r2.put('apps/docs/APP_9991112223.json', JSON.stringify({
+    appId: 'APP_9991112223',
+    canonicalDocNumber: '9991112223',
+    roomCode: 'fc-101',
+    queueStatus: 'queued',
+    media: { photoData: 'data:image/jpeg;base64,FALLBACKMEDIA' },
+    payload: { step1: { docNumber: '9991112223' } }
+  }));
+  const wCtx = createSandbox({ Response, Request, Headers, AbortController, fetch: async () => new Response('ok') });
+  vm.runInContext(modBody, wCtx);
+  const res = await wCtx.__workerExport.fetch(
+    new Request('https://familycard-10n.pages.dev/api/applications?id=APP_9991112223&includeMedia=1&room=FC-101', {
+      headers: { 'x-fc-room': 'FC-101', 'x-collector-token': 'TOK_101' }
+    }),
+    { FC_COLLECTOR_ROOM_TOKENS: JSON.stringify({ 'FC-101': ['TOK_101'] }), FC_MEDIA: r2 },
+    { waitUntil() {} }
+  );
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.application.roomCode, 'FC-101');
+  assert.equal(j.media.photoData, 'data:image/jpeg;base64,FALLBACKMEDIA');
+});
+
+
 
 

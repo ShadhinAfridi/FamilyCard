@@ -2635,7 +2635,7 @@ function parseSurveyApplicationDoc(doc = {}) {
     const qSt = String(doc.queueStatus || doc.queue_status || 'queued');
     const cName = String(doc.collectorName || doc.collector_name || '');
     const cId = String(doc.collectorId || doc.collector_id || '');
-    const rCode = String(doc.roomCode || doc.room_code || 'FC-101');
+    const rCode = normalizeWorkerRoomCode(doc.roomCode || doc.room_code || 'FC-101');
     const clBy = String(doc.claimedBy || doc.claimed_by || '');
     const gFid = String(doc.govFamilyId || doc.gov_family_id || '');
     const fNote = String(doc.fixNote || doc.fix_note || '');
@@ -5596,19 +5596,23 @@ ${JSON.stringify(sourceOnly)}`;
               return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
             }
             const application = parseSurveyApplicationDoc(docObj);
-            if (!authIsAdmin && application.roomCode !== authRoom) {
+            if (!authIsAdmin && normalizeWorkerRoomCode(application.roomCode || 'FC-101') !== authRoom) {
               return Response.json({ success: false, error: 'আবেদনটি পাওয়া যায়নি।' }, { status: 404, headers: APP_HEADERS });
             }
             let media = null;
             if (includeMedia) {
               const mDoc = await r2ReadJson(env, `apps/media/${singleId}.json`, null).catch(() => null);
-              if (mDoc && typeof mDoc === 'object') {
+              const fallbackMedia = (docObj?.media && typeof docObj.media === 'object')
+                ? docObj.media
+                : ((application.payload?.media && typeof application.payload.media === 'object') ? application.payload.media : null);
+              const srcMedia = (mDoc && typeof mDoc === 'object') ? mDoc : fallbackMedia;
+              if (srcMedia && typeof srcMedia === 'object') {
                 media = {
-                  photoData: mDoc.photoData || mDoc.photo_data || '',
-                  signatureData: mDoc.signatureData || mDoc.signature_data || '',
-                  houseData: mDoc.houseData || mDoc.house_data || '',
-                  nidFrontData: mDoc.nidFrontData || mDoc.nid_front_data || '',
-                  nidBackData: mDoc.nidBackData || mDoc.nid_back_data || ''
+                  photoData: srcMedia.photoData || srcMedia.photo_data || '',
+                  signatureData: srcMedia.signatureData || srcMedia.signature_data || '',
+                  houseData: srcMedia.houseData || srcMedia.house_data || '',
+                  nidFrontData: srcMedia.nidFrontData || srcMedia.nid_front_data || '',
+                  nidBackData: srcMedia.nidBackData || srcMedia.nid_back_data || ''
                 };
               }
             }

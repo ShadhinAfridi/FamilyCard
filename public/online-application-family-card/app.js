@@ -2974,8 +2974,7 @@
       disability: selfMemberOverrides.disability || existing.disability || 'না',
       safetyNet: selfMemberOverrides.safetyNet || existing.safetyNet || 'না',
       govCardType: selfMemberOverrides.govCardType ?? existing.govCardType ?? '',
-      socialTraining: selfMemberOverrides.socialTraining || existing.socialTraining || 'না',
-      livingAbroad: selfMemberOverrides.livingAbroad || existing.livingAbroad || 'না'
+      socialTraining: selfMemberOverrides.socialTraining || existing.socialTraining || 'না'
     };
   }
 
@@ -3772,7 +3771,14 @@
             healthStatus: sm.healthStatus,
             isStudent: sm.isStudent,
             annualIncome: sm.annualIncome,
-            govtJob: sm.govtJob
+            incomePeriod: sm.incomePeriod,
+            incomeRawAmount: sm.incomeRawAmount,
+            govtJob: sm.govtJob,
+            disability: sm.disability,
+            safetyNet: sm.safetyNet,
+            govCardType: sm.govCardType,
+            socialTraining: sm.socialTraining,
+            livingAbroad: sm.livingAbroad
           };
         })(),
         step1: { docType, docNumber: canonDoc, dob, gender: $('s1Gender').value },
@@ -3911,21 +3917,217 @@
     });
   }
 
+  function normalizeLoadedApplicationPayload(app, media = null) {
+    const rawPayload = (app && typeof app.payload === 'object' && app.payload) ? app.payload : {};
+    const s1Raw = rawPayload.step1 || {};
+    const s2Raw = rawPayload.step2 || {};
+    const s4Raw = rawPayload.step4 || {};
+    const s5Raw = rawPayload.step5 || {};
+    const s6Raw = rawPayload.step6 || {};
+    const s7NomRaw = rawPayload.step7_nominee || {};
+
+    // Normalize Step 8 eligibility from Clone schema (step8_eligibility) OR Portal backup schema (step7)
+    const s8 = { ...(rawPayload.step8_eligibility && typeof rawPayload.step8_eligibility === 'object' ? rawPayload.step8_eligibility : {}) };
+    if (rawPayload.step7 && typeof rawPayload.step7 === 'object') {
+      const p7 = rawPayload.step7;
+      if (!s8.rooms_val && p7.roomsVal !== undefined && p7.roomsVal !== '') s8.rooms_val = String(p7.roomsVal);
+      if (!s8.head_education && p7.headEducation) s8.head_education = String(p7.headEducation);
+      if (!s8.spouse_education && p7.spouseEducation) s8.spouse_education = String(p7.spouseEducation);
+      const ans = p7.answers;
+      if (ans && typeof ans === 'object' && !Array.isArray(ans)) {
+        for (const [k, v] of Object.entries(ans)) {
+          if (v === undefined || v === null || v === '') continue;
+          if (s8[k] === undefined || s8[k] === '') s8[k] = v;
+        }
+      } else if (Array.isArray(ans)) {
+        for (const row of ans) {
+          const q = normalizeBn(String(row?.question || row?.label || ''));
+          const val = row?.value ?? row?.answer ?? '';
+          if (!q || !val) continue;
+          if (!s8.ethnic_minority && q.includes('নৃগোষ্ঠী')) s8.ethnic_minority = String(val);
+          else if (!s8.residence_location && (q.includes('বাসস্থান') || q.includes('অবস্থান'))) s8.residence_location = String(val);
+          else if (!s8.land_ownership && q.includes('মালিকানা') && !q.includes('মোট জমি')) s8.land_ownership = String(val);
+          else if (!s8.total_land && q.includes('জমি')) s8.total_land = String(val);
+          else if (!s8.children_count && q.includes('শিশু')) s8.children_count = String(val);
+          else if (!s8.separate_kitchen && q.includes('রান্নাঘর')) s8.separate_kitchen = String(val);
+          else if (!s8.separate_dining && q.includes('খাবার ঘর')) s8.separate_dining = String(val);
+          else if (!s8.roof_material && q.includes('ছাদ')) s8.roof_material = String(val);
+          else if (!s8.wall_material && q.includes('দেয়াল')) s8.wall_material = String(val);
+          else if (!s8.water_source && q.includes('পানি')) s8.water_source = String(val);
+          else if (!s8.toilet_type && (q.includes('পায়খানা') || q.includes('ল্যাট্রিন'))) s8.toilet_type = String(val);
+          else if (!s8.cooking_fuel && q.includes('জ্বালানি')) s8.cooking_fuel = String(val);
+          else if (!s8.electricity_source && q.includes('বিদ্যুৎ')) s8.electricity_source = String(val);
+          else if (!s8.foreign_remittance && (q.includes('বিদেশ') || q.includes('রেমিট্যান্স'))) s8.foreign_remittance = String(val);
+          else if (!s8.labor_sector && q.includes('শ্রমিক')) s8.labor_sector = String(val);
+          else if (!s8.safety_net && q.includes('ভাতা')) s8.safety_net = String(val);
+          else if (!s8.floor_materials && (q.includes('মেঝে') || q.includes('ফ্লোর'))) s8.floor_materials = Array.isArray(val) ? val : String(val).split(',').map((x) => x.trim()).filter(Boolean);
+          else if (!s8.assets_owned && q.includes('পরিসম্পদ')) s8.assets_owned = Array.isArray(val) ? val : String(val).split(',').map((x) => x.trim()).filter(Boolean);
+        }
+      }
+    }
+
+    // Normalize Members from step9_members OR step8_members (array or { members: [...] }) OR members
+    const rawMembersSource = (Array.isArray(rawPayload.step9_members) && rawPayload.step9_members.length)
+      ? rawPayload.step9_members
+      : (Array.isArray(rawPayload.step8_members) && rawPayload.step8_members.length)
+        ? rawPayload.step8_members
+        : (Array.isArray(rawPayload.step8_members?.members) && rawPayload.step8_members.members.length)
+          ? rawPayload.step8_members.members
+          : (Array.isArray(rawPayload.members) ? rawPayload.members : []);
+
+    const normMember = (m) => {
+      if (!m || typeof m !== 'object') return null;
+      const docType = (m.docType || m.doc_type) === 'birth_certificate' ? 'birth_certificate' : 'nid';
+      const dob = standardizeDate(m.dob || m.birth_date || '');
+      const rawDoc = String(m.docNum || m.docNumber || m.doc_number || m.nid || m.birth_reg_no || '').trim();
+      const docNum = rawDoc ? canonicalizeDocNumber(rawDoc, dob, docType) : '';
+      const nameBn = String(m.nameBn || m.name_bn || '').trim();
+      const nameEn = String(m.nameEn || m.name_en || '').trim().toUpperCase();
+      return {
+        ...m,
+        nameBn,
+        nameEn,
+        nameEnEdited: Boolean(nameEn),
+        relation: String(m.relation || '').trim() || 'অন্যান্য আত্মীয়',
+        docType,
+        docNum,
+        dob,
+        age: m.age || (dob ? computeAgeFromDob(dob) : '') || '',
+        gender: normalizeBn(m.gender || 'নারী'),
+        maritalStatus: String(m.maritalStatus || m.marital_status || 'অবিবাহিত').trim(),
+        education: String(m.education || '').trim(),
+        literacy: String(m.literacy || '').trim(),
+        occupation: String(m.occupation || '').trim(),
+        isStudent: String(m.isStudent || m.is_student || 'না').trim(),
+        annualIncome: String(m.annualIncome ?? m.annual_income ?? '0'),
+        incomePeriod: m.incomePeriod || 'yearly',
+        incomeRawAmount: String(m.incomeRawAmount ?? m.annualIncome ?? m.annual_income ?? '0'),
+        healthStatus: String(m.healthStatus || m.health_status || '').trim(),
+        govtJob: String(m.govtJob || m.govt_job || 'না').trim(),
+        disability: String(m.disability || 'না').trim(),
+        safetyNet: String(m.safetyNet || m.safety_net || 'না').trim(),
+        govCardType: String(m.govCardType || m.gov_card_type || '').trim(),
+        fatherBn: String(m.fatherBn || m.father_name_bn || '').trim(),
+        motherBn: String(m.motherBn || m.mother_name_bn || '').trim(),
+        livingAbroad: String(m.livingAbroad || m.living_abroad || 'না').trim()
+      };
+    };
+
+    const normalizedAllMembers = rawMembersSource.map(normMember).filter(Boolean);
+    const appCanonDoc = canonicalizeDocNumber(
+      s1Raw.docNumber || app.canonicalDocNumber || app.canonical_doc_number || '',
+      s1Raw.dob || app.dob || '',
+      s1Raw.docType || app.docType || app.doc_type || 'nid'
+    );
+    let selfFromList = null;
+    const dependents = [];
+    for (const m of normalizedAllMembers) {
+      const rel = String(m.relation || '').trim();
+      const mDoc = normalizeDigits(String(m.docNum || '')).replace(/[^0-9]/g, '');
+      const isSelf = rel === 'নিজে' || rel === 'নিজ' || (appCanonDoc && mDoc && mDoc === appCanonDoc);
+      if (isSelf) {
+        if (!selfFromList) selfFromList = m;
+      } else {
+        dependents.push(m);
+      }
+    }
+
+    const selfMember = (rawPayload.selfMember && typeof rawPayload.selfMember === 'object')
+      ? { ...rawPayload.selfMember }
+      : (selfFromList ? {
+          education: selfFromList.education || '',
+          literacy: selfFromList.literacy || '',
+          occupation: selfFromList.occupation || '',
+          healthStatus: selfFromList.healthStatus || '',
+          isStudent: selfFromList.isStudent || 'না',
+          annualIncome: selfFromList.annualIncome || '0',
+          incomePeriod: selfFromList.incomePeriod || 'yearly',
+          incomeRawAmount: selfFromList.incomeRawAmount || selfFromList.annualIncome || '0',
+          govtJob: selfFromList.govtJob || 'না',
+          disability: selfFromList.disability || 'না',
+          safetyNet: selfFromList.safetyNet || 'না',
+          govCardType: selfFromList.govCardType || '',
+          livingAbroad: selfFromList.livingAbroad || 'না'
+        } : {});
+
+    // Normalize Step 10 money from step10_money OR portal backup step9_money
+    const rawMoney = (rawPayload.step10_money && typeof rawPayload.step10_money === 'object')
+      ? rawPayload.step10_money
+      : ((rawPayload.step9_money && typeof rawPayload.step9_money === 'object') ? rawPayload.step9_money : {});
+    const moneySum = ['food', 'health', 'education', 'income', 'housing', 'clothing', 'debt', 'savings', 'other']
+      .reduce((acc, k) => acc + Math.max(0, Number(rawMoney[k] || 0) || 0), 0);
+    const s10 = moneySum > 0 ? rawMoney : null;
+
+    // Normalize Step 11 notes / entryUser / gps from step11_notes OR portal backup step10_user / payload.gps
+    const s11 = { ...(rawPayload.step11_notes && typeof rawPayload.step11_notes === 'object' ? rawPayload.step11_notes : {}) };
+    if (!s11.entryUser && rawPayload.step10_user && typeof rawPayload.step10_user === 'object') {
+      const f = rawPayload.step10_user.fields || {};
+      s11.entryUser = String(rawPayload.step10_user.entryUser || f.entryUser || f.name || '').trim();
+    }
+    if (!s11.gps && rawPayload.gps && typeof rawPayload.gps === 'object') {
+      s11.gps = rawPayload.gps;
+    }
+
+    // Normalize media across explicit media arg, app.media, payload.media, or payload.step3
+    const pMedia = (rawPayload.media && typeof rawPayload.media === 'object') ? rawPayload.media : {};
+    const aMedia = (app.media && typeof app.media === 'object') ? app.media : {};
+    const s3 = (rawPayload.step3 && typeof rawPayload.step3 === 'object') ? rawPayload.step3 : {};
+    const pickMedia = (val) => {
+      const s = String(val || '').trim();
+      if (!s || s === '[cached]') return '';
+      if (s.startsWith('data:image/') || /^https?:\/\//i.test(s)) return s;
+      return '';
+    };
+    const resolvedMedia = {
+      photoData: pickMedia(media?.photoData || media?.photo_data || aMedia.photoData || pMedia.photoData || s3.photoUrl),
+      signatureData: pickMedia(media?.signatureData || media?.signature_data || aMedia.signatureData || pMedia.signatureData || s3.signatureUrl),
+      houseData: pickMedia(media?.houseData || media?.house_data || aMedia.houseData || pMedia.houseData || s3.houseUrl),
+      nidFrontData: pickMedia(media?.nidFrontData || media?.nid_front_data || aMedia.nidFrontData || pMedia.nidFrontData)
+    };
+
+    const s6AccountType = s6Raw.accountType
+      || s6Raw.accountTypeText
+      || (s6Raw.isBankAccount === false ? 'এমএফএস' : (s6Raw.isBankAccount === true ? 'ব্যাংক অ্যাকাউন্ট' : ''));
+
+    const consentAgreed = rawPayload.step12_consent?.agreed !== undefined
+      ? rawPayload.step12_consent.agreed !== false
+      : (rawPayload.step11_consent?.agreed !== undefined ? rawPayload.step11_consent.agreed !== false : true);
+
+    return {
+      rawPayload,
+      s1: s1Raw,
+      s2: s2Raw,
+      s4: s4Raw,
+      s5: s5Raw,
+      s6: { ...s6Raw, accountType: s6AccountType },
+      s7: s7NomRaw,
+      s8,
+      s10,
+      s11,
+      selfMember,
+      dependents,
+      consentAgreed,
+      resolvedMedia,
+      appCanonDoc
+    };
+  }
+
   function applyApplicationToForm(app, media = null, options = {}) {
     if (!app) return;
     isHydratingForm = true;
     try {
-      const p = app.payload || {};
-      const s1 = p.step1 || {};
-      const s2 = p.step2 || {};
-      const s4 = p.step4 || {};
-      const s5 = p.step5 || {};
-      const s6 = p.step6 || {};
-      selfMemberOverrides = (p.selfMember && typeof p.selfMember === 'object') ? { ...p.selfMember } : {};
-      const s7 = p.step7_nominee || {};
-      const s8 = p.step8_eligibility || {};
-      const s10 = p.step10_money || {};
-      const s11 = p.step11_notes || {};
+      const norm = normalizeLoadedApplicationPayload(app, media);
+      const p = norm.rawPayload;
+      const s1 = norm.s1;
+      const s2 = norm.s2;
+      const s4 = norm.s4;
+      const s5 = norm.s5;
+      const s6 = norm.s6;
+      selfMemberOverrides = norm.selfMember;
+      const s7 = norm.s7;
+      const s8 = norm.s8;
+      const s10 = norm.s10;
+      const s11 = norm.s11;
 
       clearAllUserEditedFlags();
       pendingOcrReviewGate = false;
@@ -3939,28 +4141,33 @@
 
       activeAppId = app.appId || app.app_id || '';
       justSubmittedForm = false;
+      const loadedRoom = app.roomCode || app.room_code ? normalizeRoomCode(app.roomCode || app.room_code) : '';
+      const loadedCollector = String(app.collectorName || app.collector_name || '').trim();
       activeAppOriginalMeta = activeAppId ? {
-        collectorName: app.collectorName || app.collector_name || '',
-        roomCode: app.roomCode || app.room_code ? normalizeRoomCode(app.roomCode || app.room_code) : '',
-        canonicalDocNumber: normalizeDigits(app.canonicalDocNumber || app.canonical_doc_number || s1.docNumber || '').replace(/[^0-9]/g, ''),
+        collectorName: loadedCollector,
+        roomCode: loadedRoom,
+        canonicalDocNumber: norm.appCanonDoc || normalizeDigits(app.canonicalDocNumber || app.canonical_doc_number || s1.docNumber || '').replace(/[^0-9]/g, ''),
         queueStatus: app.queueStatus || app.queue_status || 'draft'
       } : null;
       activeDraftScope = getCloneDraftScope(
-        app.roomCode || app.room_code || $('oaRoomCode')?.value,
-        app.collectorName || app.collector_name || $('oaCollectorName')?.value
+        loadedRoom || $('oaRoomCode')?.value,
+        loadedCollector || $('oaCollectorName')?.value
       );
       activeDraftSessionId = app.draft_session_id || p.draft_session_id || makeCloneSessionId('oa');
       isUntouchedBootDraft = Boolean(options?.isBootHydration);
       hasUnsavedFormEdits = false;
-      activeDraftDirty = Boolean(activeAppId || hasMeaningfulFormWork({ ...app, payload: p, media: media || {} }));
+      activeDraftDirty = Boolean(activeAppId || hasMeaningfulFormWork({ ...app, payload: p, media: norm.resolvedMedia }));
       activateCloneSurveyTimer(activeDraftScope, activeDraftSessionId);
       customizedStepsSet = new Set(Array.isArray(p._customizedSteps) ? p._customizedSteps : []);
       customizedStepsSet.add('step8_eligibility');
+
+      // Step 1
       $('s1DocType').value = s1.docType || app.docType || app.doc_type || 'nid';
       $('s1DocNumber').value = s1.docNumber || app.canonicalDocNumber || app.canonical_doc_number || '';
       $('s1Dob').value = s1.dob || app.dob || '';
       setSelectValueNormalized($('s1Gender'), s1.gender || 'নারী');
 
+      // Step 2
       $('s2NameBn').value = s2.nameBn || app.applicantNameBn || app.applicant_name_bn || app.name_bn || '';
       $('s2NameEn').value = s2.nameEn || app.applicantNameEn || app.applicant_name_en || app.name_en || '';
       $('s2FatherBn').value = s2.fatherBn || '';
@@ -3972,7 +4179,11 @@
       $('s2Mobile').value = s2.mobile || app.mobileNumber || app.mobile_number || '';
       $('s2SpouseBn').value = s2.spouseBn || '';
       $('s2SpouseEn').value = s2.spouseEn || '';
+      if ($('s2Nationality')) $('s2Nationality').value = 'বাংলাদেশী';
+      const computedAge = computeAgeFromDob($('s1Dob').value);
+      if ($('s2Age')) $('s2Age').value = computedAge ? `${toBnDigits(computedAge)} বছর` : '';
 
+      // Step 4 (Address)
       $('s4Division').value = s4.division || SAJIB_DEFAULT_ADDRESS.division;
       $('s4District').value = s4.district || SAJIB_DEFAULT_ADDRESS.district;
       if ($('s4AreaType')) $('s4AreaType').value = s4.areaType || SAJIB_DEFAULT_ADDRESS.areaType;
@@ -3981,7 +4192,7 @@
       $('s4Union').value = s4.union || SAJIB_DEFAULT_ADDRESS.union;
       $('s4Ward').value = s4.ward || SAJIB_DEFAULT_ADDRESS.ward;
       $('s4Postcode').value = s4.postcode || SAJIB_DEFAULT_ADDRESS.postcode;
-      setCloneVillageValue(s4.village || SAJIB_DEFAULT_ADDRESS.village);
+      setCloneVillageValue(s4.village || app.village || SAJIB_DEFAULT_ADDRESS.village);
       $('s4PermSame').checked = s4.permSame !== false;
       if ($('s4PermDivision')) $('s4PermDivision').value = s4.permDivision || s4.division || SAJIB_DEFAULT_ADDRESS.division;
       if ($('s4PermDistrict')) $('s4PermDistrict').value = s4.permDistrict || s4.district || SAJIB_DEFAULT_ADDRESS.district;
@@ -3991,102 +4202,124 @@
       if ($('s4PermUnion')) $('s4PermUnion').value = s4.permUnion || s4.union || SAJIB_DEFAULT_ADDRESS.union;
       if ($('s4PermWard')) $('s4PermWard').value = s4.permWard || s4.ward || SAJIB_DEFAULT_ADDRESS.ward;
       $('s4PermPostcode').value = s4.permPostcode || s4.postcode || SAJIB_DEFAULT_ADDRESS.postcode;
-      $('s4PermVillage').value = s4.permVillage || s4.village || SAJIB_DEFAULT_ADDRESS.village;
+      $('s4PermVillage').value = s4.permVillage || s4.village || app.village || SAJIB_DEFAULT_ADDRESS.village;
 
-      $('s5Male').value = String(s5.maleCount ?? 1);
-      $('s5Female').value = String(s5.femaleCount ?? 1);
-      $('s5Trans').value = String(s5.transCount ?? 0);
-      $('s5AbroadMale').value = String(s5.abroadMale ?? 0);
-      $('s5AbroadFemale').value = String(s5.abroadFemale ?? 0);
-      if ($('s5AbroadTrans')) $('s5AbroadTrans').value = String(s5.abroadTrans ?? 0);
-      if (s5.mfsAccount) setSelectValueNormalized($('s5Mfs'), s5.mfsAccount);
-      if (s5.socialTraining) setSelectValueNormalized($('s5Training'), s5.socialTraining);
+      // Members first so Step 5 counts can cleanly derive if portal backup stored 0/0/0
+      membersList = norm.dependents;
+      const hydratedSelf = ensureMainApplicantAsMember1({ syncPrimary: true });
+      const rawS5Sum = Math.max(0, Number(s5.maleCount || 0)) + Math.max(0, Number(s5.femaleCount || 0)) + Math.max(0, Number(s5.transCount || 0));
+      if (rawS5Sum > 0) {
+        $('s5Male').value = String(Math.max(0, Number(s5.maleCount ?? 0)));
+        $('s5Female').value = String(Math.max(0, Number(s5.femaleCount ?? 0)));
+        $('s5Trans').value = String(Math.max(0, Number(s5.transCount ?? 0)));
+      } else {
+        const allM = [hydratedSelf, ...membersList];
+        let mCnt = 0; let fCnt = 0; let tCnt = 0;
+        for (const mem of allM) {
+          const g = normalizeBn(mem?.gender || 'নারী');
+          if (g === 'পুরুষ') mCnt++;
+          else if (g.includes('হিজ')) tCnt++;
+          else fCnt++;
+        }
+        $('s5Male').value = String(mCnt);
+        $('s5Female').value = String(fCnt);
+        $('s5Trans').value = String(tCnt);
+      }
+      $('s5AbroadMale').value = String(Math.max(0, Number(s5.abroadMale ?? 0)));
+      $('s5AbroadFemale').value = String(Math.max(0, Number(s5.abroadFemale ?? 0)));
+      if ($('s5AbroadTrans')) $('s5AbroadTrans').value = String(Math.max(0, Number(s5.abroadTrans ?? 0)));
+      setSelectValueNormalized($('s5Mfs'), s5.mfsAccount || 'নগদ');
+      setSelectValueNormalized($('s5Training'), s5.socialTraining || 'না');
 
-      if (s6.accountType) setSelectValueNormalized($('s6AccountType'), s6.accountType);
-      if (s6.ownership) setSelectValueNormalized($('s6Ownership'), s6.ownership);
-      if (s6.bankName) $('s6BankName').value = s6.bankName;
-      if (s6.branchText) $('s6Branch').value = s6.branchText;
+      // Step 6 (always reset to defaults before applying so no stale values leak from previous form)
+      const defAccType = s6.accountType || 'ব্যাংক অ্যাকাউন্ট';
+      setSelectValueNormalized($('s6AccountType'), defAccType);
+      setSelectValueNormalized($('s6Ownership'), s6.ownership || 'নিজ');
+      $('s6BankName').value = s6.bankName || (/এমএফএস|mfs/i.test(defAccType) ? ($('s5Mfs')?.value || 'নগদ') : 'সোনালী ব্যাংক');
+      $('s6Branch').value = s6.branchText || (/এমএফএস|mfs/i.test(defAccType) ? '' : 'মাছপাড়া শাখা');
       $('s6AccountNumber').value = s6.accountNumber || '';
       if ($('s6Email')) $('s6Email').value = s6.email || '';
 
+      // Step 7 (Nominee — reset relation cleanly)
       $('s7NomNameBn').value = s7.nameBn || '';
       $('s7NomNameEn').value = s7.nameEn || '';
-      if (s7.relation) setSelectValueNormalized($('s7NomRelation'), s7.relation);
+      setSelectValueNormalized($('s7NomRelation'), s7.relation || 'স্বামী');
       if ($('s7NomDocType')) $('s7NomDocType').value = s7.docType || 'nid';
       $('s7NomDoc').value = s7.docNumber || '';
       $('s7NomDob').value = s7.dob || '';
       $('s7NomMobile').value = s7.mobile || '';
 
-      if (s8.ethnic_minority) setSelectValueNormalized($('s8Ethnic'), s8.ethnic_minority);
-      if (s8.residence_location) setSelectValueNormalized($('s8Location'), s8.residence_location);
-      if (s8.land_ownership) setSelectValueNormalized($('s8Ownership'), s8.land_ownership);
-      if (s8.rooms_val) $('s8Rooms').value = s8.rooms_val;
-      if (s8.children_count && $('s8Children')) setSelectValueNormalized($('s8Children'), s8.children_count);
-      if (s8.head_education && $('s8HeadEdu')) {
-        setSelectValueNormalized($('s8HeadEdu'), normalizeStep8Education(s8.head_education, false));
+      // Step 8 (Eligibility — always reset every dropdown to baseline default when omitted so no stale leakage occurs)
+      const noSpouseNow = /বিধবা|বিপত্নীক|অবিবাহিত|তালাক|পরিত্যক্ত/.test($('s2Marital')?.value || '') || normalizeBn($('s1Gender')?.value || '') === 'পুরুষ';
+      setSelectValueNormalized($('s8Ethnic'), s8.ethnic_minority || 'না');
+      setSelectValueNormalized($('s8Location'), s8.residence_location || 'ইউনিয়ন/পল্লী এলাকায়');
+      setSelectValueNormalized($('s8Ownership'), s8.land_ownership || 'নিজস্ব');
+      $('s8Rooms').value = s8.rooms_val || '2';
+      if ($('s8Children')) setSelectValueNormalized($('s8Children'), s8.children_count || '০');
+      if ($('s8HeadEdu')) setSelectValueNormalized($('s8HeadEdu'), normalizeStep8Education(s8.head_education || 'নিরক্ষর', false));
+      if ($('s8SpouseEdu')) {
+        setSelectValueNormalized($('s8SpouseEdu'), normalizeStep8Education(s8.spouse_education || (noSpouseNow ? 'স্বামী নেই/ প্রযোজ্য নয়' : 'নিরক্ষর'), true));
       }
-      if (s8.spouse_education && $('s8SpouseEdu')) {
-        setSelectValueNormalized($('s8SpouseEdu'), normalizeStep8Education(s8.spouse_education, true));
-      }
-      if (s8.total_land && $('s8TotalLand')) setSelectValueNormalized($('s8TotalLand'), s8.total_land);
-      if (s8.separate_kitchen) setSelectValueNormalized($('s8Kitchen'), s8.separate_kitchen);
-      if (s8.separate_dining) setSelectValueNormalized($('s8Dining'), s8.separate_dining);
-      const normFloors = new Set((Array.isArray(s8.floor_materials) ? s8.floor_materials : ['মাটি']).map((v) => normalizeBn(v)));
+      if ($('s8TotalLand')) setSelectValueNormalized($('s8TotalLand'), s8.total_land || '০.৫০ একর বা তার কম');
+      setSelectValueNormalized($('s8Kitchen'), s8.separate_kitchen || 'হ্যাঁ');
+      setSelectValueNormalized($('s8Dining'), s8.separate_dining || 'না');
+      const normFloors = new Set((Array.isArray(s8.floor_materials) && s8.floor_materials.length ? s8.floor_materials : ['মাটি']).map((v) => normalizeBn(v)));
       document.querySelectorAll('.s8-floor-cb').forEach((cb) => {
         cb.checked = normFloors.has(normalizeBn(cb.value));
       });
-      if (s8.roof_material) setSelectValueNormalized($('s8Roof'), s8.roof_material);
-      if (s8.wall_material) setSelectValueNormalized($('s8Wall'), s8.wall_material);
-      if (s8.water_source) setSelectValueNormalized($('s8Water'), s8.water_source);
-      if (s8.toilet_type) setSelectValueNormalized($('s8Toilet'), s8.toilet_type);
-      if (s8.cooking_fuel) setSelectValueNormalized($('s8Fuel'), s8.cooking_fuel);
-      if (s8.lpg_usage !== undefined) $('s8LpgKg').value = s8.lpg_usage || '০ কেজি';
+      setSelectValueNormalized($('s8Roof'), s8.roof_material || 'টিন/কাঠ');
+      setSelectValueNormalized($('s8Wall'), s8.wall_material || 'টিন/কাঠের');
+      setSelectValueNormalized($('s8Water'), s8.water_source || 'টিউবওয়েল');
+      setSelectValueNormalized($('s8Toilet'), s8.toilet_type || 'পিট/গর্ত');
+      setSelectValueNormalized($('s8Fuel'), s8.cooking_fuel || 'খড়/পাতা/তুষ/ভূষি');
+      $('s8LpgKg').value = s8.lpg_usage || '০ কেজি';
       if ($('s8LpgFieldWrap')) $('s8LpgFieldWrap').style.display = normalizeBn($('s8Fuel')?.value || '').includes('এলপিজি') ? '' : 'none';
-      if (s8.electricity_source) setSelectValueNormalized($('s8Electricity'), s8.electricity_source);
-      if (s8.foreign_remittance) setSelectValueNormalized($('s8Remittance'), s8.foreign_remittance);
-      if (s8.labor_sector) setSelectValueNormalized($('s8Labor'), s8.labor_sector);
-      if (s8.diesel_usage !== undefined) $('s8Diesel').value = s8.diesel_usage || '০ কেজি';
-      if (s8.safety_net) setSelectValueNormalized($('s8SafetyNet'), s8.safety_net);
-      const normAssets = new Set((Array.isArray(s8.assets_owned) ? s8.assets_owned : ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'খাট']).map((v) => normalizeBn(v)));
+      setSelectValueNormalized($('s8Electricity'), s8.electricity_source || 'জাতীয় গ্রিড');
+      setSelectValueNormalized($('s8Remittance'), s8.foreign_remittance || 'না');
+      setSelectValueNormalized($('s8Labor'), s8.labor_sector || 'কৃষি খাতে শ্রম');
+      $('s8Diesel').value = s8.diesel_usage || '০ কেজি';
+      setSelectValueNormalized($('s8SafetyNet'), s8.safety_net || 'না');
+      const normAssets = new Set((Array.isArray(s8.assets_owned) && s8.assets_owned.length ? s8.assets_owned : ['মোবাইল ফোন', 'বৈদ্যুতিক পাখা', 'খাট']).map((v) => normalizeBn(v)));
       document.querySelectorAll('.s8-asset-cb').forEach((cb) => {
         cb.checked = normAssets.has(normalizeBn(cb.value));
       });
-      if ($('s12Consent')) $('s12Consent').checked = p.step12_consent?.agreed !== false;
+      if ($('s12Consent')) $('s12Consent').checked = norm.consentAgreed;
 
-      membersList = Array.isArray(p.step9_members)
-        ? p.step9_members.map((m) => ({
-            ...m,
-            gender: normalizeBn(m?.gender || 'নারী'),
-            nameEnEdited: Boolean(m?.nameEn && String(m.nameEn).trim())
-          }))
-        : [];
-      ensureMainApplicantAsMember1({ syncPrimary: true });
-      $('s10Food').value = String(s10.food ?? 600);
-      $('s10Health').value = String(s10.health ?? 500);
-      $('s10Edu').value = String(s10.education ?? 0);
-      $('s10Income').value = String(s10.income ?? 1200);
-      $('s10Housing').value = String(s10.housing ?? 0);
-      $('s10Clothing').value = String(s10.clothing ?? 200);
-      $('s10Debt').value = String(s10.debt ?? 0);
-      $('s10Savings').value = String(s10.savings ?? 0);
-      $('s10Other').value = String(s10.other ?? 0);
+      // Step 10 (2,500 BDT allocation — fallback to valid default split if empty/all-zero)
+      if (s10) {
+        $('s10Food').value = String(s10.food ?? 0);
+        $('s10Health').value = String(s10.health ?? 0);
+        $('s10Edu').value = String(s10.education ?? 0);
+        $('s10Income').value = String(s10.income ?? 0);
+        $('s10Housing').value = String(s10.housing ?? 0);
+        $('s10Clothing').value = String(s10.clothing ?? 0);
+        $('s10Debt').value = String(s10.debt ?? 0);
+        $('s10Savings').value = String(s10.savings ?? 0);
+        $('s10Other').value = String(s10.other ?? 0);
+      } else {
+        $('s10Food').value = '600';
+        $('s10Health').value = '500';
+        $('s10Edu').value = '0';
+        $('s10Income').value = '1200';
+        $('s10Housing').value = '0';
+        $('s10Clothing').value = '200';
+        $('s10Debt').value = '0';
+        $('s10Savings').value = '0';
+        $('s10Other').value = '0';
+      }
 
+      // Step 11 (Notes, EntryUser, GPS)
       $('s11Notes').value = s11.notes || '';
       if ($('s11EntryUser')) {
         $('s11EntryUser').value = s11.entryUser || localStorage.getItem('fc_oa_entry_user') || $('oaCollectorName')?.value.trim() || '';
       }
-      const rawGps = s11.gps || (app.lat && app.lng ? { lat: Number(app.lat), lng: Number(app.lng), plusCode: app.plusCode || app.plus_code || '' } : null);
-      activeGps = rawGps && Number.isFinite(Number(rawGps.lat)) && Number.isFinite(Number(rawGps.lng))
+      const rawGps = s11.gps || (app.lat && app.lng ? { lat: Number(app.lat), lng: Number(app.lng), accuracy: app.accuracy || undefined, plusCode: app.plusCode || app.plus_code || '' } : null);
+      activeGps = rawGps && Number.isFinite(Number(rawGps.lat)) && Number.isFinite(Number(rawGps.lng)) && !(Number(rawGps.lat) === 0 && Number(rawGps.lng) === 0)
         ? { ...rawGps, lat: Number(rawGps.lat), lng: Number(rawGps.lng), plusCode: rawGps.plusCode || encodePlusCode(rawGps.lat, rawGps.lng) }
         : null;
       $('s11GpsDisplay').value = formatGpsDisplayText(activeGps);
 
-      activeMedia = {
-        photoData: media?.photoData || '',
-        signatureData: media?.signatureData || '',
-        houseData: media?.houseData || '',
-        nidFrontData: media?.nidFrontData || ''
-      };
+      activeMedia = norm.resolvedMedia;
       updatePhotoPreviews();
       updateCanonicalDocPreview();
       updateNomineeBrcPreview();
@@ -5405,22 +5638,55 @@
     }
   }
 
-  async function loadSingleApplication(appId) {
+  let loadSingleAppSeq = 0;
+
+  async function loadSingleApplication(appId, triggerBtn = null) {
+    if (!appId) return false;
+    const myLoadSeq = ++loadSingleAppSeq;
+    const origBtnText = triggerBtn ? triggerBtn.textContent : '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = '⏳ লোড...';
+    }
+    showOaToast('⏳ কিউ থেকে আবেদনের সম্পূর্ণ তথ্য ও ছবি লোড হচ্ছে...', 'info');
     try {
       const { ok, status, json } = await apiFetchJson(`/api/applications?id=${encodeURIComponent(appId)}&includeMedia=1`);
+      if (myLoadSeq !== loadSingleAppSeq) return false;
       if (ok && json?.application) {
         applyApplicationToForm(json.application, json.media || null);
         if (typeof window.__oaActivateStepCard === 'function') {
           window.__oaActivateStepCard(document.querySelector('.oa-step-card[data-step="1"]'));
         }
         if ($('oaQueuePanel')) $('oaQueuePanel').style.display = 'none';
+        if ($('oaNearbyPanel')) $('oaNearbyPanel').style.display = 'none';
+        if ($('oaDeviceConfigPanel')) $('oaDeviceConfigPanel').style.display = 'none';
+        const loadedName = json.application.applicantNameBn || json.application.canonicalDocNumber || appId;
+        const memCnt = 1 + (Array.isArray(membersList) ? membersList.length : 0);
+        showOaToast(`✅ লোড সম্পন্ন: ${loadedName} (${toBnDigits(memCnt)} জন সদস্য)`, 'ok');
         window.scrollTo?.({ top: 0, behavior: 'smooth' });
+        return true;
       } else {
-        alert(json?.error || `আবেদনটি পাওয়া যায়নি বা লোড করা যায়নি (HTTP ${status})।`);
-        loadQueueList(true);
+        const errMsg = status === 401 || status === 403
+          ? '🔒 রুমের অ্যাক্সেস টোকেন/সেশন নেই — সেটিংস থেকে সংযোগ করুন।'
+          : (status === 405
+            ? '⚠️ সার্ভারের দৈনিক ফ্রি কোটা শেষ (HTTP 405) — ভোর ৬:০০ টায় রিসেট হবে।'
+            : (json?.error || `আবেদনটি পাওয়া যায়নি বা লোড করা যায়নি (HTTP ${status})।`));
+        showBanner($('oaSaveStatusBanner'), errMsg, 'err');
+        showOaToast(errMsg, 'err');
+        if (status === 404) loadQueueList(true);
+        return false;
       }
     } catch (err) {
-      alert('আবেদন লোড করা যায়নি: ' + err.message);
+      if (myLoadSeq !== loadSingleAppSeq) return false;
+      const errMsg = `⚠️ আবেদন লোড করা যায়নি: ${err?.message || 'নেটওয়ার্ক ত্রুটি'}`;
+      showBanner($('oaSaveStatusBanner'), errMsg, 'err');
+      showOaToast(errMsg, 'err');
+      return false;
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origBtnText || '✏️ খুলুন';
+      }
     }
   }
 
@@ -5863,12 +6129,46 @@
     `).join('');
   }
 
+  function renderQueueStatusMessage(html, tone = 'info') {
+    const listEl = $('oaQueueList');
+    if (!listEl) return;
+    const bg = tone === 'err' ? '#fef2f2' : (tone === 'warn' ? '#fffbeb' : '#f8fafc');
+    const bd = tone === 'err' ? '#fecaca' : (tone === 'warn' ? '#fcd34d' : '#cbd5e1');
+    const fg = tone === 'err' ? '#991b1b' : (tone === 'warn' ? '#92400e' : '#334155');
+    listEl.innerHTML = `<div style="text-align:center; background:${bg}; border:1px solid ${bd}; color:${fg}; border-radius:10px; font-size:0.82rem; font-weight:600; padding:14px 12px;">${html}</div>`;
+    listEl.querySelector('[data-queue-action="settings"]')?.addEventListener('click', () => {
+      if ($('oaDeviceConfigPanel')) $('oaDeviceConfigPanel').style.display = 'block';
+    });
+    listEl.querySelector('[data-queue-action="retry"]')?.addEventListener('click', () => loadQueueList(true));
+  }
+
   async function loadQueueList(force = false) {
-    if (!force && (document.hidden || navigator.onLine === false)) return;
-    if (isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', force)) return;
+    const isPanelOpen = Boolean($('oaQueuePanel') && $('oaQueuePanel').style.display !== 'none');
+    if (navigator.onLine === false) {
+      if (force && isPanelOpen && queueItemsCache.length === 0) {
+        renderQueueStatusMessage('📴 ইন্টারনেট সংযোগ নেই — অফলাইন থাকায় সার্ভারের কিউ লোড করা যাচ্ছে না।', 'warn');
+      }
+      return;
+    }
+    if (!force && document.hidden) return;
+    if (isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', force)) {
+      if (isPanelOpen && queueItemsCache.length === 0) {
+        const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+        renderQueueStatusMessage(
+          cloneApiAuthBlockedRoom === room
+            ? `🔒 রুম <b>${escapeHtml(room)}</b>-এ সংযুক্ত নন। <button type="button" class="oa-btn oa-btn-primary oa-btn-sm" data-queue-action="settings" style="margin-left:6px;">⚙️ সেটিংস খুলুন</button>`
+            : '⏳ সার্ভার সাময়িকভাবে বিরতিতে আছে — কিছুক্ষণ পরে রিফ্রেশ করুন। <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-queue-action="retry" style="margin-left:6px;">🔄 আবার চেষ্টা</button>',
+          'warn'
+        );
+      }
+      return;
+    }
     if (isLoadingQueue && !force) return;
     isLoadingQueue = true;
     const mySeq = ++queueLoadSeq;
+    if (force && isPanelOpen) {
+      renderQueueStatusMessage('⏳ সার্ভার থেকে কাজের তালিকা ও কিউ লোড হচ্ছে...', 'info');
+    }
     try {
       const room = normalizeRoomCode($('oaRoomCode').value || 'FC-101');
       const qs = new URLSearchParams({
@@ -5879,9 +6179,20 @@
       });
       if (activeQueueDateFilter) qs.set('date', activeQueueDateFilter);
       if (activeQueueSearch) qs.set('q', activeQueueSearch);
-      const { ok, json } = await apiFetchJson(`/api/applications?${qs.toString()}&lite=1`);
+      const { ok, status, json } = await apiFetchJson(`/api/applications?${qs.toString()}&lite=1`);
       if (mySeq !== queueLoadSeq) return;
-      if (!ok || !json?.success) return;
+      if (!ok || !json?.success) {
+        if (isPanelOpen) {
+          if (status === 401 || status === 403) {
+            renderQueueStatusMessage(`🔒 রুম <b>${escapeHtml(room)}</b>-এ অ্যাক্সেস নেই (HTTP ${status}) — সেটিংস থেকে রুম টোকেন বা পেয়ারিং লিংক দিয়ে সংযোগ করুন। <button type="button" class="oa-btn oa-btn-primary oa-btn-sm" data-queue-action="settings" style="margin-left:6px;">⚙️ সেটিংস খুলুন</button>`, 'warn');
+          } else if (status === 405) {
+            renderQueueStatusMessage('⚠️ সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে (HTTP 405)। ভোর ৬:০০ টায় কোটা রিসেট হবে। <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-queue-action="retry" style="margin-left:6px;">🔄 আবার চেষ্টা</button>', 'err');
+          } else {
+            renderQueueStatusMessage(`⚠️ কিউ লোড ব্যর্থ (HTTP ${status}): ${escapeHtml(json?.error || 'সার্ভার ত্রুটি')} <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-queue-action="retry" style="margin-left:6px;">🔄 আবার চেষ্টা</button>`, 'err');
+          }
+        }
+        return;
+      }
       queueItemsCache = Array.isArray(json.applications) ? json.applications : [];
       queueSummaryMeta = json.summary || null;
       if (json.pagination && typeof json.pagination === 'object') {
@@ -5989,7 +6300,11 @@
       }
       renderQueueListFromCache();
       renderStartDraftCard();
-    } catch (_) {}
+    } catch (err) {
+      if (isPanelOpen && mySeq === queueLoadSeq) {
+        renderQueueStatusMessage(`⚠️ সার্ভার থেকে কিউ লোড করা যায়নি: ${escapeHtml(err?.message || 'নেটওয়ার্ক ত্রুটি')} <button type="button" class="oa-btn oa-btn-outline oa-btn-sm" data-queue-action="retry" style="margin-left:6px;">🔄 আবার চেষ্টা</button>`, 'err');
+      }
+    }
     finally {
       if (mySeq === queueLoadSeq) isLoadingQueue = false;
     }
@@ -7620,7 +7935,6 @@
         $('oaQueueFilters').querySelectorAll('[data-q-filter]').forEach((b) => {
           b.className = `oa-btn ${b === btn ? 'oa-btn-primary' : 'oa-btn-outline'} oa-btn-sm`;
         });
-        renderQueueListFromCache();
         loadQueueList(true);
       });
     }
@@ -7679,7 +7993,7 @@
         return;
       }
       const btn = e.target.closest('[data-load-app]');
-      if (btn) loadSingleApplication(btn.getAttribute('data-load-app'));
+      if (btn) loadSingleApplication(btn.getAttribute('data-load-app'), btn);
     });
 
     $('btnNewBlankForm').addEventListener('click', requestNewBlankForm);

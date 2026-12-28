@@ -1688,3 +1688,284 @@ test('[REGRESSION] Step 3 Migrated House Slot Isolation & attachMediaGuardian Va
   await changeHandler({ stopImmediatePropagation: () => { stopped = true; } });
   assert.equal(stopped, false, 'Valid <=198KB JPG must pass natively to Vuetify without stopImmediatePropagation');
 });
+
+test('[FULL AUTO-PILOT QA] Strict AI-Supervisor Gate (Zero-Issue Next & Auto-Submit) + Tablet Keyboard Suppression & Auto-Dismiss', async () => {
+  // --- 1. Per-step AI Supervisor MUST run on EVERY step (2..11), halt on ANY AI warning/blocker, and ONLY auto-submit when 0 issues ---
+  const buildStrictApHarness = ({ aiMock, autoSubmit = true, simulateFocusedPortalInput = false } = {}) => {
+    const stepOrder = ['1', '2', '9', '3', '4', '5', '6', '10', '11'];
+    let activeIdx = 0;
+    let submitClicked = false;
+    let confirmClicked = false;
+    let preSubmitModalOpened = false;
+    let onSuccessPage = false;
+    const aiStepsChecked = [];
+    const blurredEls = [];
+    const toasts = [];
+    const menuVms = [{ isActive: true, $parent: { isMenuActive: true } }];
+
+    const portalInput = {
+      tagName: 'INPUT',
+      closest: () => null,
+      blur: () => { blurredEls.push('portalInput'); doc.activeElement = doc.body; },
+    };
+    const panels = stepOrder.map((t) => {
+      const cb = { checked: false, disabled: false, closest: () => null, click() { this.checked = true; }, dispatchEvent() {} };
+      return {
+        getAttribute: (a) => (a === 'data-family-card-tab' ? t : null),
+        hasAttribute: (a) => a === 'data-family-card-tab',
+        classList: makeClassList(['halnagad-tab-pane']),
+        style: { display: '' },
+        hidden: false,
+        isConnected: true,
+        querySelector: () => null,
+        querySelectorAll: (sel) => (sel === 'input[type="checkbox"]' && t === '11' ? [cb] : []),
+        scrollIntoView() {},
+      };
+    });
+    const syncVis = () => panels.forEach((p, idx) => { p.style.display = idx === activeIdx ? '' : 'none'; });
+    syncVis();
+
+    const nextBtn = {
+      disabled: false,
+      textContent: 'পরবর্তী ধাপ',
+      classList: makeClassList(['family-card-form-footer__btn--next']),
+      getAttribute: () => null,
+      closest: () => null,
+      click: () => {
+        if (activeIdx + 1 < stepOrder.length) { activeIdx++; syncVis(); }
+      },
+    };
+    const submitBtn = {
+      disabled: false,
+      textContent: 'জমা দিন',
+      classList: makeClassList(['family-card-form-footer__btn--submit']),
+      getAttribute: () => null,
+      closest: () => null,
+      click: () => { submitClicked = true; confirmDialogActive = true; },
+    };
+    let confirmDialogActive = false;
+    const confirmOkBtn = {
+      disabled: false,
+      textContent: 'নিশ্চিত করুন',
+      classList: makeClassList(['primary']),
+      getAttribute: () => null,
+      closest: () => null,
+      click: () => { confirmClicked = true; confirmDialogActive = false; onSuccessPage = true; },
+    };
+    const confirmDlg = {
+      style: { display: '' },
+      textContent: 'আবেদন জমা দেওয়ার নিশ্চিতকরণ',
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [confirmOkBtn],
+    };
+    const successCard = {
+      hidden: false,
+      style: { display: '' },
+      closest: () => null,
+      textContent: 'পরিবার আইডি ৬৪৭৫৮৮১৮৮০',
+      querySelector: () => ({ textContent: '৬৪৭৫৮৮১৮৮০', querySelector: () => ({ textContent: '৬৪৭৫৮৮১৮৮০' }) }),
+      querySelectorAll: () => [],
+    };
+    const doc = {
+      body: { tagName: 'BODY' },
+      documentElement: { tagName: 'HTML' },
+      activeElement: simulateFocusedPortalInput ? portalInput : { tagName: 'BODY' },
+      getElementById: (id) => (id === 'family-card-success' && onSuccessPage ? successCard : null),
+      querySelector: (sel) => {
+        if (sel === '.fc-success-card' && onSuccessPage) return successCard;
+        if (sel === '.family-card-form-footer__btn--next' && stepOrder[activeIdx] !== '11' && !onSuccessPage) return nextBtn;
+        if (sel === '.family-card-form-footer__btn--submit' && stepOrder[activeIdx] === '11' && !onSuccessPage) return submitBtn;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === '.halnagad-tab-pane') return panels;
+        const m = sel.match(/data-family-card-tab="([^"]+)"/);
+        if (m) return panels.filter((p) => p.getAttribute('data-family-card-tab') === m[1]);
+        if (sel.includes('.v-dialog--active')) return confirmDialogActive ? [confirmDlg] : [];
+        if (sel.includes('.v-menu__content.menuable__content__active')) return simulateFocusedPortalInput ? [{ __vue__: menuVms[0], closest: () => null }] : [];
+        return [];
+      },
+    };
+    const cleanPayload = {
+      step1: { docType: 'nid', docNumber: '5512912287', dob: '02/01/1980', gender: 'নারী' },
+      step2: { nameBn: 'মোছাঃ ছাকিরন নেছা', mobile: '01712345678' },
+      step4: { division: 'ঢাকা', district: 'রাজবাড়ী', upazila: 'পাংশা', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭', postcode: '7721', village: 'বসাকুষ্টিয়া' },
+      step5: { totalMembers: 1, maleCount: 0, femaleCount: 1, transCount: 0 },
+      step6: { accountType: 'ব্যাংক অ্যাকাউন্ট', accountNumber: '01712345678' },
+      step8_eligibility: { wallMaterial: 'ইট/সিমেন্ট', roofMaterial: 'টিন/কাঠ', rooms: '2' },
+      step9_members: [],
+      step10_money: { food: 1200, health: 500, education: 0, income: 800, housing: 0, clothing: 0, debt: 0, savings: 0, other: 0 },
+      step11: { entryMobile: '01712345678' },
+    };
+    const timers = [];
+    const ctx = createSandbox({
+      document: doc,
+      setTimeout: (fn, ms) => { const id = setTimeout(fn, Math.min(ms || 0, 5)); timers.push(id); return id; },
+      setInterval: (fn, ms) => { const id = setInterval(fn, Math.min(ms || 20, 20)); timers.push(id); return id; },
+      Event: class MockEvent { constructor(t) { this.type = t; } },
+      activeLockedApp: { appId: 'strict-1', canonicalDocNumber: '5512912287', applicantNameBn: 'মোছাঃ ছাকিরন নেছা', payload: cleanPayload },
+      activeLockedMedia: { photoData: 'data:image/jpeg;base64,A', signatureData: 'data:image/jpeg;base64,B', houseData: 'data:image/jpeg;base64,C' },
+      autoPilotActive: true,
+      autoPilotAutoSubmit: autoSubmit,
+      continuousAutoPilot: false,
+      isApplyingActiveStep: false,
+      topQueueApps: [],
+      dbMemberProtectState: { conflicts: [] },
+      dbMatchedDraftState: { memberMatch: null },
+      lastUserScrollTs: Date.now(), // Simulates keyboard-resize scroll event right before Auto-Pilot runs!
+      lastUserTypeTs: 0,
+      lastUserDropdownClickTs: 0,
+      setAutoPilotActiveState(v) { ctx.autoPilotActive = Boolean(v); },
+      verifyPortalMatchesActiveApp: () => true,
+      renderTopQueueBar: () => {},
+      showToast: (m) => toasts.push(String(m)),
+      scrapeFamilyId: () => '6475881880',
+      applyActiveAppForVisibleTabs: async () => {
+        // Simulate tablet focusing a text input while Vue mounts fields
+        if (simulateFocusedPortalInput) doc.activeElement = portalInput;
+      },
+      attachActiveAppMediaToTab9: async () => 3,
+      inspectSection3Media: () => ({ photo: { status: 'ok', ok: true }, signature: { status: 'ok', ok: true }, house: { status: 'ok', ok: true }, allValid: true }),
+      buildMergedBookmarkletPayload: () => cleanPayload,
+      runBookmarkletAiSupervisorCheck: async (stepNo) => {
+        aiStepsChecked.push(stepNo);
+        return aiMock ? aiMock(stepNo) : { success: true, scoped_step: stepNo, approval_score: 99, blockers: [], warnings: [], auto_fixes: {}, model_used: 'gemini-3.1-flash-lite' };
+      },
+      showBmPreSubmitConfirmModal: () => { preSubmitModalOpened = true; },
+      completeActiveLockedApp: () => {},
+    });
+    vm.runInContext(extractDeclCode(bmSrc, [
+      'normalizeDigits',
+      'toBnDigits',
+      'normalizeBn',
+      'TAB_STEP_TITLE_MAP',
+      'HALNAGAD_HEADING_TO_TAB',
+      'syncHalnagadTabAttributes',
+      'isPanelActiveVisible',
+      'getPortalTabPanel',
+      'detectPortalSuccessPage',
+      'BM_PORTAL_TAB_TO_STEP',
+      'BM_SUP_STEP_FIX_KEYS',
+      'getActivePortalTabAttr',
+      'getActivePortalStepNumber',
+      'mergeScopedAutoFixes',
+      'parseBmStepNum',
+      'scopeBmAutoFixes',
+      'scopeBmAuditToStep',
+      'runBookmarkletFullHumanAudit',
+      'detectHumanVerificationChallenge',
+      'isPortalButtonClickable',
+      'dismissTabletKeyboardForAutoPilot',
+      'clickPortalStepNext',
+      'clickPortalFinalSubmit',
+      'clickPortalSubmitConfirmDialog',
+      'hasVisiblePortalErrorModalOrAlert',
+      'schedulePostSubmitCompletionCheck',
+      'isRunningAutoPilot',
+      'turnstileResumeTimer',
+      'keyboardResumeTimer',
+      'waitForApplyingStepIdle',
+      'runGuidedAutoPilot',
+      'isUserActivelyInteracting',
+    ]), ctx);
+    return {
+      ctx,
+      cleanup: () => timers.forEach((id) => { clearTimeout(id); clearInterval(id); }),
+      getState: () => ({
+        activeTab: stepOrder[activeIdx],
+        aiStepsChecked,
+        submitClicked,
+        confirmClicked,
+        preSubmitModalOpened,
+        onSuccessPage,
+        blurredEls,
+        menuClosed: menuVms[0].isActive === false && menuVms[0].$parent.isMenuActive === false,
+        autoPilotActive: ctx.autoPilotActive,
+        toasts,
+      }),
+    };
+  };
+
+  // Case 1A: Clean data + simulated tablet keyboard popup & scroll resize -> Auto-blurs keyboard, verifies EVERY step with AI Supervisor, and auto-submits!
+  const hClean = buildStrictApHarness({ autoSubmit: true, simulateFocusedPortalInput: true });
+  try {
+    await hClean.ctx.runGuidedAutoPilot();
+    await new Promise((r) => setTimeout(r, 60));
+    const st = hClean.getState();
+    assert.deepEqual(st.aiStepsChecked, [2, 4, 3, 5, 6, 8, 9, 10, 11], 'AI Supervisor must verify EVERY single step (2..11) before advancing');
+    assert.ok(st.blurredEls.length >= 1, 'Tablet keyboard focused input must be auto-blurred so it never breaks Auto-Pilot');
+    assert.equal(st.menuClosed, true, 'Stray Vuetify dropdown menus must be closed before step transitions');
+    assert.equal(st.submitClicked, true, 'Clean AI-approved form must auto-submit');
+    assert.equal(st.confirmClicked, true, 'Confirmation dialog must be clicked automatically');
+    assert.equal(st.onSuccessPage, true, 'Must reach success page');
+  } finally {
+    hClean.cleanup();
+  }
+
+  // Case 1B: AI Supervisor detects a WARNING on Step 4 (even with 0 local issues!) -> MUST HALT on Step 4, NEVER click Next, NEVER submit!
+  const hWarnStep4 = buildStrictApHarness({
+    autoSubmit: true,
+    aiMock: (stepNo) => (stepNo === 4
+      ? { success: true, scoped_step: 4, approval_score: 78, blockers: [], warnings: [{ step: 4, reason_bn: 'গ্রামের নাম অস্পষ্ট' }], auto_fixes: {} }
+      : { success: true, scoped_step: stepNo, approval_score: 99, blockers: [], warnings: [], auto_fixes: {} }),
+  });
+  try {
+    await hWarnStep4.ctx.runGuidedAutoPilot();
+    const st = hWarnStep4.getState();
+    assert.equal(st.activeTab, '2', 'Auto-Pilot must HALT on Step 4 (tab 2) when AI Supervisor detects ANY warning');
+    assert.equal(st.autoPilotActive, false);
+    assert.equal(st.submitClicked, false);
+    assert.ok(st.toasts.some((t) => t.includes('গ্রামের নাম অস্পষ্ট')), 'User must be notified of the exact AI Supervisor finding');
+  } finally {
+    hWarnStep4.cleanup();
+  }
+
+  // Case 1C: AI Supervisor detects a WARNING on Step 11 -> MUST NOT auto-submit; must open human confirmation modal!
+  const hWarnStep11 = buildStrictApHarness({
+    autoSubmit: true,
+    aiMock: (stepNo) => (stepNo === 11
+      ? { success: true, scoped_step: 11, approval_score: 82, blockers: [], warnings: [{ step: 11, reason_bn: 'চূড়ান্ত তথ্য পুনরায় যাচাই করুন' }], auto_fixes: {} }
+      : { success: true, scoped_step: stepNo, approval_score: 99, blockers: [], warnings: [], auto_fixes: {} }),
+  });
+  try {
+    await hWarnStep11.ctx.runGuidedAutoPilot();
+    const st = hWarnStep11.getState();
+    assert.equal(st.activeTab, '11');
+    assert.equal(st.submitClicked, false, 'Auto-Pilot must NEVER auto-submit when Step 11 AI Supervisor returns a warning');
+    assert.equal(st.preSubmitModalOpened, true, 'Must open pre-submit human confirmation modal on Step 11 warning');
+  } finally {
+    hWarnStep11.cleanup();
+  }
+
+  // Case 1D: Zero-keyboard focus suppression in setReactiveValue during Auto-Pilot
+  let focusCalls = 0;
+  let blurCalls = 0;
+  const fakeTextInput = {
+    tagName: 'INPUT',
+    value: '',
+    readOnly: false,
+    disabled: false,
+    dataset: {},
+    style: {},
+    getAttribute: () => null,
+    closest: () => null,
+    focus: () => { focusCalls++; },
+    blur: () => { blurCalls++; },
+    dispatchEvent: () => {},
+  };
+  const reactiveCtx = createSandbox({
+    autoPilotActive: true,
+    isRunningAutoPilot: true,
+    window: { HTMLInputElement: { prototype: {} }, HTMLTextAreaElement: { prototype: {} } },
+    document: { activeElement: fakeTextInput, body: {} },
+    isElementVisible: () => true,
+    Event: class MockEvent { constructor(t) { this.type = t; } },
+  });
+  vm.runInContext(extractDeclCode(bmSrc, ['setReactiveValue']), reactiveCtx);
+  const changed = reactiveCtx.setReactiveValue(fakeTextInput, 'বসাকুষ্টিয়া', { ignoreUserGuard: true });
+  assert.equal(changed, true);
+  assert.equal(fakeTextInput.value, 'বসাকুষ্টিয়া');
+  assert.equal(focusCalls, 0, 'setReactiveValue must NEVER call input.focus() during Auto-Pilot (prevents tablet keyboard popup)');
+  assert.equal(blurCalls, 1, 'If portal input was already focused during Auto-Pilot, setReactiveValue must blur it');
+});

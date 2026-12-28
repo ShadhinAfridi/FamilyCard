@@ -13332,7 +13332,8 @@ ${JSON.stringify(sourceOnly)}`;
     if (!opts.ignoreUserGuard && opts.respectNonEmpty && curVal !== '' && !dateNeedsVueSync) return false;
     if (!opts.allowSameValue && curVal === nextVal && !dateNeedsVueSync) return false;
 
-    const shouldFocus = !opts.noFocus && !isDateInput && isElementVisible(input) && (!document.activeElement || document.activeElement === document.body || document.activeElement === input);
+    const isAutoPilotFlow = Boolean((typeof isRunningAutoPilot !== 'undefined' && isRunningAutoPilot) || (typeof autoPilotActive !== 'undefined' && autoPilotActive));
+    const shouldFocus = !opts.noFocus && !isAutoPilotFlow && !isDateInput && isElementVisible(input) && (!document.activeElement || document.activeElement === document.body || document.activeElement === input);
     if (shouldFocus) {
       try { input.focus({ preventScroll: true }); } catch (_) { try { input.focus(); } catch (__) {} }
     }
@@ -13393,6 +13394,9 @@ ${JSON.stringify(sourceOnly)}`;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
       if (shouldFocus) input.dispatchEvent(new Event('blur', { bubbles: true }));
+      if (isAutoPilotFlow && document.activeElement === input && typeof input.blur === 'function') {
+        try { input.blur(); } catch (_) {}
+      }
       try {
         const vi = input.closest?.('.v-input');
         const vm = vi && vi.__vue__;
@@ -13681,6 +13685,17 @@ ${JSON.stringify(sourceOnly)}`;
 
       const clickTarget = container.querySelector('.v-input__slot') || container.querySelector('input');
       if (!clickTarget) return resolve(false);
+      const isApSelect = Boolean((typeof isRunningAutoPilot !== 'undefined' && isRunningAutoPilot) || (typeof autoPilotActive !== 'undefined' && autoPilotActive));
+      const prevSelectInputMode = (isApSelect && rawInp && typeof rawInp.getAttribute === 'function') ? rawInp.getAttribute('inputmode') : undefined;
+      if (isApSelect && rawInp && typeof rawInp.setAttribute === 'function') rawInp.setAttribute('inputmode', 'none');
+      const restoreSelectInputMode = () => {
+        if (!isApSelect || !rawInp) return;
+        try {
+          if (prevSelectInputMode === null) rawInp.removeAttribute('inputmode');
+          else if (prevSelectInputMode !== undefined) rawInp.setAttribute('inputmode', prevSelectInputMode);
+          if (typeof rawInp.blur === 'function') rawInp.blur();
+        } catch (_) {}
+      };
       const closeSelectMenuClean = () => {
         try {
           const vm = typeof findVuetifySelectVm === 'function' ? findVuetifySelectVm(container) : null;
@@ -13690,6 +13705,7 @@ ${JSON.stringify(sourceOnly)}`;
             inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
             inp.blur();
           }
+          restoreSelectInputMode();
         } catch (_) {}
       };
 
@@ -13733,6 +13749,7 @@ ${JSON.stringify(sourceOnly)}`;
             const clickable = partial.closest('.v-list-item') || partial;
             clickable.click();
             clearInterval(interval);
+            restoreSelectInputMode();
             setTimeout(() => {
               const selAfter = normalizeBn(container.querySelector('.v-select__selection')?.textContent || '');
               if (selAfter && (selAfter === normTarget || normOptionText(selAfter) === compactTarget || selAfter.includes(normTarget))) {
@@ -17854,7 +17871,10 @@ ${JSON.stringify(sourceOnly)}`;
   function setAutocompleteSearchInput(inputEl, value) {
     if (!inputEl || inputEl.disabled) return false;
     const nextVal = String(value ?? '');
-    if (typeof inputEl.focus === 'function') inputEl.focus();
+    const isApAuto = Boolean((typeof isRunningAutoPilot !== 'undefined' && isRunningAutoPilot) || (typeof autoPilotActive !== 'undefined' && autoPilotActive));
+    if (typeof inputEl.focus === 'function' && (!isApAuto || inputEl.getAttribute?.('inputmode') === 'none')) {
+      inputEl.focus({ preventScroll: true });
+    }
     const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
     if (nativeSetter) nativeSetter.call(inputEl, nextVal);
     else inputEl.value = nextVal;
@@ -17910,11 +17930,18 @@ ${JSON.stringify(sourceOnly)}`;
     const _runTask = async () => {
     const stCheck = readSection6BranchState(container);
     if (isSelectedBranchMatch(stCheck, targetText)) return true;
+    const instantBranch = typeof tryInstantVuetifySelect === 'function'
+      ? tryInstantVuetifySelect(container, [targetText], { ignoreUserGuard: true })
+      : false;
+    if (instantBranch) return true;
     container.dataset.fcS6Searching = 'true';
     const waitMs = (ms) => new Promise(r => setTimeout(r, ms));
+    const inputEl = st0.input;
+    const isApAuto = Boolean((typeof isRunningAutoPilot !== 'undefined' && isRunningAutoPilot) || (typeof autoPilotActive !== 'undefined' && autoPilotActive));
+    const prevAutoInputMode = (isApAuto && inputEl && typeof inputEl.getAttribute === 'function') ? inputEl.getAttribute('inputmode') : undefined;
+    if (isApAuto && inputEl && typeof inputEl.setAttribute === 'function') inputEl.setAttribute('inputmode', 'none');
 
     try {
-      const inputEl = st0.input;
       const clickSlot = container.querySelector('.v-input__slot') || inputEl;
       const appendBtn = container.querySelector('.v-input__icon--append .v-icon, .v-input__icon--append');
       const listId = clickSlot?.getAttribute('aria-owns') || container.querySelector('[aria-owns]')?.getAttribute('aria-owns');
@@ -17939,7 +17966,9 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       openMenu();
-      if (inputEl && typeof inputEl.focus === 'function') inputEl.focus();
+      if (inputEl && typeof inputEl.focus === 'function' && (!isApAuto || inputEl.getAttribute?.('inputmode') === 'none')) {
+        inputEl.focus({ preventScroll: true });
+      }
       await waitMs(20);
 
       const queries = buildBranchSearchQueries(targetText);
@@ -18015,6 +18044,13 @@ ${JSON.stringify(sourceOnly)}`;
       return false;
     } finally {
       delete container.dataset.fcS6Searching;
+      if (isApAuto && inputEl) {
+        try {
+          if (prevAutoInputMode === null) inputEl.removeAttribute('inputmode');
+          else if (prevAutoInputMode !== undefined) inputEl.setAttribute('inputmode', prevAutoInputMode);
+          if (typeof inputEl.blur === 'function') inputEl.blur();
+        } catch (_) {}
+      }
     }
     };
     return typeof withBookmarkletMenuLock === 'function' ? withBookmarkletMenuLock(_runTask) : _runTask();
@@ -18052,6 +18088,18 @@ ${JSON.stringify(sourceOnly)}`;
         if (!clickTarget) {
           return resolve(false);
         }
+        const ddInp = container.querySelector('input:not([type="hidden"])');
+        const isApDd = Boolean((typeof isRunningAutoPilot !== 'undefined' && isRunningAutoPilot) || (typeof autoPilotActive !== 'undefined' && autoPilotActive));
+        const prevDdIm = (isApDd && ddInp && typeof ddInp.getAttribute === 'function') ? ddInp.getAttribute('inputmode') : undefined;
+        if (isApDd && ddInp && typeof ddInp.setAttribute === 'function') ddInp.setAttribute('inputmode', 'none');
+        const restoreDdIm = () => {
+          if (!isApDd || !ddInp) return;
+          try {
+            if (prevDdIm === null) ddInp.removeAttribute('inputmode');
+            else if (prevDdIm !== undefined) ddInp.setAttribute('inputmode', prevDdIm);
+            if (typeof ddInp.blur === 'function') ddInp.blur();
+          } catch (_) {}
+        };
 
         const listId = clickTarget.getAttribute('aria-owns') || container.querySelector('[aria-owns]')?.getAttribute('aria-owns');
         clickTarget.click();
@@ -18073,6 +18121,7 @@ ${JSON.stringify(sourceOnly)}`;
               const clickable = (match.closest && match.closest('.v-list-item')) || match;
               clickable.click();
               clearInterval(interval);
+              restoreDdIm();
               console.log(`[FamilyCard] Selected ${fieldLabel}:`, targetText);
               showToast(`✅ ${fieldLabel} "${targetText}" নির্বাচিত হয়েছে!`);
               setTimeout(() => resolve(true), 16);
@@ -18082,10 +18131,12 @@ ${JSON.stringify(sourceOnly)}`;
             if (attempts >= maxAttempts || Date.now() >= deadlineAt || (!opts?.waitForOptionsMs && nonEmptyMisses >= 2)) {
               clearInterval(interval);
               closeVuetifyMenuSafely(container);
+              restoreDdIm();
               setTimeout(() => resolve(false), 16);
             }
           } catch (innerErr) {
             clearInterval(interval);
+            restoreDdIm();
             console.warn('[FamilyCard] Interval error in selectVuetifyDropdown:', innerErr);
             closeVuetifyMenuSafely(container);
             resolve(false);
@@ -28163,7 +28214,35 @@ ${JSON.stringify(sourceOnly)}`;
     return true;
   }
 
+  function dismissTabletKeyboardForAutoPilot() {
+    if (typeof document === 'undefined') return false;
+    let dismissed = false;
+    try {
+      const ae = document.activeElement;
+      if (ae && ae !== document.body && ae !== document.documentElement && !ae.closest?.('[id^="fc-"]')) {
+        const tag = String(ae.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ae.isContentEditable) {
+          if (typeof ae.blur === 'function') {
+            ae.blur();
+            dismissed = true;
+          }
+        }
+      }
+      if (typeof document.querySelectorAll === 'function') {
+        const openMenus = document.querySelectorAll('.v-menu__content.menuable__content__active, .v-autocomplete__content.menuable__content__active');
+        openMenus.forEach((m) => {
+          if (!m || m.closest?.('[id^="fc-"]')) return;
+          const vm = m.__vue__;
+          if (vm && 'isActive' in vm) { vm.isActive = false; dismissed = true; }
+          if (vm && vm.$parent && 'isMenuActive' in vm.$parent) { vm.$parent.isMenuActive = false; dismissed = true; }
+        });
+      }
+    } catch (_) {}
+    return dismissed;
+  }
+
   function clickPortalStepNext(panel) {
+    if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
     const canClick = (b) => (typeof isPortalButtonClickable === 'function'
       ? isPortalButtonClickable(b)
       : Boolean(b && !b.disabled && b.getAttribute?.('aria-disabled') !== 'true' && !b.classList?.contains?.('v-btn--disabled')));
@@ -28205,6 +28284,7 @@ ${JSON.stringify(sourceOnly)}`;
   }
 
   function clickPortalFinalSubmit(panel) {
+    if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
     const canClick = (b) => (typeof isPortalButtonClickable === 'function'
       ? isPortalButtonClickable(b)
       : Boolean(b && !b.disabled && b.getAttribute?.('aria-disabled') !== 'true' && !b.classList?.contains?.('v-btn--disabled')));
@@ -28381,8 +28461,9 @@ ${JSON.stringify(sourceOnly)}`;
       renderTopQueueBar();
       return;
     }
-    // Wait cleanly when mobile/on-screen keyboard is open on a text input — NEVER turn off autoPilotActive!
-    if (typeof isUserActivelyInteracting === 'function' && isUserActivelyInteracting()) {
+    // Only pause for genuine trusted user typing/dropdown tap; auto-dismiss accidental tablet keyboard popup so it never breaks Auto-Pilot!
+    const userBusyForAp = () => (typeof isUserActivelyInteracting === 'function' && isUserActivelyInteracting({ forAutoPilot: true }));
+    if (userBusyForAp()) {
       if (!keyboardResumeTimer) {
         keyboardResumeTimer = setInterval(() => {
           if (!autoPilotActive || !activeLockedApp) {
@@ -28390,15 +28471,16 @@ ${JSON.stringify(sourceOnly)}`;
             keyboardResumeTimer = null;
             return;
           }
-          if (!isUserActivelyInteracting()) {
+          if (!userBusyForAp()) {
             clearInterval(keyboardResumeTimer);
             keyboardResumeTimer = null;
             runGuidedAutoPilot();
           }
-        }, 650);
+        }, 550);
       }
       return;
     }
+    if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
     const tab0 = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"], .halnagad-tab-pane');
     if (tab0 && isPanelActiveVisible(tab0)) {
       await waitForApplyingStepIdle(2200);
@@ -28505,11 +28587,12 @@ ${JSON.stringify(sourceOnly)}`;
           completeActiveLockedApp('autopilot_success_page', { govFamilyId: succNow.govFamilyId || scrapeFamilyId() || '' });
           break;
         }
-        if (typeof isUserActivelyInteracting === 'function' && isUserActivelyInteracting()) {
-          for (let kw = 0; kw < 20 && isUserActivelyInteracting(); kw++) {
-            await new Promise(r => setTimeout(r, 400));
+        if (userBusyForAp()) {
+          for (let kw = 0; kw < 12 && userBusyForAp(); kw++) {
+            await new Promise(r => setTimeout(r, 300));
           }
         }
+        if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
         const activeTab = typeof getActivePortalTabAttr === 'function' ? getActivePortalTabAttr() : '1';
         if (activeTab === '0') break;
         tabAttemptCount[activeTab] = (tabAttemptCount[activeTab] || 0) + 1;
@@ -28530,6 +28613,7 @@ ${JSON.stringify(sourceOnly)}`;
           break;
         }
         await applyActiveAppForVisibleTabs(true);
+        if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
 
         if (activeTab === '9') {
           await attachActiveAppMediaToTab9(panel, { force: false });
@@ -28547,27 +28631,48 @@ ${JSON.stringify(sourceOnly)}`;
               cb.dispatchEvent(new Event('change', { bubbles: true }));
             }
           });
+          if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
           if (typeof panel11.scrollIntoView === 'function') {
             try { panel11.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
           }
-          showToast('🤖 AI সুপারভাইজার চূড়ান্ত ধাপ যাচাই করছে...');
-          const sup = await runBookmarkletAiSupervisorCheck(11).catch(() => null);
+          showToast('🤖 AI সুপারভাইজার ধাপ ১–১১ চূড়ান্ত যাচাই করছে...');
+          let sup = await runBookmarkletAiSupervisorCheck(11, { forceRefresh: true }).catch(() => null);
+          if (sup && sup.success === false) {
+            setAutoPilotActiveState(false);
+            renderTopQueueBar();
+            showToast(`🔒 ${sup.summary_bn || 'AI সুপারভাইজার অনুমোদিত নয়।'}`, 6500);
+            break;
+          }
           if (sup?.auto_fixes && Object.keys(sup.auto_fixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
             await applyBmPageAutoFixToPortal(11, sup.auto_fixes).catch(() => {});
+            if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
             autoFixedSteps.add(11);
+            const reSup11 = await runBookmarkletAiSupervisorCheck(11, { forceRefresh: true }).catch(() => null);
+            if (reSup11) sup = reSup11;
           }
-          const finalPostFix = typeof runBookmarkletFullHumanAudit === 'function'
-            ? scopeBmAuditToStep(runBookmarkletFullHumanAudit(), 11)
+          const fullPostFix = typeof runBookmarkletFullHumanAudit === 'function'
+            ? runBookmarkletFullHumanAudit()
             : { blockers: [], warnings: [], approval_score: 100 };
           const allFinalBlockers = [
             ...(Array.isArray(sup?.blockers) ? sup.blockers : []),
-            ...(finalPostFix?.blockers || []).map((b) => ({ step: b.step, reason_bn: b.text }))
-          ];
+            ...(fullPostFix?.blockers || []).map((b) => ({ step: b.step, reason_bn: b.text }))
+          ].filter((item, idx, arr) => item?.reason_bn && arr.findIndex((x) => x.reason_bn === item.reason_bn) === idx);
+          const allFinalWarnings = [
+            ...(Array.isArray(sup?.warnings) ? sup.warnings : []),
+            ...(fullPostFix?.warnings || []).map((w) => ({ step: w.step, reason_bn: w.text }))
+          ].filter((item, idx, arr) => item?.reason_bn && arr.findIndex((x) => x.reason_bn === item.reason_bn) === idx);
           const scoreTxt = sup ? ` (AI স্কোর: ${toBnDigits(sup.approval_score)}/১০০)` : '';
           if (allFinalBlockers.length > 0) {
             setAutoPilotActiveState(false);
             renderTopQueueBar();
             showToast(`⛔ AI সুপারভাইজার ${toBnDigits(allFinalBlockers.length)}টি ত্রুটি পেয়েছে: ${allFinalBlockers[0].reason_bn}`, 7000);
+            break;
+          }
+          if (allFinalWarnings.length > 0) {
+            setAutoPilotActiveState(false);
+            renderTopQueueBar();
+            showToast(`⚠️ AI সুপারভাইজার ${toBnDigits(allFinalWarnings.length)}টি সতর্কতা পেয়েছে — অটো-সাবমিট থামানো হয়েছে: ${allFinalWarnings[0].reason_bn}`, 7000);
+            showBmPreSubmitConfirmModal({ ...(sup || { approval_score: fullPostFix.approval_score }), warnings: allFinalWarnings }, panel, appId);
             break;
           }
           const finalChallenge = detectHumanVerificationChallenge(panel);
@@ -28596,6 +28701,7 @@ ${JSON.stringify(sourceOnly)}`;
             const fixedNote = autoFixedSteps.size ? ` • অটো-ঠিক: ধাপ ${Array.from(autoFixedSteps).map(toBnDigits).join(',')}` : '';
             setApLiveStatus(`⚡ অটো-পাইলট [${modeTag}] • ধাপ ১১/১১ পাস${scoreTxt}${fixedNote} — সাবমিট হচ্ছে...`);
             showToast(`⚡ AI সুপারভাইজার পাস${scoreTxt}${fixedNote} — অটো-সাবমিট ও নিশ্চিতকরণ হচ্ছে...`);
+            if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
             // Wait up to 1.2s for Vue to enable .family-card-form-footer__btn--submit (e.g. Migrated "জমা দিন") after ticking consent checkbox
             for (let sw = 0; sw < 10; sw++) {
               const sBtn = document.querySelector('.family-card-form-footer__btn--submit');
@@ -28622,39 +28728,69 @@ ${JSON.stringify(sourceOnly)}`;
           break;
         }
 
-        // Per-page Hybrid AI Supervisor + Auto-Fix on Steps 2-10
+        // Strict Per-Step AI-Powered Supervisor Gate on Steps 2-10:
+        // Go Next ONLY when AI Supervisor finds ZERO blockers, ZERO warnings, and ZERO portal errors!
         if (stepNo && typeof runBookmarkletFullHumanAudit === 'function') {
-          const localAudit = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
-          let stepFixes = scopeBmAutoFixes(localAudit.auto_fixes || {}, stepNo);
-          let supBlockers = localAudit.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
-          const useRemoteAi = stepNo === 8 || localAudit.warnings.length > 0 || localAudit.blockers.length > 0;
-          if (useRemoteAi && typeof runBookmarkletAiSupervisorCheck === 'function') {
-            const aiRes = await runBookmarkletAiSupervisorCheck(stepNo).catch(() => null);
-            if (aiRes) {
-              stepFixes = mergeScopedAutoFixes(stepFixes, scopeBmAutoFixes(aiRes.auto_fixes || {}, stepNo));
-              for (const ab of (aiRes.blockers || [])) {
-                if (Number(ab?.step) === stepNo && ab?.reason_bn && !supBlockers.some((x) => x.reason_bn === ab.reason_bn)) {
-                  supBlockers.push(ab);
-                }
+          const collectStepIssues = (loc, aiObj) => {
+            const blk = (loc.blockers || []).map((b) => ({ step: b.step, reason_bn: b.text }));
+            const wrn = (loc.warnings || []).map((w) => ({ step: w.step, reason_bn: w.text }));
+            if (aiObj && aiObj.success !== false) {
+              for (const ab of (aiObj.blockers || [])) {
+                const stMatch = !ab?.step || Number(ab.step) === stepNo;
+                if (stMatch && ab?.reason_bn && !blk.some((x) => x.reason_bn === ab.reason_bn)) blk.push(ab);
+              }
+              for (const aw of (aiObj.warnings || [])) {
+                const stMatch = !aw?.step || Number(aw.step) === stepNo;
+                if (stMatch && aw?.reason_bn && !wrn.some((x) => x.reason_bn === aw.reason_bn)) wrn.push(aw);
               }
             }
-          }
-          if (stepFixes && Object.keys(stepFixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
-            await applyBmPageAutoFixToPortal(stepNo, stepFixes).catch(() => {});
-            autoFixedSteps.add(stepNo);
-            const postFixLocal = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
-            supBlockers = postFixLocal.blockers.map((b) => ({ step: b.step, reason_bn: b.text }));
-          }
-          if (supBlockers.length > 0) {
+            return { blk, wrn };
+          };
+          const localAudit = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
+          let stepFixes = scopeBmAutoFixes(localAudit.auto_fixes || {}, stepNo);
+          let aiRes = typeof runBookmarkletAiSupervisorCheck === 'function'
+            ? await runBookmarkletAiSupervisorCheck(stepNo).catch(() => null)
+            : null;
+          if (aiRes && aiRes.success === false) {
             setAutoPilotActiveState(false);
             renderTopQueueBar();
-            showToast(`⛔ ধাপ ${toBnDigits(stepNo)}-এ AI সুপারভাইজার সমস্যা পেয়েছে: ${supBlockers[0].reason_bn}`, 6500);
+            showToast(`🔒 ${aiRes.summary_bn || 'AI সুপারভাইজার অনুমোদিত নয়।'}`, 6500);
             break;
           }
+          if (aiRes) stepFixes = mergeScopedAutoFixes(stepFixes, scopeBmAutoFixes(aiRes.auto_fixes || {}, stepNo));
+          let { blk: supBlockers, wrn: supWarnings } = collectStepIssues(localAudit, aiRes);
+
+          if (stepFixes && Object.keys(stepFixes).length > 0 && typeof applyBmPageAutoFixToPortal === 'function') {
+            await applyBmPageAutoFixToPortal(stepNo, stepFixes).catch(() => {});
+            if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
+            autoFixedSteps.add(stepNo);
+            const postFixLocal = scopeBmAuditToStep(runBookmarkletFullHumanAudit(), stepNo);
+            const reAiRes = typeof runBookmarkletAiSupervisorCheck === 'function'
+              ? await runBookmarkletAiSupervisorCheck(stepNo, { forceRefresh: true }).catch(() => null)
+              : null;
+            if (reAiRes && reAiRes.success === false) {
+              setAutoPilotActiveState(false);
+              renderTopQueueBar();
+              showToast(`🔒 ${reAiRes.summary_bn || 'AI সুপারভাইজার অনুমোদিত নয়।'}`, 6500);
+              break;
+            }
+            const reChecked = collectStepIssues(postFixLocal, reAiRes);
+            supBlockers = reChecked.blk;
+            supWarnings = reChecked.wrn;
+          }
+          if (supBlockers.length > 0 || supWarnings.length > 0) {
+            const firstIssue = supBlockers[0] || supWarnings[0];
+            setAutoPilotActiveState(false);
+            renderTopQueueBar();
+            showToast(`⛔ ধাপ ${toBnDigits(stepNo)}-এ AI সুপারভাইজার সমস্যা পেয়েছে: ${firstIssue.reason_bn}`, 6500);
+            break;
+          }
+          setApLiveStatus(`✅ ধাপ ${toBnDigits(stepNo)}/১১ সঠিক — পরবর্তী ধাপে যাচ্ছে...${fixSummary}`);
         }
 
         const settleMs = ['2', '4', '6', '9'].includes(activeTab) ? 260 : 140;
         await new Promise(r => setTimeout(r, settleMs));
+        if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
         const clickedNext = clickPortalStepNext(panel);
         if (!clickedNext) {
           setAutoPilotActiveState(false);
@@ -31710,11 +31846,13 @@ ${JSON.stringify(sourceOnly)}`;
   let lastUserDropdownClickTs = 0;
   let deferredAutomationTimer = null;
 
-  function isUserActivelyInteracting() {
+  function isUserActivelyInteracting(opts = {}) {
     const now = Date.now();
-    if (now - lastUserScrollTs < 450) return true;
+    const forAp = Boolean(opts && opts.forAutoPilot);
     if (now - lastUserTypeTs < 900) return true;
     if (now - lastUserDropdownClickTs < 600) return true;
+    if (forAp) return false;
+    if (now - lastUserScrollTs < 450) return true;
     if (document.querySelector('.v-menu__content.menuable__content__active, .v-autocomplete__content.menuable__content__active')) return true;
     return false;
   }
@@ -31735,10 +31873,20 @@ ${JSON.stringify(sourceOnly)}`;
 
   if (!window.__fcPerfGuardsAttached) {
     window.__fcPerfGuardsAttached = true;
-    const onPassiveScroll = () => { lastUserScrollTs = Date.now(); };
+    const onPassiveScroll = () => {
+      if (typeof isRunningAutoPilot !== 'undefined' && isRunningAutoPilot) return;
+      lastUserScrollTs = Date.now();
+    };
     window.addEventListener('scroll', onPassiveScroll, { passive: true, capture: true });
     window.addEventListener('wheel', onPassiveScroll, { passive: true });
     window.addEventListener('touchmove', onPassiveScroll, { passive: true });
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      window.visualViewport.addEventListener('resize', () => {
+        if (typeof isRunningAutoPilot !== 'undefined' && isRunningAutoPilot && (Date.now() - lastUserTypeTs) > 900) {
+          if (typeof dismissTabletKeyboardForAutoPilot === 'function') dismissTabletKeyboardForAutoPilot();
+        }
+      }, { passive: true });
+    }
     const onPassiveType = (e) => {
       if (!e || !e.isTrusted) return;
       const t = e.target;

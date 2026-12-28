@@ -4735,8 +4735,27 @@
     return isNew;
   }
 
+  let extApiAuthBlockedRoom = '';
+  let extApiQuotaBackoffUntilMs = 0;
+
+  function resetExtApiCircuitBreaker() {
+    extApiAuthBlockedRoom = '';
+    extApiQuotaBackoffUntilMs = 0;
+    if (typeof extPortalTableFailCount !== 'undefined') extPortalTableFailCount = 0;
+    if (typeof extPortalTableLastAttemptMs !== 'undefined') extPortalTableLastAttemptMs = 0;
+  }
+
+  function isExtApiPausedForRoom(targetRoom, forceRefresh = false) {
+    if (forceRefresh) return false;
+    const norm = normalizeRoomCode(targetRoom || roomCode || 'FC-101');
+    if (extApiAuthBlockedRoom && extApiAuthBlockedRoom === norm) return true;
+    if (Date.now() < extApiQuotaBackoffUntilMs) return true;
+    return false;
+  }
+
   async function fetchRoomMessages(forceFull = false) {
     if (document.hidden && !forceFull) return;
+    if (isExtApiPausedForRoom(roomCode, forceFull)) return;
     if (roomFetchInFlight) {
       if (forceFull) pendingRoomForceFull = true;
       return;
@@ -4763,9 +4782,27 @@
         const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=extension&t=${Date.now()}`;
         const er = await fetchRoomTimeout(edgeUrl, { cache: 'no-store' }, 8000);
         if (targetRoom !== roomCode) return;
+        if (er.status === 401 || er.status === 403) {
+          extApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+          const stAuth = document.getElementById('fc-chat-status');
+          if (stAuth) {
+            stAuth.style.color = '#92400e';
+            stAuth.textContent = `🔒 রুম ${targetRoom}: টোকেন দিয়ে এই ডিভাইস পেয়ার করুন।`;
+          }
+          return;
+        }
+        if (er.status === 405 || er.status === 429) {
+          extApiQuotaBackoffUntilMs = Date.now() + 90000;
+          return;
+        }
         if (er.ok) {
-          const ej = await er.json().catch(() => ({}));
+          const ej = await er.json().catch(() => null);
+          if (!ej) {
+            extApiQuotaBackoffUntilMs = Date.now() + 90000;
+            return;
+          }
           if (ej && ej.success) {
+            extApiAuthBlockedRoom = '';
             const clearedAt = Number(ej.meta?.cleared_at_ms || 0);
             const lastId = String(ej.meta?.last_msg_id || '');
             const sig = `${targetRoom}|${lastId}|${clearedAt}`;
@@ -4865,9 +4902,28 @@
           ...(ctrl ? { signal: ctrl.signal } : {})
         });
         if (tm) clearTimeout(tm);
+        if (er.status === 401 || er.status === 403) {
+          extApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+          const stAuth = document.getElementById('fc-chat-status');
+          if (stAuth) {
+            stAuth.style.color = '#92400e';
+            stAuth.textContent = `🔒 রুম ${targetRoom}: টোকেন দিয়ে এই ডিভাইস পেয়ার করুন।`;
+          }
+          return false;
+        }
+        if (er.status === 405 || er.status === 429) {
+          extApiQuotaBackoffUntilMs = Date.now() + 90000;
+          if (er.status === 405) showToast('⚠️ সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)।');
+          return false;
+        }
         if (er.ok) {
-          const ej = await er.json().catch(() => ({}));
+          const ej = await er.json().catch(() => null);
+          if (!ej) {
+            extApiQuotaBackoffUntilMs = Date.now() + 90000;
+            return false;
+          }
           if (ej && ej.success) {
+            extApiAuthBlockedRoom = '';
             delivered = true;
             if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, targetRoom);
           }
@@ -4893,9 +4949,10 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) fetchRoomMessages(false);
+    if (!document.hidden && !isExtApiPausedForRoom(roomCode, false)) fetchRoomMessages(false);
   });
   window.addEventListener('online', () => {
+    resetExtApiCircuitBreaker();
     fetchRoomMessages(true);
   });
 
@@ -4903,13 +4960,15 @@
   window.__fcSendRoomMessage = sendRoomMessage;
   setTimeout(() => fetchRoomMessages(true), 900);
   setInterval(() => {
+    if (document.hidden || isExtApiPausedForRoom(roomCode, false)) return;
     const cm = document.getElementById('fc-chat-modal');
     if (cm && cm.style.display === 'flex') fetchRoomMessages(false);
-  }, 2500);
+  }, 5000);
   setInterval(() => {
+    if (document.hidden || isExtApiPausedForRoom(roomCode, false)) return;
     const cm = document.getElementById('fc-chat-modal');
     if (!cm || cm.style.display !== 'flex') fetchRoomMessages(false);
-  }, 6000);
+  }, 15000);
 
   // --- WebSocket Connection for Cross-Device Mode ---
   function connectSocket() {
@@ -14975,12 +15034,21 @@
 
   async function fetchExtTopQueueApplications(forceRefresh = false) {
     if (document.hidden && !forceRefresh) return;
+    if (isExtApiPausedForRoom(roomCode, forceRefresh)) return;
     flushExtPendingSubmittedApps().catch(() => {});
     const mySeq = ++extQueueFetchSeq;
     const targetRoom = roomCode;
-    const liteParam = forceRefresh ? '' : '&lite=1';
-    const res = await callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=100${liteParam}`);
+    // Always pass lite=1 on queue list polls to stay well under Cloudflare Free 10ms CPU limit
+    const res = await callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=500&lite=1`);
     if (mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
+    if (res && (res.status === 401 || res.status === 403)) {
+      extApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
+      return;
+    }
+    if (!res || res.status === 405 || res.status === 429 || (res.ok && !res.json)) {
+      extApiQuotaBackoffUntilMs = Date.now() + 90000;
+      return;
+    }
 
     const reconcile = (appsList) => {
       if (!activeLockedApp || !activeLockedApp.appId || !Array.isArray(appsList)) return;
@@ -15000,12 +15068,13 @@
     };
 
     if (res && res.ok && res.json && Array.isArray(res.json.applications)) {
+      extApiAuthBlockedRoom = '';
       extTopQueueApps = res.json.applications;
       extTopQueueSummary = res.json.summary || null;
       reconcile(extTopQueueApps);
       renderExtTopQueueBar();
       if (typeof markExtPortalTableIndexDirty === 'function') markExtPortalTableIndexDirty();
-      if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(false);
+      if (typeof enhanceExtPortalApplicationsTable === 'function') enhanceExtPortalApplicationsTable(false, { skipFetch: true });
       if (typeof enhanceExtNotListedDialog === 'function') enhanceExtNotListedDialog();
       return;
     }
@@ -15537,21 +15606,39 @@
     (document.head || document.documentElement).appendChild(st);
   }
 
+  let extPortalTableLastAttemptMs = 0;
+  let extPortalTableFailCount = 0;
+
   async function fetchExtPortalTableServerData(forceRefresh = false) {
     const targetRoom = normalizeRoomCode(roomCode || 'FC-101');
+    if (document.hidden && !forceRefresh) return;
+    if (isExtApiPausedForRoom(targetRoom, forceRefresh)) return;
     const now = Date.now();
-    const housesFresh = !forceRefresh && extPortalHousesCache.room === targetRoom && (now - extPortalHousesCache.fetchedAtMs) < 30000;
-    const appsFresh = !forceRefresh && extPortalAllAppsCache.room === targetRoom && (now - extPortalAllAppsCache.fetchedAtMs) < 30000;
+    const housesFresh = !forceRefresh && extPortalHousesCache.room === targetRoom && (now - extPortalHousesCache.fetchedAtMs) < 60000;
+    const appsFresh = !forceRefresh && extPortalAllAppsCache.room === targetRoom && (now - extPortalAllAppsCache.fetchedAtMs) < 60000;
     if (housesFresh && appsFresh) return;
+    if (!forceRefresh && extPortalTableLastAttemptMs > 0) {
+      const cooldownMs = extPortalTableFailCount > 0
+        ? Math.min(180000, 30000 * Math.pow(2, Math.min(3, extPortalTableFailCount - 1)))
+        : 30000;
+      if ((now - extPortalTableLastAttemptMs) < cooldownMs) return;
+    }
     if (extPortalTablePromise) return extPortalTablePromise;
+    extPortalTableLastAttemptMs = now;
 
     extPortalTablePromise = (async () => {
+      let updatedAny = false;
+      let sawAuthError = false;
+      let sawQuotaOrHardFail = false;
       try {
         const jobs = [];
         if (!housesFresh) {
           jobs.push(
             callExtHousesApi(`?room=${encodeURIComponent(targetRoom)}&t=${Date.now()}`).then((r) => {
-              if (r && r.ok && r.json && r.json.success) {
+              if (!r) { sawQuotaOrHardFail = true; return; }
+              if (r.status === 401 || r.status === 403) { sawAuthError = true; return; }
+              if (r.status === 405 || r.status === 429) { sawQuotaOrHardFail = true; return; }
+              if (r.ok && r.json && r.json.success) {
                 extPortalHousesCache = {
                   houses: Array.isArray(r.json.houses) ? r.json.houses : [],
                   cards: Array.isArray(r.json.cards) ? r.json.cards : [],
@@ -15559,29 +15646,50 @@
                   fetchedAtMs: Date.now()
                 };
                 markExtPortalTableIndexDirty();
+                updatedAny = true;
+              } else {
+                sawQuotaOrHardFail = true;
               }
-            }).catch(() => {})
+            }).catch(() => { sawQuotaOrHardFail = true; })
           );
         }
         if (!appsFresh) {
           jobs.push(
             callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=2000&lite=1`).then((r) => {
-              if (r && r.ok && r.json && Array.isArray(r.json.applications)) {
+              if (!r) { sawQuotaOrHardFail = true; return; }
+              if (r.status === 401 || r.status === 403) { sawAuthError = true; return; }
+              if (r.status === 405 || r.status === 429) { sawQuotaOrHardFail = true; return; }
+              if (r.ok && r.json && Array.isArray(r.json.applications)) {
                 extPortalAllAppsCache = {
                   apps: r.json.applications,
                   room: targetRoom,
                   fetchedAtMs: Date.now()
                 };
                 markExtPortalTableIndexDirty();
+                updatedAny = true;
+              } else {
+                sawQuotaOrHardFail = true;
               }
-            }).catch(() => {})
+            }).catch(() => { sawQuotaOrHardFail = true; })
           );
         }
         await Promise.all(jobs);
+        if (sawAuthError) {
+          extApiAuthBlockedRoom = targetRoom;
+          extPortalTableFailCount = Math.min(4, extPortalTableFailCount + 1);
+        } else if (sawQuotaOrHardFail) {
+          extPortalTableFailCount = Math.min(4, extPortalTableFailCount + 1);
+          extApiQuotaBackoffUntilMs = Date.now() + 60000;
+        } else if (updatedAny) {
+          extPortalTableFailCount = 0;
+          extApiAuthBlockedRoom = '';
+        }
       } finally {
         extPortalTablePromise = null;
       }
-      enhanceExtPortalApplicationsTable(true);
+      if (updatedAny) {
+        enhanceExtPortalApplicationsTable(true, { skipFetch: true });
+      }
     })();
     return extPortalTablePromise;
   }
@@ -15848,14 +15956,16 @@
     return false;
   }
 
-  function enhanceExtPortalApplicationsTable(forceRedraw = false) {
+  function enhanceExtPortalApplicationsTable(forceRedraw = false, opts = {}) {
     // If the Bookmarklet already enhanced this table, avoid duplicate injection
     if (document.querySelector('.fc-bm-tbl-summary-bar')) return false;
     const ctx = detectExtPortalListContext(document);
     if (!ctx || !ctx.tableEl) return false;
     ensureExtPortalTableStyles();
     extPortalLastCtx = ctx;
-    fetchExtPortalTableServerData(false).catch(() => {});
+    if (!opts || !opts.skipFetch) {
+      fetchExtPortalTableServerData(false).catch(() => {});
+    }
 
     const { tableEl, wrapEl, listType } = ctx;
     const ths = Array.from(tableEl.querySelectorAll('thead tr th')).filter((th) => !th.hasAttribute('data-fc-tbl-col'));
@@ -16059,7 +16169,7 @@
         const ba = e.target.closest('[data-fc-ext-bar]');
         if (!ba) return;
         const act = ba.getAttribute('data-fc-ext-bar');
-        if (act === 'refresh') { showToast('🔄 সার্ভার রিফ্রেশ হচ্ছে...'); fetchExtPortalTableServerData(true); fetchExtTopQueueApplications(true); }
+        if (act === 'refresh') { resetExtApiCircuitBreaker(); showToast('🔄 সার্ভার রিফ্রেশ হচ্ছে...'); fetchExtPortalTableServerData(true); fetchExtTopQueueApplications(true); }
         else if (act === 'sync_all') {
           const targets = extPortalLastRows.filter((x) => x.app && (x.needsSubSync || x.needsGidLink));
           let ok = 0;
@@ -16838,9 +16948,9 @@
   injectExtTopQueueBar();
   renderExtTopQueueBar();
   fetchExtTopQueueApplications(true);
-  setInterval(() => fetchExtTopQueueApplications(false), 10000);
+  setInterval(() => fetchExtTopQueueApplications(false), 20000);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) fetchExtTopQueueApplications(true);
+    if (!document.hidden && !isExtApiPausedForRoom(roomCode, false)) fetchExtTopQueueApplications(true);
   });
   window.addEventListener('online', () => {
     flushExtPendingSubmittedApps().then(() => fetchExtTopQueueApplications(true));
@@ -17051,7 +17161,9 @@
     });
 
     setTimeout(runExtensionAutomations, 30);
-    setInterval(runExtensionAutomations, 2500);
+    setInterval(() => {
+      if (!document.hidden && !isExtModalVisible()) runExtensionAutomations();
+    }, 4000);
 
     document.addEventListener('click', (e) => {
       if (e.target && e.target.closest && e.target.closest('#fc-trace-btn')) {

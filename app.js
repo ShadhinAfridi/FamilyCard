@@ -1153,9 +1153,32 @@ function disconnectRoomEventStream() {
   roomEventSourceRoom = '';
 }
 
+let mainApiAuthBlockedRoom = '';
+let mainApiQuotaBackoffUntilMs = 0;
+let mainSseConsecutiveErrors = 0;
+
+function resetMainApiCircuitBreaker() {
+  mainApiAuthBlockedRoom = '';
+  mainApiQuotaBackoffUntilMs = 0;
+  mainSseConsecutiveErrors = 0;
+}
+
+function isMainApiPausedForRoom(targetRoom, force = false) {
+  if (force) return false;
+  const norm = normalizeRoomCode(targetRoom || elRoomCode?.value || 'FC-101');
+  if (mainApiAuthBlockedRoom && mainApiAuthBlockedRoom === norm) return true;
+  if (Date.now() < mainApiQuotaBackoffUntilMs) return true;
+  if (!isLocalRoomRelay() && !getStoredRoomSession(norm, WEB_DEVICE_SESSION_KEY)) return true;
+  return false;
+}
+
 function connectRoomEventStream(forceReconnect = false) {
   if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
   const targetRoom = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+  if (isMainApiPausedForRoom(targetRoom, false)) {
+    if (!isLocalRoomRelay() && !getStoredRoomSession(targetRoom, WEB_DEVICE_SESSION_KEY)) showRoomAuthRequired(targetRoom);
+    return;
+  }
   if (!forceReconnect && roomEventSource && roomEventSourceRoom === targetRoom && roomEventSource.readyState !== 2) {
     return;
   }
@@ -1178,7 +1201,12 @@ function connectRoomEventStream(forceReconnect = false) {
   }).then(async (ticketResponse) => {
     const ticketResult = await ticketResponse.json().catch(() => null);
     if (!ticketResponse.ok || !ticketResult?.success || !ticketResult.ticket) {
-      if (ticketResponse.status === 403) showRoomAuthRequired(targetRoom);
+      if (ticketResponse.status === 401 || ticketResponse.status === 403) {
+        mainApiAuthBlockedRoom = targetRoom;
+        showRoomAuthRequired(targetRoom);
+      } else if (ticketResponse.status === 405 || ticketResponse.status === 429 || (ticketResponse.ok && !ticketResult)) {
+        mainApiQuotaBackoffUntilMs = Date.now() + 90000;
+      }
       return;
     }
     if (normalizeRoomCode(elRoomCode?.value || 'FC-101') !== targetRoom) return;
@@ -1189,6 +1217,8 @@ function connectRoomEventStream(forceReconnect = false) {
     es.addEventListener('sync', (ev) => {
       if (normalizeRoomCode(elRoomCode?.value || 'FC-101') !== targetRoom) return;
       sseLastEventAtMs = Date.now();
+      mainSseConsecutiveErrors = 0;
+      mainApiAuthBlockedRoom = '';
       let data = null;
       try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
       if (!data || !data.success) return;
@@ -1221,11 +1251,13 @@ function connectRoomEventStream(forceReconnect = false) {
       }
     });
     es.onerror = () => {
-      // Allow browser auto-reconnect or re-establish cleanly if closed
+      // Exponential backoff reconnect so closed/error streams never spam /api/events-ticket
       if (es.readyState === 2 && roomEventSource === es) {
         roomEventSource = null;
-        if (!document.hidden && navigator.onLine !== false) {
-          sseReconnectTimer = setTimeout(() => connectRoomEventStream(true), 2500);
+        mainSseConsecutiveErrors = Math.min(5, mainSseConsecutiveErrors + 1);
+        const delayMs = Math.min(60000, 3500 * Math.pow(2, Math.max(0, mainSseConsecutiveErrors - 1)));
+        if (!document.hidden && navigator.onLine !== false && !isMainApiPausedForRoom(targetRoom, false)) {
+          sseReconnectTimer = setTimeout(() => connectRoomEventStream(true), delayMs);
         }
       }
     };
@@ -1238,11 +1270,15 @@ function connectRoomEventStream(forceReconnect = false) {
 
 async function fetchCloudRoomMessages(forceFull = false) {
   if (document.hidden && !forceFull) return;
-  // Skip redundant background HTTP poll when SSE delivered a fresh sync event within the last 7s
-  if (!forceFull && roomBootstrapped && roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 7000) {
+  const targetRoom = normalizeRoomCode(elRoomCode.value);
+  if (isMainApiPausedForRoom(targetRoom, forceFull)) {
+    if (!isLocalRoomRelay() && !getStoredRoomSession(targetRoom, WEB_DEVICE_SESSION_KEY)) showRoomAuthRequired(targetRoom);
     return;
   }
-  const targetRoom = normalizeRoomCode(elRoomCode.value);
+  // Skip redundant background HTTP poll when SSE delivered a fresh sync event within the last 18s
+  if (!forceFull && roomBootstrapped && roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 18000) {
+    return;
+  }
   if (roomFetchInFlight && (!forceFull || roomFetchTarget === targetRoom)) return;
   roomFetchInFlight = true;
   roomFetchTarget = targetRoom;
@@ -1271,8 +1307,13 @@ async function fetchCloudRoomMessages(forceFull = false) {
       }, 8000);
       if (mySeq !== roomFetchSeq || normalizeRoomCode(elRoomCode.value) !== targetRoom) return;
       if (er.ok) {
-        const ej = await er.json().catch(() => ({}));
+        const ej = await er.json().catch(() => null);
+        if (!ej) {
+          mainApiQuotaBackoffUntilMs = Date.now() + 90000;
+          return;
+        }
         if (ej && ej.success) {
+          mainApiAuthBlockedRoom = '';
           if (!useMetaOnly && Array.isArray(ej.messages)) {
             const mCleared = Number(ej.meta?.cleared_at_ms || 0);
             const mLast = String(ej.meta?.last_msg_id || '');
@@ -1303,8 +1344,12 @@ async function fetchCloudRoomMessages(forceFull = false) {
           });
           if (handled) return;
         }
-      } else if (er.status === 403) {
+      } else if (er.status === 401 || er.status === 403) {
+        mainApiAuthBlockedRoom = targetRoom;
         showRoomAuthRequired(targetRoom);
+        return;
+      } else if (er.status === 405 || er.status === 429) {
+        mainApiQuotaBackoffUntilMs = Date.now() + 90000;
         return;
       }
     } catch (_) {}
@@ -1376,8 +1421,11 @@ async function sendRoomMessage({ type = 'text', text = '', payload = null, silen
       });
       if (tmr) clearTimeout(tmr);
       if (er.ok) {
-        const ej = await er.json().catch(() => ({}));
-        if (ej && ej.success) {
+        const ej = await er.json().catch(() => null);
+        if (!ej) {
+          mainApiQuotaBackoffUntilMs = Date.now() + 90000;
+        } else if (ej.success) {
+          mainApiAuthBlockedRoom = '';
           delivered = true;
           if (ej.message?.ts && ej.message.ts > lastSeenRoomMsgTs) lastSeenRoomMsgTs = ej.message.ts;
           if (ej.meta) {
@@ -1386,8 +1434,11 @@ async function sendRoomMessage({ type = 'text', text = '', payload = null, silen
           }
           if (Array.isArray(ej.peers)) renderPeersStatus(ej.peers, room);
         }
-      } else if (er.status === 403) {
+      } else if (er.status === 401 || er.status === 403) {
+        mainApiAuthBlockedRoom = room;
         showRoomAuthRequired(room);
+      } else if (er.status === 405 || er.status === 429) {
+        mainApiQuotaBackoffUntilMs = Date.now() + 90000;
       }
     } catch (_) {}
   }
@@ -1545,6 +1596,9 @@ async function connectMainRoomWithToken() {
     });
     const createResult = await createResponse.json().catch(() => null);
     if (!createResponse.ok || !createResult?.success || !createResult.code) {
+      if (createResponse.status === 405 || (createResponse.ok && !createResult)) {
+        throw new Error('সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)। ভোর ৬:০০ টায় কোটা রিসেট হবে।');
+      }
       throw new Error(createResult?.error || `HTTP ${createResponse.status}`);
     }
 
@@ -1556,6 +1610,9 @@ async function connectMainRoomWithToken() {
     const pairedRoom = normalizeRoomCode(pairResult?.room || '');
     const expiresAtMs = Number(pairResult?.expiresAtMs || 0);
     if (!pairResponse.ok || !pairResult?.success || !pairResult.sessionToken || pairedRoom !== room || expiresAtMs <= Date.now()) {
+      if (pairResponse.status === 405 || (pairResponse.ok && !pairResult)) {
+        throw new Error('সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)।');
+      }
       throw new Error(pairResult?.error || `HTTP ${pairResponse.status}`);
     }
 
@@ -1564,6 +1621,7 @@ async function connectMainRoomWithToken() {
       room: pairedRoom,
       expiresAtMs
     }, WEB_DEVICE_SESSION_KEY);
+    if (typeof resetMainApiCircuitBreaker === 'function') resetMainApiCircuitBreaker();
     localStorage.setItem('fc_room_code', pairedRoom);
     if (elRoomCode) elRoomCode.value = pairedRoom;
     if (tokenInput) tokenInput.value = '';
@@ -4846,6 +4904,10 @@ let lastHousesServerSyncMs = 0;
 // Fetch all surveyed houses, family cards & Clone App GPS applications via authenticated /api/houses
 async function fetchAllSurveyHouses(opts = {}) {
   const deltaOnly = Boolean(opts && opts.deltaOnly && lastHousesServerSyncMs > 0 && surveyHousesMap.size > 0);
+  const reqRoom = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+  if (!opts.force && typeof isMainApiPausedForRoom === 'function' && isMainApiPausedForRoom(reqRoom, false)) {
+    return;
+  }
   lastMapFetchAtMs = Date.now();
   try {
     const pendingOffline = loadPendingOfflineHouses();
@@ -4865,9 +4927,23 @@ async function fetchAllSurveyHouses(opts = {}) {
           cache: 'no-store',
           headers: getRoomApiHeaders(room)
         }).catch(() => null);
-        if (!res || !res.ok) continue;
+        if (!res) continue;
+        if (res.status === 401 || res.status === 403) {
+          if (typeof mainApiAuthBlockedRoom !== 'undefined') mainApiAuthBlockedRoom = room;
+          break;
+        }
+        if (res.status === 405 || res.status === 429) {
+          if (typeof mainApiQuotaBackoffUntilMs !== 'undefined') mainApiQuotaBackoffUntilMs = Date.now() + 90000;
+          break;
+        }
+        if (!res.ok) continue;
         const j = await res.json().catch(() => null);
+        if (!j) {
+          if (typeof mainApiQuotaBackoffUntilMs !== 'undefined') mainApiQuotaBackoffUntilMs = Date.now() + 90000;
+          continue;
+        }
         if (j && j.success && (Array.isArray(j.houses) || Array.isArray(j.cards))) {
+          if (typeof mainApiAuthBlockedRoom !== 'undefined') mainApiAuthBlockedRoom = '';
           housesList = Array.isArray(j.houses) ? j.houses : [];
           cardsList = Array.isArray(j.cards) ? j.cards : [];
           lastHousesServerSyncMs = Number(j.serverTime) || Date.now();
@@ -5260,11 +5336,14 @@ function switchView(target, opts = {}) {
 
   if (target === 'map') {
     initLeafletMap();
-    if (Date.now() - lastMapFetchAtMs > 8000) {
-      fetchAllSurveyHouses();
-    }
-    if (observerAppsList.length === 0) {
-      fetchTeamObserverApplications();
+    const curRoomForMap = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+    if (!isMainApiPausedForRoom(curRoomForMap, false)) {
+      if (Date.now() - lastMapFetchAtMs > 8000) {
+        fetchAllSurveyHouses();
+      }
+      if (observerAppsList.length === 0) {
+        fetchTeamObserverApplications();
+      }
     }
     setTimeout(() => {
       if (leafletMap) {
@@ -5733,8 +5812,9 @@ function renderTeamObserverUI() {
   }).join('');
 }
 
-async function fetchTeamObserverApplications() {
+async function fetchTeamObserverApplications(opts = {}) {
   const room = normalizeRoomCode(elRoomCode?.value || 'FC-101');
+  if (isMainApiPausedForRoom(room, Boolean(opts.force))) return;
   const mySeq = ++observerFetchSeq;
   const endpoints = [];
   if (!isStaticHost) {
@@ -5752,10 +5832,23 @@ async function fetchTeamObserverApplications() {
       });
       if (tmr) clearTimeout(tmr);
       if (mySeq !== observerFetchSeq || normalizeRoomCode(elRoomCode?.value || 'FC-101') !== room) return;
-      if (res.status === 403) showRoomAuthRequired(room);
+      if (res.status === 401 || res.status === 403) {
+        mainApiAuthBlockedRoom = room;
+        showRoomAuthRequired(room);
+        return;
+      }
+      if (res.status === 405 || res.status === 429) {
+        mainApiQuotaBackoffUntilMs = Date.now() + 90000;
+        return;
+      }
       if (!res.ok) continue;
       const json = await res.json().catch(() => null);
+      if (!json) {
+        mainApiQuotaBackoffUntilMs = Date.now() + 90000;
+        continue;
+      }
       if (json && json.success && Array.isArray(json.applications)) {
+        mainApiAuthBlockedRoom = '';
         observerAppsList = json.applications;
         observerSummaryCache = json.summary || null;
         renderTeamObserverUI();
@@ -6672,20 +6765,24 @@ setupWebSurveyTimer();
 
 // Initial Map Module Boot
 setupSurveyMapEventListeners();
-fetchAllSurveyHouses();
-fetchTeamObserverApplications();
+if (!isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false)) {
+  fetchAllSurveyHouses();
+  fetchTeamObserverApplications();
+}
 setInterval(() => {
   if (document.hidden || navigator.onLine === false) return;
+  if (isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false)) return;
+  if (roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 25000) return;
   const obsOpen = Boolean(viewObserver && viewObserver.style.display !== 'none');
-  if (obsOpen || Date.now() % 24000 < 12000) {
+  if (obsOpen || Date.now() % 40000 < 20000) {
     fetchTeamObserverApplications();
   }
-}, 12000);
+}, 20000);
 setInterval(() => {
-  if (!document.hidden && navigator.onLine !== false && viewMap && viewMap.style.display !== 'none') {
+  if (!document.hidden && navigator.onLine !== false && viewMap && viewMap.style.display !== 'none' && !isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false)) {
     fetchAllSurveyHouses({ deltaOnly: true });
   }
-}, 25000);
+}, 35000);
 
 if (fcBroadcastChan) {
   fcBroadcastChan.onmessage = (ev) => {
@@ -6705,7 +6802,7 @@ if (fcBroadcastChan) {
 initSocket();
 connectRoomEventStream(true);
 fetchCloudRoomMessages(true);
-roomPollTimer = setInterval(() => fetchCloudRoomMessages(false), 3500);
+roomPollTimer = setInterval(() => fetchCloudRoomMessages(false), 8000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (isLiveGpsTracking && typeof stopLiveGpsTracking === 'function') stopLiveGpsTracking();
@@ -6714,7 +6811,7 @@ document.addEventListener('visibilitychange', () => {
     connectRoomEventStream(true);
     fetchCloudRoomMessages(false);
     fetchTeamObserverApplications();
-    if (viewMap && viewMap.style.display !== 'none' && Date.now() - lastMapFetchAtMs > 10000) {
+    if (viewMap && viewMap.style.display !== 'none' && !isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false) && Date.now() - lastMapFetchAtMs > 15000) {
       fetchAllSurveyHouses({ deltaOnly: true });
     }
     renderWebSurveyTimerUI();

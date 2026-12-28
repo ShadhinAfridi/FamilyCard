@@ -182,6 +182,27 @@
   let lastNotifiedFixSig = '';
   let lastNotifiedSubmittedId = '';
 
+  let cloneApiAuthBlockedRoom = '';
+  let cloneApiQuotaBackoffUntilMs = 0;
+  let cloneSseConsecutiveErrors = 0;
+
+  function resetCloneApiCircuitBreaker() {
+    cloneApiAuthBlockedRoom = '';
+    cloneApiQuotaBackoffUntilMs = 0;
+    cloneSseConsecutiveErrors = 0;
+  }
+
+  function isCloneApiPausedForRoom(room, force = false) {
+    if (force) return false;
+    const norm = normalizeRoomCode(room || $('oaRoomCode')?.value || 'FC-101');
+    if (cloneApiAuthBlockedRoom && cloneApiAuthBlockedRoom === norm) return true;
+    if (Date.now() < cloneApiQuotaBackoffUntilMs) return true;
+    const host = window.location.hostname || '';
+    const isLocal = host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    if (!isLocal && !getDeviceSession(norm)) return true;
+    return false;
+  }
+
   function emitCloneBroadcast(type, extra = {}) {
     try {
       if (cloneBroadcastChan) {
@@ -684,11 +705,19 @@
             lastErr = new Error(json?.error || `HTTP ${res.status}`);
             continue;
           }
-          if (res.status === 403) {
+          if (res.status === 401 || res.status === 403) {
+            cloneApiAuthBlockedRoom = requestRoom;
             setApiConnectionStatus('warn', `🔒 ${requestRoom} রুমে API অনুমতি নেই। সেটিংসে সঠিক রুম কোড ও অ্যাক্সেস টোকেন দিন, তারপর “এই ডিভাইস সংযোগ করুন” চাপুন।`);
+          } else if (res.status === 405 || (res.ok && !json)) {
+            cloneApiQuotaBackoffUntilMs = Date.now() + 90000;
+            setApiConnectionStatus('err', '⚠️ সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)। ভোর ৬:০০ টায় কোটা রিসেট হবে।');
+          } else if (res.status === 429) {
+            cloneApiQuotaBackoffUntilMs = Date.now() + 60000;
+            setApiConnectionStatus('warn', `⏳ অতিরিক্ত অনুরোধ (429)${json?.error ? `: ${json.error}` : ' — কিছুক্ষণ পরে চেষ্টা করুন।'}`);
           } else if (res.status >= 500) {
             setApiConnectionStatus('err', `⚠️ সার্ভার ত্রুটি (${res.status})${json?.error ? `: ${json.error}` : ''}`);
           } else if (res.ok) {
+            cloneApiAuthBlockedRoom = '';
             if (deviceSession) {
               setApiConnectionStatus('ok', `✅ ${requestRoom} রুমের সার্ভারে সংযুক্ত।`);
             } else {
@@ -1086,6 +1115,9 @@
         body: JSON.stringify({ room, collectorName })
       });
       if (!createResult.ok || !createResult.json?.success || !createResult.json.code) {
+        if (createResult.status === 405 || (createResult.ok && !createResult.json)) {
+          throw new Error('সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)। ভোর ৬:০০ টায় কোটা রিসেট হবে।');
+        }
         throw new Error(createResult.json?.error || `HTTP ${createResult.status || 'unknown'}`);
       }
 
@@ -1095,6 +1127,9 @@
       const pairedRoom = normalizeRoomCode(pairResult.json?.room || '');
       const expiresAtMs = Number(pairResult.json?.expiresAtMs || 0);
       if (!pairResult.ok || !pairResult.json?.success || !pairResult.json.sessionToken || pairedRoom !== room || expiresAtMs <= Date.now()) {
+        if (pairResult.status === 405 || (pairResult.ok && !pairResult.json)) {
+          throw new Error('সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)।');
+        }
         throw new Error(pairResult.json?.error || `HTTP ${pairResult.status || 'unknown'}`);
       }
 
@@ -1103,6 +1138,7 @@
         room: pairedRoom,
         expiresAtMs
       });
+      if (typeof resetCloneApiCircuitBreaker === 'function') resetCloneApiCircuitBreaker();
       if (typeof flushPendingCloneSurveyTimers === 'function') flushPendingCloneSurveyTimers();
       localStorage.setItem(STORAGE_KEYS.room, pairedRoom);
       if (collectorName) localStorage.setItem(STORAGE_KEYS.collector, collectorName);
@@ -5828,6 +5864,7 @@
 
   async function loadQueueList(force = false) {
     if (!force && (document.hidden || navigator.onLine === false)) return;
+    if (isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', force)) return;
     if (isLoadingQueue && !force) return;
     isLoadingQueue = true;
     const mySeq = ++queueLoadSeq;
@@ -6026,6 +6063,7 @@
   async function connectCloneEventStream(forceReconnect = false) {
     if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
     const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+    if (isCloneApiPausedForRoom(room, false)) return;
     if (!forceReconnect && cloneEventSource && cloneEventSourceRoom === room && cloneEventSource.readyState !== 2) {
       return;
     }
@@ -6053,6 +6091,8 @@
       es.addEventListener('sync', (ev) => {
         if (normalizeRoomCode($('oaRoomCode')?.value || 'FC-101') !== room) return;
         cloneSseLastAtMs = Date.now();
+        cloneSseConsecutiveErrors = 0;
+        cloneApiAuthBlockedRoom = '';
         let data = null;
         try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
         if (!data || !data.success) return;
@@ -6061,11 +6101,13 @@
       es.onerror = () => {
         if (es.readyState === 2 && cloneEventSource === es) {
           cloneEventSource = null;
+          cloneSseConsecutiveErrors = Math.min(5, cloneSseConsecutiveErrors + 1);
+          const delayMs = Math.min(60000, 3500 * Math.pow(2, Math.max(0, cloneSseConsecutiveErrors - 1)));
           if (!IS_STATIC_HOST && !cloneSseUseEdgeFallback && API_ORIGIN !== EDGE_API_FALLBACK) {
             cloneSseUseEdgeFallback = true;
           }
-          if (!document.hidden && navigator.onLine !== false) {
-            cloneSseReconnectTimer = setTimeout(() => connectCloneEventStream(true), 2500);
+          if (!document.hidden && navigator.onLine !== false && !isCloneApiPausedForRoom(room, false)) {
+            cloneSseReconnectTimer = setTimeout(() => connectCloneEventStream(true), delayMs);
           }
         }
       };
@@ -6074,9 +6116,10 @@
 
   async function pollCloneRoomMetaFallback() {
     if (document.hidden || navigator.onLine === false) return;
-    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 8000) return;
+    const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+    if (isCloneApiPausedForRoom(room, false)) return;
+    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 20000) return;
     try {
-      const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
       const colName = ($('oaCollectorName')?.value || '').trim() || 'সহকারী';
       const { ok, json } = await apiFetchJson(
         `/api/room-messages?room=${encodeURIComponent(room)}&metaOnly=1&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app&t=${Date.now()}`,
@@ -8018,9 +8061,20 @@
       return 0;
     }
 
+    let oaNearbyLastAttemptMs = 0;
+
     async function fetchCloneNearbySpatialData(force = false) {
       if (oaNearbyFetching && !force) return oaNearbySpatialPoints;
-      if (!force && oaNearbySpatialPoints.length > 0 && (Date.now() - oaNearbyLastFetchMs) < 30000) {
+      const roomForNearby = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+      if (isCloneApiPausedForRoom(roomForNearby, force)) {
+        if (oaNearbySpatialPoints.length === 0) loadOaNearbyFromCache();
+        renderCloneNearbyRadar();
+        return oaNearbySpatialPoints;
+      }
+      if (!force && oaNearbySpatialPoints.length > 0 && (Date.now() - oaNearbyLastFetchMs) < 60000) {
+        return oaNearbySpatialPoints;
+      }
+      if (!force && oaNearbyLastAttemptMs > 0 && (Date.now() - oaNearbyLastAttemptMs) < 30000) {
         return oaNearbySpatialPoints;
       }
       if (oaNearbySpatialPoints.length === 0) loadOaNearbyFromCache();
@@ -8029,6 +8083,7 @@
         return oaNearbySpatialPoints;
       }
       oaNearbyFetching = true;
+      oaNearbyLastAttemptMs = Date.now();
       try {
         const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
         const [appsRes, housesRes] = await Promise.all([
@@ -8697,13 +8752,15 @@
         }
       };
     }
-    refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+    if (!isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', false)) {
+      refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+    }
     connectCloneEventStream(true);
-    setInterval(() => pollCloneRoomMetaFallback(), 6000);
+    setInterval(() => pollCloneRoomMetaFallback(), 12000);
     setInterval(() => {
-      if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 12000) return;
+      if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 25000) return;
       loadQueueList(false);
-    }, 12000);
+    }, 25000);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         flushScheduledDraftSave();
@@ -8713,7 +8770,9 @@
       } else {
         flushPendingCloneSurveyTimers();
         connectCloneEventStream(true);
-        refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+        if (!isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', false)) {
+          refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+        }
       }
     });
     window.addEventListener('pagehide', flushScheduledDraftSave);

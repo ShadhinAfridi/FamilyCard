@@ -11497,3 +11497,32 @@ test('Live Nearby Applications & House Info Radar works in both Main App and Clo
   assert.ok(d111 >= 108 && d111 <= 115, `Expected ~111m, got ${d111}`);
 });
 
+test('Cloudflare quota protection: no 403 infinite recursion, _routes.json, CORS preflight cache, SSE tuning & client circuit breakers', () => {
+  const routesJson = JSON.parse(readRepoFile('public/_routes.json'));
+  assert.equal(routesJson.version, 1);
+  assert.ok(Array.isArray(routesJson.include) && routesJson.include.includes('/api/*'), 'public/_routes.json must include /api/*');
+  assert.ok(!routesJson.include.includes('/*'), 'public/_routes.json must not wildcard all static assets');
+
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  assert.ok(workerSrc.includes("'Access-Control-Max-Age': '86400'"), 'worker.js CORS_HEADERS must cache preflights for 24h');
+  assert.ok(workerSrc.includes("sendRaw('retry: 4000\\n\\n')"), 'worker.js SSE must use calm 4s retry');
+  assert.ok(workerSrc.includes('setTimeout(r, 3000)'), 'worker.js SSE must tick at 3s intervals to save R2 reads');
+
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  assert.ok(bmSrc.includes('enhancePortalApplicationsTable(true, { skipFetch: true })'), 'Bookmarklet fetchPortalTableServerData must pass skipFetch:true to prevent infinite recursion');
+  assert.ok(bmSrc.includes('portalTableLastAttemptMs') && bmSrc.includes('isBmApiPausedForRoom'), 'Bookmarklet must enforce cooldown & 403/405 circuit breaker');
+
+  const extSrc = readRepoFile('extension/content.js');
+  assert.ok(extSrc.includes('enhanceExtPortalApplicationsTable(true, { skipFetch: true })'), 'Extension fetchExtPortalTableServerData must pass skipFetch:true to prevent infinite recursion');
+  assert.ok(extSrc.includes('extPortalTableLastAttemptMs') && extSrc.includes('isExtApiPausedForRoom'), 'Extension must enforce cooldown & 403/405 circuit breaker');
+  assert.ok(!extSrc.includes("const liteParam = forceRefresh ? '' : '&lite=1'"), 'Extension must always request &lite=1 to avoid 10ms CPU limit breaches');
+  assert.ok(extSrc.includes('if (document.hidden || isExtApiPausedForRoom(roomCode, false)) return;'), 'Extension intervals must pause in hidden tabs and when auth-blocked');
+
+  const mainJs = readRepoFile('app.js');
+  assert.ok(mainJs.includes('isMainApiPausedForRoom') && mainJs.includes('resetMainApiCircuitBreaker'), 'Main app.js must include auth/405 circuit breaker');
+
+  const cloneJs = readRepoFile('public/online-application-family-card/app.js');
+  assert.ok(cloneJs.includes('isCloneApiPausedForRoom') && cloneJs.includes('resetCloneApiCircuitBreaker') && cloneJs.includes('oaNearbyLastAttemptMs'), 'Clone app.js must include auth/405 circuit breaker and nearby cooldown');
+});
+
+

@@ -7,6 +7,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': 'https://familycard-10n.pages.dev',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-device-session, x-fc-room, x-fc-client, x-admin-token, x-migrate-secret',
+  'Access-Control-Max-Age': '86400',
   'Vary': 'Origin'
 };
 
@@ -3620,7 +3621,7 @@ async function handleWorkerFetch(request, env, ctx) {
           const rateT = await r2UpdateJsonWithCas(env, `security/rate/events_ticket/${ipHashT}.json`, () => ({ windowStartMs: nowT, count: 0 }), (cur) => {
             const ws = Number(cur?.windowStartMs || 0);
             const cnt = nowT - ws >= 5 * 60 * 1000 ? 0 : Number(cur?.count || 0);
-            if (cnt >= 45) return { abort: true, result: { limited: true } };
+            if (cnt >= 90) return { abort: true, result: { limited: true } };
             return { data: { windowStartMs: cnt ? ws : nowT, count: cnt + 1 }, result: { limited: false } };
           }).catch(() => ({ limited: false }));
           if (rateT?.limited) {
@@ -4518,10 +4519,10 @@ ${JSON.stringify(sourceOnly)}`;
             try { controller.enqueue(encoder.encode(txt)); } catch (_) {}
           };
           try {
-            sendRaw('retry: 1500\n\n');
+            sendRaw('retry: 4000\n\n');
             let cursorTs = initialSince;
             let lastSentSig = '';
-            const maxTicks = onceOnly ? 1 : 13;
+            const maxTicks = onceOnly ? 1 : 14;
 
             for (let tick = 0; tick < maxTicks; tick++) {
               if (request.signal && request.signal.aborted) break;
@@ -4556,15 +4557,12 @@ ${JSON.stringify(sourceOnly)}`;
                   serverTime: nowMs
                 });
                 sendRaw(`id: ${cursorTs || nowMs}\nevent: sync\ndata: ${frameData}\n\n`);
-              } else if (tick % 5 === 0) {
-                if (peerId) {
-                  await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {}).catch(() => null);
-                }
+              } else if (tick % 4 === 0) {
                 sendRaw(`: keepalive ${nowMs}\n\n`);
               }
 
               if (onceOnly || tick === maxTicks - 1) break;
-              await new Promise((r) => setTimeout(r, 1500));
+              await new Promise((r) => setTimeout(r, 3000));
             }
           } catch (err) {
             sendRaw(`event: error\ndata: ${JSON.stringify({ error: err?.message || 'sse_error' })}\n\n`);

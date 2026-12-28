@@ -6194,6 +6194,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         room: pairedRoom,
         expiresAtMs: Number(result.expiresAtMs || 0)
       });
+      if (typeof resetBmApiCircuitBreaker === 'function') resetBmApiCircuitBreaker();
       roomCode = pairedRoom;
       safeSetLocalStorage('fc_room_code', pairedRoom);
       const chatRoomEl = document.getElementById('fc-bm-room-input');
@@ -6236,6 +6237,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       });
       const createResult = await createResponse.json().catch(() => null);
       if (!createResponse.ok || !createResult?.success || !createResult.code) {
+        if (createResponse.status === 405 || (createResponse.ok && !createResult)) {
+          throw new Error('সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)। ভোর ৬:০০ টায় কোটা রিসেট হবে।');
+        }
         throw new Error(createResult?.error || `HTTP ${createResponse.status}`);
       }
       const pairResponse = await fetch(`${PAIRING_API_BASE}?code=${encodeURIComponent(createResult.code)}`, {
@@ -6246,6 +6250,9 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
       const pairedRoom = normalizeRoomCode(pairResult?.room || '');
       const expiresAtMs = Number(pairResult?.expiresAtMs || 0);
       if (!pairResponse.ok || !pairResult?.success || !pairResult.sessionToken || pairedRoom !== room || expiresAtMs <= Date.now()) {
+        if (pairResponse.status === 405 || (pairResponse.ok && !pairResult)) {
+          throw new Error('সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)।');
+        }
         throw new Error(pairResult?.error || `HTTP ${pairResponse.status}`);
       }
       saveRoomTokenToBrowser(pairedRoom, token);
@@ -6254,6 +6261,7 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         room: pairedRoom,
         expiresAtMs
       });
+      if (typeof resetBmApiCircuitBreaker === 'function') resetBmApiCircuitBreaker();
       roomCode = pairedRoom;
       const chatRoomEl = document.getElementById('fc-bm-room-input');
       if (chatRoomEl) chatRoomEl.value = pairedRoom;
@@ -22386,9 +22394,31 @@ ${JSON.stringify(sourceOnly)}`;
     bmEventSourceRoom = '';
   }
 
+  let bmApiAuthBlockedRoom = '';
+  let bmApiQuotaBackoffUntilMs = 0;
+  let bmSseConsecutiveErrors = 0;
+  let topQueueBootstrapped = false;
+
+  function resetBmApiCircuitBreaker() {
+    bmApiAuthBlockedRoom = '';
+    bmApiQuotaBackoffUntilMs = 0;
+    bmSseConsecutiveErrors = 0;
+    if (typeof portalTableFailCount !== 'undefined') portalTableFailCount = 0;
+    if (typeof portalTableLastAttemptMs !== 'undefined') portalTableLastAttemptMs = 0;
+  }
+
+  function isBmApiPausedForRoom(targetRoom, forceRefresh = false) {
+    if (forceRefresh) return false;
+    const norm = normalizeRoomCode(targetRoom || roomCode || 'FC-101');
+    if (bmApiAuthBlockedRoom && bmApiAuthBlockedRoom === norm) return true;
+    if (Date.now() < bmApiQuotaBackoffUntilMs) return true;
+    return false;
+  }
+
   async function connectBmRoomEventStream(forceReconnect = false) {
     if (typeof EventSource === 'undefined' || document.hidden || navigator.onLine === false) return;
     const targetRoom = roomCode;
+    if (isBmApiPausedForRoom(targetRoom, false)) return;
     if (!forceReconnect && bmEventSource && bmEventSourceRoom === targetRoom && bmEventSource.readyState !== 2) {
       return;
     }
@@ -22402,12 +22432,15 @@ ${JSON.stringify(sourceOnly)}`;
       }, targetRoom);
       const ticketResult = await ticketResponse.json().catch(() => null);
       if (!ticketResponse.ok || !ticketResult?.success || !ticketResult.ticket) {
-        if (ticketResponse.status === 403) {
+        if (ticketResponse.status === 401 || ticketResponse.status === 403) {
+          bmApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
           const status = document.getElementById('fc-bm-chat-status');
           if (status) {
             status.style.color = '#92400e';
             status.textContent = `🔒 রুম ${targetRoom}: টোকেন দিয়ে এই ডিভাইস পেয়ার করুন।`;
           }
+        } else if (ticketResponse.status === 405 || ticketResponse.status === 429 || (ticketResponse.ok && !ticketResult)) {
+          bmApiQuotaBackoffUntilMs = Date.now() + 90000;
         }
         return;
       }
@@ -22424,6 +22457,8 @@ ${JSON.stringify(sourceOnly)}`;
       es.addEventListener('sync', (ev) => {
         if (targetRoom !== roomCode) return;
         bmSseLastAtMs = Date.now();
+        bmSseConsecutiveErrors = 0;
+        bmApiAuthBlockedRoom = '';
         let data = null;
         try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
         if (!data || !data.success) return;
@@ -22453,8 +22488,10 @@ ${JSON.stringify(sourceOnly)}`;
       es.onerror = () => {
         if (es.readyState === 2 && bmEventSource === es) {
           bmEventSource = null;
-          if (!document.hidden && navigator.onLine !== false) {
-            bmSseReconnectTimer = setTimeout(() => connectBmRoomEventStream(true), 2500);
+          bmSseConsecutiveErrors = Math.min(5, bmSseConsecutiveErrors + 1);
+          const delayMs = Math.min(60000, 3500 * Math.pow(2, Math.max(0, bmSseConsecutiveErrors - 1)));
+          if (!document.hidden && navigator.onLine !== false && !isBmApiPausedForRoom(targetRoom, false)) {
+            bmSseReconnectTimer = setTimeout(() => connectBmRoomEventStream(true), delayMs);
           }
         }
       };
@@ -22463,7 +22500,8 @@ ${JSON.stringify(sourceOnly)}`;
 
   async function fetchRoomMessages(forceFull = false) {
     if (document.hidden && !forceFull) return;
-    if (!forceFull && roomBootstrapped && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 7500) {
+    if (isBmApiPausedForRoom(roomCode, forceFull)) return;
+    if (!forceFull && roomBootstrapped && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 18000) {
       return;
     }
     if (roomFetchInFlight) {
@@ -22492,7 +22530,8 @@ ${JSON.stringify(sourceOnly)}`;
         const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=bookmarklet&t=${Date.now()}`;
         const er = await fetchRoomWithTimeout(edgeUrl, { cache: 'no-store' }, 8000);
         if (targetRoom !== roomCode) return;
-        if (er.status === 403) {
+        if (er.status === 401 || er.status === 403) {
+          bmApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
           const status = document.getElementById('fc-bm-chat-status');
           if (status) {
             status.style.color = '#92400e';
@@ -22500,9 +22539,18 @@ ${JSON.stringify(sourceOnly)}`;
           }
           return;
         }
+        if (er.status === 405 || er.status === 429) {
+          bmApiQuotaBackoffUntilMs = Date.now() + 90000;
+          return;
+        }
         if (er.ok) {
-          const ej = await er.json().catch(() => ({}));
+          const ej = await er.json().catch(() => null);
+          if (!ej) {
+            bmApiQuotaBackoffUntilMs = Date.now() + 90000;
+            return;
+          }
           if (ej && ej.success) {
+            bmApiAuthBlockedRoom = '';
             const clearedAt = Number(ej.meta?.cleared_at_ms || 0);
             const lastId = String(ej.meta?.last_msg_id || '');
             const syncSeq = Number(ej.meta?.sync_seq || 0);
@@ -22675,16 +22723,16 @@ ${JSON.stringify(sourceOnly)}`;
     fetchRoomMessages(true);
   }, 600);
   setInterval(() => {
-    if (document.hidden) return;
+    if (document.hidden || isBmApiPausedForRoom(roomCode, false)) return;
     const cm = document.getElementById('fc-bm-chat-modal');
     if (cm && cm.style.display === 'flex') fetchRoomMessages(false);
-  }, 2500);
+  }, 5000);
   setInterval(() => {
-    if (document.hidden) return;
-    if (bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 12000) return;
+    if (document.hidden || isBmApiPausedForRoom(roomCode, false)) return;
+    if (bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 25000) return;
     const cm = document.getElementById('fc-bm-chat-modal');
     if (!cm || cm.style.display !== 'flex') fetchRoomMessages(false);
-  }, 6000);
+  }, 15000);
 
   let lastSummaryUpdateAt = 0;
   let pendingSummaryIdleHandle = null;
@@ -24826,7 +24874,8 @@ ${JSON.stringify(sourceOnly)}`;
   let reconcilingActiveAppId = '';
   async function fetchTopQueueApplications(forceRefresh = false) {
     if (document.hidden && !forceRefresh) return;
-    if (!forceRefresh && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 11000 && topQueueApps.length > 0) {
+    if (isBmApiPausedForRoom(roomCode, forceRefresh)) return;
+    if (!forceRefresh && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 25000 && topQueueBootstrapped) {
       return;
     }
     flushPendingSubmittedApps().catch(() => {});
@@ -24887,6 +24936,8 @@ ${JSON.stringify(sourceOnly)}`;
       }
     };
     if (res && res.ok && res.json && Array.isArray(res.json.applications)) {
+      topQueueBootstrapped = true;
+      bmApiAuthBlockedRoom = '';
       topQueueConnState = { state: 'connected', statusCode: res.status || 200, message: '' };
       topQueueApps = res.json.applications;
       topQueueSummary = res.json.summary || null;
@@ -24898,7 +24949,7 @@ ${JSON.stringify(sourceOnly)}`;
       reconcileActiveLocked(topQueueApps);
       renderTopQueueBar();
       if (typeof markPortalTableIndexDirty === 'function') markPortalTableIndexDirty();
-      if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(false);
+      if (typeof enhancePortalApplicationsTable === 'function') enhancePortalApplicationsTable(false, { skipFetch: true });
       const tab0ForAuto = typeof getPortalTabPanel === 'function' ? getPortalTabPanel('0') : document.querySelector('[data-family-card-tab="0"]');
       let autoNextPending = false;
       try {
@@ -24915,12 +24966,23 @@ ${JSON.stringify(sourceOnly)}`;
       return;
     }
     if (res && (res.status === 401 || res.status === 403)) {
+      bmApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
       topQueueConnState = {
         state: 'auth_required',
         statusCode: res.status,
         message: res.json?.error || `রুম ${targetRoom}-এর টোকেন বা পেয়ার কোড প্রয়োজন।`
       };
+    } else if (res && (res.status === 405 || res.status === 429)) {
+      bmApiQuotaBackoffUntilMs = Date.now() + 90000;
+      topQueueConnState = {
+        state: 'error',
+        statusCode: res.status,
+        message: res.status === 405
+          ? 'সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)।'
+          : (res.json?.error || 'অতিরিক্ত অনুরোধ — কিছুক্ষণ পরে চেষ্টা করুন।')
+      };
     } else {
+      if (!res || (res.ok && !res.json)) bmApiQuotaBackoffUntilMs = Date.now() + 60000;
       topQueueConnState = {
         state: 'error',
         statusCode: res?.status || 0,
@@ -30606,22 +30668,40 @@ ${JSON.stringify(sourceOnly)}`;
     (document.head || document.documentElement).appendChild(st);
   }
 
+  let portalTableLastAttemptMs = 0;
+  let portalTableFailCount = 0;
+
   async function fetchPortalTableServerData(forceRefresh = false) {
     const targetRoom = normalizeRoomCode(roomCode || 'FC-101');
+    if (document.hidden && !forceRefresh) return;
+    if (isBmApiPausedForRoom(targetRoom, forceRefresh)) return;
     const now = Date.now();
-    const housesFresh = !forceRefresh && portalTableHousesCache.room === targetRoom && (now - portalTableHousesCache.fetchedAtMs) < 30000;
-    const appsFresh = !forceRefresh && portalTableAllAppsCache.room === targetRoom && (now - portalTableAllAppsCache.fetchedAtMs) < 30000;
+    const housesFresh = !forceRefresh && portalTableHousesCache.room === targetRoom && (now - portalTableHousesCache.fetchedAtMs) < 60000;
+    const appsFresh = !forceRefresh && portalTableAllAppsCache.room === targetRoom && (now - portalTableAllAppsCache.fetchedAtMs) < 60000;
     if (housesFresh && appsFresh) return;
+    if (!forceRefresh && portalTableLastAttemptMs > 0) {
+      const cooldownMs = portalTableFailCount > 0
+        ? Math.min(180000, 30000 * Math.pow(2, Math.min(3, portalTableFailCount - 1)))
+        : 30000;
+      if ((now - portalTableLastAttemptMs) < cooldownMs) return;
+    }
     if (portalTableHousesPromise) return portalTableHousesPromise;
+    portalTableLastAttemptMs = now;
 
     portalTableHousesPromise = (async () => {
+      let updatedAny = false;
+      let sawAuthError = false;
+      let sawQuotaOrHardFail = false;
       try {
         const jobs = [];
         if (!housesFresh) {
           jobs.push(
             fetchBookmarkletApi(`${HOUSES_API_BASE}?room=${encodeURIComponent(targetRoom)}&t=${Date.now()}`, { cache: 'no-store' }, targetRoom)
-              .then((r) => (r && r.ok ? r.json().catch(() => null) : null))
-              .then((j) => {
+              .then(async (r) => {
+                if (!r) { sawQuotaOrHardFail = true; return; }
+                if (r.status === 401 || r.status === 403) { sawAuthError = true; return; }
+                if (r.status === 405 || r.status === 429) { sawQuotaOrHardFail = true; return; }
+                const j = r.ok ? await r.json().catch(() => null) : null;
                 if (j && j.success) {
                   portalTableHousesCache = {
                     houses: Array.isArray(j.houses) ? j.houses : [],
@@ -30630,30 +30710,51 @@ ${JSON.stringify(sourceOnly)}`;
                     fetchedAtMs: Date.now()
                   };
                   markPortalTableIndexDirty();
+                  updatedAny = true;
+                } else {
+                  sawQuotaOrHardFail = true;
                 }
-              }).catch(() => {})
+              }).catch(() => { sawQuotaOrHardFail = true; })
           );
         }
         if (!appsFresh) {
           jobs.push(
             callAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=2000&lite=1`)
               .then((r) => {
-                if (r && r.ok && r.json && Array.isArray(r.json.applications)) {
+                if (!r) { sawQuotaOrHardFail = true; return; }
+                if (r.status === 401 || r.status === 403) { sawAuthError = true; return; }
+                if (r.status === 405 || r.status === 429) { sawQuotaOrHardFail = true; return; }
+                if (r.ok && r.json && Array.isArray(r.json.applications)) {
                   portalTableAllAppsCache = {
                     apps: r.json.applications,
                     room: targetRoom,
                     fetchedAtMs: Date.now()
                   };
                   markPortalTableIndexDirty();
+                  updatedAny = true;
+                } else {
+                  sawQuotaOrHardFail = true;
                 }
-              }).catch(() => {})
+              }).catch(() => { sawQuotaOrHardFail = true; })
           );
         }
         await Promise.all(jobs);
+        if (sawAuthError) {
+          bmApiAuthBlockedRoom = targetRoom;
+          portalTableFailCount = Math.min(4, portalTableFailCount + 1);
+        } else if (sawQuotaOrHardFail) {
+          portalTableFailCount = Math.min(4, portalTableFailCount + 1);
+          bmApiQuotaBackoffUntilMs = Date.now() + 60000;
+        } else if (updatedAny) {
+          portalTableFailCount = 0;
+          bmApiAuthBlockedRoom = '';
+        }
       } finally {
         portalTableHousesPromise = null;
       }
-      enhancePortalApplicationsTable(true);
+      if (updatedAny) {
+        enhancePortalApplicationsTable(true, { skipFetch: true });
+      }
     })();
     return portalTableHousesPromise;
   }
@@ -30954,14 +31055,16 @@ ${JSON.stringify(sourceOnly)}`;
     showToast(`✅ ${toBnDigits(okCount)}/${toBnDigits(targets.length)}টি আবেদন সার্ভারে সিঙ্ক সম্পন্ন হয়েছে!`);
   }
 
-  function enhancePortalApplicationsTable(forceRedraw = false) {
+  function enhancePortalApplicationsTable(forceRedraw = false, opts = {}) {
     const ctx = detectPortalListPageContext(document);
     if (!ctx || !ctx.tableEl) return false;
     ensurePortalTableStyles();
     portalTableLastContext = ctx;
 
-    // Trigger non-blocking background fetch of houses + full 2000-app index if stale
-    fetchPortalTableServerData(false).catch(() => {});
+    // Trigger non-blocking background fetch of houses + full 2000-app index only when not already called from fetch callback
+    if (!opts || !opts.skipFetch) {
+      fetchPortalTableServerData(false).catch(() => {});
+    }
 
     const { tableEl, wrapEl, listType } = ctx;
     const colMap = buildPortalTableColumnMap(tableEl);
@@ -31085,6 +31188,7 @@ ${JSON.stringify(sourceOnly)}`;
         if (!bAct) return;
         const a = bAct.getAttribute('data-fc-tbl-bar-act');
         if (a === 'refresh') {
+          resetBmApiCircuitBreaker();
           showToast('🔄 সার্ভার থেকে সব আবেদন ও লোকেশন রিফ্রেশ হচ্ছে...');
           fetchPortalTableServerData(true);
           fetchTopQueueApplications(true);
@@ -31214,9 +31318,9 @@ ${JSON.stringify(sourceOnly)}`;
   renderTopQueueBar();
   hydrateBmBrowserStorageOnBoot();
   fetchTopQueueApplications(true);
-  setInterval(() => fetchTopQueueApplications(false), 10000);
+  setInterval(() => fetchTopQueueApplications(false), 20000);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) fetchTopQueueApplications(true);
+    if (!document.hidden && !isBmApiPausedForRoom(roomCode, false)) fetchTopQueueApplications(true);
   });
   window.addEventListener('online', () => {
     flushPendingSubmittedApps().then(() => fetchTopQueueApplications(true));

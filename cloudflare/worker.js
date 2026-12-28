@@ -5,8 +5,8 @@ const PRIMARY_ORIGIN = 'https://familycard-10n.pages.dev';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': 'https://familycard-10n.pages.dev',
-  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-device-session, x-fc-room, x-fc-client, x-admin-token, x-migrate-secret',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-device-session, x-fc-room, x-fc-client, x-admin-token, x-admin-session, x-migrate-secret',
   'Access-Control-Max-Age': '86400',
   'Vary': 'Origin'
 };
@@ -71,22 +71,244 @@ const R2_HOUSES_INDEX_KEY = 'indexes/houses_compact.json';
 const R2_APPS_INDEX_KEY = 'indexes/apps_summary.json';
 const R2_TIMERS_RECENT_KEY = 'indexes/timers_recent.json';
 const R2_LOGS_RECENT_KEY = 'indexes/logs_recent.json';
+const R2_ADMIN_CONFIG_KEY = 'admin/remote_config.json';
+const R2_ADMIN_ROOM_TOKENS_KEY = 'admin/room_tokens.json';
+const R2_ADMIN_AUDIT_LOG_KEY = 'admin/audit_log.json';
 
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
 const DEVICE_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const ADMIN_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 const EVENT_TICKET_TTL_MS = 60 * 1000;
 let _lastAuthArtifactSweepMs = 0;
 
-async function sweepExpiredR2AuthArtifacts(env) {
+const _adminConfigBucketCache = new WeakMap();
+const _adminRoomRegBucketCache = new WeakMap();
+
+function defaultAdminRemoteConfig() {
+  return {
+    configVer: 1,
+    updatedAtMs: 0,
+    updatedBy: 'system',
+    surfaces: {
+      web: true,
+      clone: true,
+      bookmarklet: true,
+      extension: true
+    },
+    maintenanceMessage: 'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পরে চেষ্টা করুন।',
+    announcement: {
+      enabled: false,
+      level: 'info',
+      title: '',
+      text: '',
+      updatedAtMs: 0
+    },
+    features: {
+      ocrEnabled: true,
+      autoPilot: true,
+      aiSupervisor: true,
+      nearbyRadar: true,
+      csvExport: true,
+      autoDraftCloud: true,
+      allowNewSubmissions: true
+    },
+    ai: {
+      defaultProvider: 'economy',
+      defaultGeminiModel: 'gemini-3.1-flash-lite',
+      forceProvider: false,
+      serverOcrEnabled: true,
+      maxOcrPerHour: 60
+    },
+    defaults: {
+      division: '',
+      district: '',
+      upazila: '',
+      union: '',
+      ward: '',
+      villages: []
+    },
+    versions: {
+      minBookmarkletVersion: '',
+      minCloneVersion: ''
+    }
+  };
+}
+
+function sanitizeAdminRemoteConfig(raw = {}, prev = null) {
+  const base = prev ? { ...defaultAdminRemoteConfig(), ...prev } : defaultAdminRemoteConfig();
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const surfacesSrc = src.surfaces && typeof src.surfaces === 'object' ? src.surfaces : {};
+  const annSrc = src.announcement && typeof src.announcement === 'object' ? src.announcement : {};
+  const featSrc = src.features && typeof src.features === 'object' ? src.features : {};
+  const aiSrc = src.ai && typeof src.ai === 'object' ? src.ai : {};
+  const defSrc = src.defaults && typeof src.defaults === 'object' ? src.defaults : {};
+  const verSrc = src.versions && typeof src.versions === 'object' ? src.versions : {};
+  const allowedProviders = ['economy', 'gemini', 'gemini_lite', 'gemini_free', 'deepseek', 'auto'];
+  const allowedLevels = ['info', 'warning', 'urgent', 'success'];
+  const rawVillages = Array.isArray(defSrc.villages)
+    ? defSrc.villages
+    : (typeof defSrc.villages === 'string' ? defSrc.villages.split(/[\n,]+/) : (base.defaults?.villages || []));
+  const villages = Array.from(new Set(rawVillages.map((v) => String(v || '').trim().slice(0, 80)).filter(Boolean))).slice(0, 120);
+  const maxOcr = Math.min(500, Math.max(5, Math.round(Number(aiSrc.maxOcrPerHour ?? base.ai?.maxOcrPerHour ?? 60) || 60)));
+  return {
+    configVer: Math.max(1, Number(src.configVer ?? base.configVer ?? 1) || 1),
+    updatedAtMs: Number(src.updatedAtMs ?? base.updatedAtMs ?? 0) || 0,
+    updatedBy: String(src.updatedBy ?? base.updatedBy ?? 'admin').slice(0, 64),
+    surfaces: {
+      web: surfacesSrc.web !== undefined ? Boolean(surfacesSrc.web) : Boolean(base.surfaces.web),
+      clone: surfacesSrc.clone !== undefined ? Boolean(surfacesSrc.clone) : Boolean(base.surfaces.clone),
+      bookmarklet: surfacesSrc.bookmarklet !== undefined ? Boolean(surfacesSrc.bookmarklet) : Boolean(base.surfaces.bookmarklet),
+      extension: surfacesSrc.extension !== undefined ? Boolean(surfacesSrc.extension) : Boolean(base.surfaces.extension)
+    },
+    maintenanceMessage: String(src.maintenanceMessage ?? base.maintenanceMessage ?? '').trim().slice(0, 500) || defaultAdminRemoteConfig().maintenanceMessage,
+    announcement: {
+      enabled: annSrc.enabled !== undefined ? Boolean(annSrc.enabled) : Boolean(base.announcement.enabled),
+      level: allowedLevels.includes(annSrc.level) ? annSrc.level : (allowedLevels.includes(base.announcement.level) ? base.announcement.level : 'info'),
+      title: String(annSrc.title ?? base.announcement.title ?? '').trim().slice(0, 120),
+      text: String(annSrc.text ?? base.announcement.text ?? '').trim().slice(0, 600),
+      updatedAtMs: Number(annSrc.updatedAtMs ?? base.announcement.updatedAtMs ?? 0) || 0
+    },
+    features: {
+      ocrEnabled: featSrc.ocrEnabled !== undefined ? Boolean(featSrc.ocrEnabled) : Boolean(base.features.ocrEnabled),
+      autoPilot: featSrc.autoPilot !== undefined ? Boolean(featSrc.autoPilot) : Boolean(base.features.autoPilot),
+      aiSupervisor: featSrc.aiSupervisor !== undefined ? Boolean(featSrc.aiSupervisor) : Boolean(base.features.aiSupervisor),
+      nearbyRadar: featSrc.nearbyRadar !== undefined ? Boolean(featSrc.nearbyRadar) : Boolean(base.features.nearbyRadar),
+      csvExport: featSrc.csvExport !== undefined ? Boolean(featSrc.csvExport) : Boolean(base.features.csvExport),
+      autoDraftCloud: featSrc.autoDraftCloud !== undefined ? Boolean(featSrc.autoDraftCloud) : Boolean(base.features.autoDraftCloud),
+      allowNewSubmissions: featSrc.allowNewSubmissions !== undefined ? Boolean(featSrc.allowNewSubmissions) : Boolean(base.features.allowNewSubmissions)
+    },
+    ai: {
+      defaultProvider: allowedProviders.includes(aiSrc.defaultProvider) ? aiSrc.defaultProvider : (base.ai.defaultProvider || 'economy'),
+      defaultGeminiModel: String(aiSrc.defaultGeminiModel ?? base.ai.defaultGeminiModel ?? 'gemini-3.1-flash-lite').trim().slice(0, 64) || 'gemini-3.1-flash-lite',
+      forceProvider: aiSrc.forceProvider !== undefined ? Boolean(aiSrc.forceProvider) : Boolean(base.ai.forceProvider),
+      serverOcrEnabled: aiSrc.serverOcrEnabled !== undefined ? Boolean(aiSrc.serverOcrEnabled) : Boolean(base.ai.serverOcrEnabled),
+      maxOcrPerHour: maxOcr
+    },
+    defaults: {
+      division: String(defSrc.division ?? base.defaults.division ?? '').trim().slice(0, 80),
+      district: String(defSrc.district ?? base.defaults.district ?? '').trim().slice(0, 80),
+      upazila: String(defSrc.upazila ?? base.defaults.upazila ?? '').trim().slice(0, 80),
+      union: String(defSrc.union ?? base.defaults.union ?? '').trim().slice(0, 80),
+      ward: String(defSrc.ward ?? base.defaults.ward ?? '').trim().slice(0, 40),
+      villages
+    },
+    versions: {
+      minBookmarkletVersion: String(verSrc.minBookmarkletVersion ?? base.versions.minBookmarkletVersion ?? '').trim().slice(0, 32),
+      minCloneVersion: String(verSrc.minCloneVersion ?? base.versions.minCloneVersion ?? '').trim().slice(0, 32)
+    }
+  };
+}
+
+async function readAdminRemoteConfig(env, opts = {}) {
+  const bucket = env && env.FC_MEDIA;
   const now = Date.now();
-  if ((now - _lastAuthArtifactSweepMs) < 30 * 60 * 1000) return 0;
+  if (!opts.bypassCache && bucket && _adminConfigBucketCache.has(bucket)) {
+    const cached = _adminConfigBucketCache.get(bucket);
+    if (cached && (now - cached.atMs) < 5000) return cached.data;
+  }
+  try {
+    const raw = await r2ReadJson(env, R2_ADMIN_CONFIG_KEY, null);
+    const data = sanitizeAdminRemoteConfig(raw || {});
+    if (bucket) _adminConfigBucketCache.set(bucket, { atMs: now, data });
+    return data;
+  } catch (_) {
+    return defaultAdminRemoteConfig();
+  }
+}
+
+async function writeAdminRemoteConfig(env, nextRaw, updatedBy = 'admin') {
+  const now = Date.now();
+  const res = await r2UpdateJsonWithCas(env, R2_ADMIN_CONFIG_KEY, () => defaultAdminRemoteConfig(), (cur) => {
+    const prev = sanitizeAdminRemoteConfig(cur || {});
+    const merged = sanitizeAdminRemoteConfig(nextRaw, prev);
+    merged.configVer = Math.max(prev.configVer + 1, now);
+    merged.updatedAtMs = now;
+    merged.updatedBy = String(updatedBy || 'admin').slice(0, 64);
+    return { data: merged, result: { ok: true, config: merged } };
+  });
+  const saved = res?.config || sanitizeAdminRemoteConfig(nextRaw);
+  if (env && env.FC_MEDIA) _adminConfigBucketCache.set(env.FC_MEDIA, { atMs: now, data: saved });
+  return saved;
+}
+
+async function readAdminRoomRegistry(env, opts = {}) {
+  const bucket = env && env.FC_MEDIA;
+  const now = Date.now();
+  if (!opts.bypassCache && bucket && _adminRoomRegBucketCache.has(bucket)) {
+    const cached = _adminRoomRegBucketCache.get(bucket);
+    if (cached && (now - cached.atMs) < 5000) return cached.data;
+  }
+  try {
+    const doc = await r2ReadJson(env, R2_ADMIN_ROOM_TOKENS_KEY, () => ({ rooms: {} }));
+    const rooms = (doc && doc.rooms && typeof doc.rooms === 'object' && !Array.isArray(doc.rooms)) ? doc.rooms : {};
+    const normalized = { rooms: {} };
+    for (const [k, v] of Object.entries(rooms)) {
+      if (!v || typeof v !== 'object') continue;
+      const rc = normalizeWorkerRoomCode(k);
+      normalized.rooms[rc] = {
+        label: String(v.label || '').trim().slice(0, 80),
+        paused: Boolean(v.paused),
+        tokens: Array.from(new Set((Array.isArray(v.tokens) ? v.tokens : []).map((t) => String(t || '').trim()).filter((t) => t.length >= 6))).slice(0, 20),
+        createdAtMs: Number(v.createdAtMs || 0),
+        updatedAtMs: Number(v.updatedAtMs || 0)
+      };
+    }
+    if (bucket) _adminRoomRegBucketCache.set(bucket, { atMs: now, data: normalized });
+    return normalized;
+  } catch (_) {
+    return { rooms: {} };
+  }
+}
+
+async function getEffectiveRoomAuthInfo(env, roomCode) {
+  const rc = normalizeWorkerRoomCode(roomCode);
+  const envMap = parseWorkerRoomTokenMap(env.FC_COLLECTOR_ROOM_TOKENS);
+  const envTokens = envMap.get(rc) ? Array.from(envMap.get(rc)) : [];
+  const reg = await readAdminRoomRegistry(env);
+  const regEntry = reg.rooms[rc] || null;
+  const dynamicTokens = Array.isArray(regEntry?.tokens) ? regEntry.tokens : [];
+  const tokens = new Set([...envTokens, ...dynamicTokens]);
+  return {
+    room: rc,
+    tokens,
+    envTokenCount: envTokens.length,
+    dynamicTokenCount: dynamicTokens.length,
+    paused: Boolean(regEntry?.paused),
+    label: String(regEntry?.label || '')
+  };
+}
+
+async function appendAdminAuditLog(env, entry = {}) {
+  try {
+    const now = Date.now();
+    const rec = {
+      id: `aud_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      ts: now,
+      iso: new Date(now).toISOString(),
+      action: String(entry.action || 'admin_action').slice(0, 64),
+      target: String(entry.target || '').slice(0, 120),
+      detail: String(entry.detail || '').slice(0, 400),
+      actor: String(entry.actor || 'admin').slice(0, 64)
+    };
+    await r2UpdateJsonWithCas(env, R2_ADMIN_AUDIT_LOG_KEY, () => ({ logs: [] }), (cur) => {
+      const prev = Array.isArray(cur?.logs) ? cur.logs : [];
+      return { data: { logs: [rec, ...prev].slice(0, 250) }, result: { ok: true } };
+    }, 4);
+  } catch (_) {}
+}
+
+async function sweepExpiredR2AuthArtifacts(env, opts = {}) {
+  const now = Date.now();
+  const force = Boolean(opts && opts.force);
+  if (!force && (now - _lastAuthArtifactSweepMs) < 30 * 60 * 1000) return 0;
   _lastAuthArtifactSweepMs = now;
   let deleted = 0;
   try {
     const bucket = getMediaBucket(env);
     if (typeof bucket.list !== 'function' || typeof bucket.delete !== 'function') return 0;
-    for (const prefix of ['auth/event-tickets/', 'pairing/', 'auth/sessions/']) {
-      const listing = await bucket.list({ prefix, limit: 40 }).catch(() => null);
+    const limit = force ? 200 : 40;
+    for (const prefix of ['auth/event-tickets/', 'pairing/', 'auth/sessions/', 'auth/admin-sessions/']) {
+      const listing = await bucket.list({ prefix, limit }).catch(() => null);
       const objs = Array.isArray(listing?.objects) ? listing.objects : [];
       for (const obj of objs) {
         if (!obj?.key) continue;
@@ -271,7 +493,8 @@ const WORKER_SILENT_SIGNAL_TYPES = new Set([
   'survey_timer_ended',
   'application_queued',
   'application_status',
-  'collector_access'
+  'collector_access',
+  'remote_config_updated'
 ]);
 
 function compactWorkerRoomMessages(msgs = [], maxChat = 140, maxSignals = 40) {
@@ -293,7 +516,7 @@ function normalizeWorkerRoomMsg(raw = {}, fallbackRoom = 'FC-101', opts = {}) {
   const rawTs = Number(raw.ts) > 0 ? Number(raw.ts) : nowMs;
   const ts = opts.useServerTs ? nowMs : rawTs;
   const room = normalizeWorkerRoomCode(raw.room || fallbackRoom);
-  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status', 'collector_access'].includes(raw.type) ? raw.type : 'text';
+  const type = ['text', 'nid_data', 'summary', 'system', 'survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status', 'collector_access', 'remote_config_updated'].includes(raw.type) ? raw.type : 'text';
   const id = String(raw.id || makeWorkerRoomMsgId(ts)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || makeWorkerRoomMsgId(ts);
   let payload = raw.payload || null;
   if (!payload && raw.payloadJson && typeof raw.payloadJson === 'string') {
@@ -351,7 +574,8 @@ function defaultRoomMeta(room) {
     apps_ver: 0,
     houses_ver: 0,
     timers_ver: 0,
-    collectors_ver: 0
+    collectors_ver: 0,
+    config_ver: 0
   };
 }
 
@@ -369,7 +593,8 @@ function formatWorkerRoomMeta(room, mf = {}) {
     apps_ver: Number(mf.apps_ver || 0),
     houses_ver: Number(mf.houses_ver || 0),
     timers_ver: Number(mf.timers_ver || 0),
-    collectors_ver: Number(mf.collectors_ver || 0)
+    collectors_ver: Number(mf.collectors_ver || 0),
+    config_ver: Number(mf.config_ver || 0)
   };
 }
 
@@ -3402,6 +3627,7 @@ async function handleWorkerFetch(request, env, ctx) {
     let authIsAdmin = false;
     let authMethod = '';
     let authSessionHash = '';
+    let authAdminSessionHash = '';
     let authSessionCollector = '';
     let authSessionScopes = [];
 
@@ -3436,14 +3662,16 @@ async function handleWorkerFetch(request, env, ctx) {
     }
 
     // Default-deny ALL /api/* routes (including /api/info): every server API requires a room-scoped session/token or admin token
-    // Only GET /api/pairing-code?code=... (single-use 12-char pairing code exchange) is allowed to bootstrap a room session
+    // Only GET /api/pairing-code?code=... (single-use 12-char pairing code exchange) and POST /api/admin/login (verifies FC_ADMIN_TOKEN itself) bypass pre-auth
     if (path.startsWith('/api/')) {
       const isPairingExchange = path === '/api/pairing-code' && request.method === 'GET';
+      const isAdminLogin = path === '/api/admin/login' && request.method === 'POST';
       const adminToken = String(env.FC_ADMIN_TOKEN || '').trim();
       const suppliedAdmin = String(request.headers.get('x-admin-token') || '').trim();
+      const suppliedAdminSession = String(request.headers.get('x-admin-session') || '').trim();
       let supplied = String(request.headers.get('x-device-session') || request.headers.get('x-collector-token') || '').trim();
       let authBody = {};
-      if (!supplied && ['POST', 'PATCH', 'DELETE'].includes(request.method)) {
+      if (!supplied && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(request.method)) {
         try {
           authBody = await request.clone().json();
         } catch (_) {}
@@ -3470,18 +3698,37 @@ async function handleWorkerFetch(request, env, ctx) {
               ? 'ocr'
               : 'room';
       authIsAdmin = Boolean(adminToken && suppliedAdmin && await timingSafeEqualStr(suppliedAdmin, adminToken));
+      if (!authIsAdmin && suppliedAdminSession) {
+        try {
+          const admHash = await hashWorkerDeviceSessionToken(suppliedAdminSession);
+          const admSess = await r2ReadJson(env, `auth/admin-sessions/${admHash}.json`, null);
+          if (admSess && admSess.isAdmin === true && Number(admSess.expiresAtMs || 0) > Date.now()) {
+            authIsAdmin = true;
+            authMethod = 'admin_session';
+            authAdminSessionHash = admHash;
+          }
+        } catch (_) {}
+      }
       const localDevelopmentAllowed = String(env.FC_ALLOW_UNAUTHENTICATED_LOCAL_DEV || '').toLowerCase() === 'true'
         && String(env.FC_ENVIRONMENT || '').toLowerCase() === 'development';
       let authorized = false;
       if (isPairingExchange) { authorized = true; authMethod = 'pairing_exchange'; }
-      else if (authIsAdmin) { authorized = true; authMethod = 'admin'; }
+      else if (isAdminLogin) { authorized = true; authMethod = 'admin_login'; }
+      else if (authIsAdmin) { authorized = true; if (!authMethod) authMethod = 'admin'; }
       else if (localDevelopmentAllowed) { authorized = true; authMethod = 'local_dev'; }
+      const isLogoutPath = path === '/api/auth/logout';
       if (!authorized && supplied && authRoom) {
+        const roomAuthInfo = await getEffectiveRoomAuthInfo(env, authRoom);
+        if (roomAuthInfo.paused && !isLogoutPath) {
+          return Response.json(
+            { success: false, roomPaused: true, error: `রুম "${authRoom}" অ্যাডমিন কর্তৃক সাময়িকভাবে স্থগিত করা হয়েছে।` },
+            { status: 403, headers: CORS_HEADERS }
+          );
+        }
         if (request.headers.get('x-device-session')) {
           try {
             const tokenHash = await hashWorkerDeviceSessionToken(supplied);
             const session = await r2ReadJson(env, `auth/sessions/${tokenHash}.json`, null);
-            const isLogoutPath = path === '/api/auth/logout';
             const baseValid = Boolean(
               session
               && normalizeWorkerRoomCode(session.room) === authRoom
@@ -3518,8 +3765,8 @@ async function handleWorkerFetch(request, env, ctx) {
             authorized = false;
           }
         } else {
-          const roomTokens = parseWorkerRoomTokenMap(env.FC_COLLECTOR_ROOM_TOKENS).get(authRoom);
-          if (roomTokens) {
+          const roomTokens = roomAuthInfo.tokens;
+          if (roomTokens && roomTokens.size > 0) {
             for (const candidateTok of roomTokens) {
               if (await timingSafeEqualStr(supplied, candidateTok)) {
                 authorized = true;
@@ -3532,6 +3779,13 @@ async function handleWorkerFetch(request, env, ctx) {
       }
       if (!authorized && path === '/api/events' && request.method === 'GET' && url.searchParams.get('ticket') && authRoom) {
         try {
+          const roomAuthInfo = await getEffectiveRoomAuthInfo(env, authRoom);
+          if (roomAuthInfo.paused) {
+            return Response.json(
+              { success: false, roomPaused: true, error: `রুম "${authRoom}" অ্যাডমিন কর্তৃক সাময়িকভাবে স্থগিত করা হয়েছে।` },
+              { status: 403, headers: CORS_HEADERS }
+            );
+          }
           const ticketHash = await hashWorkerDeviceSessionToken(url.searchParams.get('ticket'));
           const ticketKey = `auth/event-tickets/${ticketHash}.json`;
           const ticket = await r2ReadWithEtag(env, ticketKey, null);
@@ -3565,6 +3819,9 @@ async function handleWorkerFetch(request, env, ctx) {
       }
       if (path === '/api/error-logs' && !authIsAdmin) {
         return Response.json({ success: false, error: 'Admin access is required.' }, { status: 403, headers: CORS_HEADERS });
+      }
+      if (path.startsWith('/api/admin/') && !isAdminLogin && !authIsAdmin) {
+        return Response.json({ success: false, error: 'অ্যাডমিন অ্যাক্সেস প্রয়োজন।' }, { status: 403, headers: CORS_HEADERS });
       }
     }
 
@@ -3667,13 +3924,21 @@ async function handleWorkerFetch(request, env, ctx) {
             { status: 400, headers: CORS_HEADERS }
           );
         }
+        const ocrRemoteCfg = await readAdminRemoteConfig(env);
+        if (!authIsAdmin && (ocrRemoteCfg.ai?.serverOcrEnabled === false || ocrRemoteCfg.features?.ocrEnabled === false)) {
+          return Response.json(
+            { success: false, error: 'সার্ভার OCR সাময়িকভাবে অ্যাডমিন কর্তৃক বন্ধ রাখা হয়েছে।' },
+            { status: 503, headers: CORS_HEADERS }
+          );
+        }
+        const ocrHourlyLimit = Math.min(500, Math.max(5, Number(ocrRemoteCfg.ai?.maxOcrPerHour || 60)));
         const ocrIpHash = await hashWorkerDeviceSessionToken(String(request.headers.get('CF-Connecting-IP') || 'unknown'));
         const ocrRateKey = `security/rate/ocr/${authRoom}/${ocrIpHash}.json`;
         const ocrNow = Date.now();
         const ocrRate = await r2UpdateJsonWithCas(env, ocrRateKey, () => ({ windowStartMs: ocrNow, count: 0 }), (current) => {
           const windowStartMs = Number(current?.windowStartMs || 0);
           const count = ocrNow - windowStartMs >= 60 * 60 * 1000 ? 0 : Number(current?.count || 0);
-          if (count >= 60) return { abort: true, result: { limited: true } };
+          if (count >= ocrHourlyLimit) return { abort: true, result: { limited: true } };
           return { data: { windowStartMs: count ? windowStartMs : ocrNow, count: count + 1 }, result: { limited: false } };
         });
         if (ocrRate?.limited) {
@@ -4529,12 +4794,17 @@ ${JSON.stringify(sourceOnly)}`;
             for (let tick = 0; tick < maxTicks; tick++) {
               if (request.signal && request.signal.aborted) break;
               const nowMs = Date.now();
-              const state = await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room)).catch(() => defaultRoomState(room));
+              const [state, remoteCfg] = await Promise.all([
+                r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room)).catch(() => defaultRoomState(room)),
+                readAdminRemoteConfig(env)
+              ]);
               const meta = formatWorkerRoomMeta(room, state?.meta || {});
+              meta.config_ver = Number(remoteCfg?.configVer || 1);
+              meta.remoteConfig = remoteCfg;
               const clearedAtMs = meta.cleared_at_ms;
               if (clearedAtMs > cursorTs) cursorTs = clearedAtMs;
 
-              const sig = `${meta.sync_seq}|${meta.last_msg_id}|${meta.cleared_at_ms}|${meta.apps_ver}|${meta.houses_ver}|${meta.timers_ver}|${meta.collectors_ver}`;
+              const sig = `${meta.sync_seq}|${meta.last_msg_id}|${meta.cleared_at_ms}|${meta.apps_ver}|${meta.houses_ver}|${meta.timers_ver}|${meta.collectors_ver}|${meta.config_ver}`;
               if (tick === 0 || sig !== lastSentSig) {
                 const peers = (tick === 0 && peerId)
                   ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {})
@@ -4595,8 +4865,13 @@ ${JSON.stringify(sourceOnly)}`;
           const peerClient = String(url.searchParams.get('peerClient') || 'web').slice(0, 24);
           const nowMs = Date.now();
 
-          const state = await r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room));
+          const [state, remoteCfg] = await Promise.all([
+            r2ReadJson(env, roomStateKey(room), () => defaultRoomState(room)),
+            readAdminRemoteConfig(env)
+          ]);
           const meta = formatWorkerRoomMeta(room, state?.meta || {});
+          meta.config_ver = Number(remoteCfg?.configVer || 1);
+          meta.remoteConfig = remoteCfg;
           const clearedAtMs = meta.cleared_at_ms;
           const peers = peerId
             ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {})
@@ -5802,6 +6077,17 @@ ${JSON.stringify(sourceOnly)}`;
             }, { status: 403, headers: APP_HEADERS });
           }
 
+          if (!authIsAdmin && !STATUS_ONLY_ACTIONS.has(action)) {
+            const appRemoteCfg = await readAdminRemoteConfig(env);
+            if (appRemoteCfg.features?.allowNewSubmissions === false) {
+              return Response.json({
+                success: false,
+                submissionsPaused: true,
+                error: 'নতুন আবেদন জমা দেয়া সাময়িকভাবে অ্যাডমিন কর্তৃক বন্ধ রাখা হয়েছে।'
+              }, { status: 403, headers: APP_HEADERS });
+            }
+          }
+
           if (STATUS_ONLY_ACTIONS.has(action)) {
             const targetId = String(raw.appId || raw.app_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
             if (!targetId) {
@@ -6460,6 +6746,10 @@ ${JSON.stringify(sourceOnly)}`;
         if (now > Number(rec.expiresAtMs || 0)) {
           return Response.json({ success: false, error: 'পেয়ারিং কোডের মেয়াদ (৫ মিনিট) শেষ হয়েছে।' }, { status: 410, headers: PAIR_HEADERS });
         }
+        const pairRoomInfo = await getEffectiveRoomAuthInfo(env, rec.room);
+        if (pairRoomInfo.paused) {
+          return Response.json({ success: false, roomPaused: true, error: `রুম "${pairRoomInfo.room}" সাময়িকভাবে স্থগিত করা হয়েছে।` }, { status: 403, headers: PAIR_HEADERS });
+        }
         const consumedPut = await r2PutJson(env, pKey, { ...rec, used: true, usedAtMs: now }, {
           onlyIf: cur.etag ? { etagMatches: cur.etag } : undefined
         }).catch((err) => {
@@ -6531,11 +6821,861 @@ ${JSON.stringify(sourceOnly)}`;
       }
     }
 
+    // ==================== ADMIN CONTROL PLANE API (/api/admin/*) ====================
+    if (path.startsWith('/api/admin/')) {
+      const ADMIN_HEADERS = {
+        ...CORS_HEADERS,
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        'Pragma': 'no-cache'
+      };
+      const now = Date.now();
+
+      // Helper to collect all known rooms across env tokens, dynamic registry, R2 rooms/, and apps index
+      const buildAdminRoomRoster = async (appsListOpt = null) => {
+        const envMap = parseWorkerRoomTokenMap(env.FC_COLLECTOR_ROOM_TOKENS);
+        const reg = await readAdminRoomRegistry(env, { bypassCache: true });
+        const roomNames = new Set([...envMap.keys(), ...Object.keys(reg.rooms || {})]);
+        const bucket = getMediaBucket(env);
+        if (typeof bucket.list === 'function') {
+          const listing = await bucket.list({ prefix: 'rooms/', limit: 200 }).catch(() => null);
+          for (const obj of (listing?.objects || [])) {
+            const m = String(obj?.key || '').match(/^rooms\/([^/]+)\//);
+            if (m && m[1]) roomNames.add(normalizeWorkerRoomCode(m[1]));
+          }
+        }
+        let appsArr = appsListOpt;
+        if (!Array.isArray(appsArr)) {
+          const appIdx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} })).catch(() => ({ apps: {} }));
+          appsArr = Object.values(appIdx?.apps || {}).map((a) => parseSurveyApplicationDoc(a));
+        }
+        const appCountByRoom = {};
+        for (const a of appsArr) {
+          const rc = normalizeWorkerRoomCode(a.roomCode || 'FC-101');
+          roomNames.add(rc);
+          appCountByRoom[rc] = (appCountByRoom[rc] || 0) + 1;
+        }
+        const roomsOut = [];
+        for (const rc of Array.from(roomNames).sort()) {
+          const envToks = envMap.get(rc) ? Array.from(envMap.get(rc)) : [];
+          const regEntry = reg.rooms[rc] || {};
+          const dynToks = Array.isArray(regEntry.tokens) ? regEntry.tokens : [];
+          const [stateDoc, peersList, blockedList] = await Promise.all([
+            r2ReadJson(env, roomStateKey(rc), null).catch(() => null),
+            readWorkerRoomPeersList(rc, now, env, {}).catch(() => []),
+            getRoomBlockedCollectors(rc).catch(() => [])
+          ]);
+          const meta = stateDoc?.meta || {};
+          const lastActivityMs = Math.max(
+            Number(meta.last_msg_ts || 0),
+            Number(meta.apps_ver || 0),
+            Number(meta.houses_ver || 0),
+            Number(regEntry.updatedAtMs || 0)
+          );
+          roomsOut.push({
+            room: rc,
+            label: String(regEntry.label || ''),
+            paused: Boolean(regEntry.paused),
+            envTokenCount: envToks.length,
+            hasEnvTokens: envToks.length > 0,
+            dynamicTokens: dynToks,
+            dynamicTokenCount: dynToks.length,
+            totalTokenCount: envToks.length + dynToks.length,
+            onlinePeers: peersList.length,
+            peers: peersList,
+            blockedCollectors: blockedList,
+            appCount: appCountByRoom[rc] || 0,
+            lastActivityMs,
+            isStrayTestRoom: envToks.length === 0 && (appCountByRoom[rc] || 0) === 0 && (/^(DIAG|VERIFY|TEST|QXMW)/i.test(rc) || !regEntry.label)
+          });
+        }
+        return roomsOut;
+      };
+
+      const listActiveDeviceSessions = async () => {
+        const bucket = getMediaBucket(env);
+        if (typeof bucket.list !== 'function') return [];
+        const listing = await bucket.list({ prefix: 'auth/sessions/', limit: 200 }).catch(() => null);
+        const out = [];
+        for (const obj of (listing?.objects || [])) {
+          const key = String(obj?.key || '');
+          const m = key.match(/^auth\/sessions\/([a-f0-9]+)\.json$/i);
+          if (!m) continue;
+          const doc = await r2ReadJson(env, key, null).catch(() => null);
+          if (!doc || Number(doc.expiresAtMs || 0) <= now) continue;
+          out.push({
+            tokenHash: m[1],
+            room: normalizeWorkerRoomCode(doc.room || 'FC-101'),
+            collectorName: String(doc.collectorName || ''),
+            scopes: Array.isArray(doc.scopes) ? doc.scopes : [],
+            createdAtMs: Number(doc.createdAtMs || 0),
+            expiresAtMs: Number(doc.expiresAtMs || 0)
+          });
+        }
+        return out.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      };
+
+      // 1. Admin Login (verifies FC_ADMIN_TOKEN, rate-limited 6 tries / 15 min per IP, issues 4h session)
+      if (path === '/api/admin/login' && request.method === 'POST') {
+        const expectedAdmin = String(env.FC_ADMIN_TOKEN || '').trim();
+        if (!expectedAdmin) {
+          return Response.json({ success: false, error: 'সার্ভারে FC_ADMIN_TOKEN কনফিগার করা নেই।' }, { status: 503, headers: ADMIN_HEADERS });
+        }
+        const ipHash = await hashWorkerDeviceSessionToken(String(request.headers.get('CF-Connecting-IP') || 'unknown'));
+        const rateKey = `security/rate/admin_login/${ipHash}.json`;
+        const rateRes = await r2UpdateJsonWithCas(env, rateKey, () => ({ windowStartMs: now, count: 0 }), (cur) => {
+          const ws = Number(cur?.windowStartMs || 0);
+          const cnt = now - ws >= 15 * 60 * 1000 ? 0 : Number(cur?.count || 0);
+          if (cnt >= 6) return { abort: true, result: { limited: true } };
+          return { data: { windowStartMs: cnt ? ws : now, count: cnt + 1 }, result: { limited: false } };
+        }).catch(() => ({ limited: false }));
+        if (rateRes?.limited) {
+          return Response.json(
+            { success: false, error: 'অতিরিক্ত ভুল লগইন চেষ্টা — ১৫ মিনিট পর আবার চেষ্টা করুন।' },
+            { status: 429, headers: { ...ADMIN_HEADERS, 'Retry-After': '900' } }
+          );
+        }
+        const body = await request.json().catch(() => ({}));
+        const candidate = String(body.token || body.adminToken || request.headers.get('x-admin-token') || '').trim();
+        const valid = Boolean(candidate && await timingSafeEqualStr(candidate, expectedAdmin));
+        if (!valid) {
+          return Response.json({ success: false, error: 'ভুল অ্যাডমিন টোকেন।' }, { status: 403, headers: ADMIN_HEADERS });
+        }
+        const sessionToken = generateWorkerDeviceSessionToken();
+        const sessionHash = await hashWorkerDeviceSessionToken(sessionToken);
+        const expiresAtMs = now + ADMIN_SESSION_TTL_MS;
+        await r2PutJson(env, `auth/admin-sessions/${sessionHash}.json`, {
+          isAdmin: true,
+          createdAtMs: now,
+          expiresAtMs
+        });
+        await appendAdminAuditLog(env, { action: 'admin_login', target: 'admin_panel', detail: 'Admin session issued (4h)' });
+        const sweepP = sweepExpiredR2AuthArtifacts(env);
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(sweepP);
+        return Response.json({
+          success: true,
+          sessionToken,
+          expiresAtMs,
+          ttlSeconds: Math.round(ADMIN_SESSION_TTL_MS / 1000)
+        }, { headers: ADMIN_HEADERS });
+      }
+
+      // 2. Admin Logout
+      if (path === '/api/admin/logout' && request.method === 'POST') {
+        if (authAdminSessionHash) {
+          try { await getMediaBucket(env).delete(`auth/admin-sessions/${authAdminSessionHash}.json`); } catch (_) {}
+        }
+        await appendAdminAuditLog(env, { action: 'admin_logout', target: 'admin_panel', detail: 'Admin signed out' });
+        return Response.json({ success: true, loggedOut: true }, { headers: ADMIN_HEADERS });
+      }
+
+      // 3. Batched Overview Dashboard
+      if (path === '/api/admin/overview' && request.method === 'GET') {
+        try {
+          const [config, appIdx, houseIdx, sessions, auditDoc, bucketList] = await Promise.all([
+            readAdminRemoteConfig(env, { bypassCache: true }),
+            r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} })).catch(() => ({ apps: {} })),
+            r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} })).catch(() => ({ houses: {}, cards: {} })),
+            listActiveDeviceSessions(),
+            r2ReadJson(env, R2_ADMIN_AUDIT_LOG_KEY, () => ({ logs: [] })).catch(() => ({ logs: [] })),
+            (typeof getMediaBucket(env).list === 'function'
+              ? getMediaBucket(env).list({ prefix: 'indexes/', limit: 50 }).catch(() => null)
+              : Promise.resolve(null))
+          ]);
+          const appsArr = Object.values(appIdx?.apps || {}).map((a) => parseSurveyApplicationDoc(a));
+          const rooms = await buildAdminRoomRoster(appsArr);
+          const byStatus = { draft: 0, queued: 0, claimed: 0, submitted: 0, needs_fix: 0 };
+          const appsByRoom = {};
+          for (const a of appsArr) {
+            const st = String(a.queueStatus || 'queued');
+            byStatus[st] = (byStatus[st] || 0) + 1;
+            const rc = normalizeWorkerRoomCode(a.roomCode || 'FC-101');
+            appsByRoom[rc] = (appsByRoom[rc] || 0) + 1;
+          }
+          const rawHouses = houseIdx?.houses || {};
+          const rawCards = houseIdx?.cards || {};
+          const houseVals = Object.values(rawHouses);
+          let withGps = 0;
+          let needsCompactCount = 0;
+          for (const h of houseVals) {
+            const lat = Number(h?.lat);
+            const lng = Number(h?.lng);
+            if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) withGps++;
+            if (isRawEntryNeedingCompaction(h)) needsCompactCount++;
+          }
+          for (const c of Object.values(rawCards)) {
+            if (isRawEntryNeedingCompaction(c)) needsCompactCount++;
+          }
+          const indexObjects = (bucketList?.objects || []).map((o) => ({
+            key: o.key,
+            size: Number(o.size || 0),
+            uploaded: o.uploaded ? new Date(o.uploaded).toISOString() : ''
+          }));
+          const backupArtifacts = indexObjects.filter((o) => /\.backup/i.test(o.key));
+          const housesIndexBytes = indexObjects.find((o) => o.key === R2_HOUSES_INDEX_KEY)?.size || utf8ByteLength(JSON.stringify(houseIdx || {}));
+          const appsIndexBytes = indexObjects.find((o) => o.key === R2_APPS_INDEX_KEY)?.size || utf8ByteLength(JSON.stringify(appIdx || {}));
+          return Response.json({
+            success: true,
+            serverTime: now,
+            config,
+            rooms,
+            sessions,
+            appStats: { total: appsArr.length, byStatus, byRoom: appsByRoom },
+            houseStats: {
+              total: houseVals.length,
+              cardCount: Object.keys(rawCards).length,
+              withGps,
+              withoutGps: Math.max(0, houseVals.length - withGps),
+              needsCompactCount,
+              indexBytes: housesIndexBytes
+            },
+            r2Stats: {
+              indexes: indexObjects,
+              appsIndexBytes,
+              housesIndexBytes,
+              backupArtifacts,
+              strayTestRooms: rooms.filter((r) => r.isStrayTestRoom).map((r) => r.room)
+            },
+            envStatus: {
+              hasGeminiKey: Boolean(env.GEMINI_API_KEY),
+              hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY),
+              hasAdminToken: Boolean(env.FC_ADMIN_TOKEN),
+              hasR2Storage: Boolean(env.FC_MEDIA),
+              envRoomCount: parseWorkerRoomTokenMap(env.FC_COLLECTOR_ROOM_TOKENS).size,
+              environment: String(env.FC_ENVIRONMENT || 'production'),
+              cloneAppVersion: '3.2.0'
+            },
+            auditLogs: (Array.isArray(auditDoc?.logs) ? auditDoc.logs : []).slice(0, 30)
+          }, { headers: ADMIN_HEADERS });
+        } catch (err) {
+          return Response.json({ success: false, error: err?.message || 'Overview load failed' }, { status: 500, headers: ADMIN_HEADERS });
+        }
+      }
+
+      // 4. Remote Config (GET / PUT / POST)
+      if (path === '/api/admin/config') {
+        if (request.method === 'GET') {
+          const config = await readAdminRemoteConfig(env, { bypassCache: true });
+          return Response.json({ success: true, config }, { headers: ADMIN_HEADERS });
+        }
+        if (request.method === 'PUT' || request.method === 'POST' || request.method === 'PATCH') {
+          const body = await request.json().catch(() => ({}));
+          const payload = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+          const saved = await writeAdminRemoteConfig(env, payload, 'admin');
+          // Notify active rooms silently so SSE clients refresh config immediately
+          const rooms = await buildAdminRoomRoster([]);
+          await Promise.allSettled(
+            rooms.filter((r) => r.hasEnvTokens || r.dynamicTokenCount > 0 || r.onlinePeers > 0).slice(0, 20).map((r) =>
+              emitWorkerRoomSyncSignal(env, r.room, 'remote_config_updated', '', { configVer: saved.configVer }, {
+                senderName: 'অ্যাডমিন',
+                senderClient: 'admin',
+                senderId: 'admin_panel'
+              })
+            )
+          );
+          await appendAdminAuditLog(env, {
+            action: 'config_updated',
+            target: `v${saved.configVer}`,
+            detail: `Surfaces: web=${saved.surfaces.web}, clone=${saved.surfaces.clone}, bm=${saved.surfaces.bookmarklet}, ext=${saved.surfaces.extension}; OCR=${saved.features.ocrEnabled}/${saved.ai.serverOcrEnabled}; NewSub=${saved.features.allowNewSubmissions}`
+          });
+          return Response.json({ success: true, config: saved }, { headers: ADMIN_HEADERS });
+        }
+      }
+
+      // 5. Room & Dynamic Token Registry Management
+      if (path === '/api/admin/rooms') {
+        if (request.method === 'GET') {
+          const rooms = await buildAdminRoomRoster();
+          return Response.json({ success: true, rooms, serverTime: now }, { headers: ADMIN_HEADERS });
+        }
+        if (request.method === 'POST') {
+          const body = await request.json().catch(() => ({}));
+          const action = String(body.action || 'upsert_room').trim().toLowerCase();
+          const room = normalizeWorkerRoomCode(body.room || body.roomCode || '');
+          if (!room) {
+            return Response.json({ success: false, error: 'রুম কোড প্রয়োজন।' }, { status: 400, headers: ADMIN_HEADERS });
+          }
+
+          if (action === 'mint_pairing') {
+            const code = generateWorkerPairingCode(12);
+            const collectorName = String(body.collectorName || '').trim().slice(0, 64);
+            const pairing = {
+              room,
+              collectorName,
+              createdAtMs: now,
+              expiresAtMs: now + PAIRING_CODE_TTL_MS,
+              used: false
+            };
+            await r2PutJson(env, `pairing/${code}.json`, pairing);
+            await appendAdminAuditLog(env, { action: 'mint_pairing', target: room, detail: collectorName ? `Collector: ${collectorName}` : 'General device pairing' });
+            return Response.json({
+              success: true,
+              room,
+              code,
+              collectorName,
+              expiresAtMs: pairing.expiresAtMs,
+              pairUrl: `${PRIMARY_ORIGIN}/online-application-family-card/?pair=${code}`
+            }, { headers: ADMIN_HEADERS });
+          }
+
+          if (action === 'revoke_sessions') {
+            await r2PutJson(env, `auth/room_revocations/${room}.json`, { room, revokedBeforeMs: now });
+            const allSess = await listActiveDeviceSessions();
+            let kicked = 0;
+            for (const s of allSess) {
+              if (s.room === room) {
+                await getMediaBucket(env).delete(`auth/sessions/${s.tokenHash}.json`).catch(() => {});
+                kicked++;
+              }
+            }
+            await appendAdminAuditLog(env, { action: 'revoke_room_sessions', target: room, detail: `Kicked ${kicked} active sessions` });
+            return Response.json({ success: true, room, kicked, revokedBeforeMs: now }, { headers: ADMIN_HEADERS });
+          }
+
+          if (action === 'set_blocked_collectors') {
+            const list = Array.isArray(body.blocked) ? body.blocked : [];
+            const saved = await saveRoomBlockedCollectors(room, list);
+            await emitWorkerRoomSyncSignal(env, room, 'collector_access', `🚫 অ্যাডমিন সহকারী তালিকা আপডেট করেছেন (${saved.blocked.length} জন স্থগিত)`, { blocked: saved.blocked }, {
+              senderName: 'অ্যাডমিন',
+              senderClient: 'admin',
+              senderId: 'admin_panel'
+            }).catch(() => {});
+            await appendAdminAuditLog(env, { action: 'set_blocked_collectors', target: room, detail: saved.blocked.join(', ') || '(none)' });
+            return Response.json({ success: saved.ok, room, blocked: saved.blocked }, { headers: ADMIN_HEADERS });
+          }
+
+          let generatedToken = '';
+          const mutRes = await r2UpdateJsonWithCas(env, R2_ADMIN_ROOM_TOKENS_KEY, () => ({ rooms: {} }), (cur) => {
+            const roomsMap = { ...(cur?.rooms || {}) };
+            const prev = roomsMap[room] && typeof roomsMap[room] === 'object' ? { ...roomsMap[room] } : { label: '', paused: false, tokens: [], createdAtMs: now, updatedAtMs: now };
+            const tokens = Array.isArray(prev.tokens) ? [...prev.tokens] : [];
+
+            if (action === 'upsert_room') {
+              if (body.label !== undefined) prev.label = String(body.label || '').trim().slice(0, 80);
+              if (body.paused !== undefined) prev.paused = Boolean(body.paused);
+              const initTok = String(body.token || '').trim();
+              if (initTok && initTok.length >= 6 && !tokens.includes(initTok)) tokens.push(initTok);
+              if (body.generateToken === true) {
+                generatedToken = `FC_${room}_${generateWorkerPairingCode(12)}`;
+                tokens.push(generatedToken);
+              }
+            } else if (action === 'add_token') {
+              const tok = String(body.token || '').trim();
+              if (tok.length < 6) return { abort: true, status: 400, error: 'টোকেন কমপক্ষে ৬ অক্ষরের হতে হবে।' };
+              if (!tokens.includes(tok)) tokens.push(tok);
+            } else if (action === 'generate_token') {
+              generatedToken = `FC_${room}_${generateWorkerPairingCode(12)}`;
+              tokens.push(generatedToken);
+            } else if (action === 'remove_token') {
+              const tok = String(body.token || '').trim();
+              const idxT = tokens.indexOf(tok);
+              if (idxT >= 0) tokens.splice(idxT, 1);
+            } else if (action === 'toggle_pause') {
+              prev.paused = body.paused !== undefined ? Boolean(body.paused) : !prev.paused;
+            }
+            prev.tokens = Array.from(new Set(tokens)).slice(0, 20);
+            prev.updatedAtMs = now;
+            if (!prev.createdAtMs) prev.createdAtMs = now;
+            roomsMap[room] = prev;
+            return { data: { rooms: roomsMap }, result: { ok: true, entry: prev } };
+          });
+          if (mutRes?.ok === false && mutRes?.error) {
+            return Response.json({ success: false, error: mutRes.error }, { status: mutRes.status || 400, headers: ADMIN_HEADERS });
+          }
+          if (env && env.FC_MEDIA) _adminRoomRegBucketCache.delete(env.FC_MEDIA);
+          await appendAdminAuditLog(env, {
+            action: `room_${action}`,
+            target: room,
+            detail: action === 'toggle_pause' ? `paused=${Boolean(mutRes?.entry?.paused)}` : (generatedToken ? 'Generated dynamic token' : `label=${mutRes?.entry?.label || ''}`)
+          });
+          return Response.json({
+            success: true,
+            room,
+            entry: mutRes?.entry || null,
+            ...(generatedToken ? { generatedToken } : {})
+          }, { headers: ADMIN_HEADERS });
+        }
+        if (request.method === 'DELETE') {
+          const room = normalizeWorkerRoomCode(url.searchParams.get('room') || '');
+          const force = url.searchParams.get('force') === '1';
+          if (!room) {
+            return Response.json({ success: false, error: 'room কোড দিন।' }, { status: 400, headers: ADMIN_HEADERS });
+          }
+          const envMap = parseWorkerRoomTokenMap(env.FC_COLLECTOR_ROOM_TOKENS);
+          if (envMap.has(room) && !force) {
+            return Response.json({ success: false, error: 'এই রুমটি Cloudflare ENV secret-এ আছে — কেবল ডাইনামিক কনফিগ ও স্টেট মুছতে force=1 দিন।' }, { status: 409, headers: ADMIN_HEADERS });
+          }
+          await r2UpdateJsonWithCas(env, R2_ADMIN_ROOM_TOKENS_KEY, () => ({ rooms: {} }), (cur) => {
+            const roomsMap = { ...(cur?.rooms || {}) };
+            delete roomsMap[room];
+            return { data: { rooms: roomsMap }, result: { ok: true } };
+          });
+          if (env && env.FC_MEDIA) _adminRoomRegBucketCache.delete(env.FC_MEDIA);
+          const bucket = getMediaBucket(env);
+          if (typeof bucket.delete === 'function') {
+            await Promise.allSettled([
+              bucket.delete(roomStateKey(room)),
+              bucket.delete(roomPeersKey(room)),
+              bucket.delete(`collector_access/${room}.json`),
+              bucket.delete(`auth/room_revocations/${room}.json`)
+            ]);
+          }
+          await appendAdminAuditLog(env, { action: 'room_deleted', target: room, detail: force ? 'Force deleted' : 'Deleted room state & dynamic config' });
+          return Response.json({ success: true, deletedRoom: room }, { headers: ADMIN_HEADERS });
+        }
+      }
+
+      // 6. Active Sessions & Instant Device Kick
+      if (path === '/api/admin/sessions') {
+        if (request.method === 'GET') {
+          const sessions = await listActiveDeviceSessions();
+          return Response.json({ success: true, sessions, serverTime: now }, { headers: ADMIN_HEADERS });
+        }
+        if (request.method === 'DELETE') {
+          const hash = String(url.searchParams.get('hash') || '').replace(/[^a-f0-9]/gi, '');
+          const room = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
+          const all = url.searchParams.get('all') === '1';
+          const bucket = getMediaBucket(env);
+          if (hash) {
+            await bucket.delete(`auth/sessions/${hash}.json`).catch(() => {});
+            await appendAdminAuditLog(env, { action: 'kick_session', target: hash.slice(0, 12), detail: 'Single device session terminated' });
+            return Response.json({ success: true, kicked: 1, hash }, { headers: ADMIN_HEADERS });
+          }
+          if (room) {
+            await r2PutJson(env, `auth/room_revocations/${room}.json`, { room, revokedBeforeMs: now });
+            const list = await listActiveDeviceSessions();
+            let kicked = 0;
+            for (const s of list) {
+              if (s.room === room) {
+                await bucket.delete(`auth/sessions/${s.tokenHash}.json`).catch(() => {});
+                kicked++;
+              }
+            }
+            await appendAdminAuditLog(env, { action: 'revoke_room_sessions', target: room, detail: `Kicked ${kicked} devices` });
+            return Response.json({ success: true, kicked, room }, { headers: ADMIN_HEADERS });
+          }
+          if (all) {
+            const list = await listActiveDeviceSessions();
+            const touchedRooms = new Set();
+            for (const s of list) {
+              touchedRooms.add(s.room);
+              await bucket.delete(`auth/sessions/${s.tokenHash}.json`).catch(() => {});
+            }
+            for (const rc of touchedRooms) {
+              await r2PutJson(env, `auth/room_revocations/${rc}.json`, { room: rc, revokedBeforeMs: now }).catch(() => {});
+            }
+            await appendAdminAuditLog(env, { action: 'revoke_all_sessions', target: 'ALL', detail: `Kicked ${list.length} sessions across ${touchedRooms.size} rooms` });
+            return Response.json({ success: true, kicked: list.length }, { headers: ADMIN_HEADERS });
+          }
+          return Response.json({ success: false, error: 'hash, room, অথবা all=1 দিন।' }, { status: 400, headers: ADMIN_HEADERS });
+        }
+      }
+
+      // 7. Global Announcement Banner & Instant Room Broadcast
+      if (path === '/api/admin/broadcast' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const clearBanner = body.clearBanner === true;
+        const updateBanner = body.updateBanner !== false;
+        const pushToRooms = body.pushToRooms === true;
+        const level = ['info', 'warning', 'urgent', 'success'].includes(body.level) ? body.level : 'info';
+        const title = String(body.title || '').trim().slice(0, 120);
+        const text = String(body.text || '').trim().slice(0, 600);
+        const targetRoom = String(body.targetRoom || 'ALL').trim().toUpperCase();
+
+        let savedConfig = null;
+        if (updateBanner || clearBanner) {
+          const curCfg = await readAdminRemoteConfig(env, { bypassCache: true });
+          const nextAnn = clearBanner
+            ? { enabled: false, level: 'info', title: '', text: '', updatedAtMs: now }
+            : { enabled: Boolean(text || title), level, title, text, updatedAtMs: now };
+          savedConfig = await writeAdminRemoteConfig(env, { ...curCfg, announcement: nextAnn }, 'admin');
+        }
+
+        const pushedRooms = [];
+        if (pushToRooms && (text || title)) {
+          const rooms = targetRoom === 'ALL'
+            ? (await buildAdminRoomRoster([])).filter((r) => r.hasEnvTokens || r.dynamicTokenCount > 0 || r.onlinePeers > 0).map((r) => r.room)
+            : [normalizeWorkerRoomCode(targetRoom)];
+          const formattedText = `📢 ${title ? `[${title}] ` : ''}${text}`;
+          for (const rc of rooms.slice(0, 25)) {
+            const pushed = await emitWorkerRoomSyncSignal(env, rc, 'system', formattedText, {
+              adminBroadcast: true,
+              level,
+              title,
+              text
+            }, {
+              senderName: '🛡️ অ্যাডমিন',
+              senderClient: 'admin',
+              senderId: 'admin_broadcast'
+            }).catch(() => null);
+            if (pushed) pushedRooms.push(rc);
+          }
+        }
+        await appendAdminAuditLog(env, {
+          action: clearBanner ? 'clear_announcement' : 'admin_broadcast',
+          target: targetRoom,
+          detail: clearBanner ? 'Banner cleared' : `${title ? title + ': ' : ''}${text.slice(0, 140)} (pushed: ${pushedRooms.length})`
+        });
+        return Response.json({ success: true, config: savedConfig, pushedRooms }, { headers: ADMIN_HEADERS });
+      }
+
+      // 8. Cross-Room Master Applications Control
+      if (path === '/api/admin/applications') {
+        if (request.method === 'GET') {
+          const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
+          const statusFilter = String(url.searchParams.get('status') || '').trim().toLowerCase();
+          const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+          const limit = Math.min(2500, Math.max(10, Number(url.searchParams.get('limit') || 500)));
+          const idx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          let apps = Object.values(idx?.apps || {}).map((a) => parseSurveyApplicationDoc(a));
+          if (roomFilter) apps = apps.filter((a) => normalizeWorkerRoomCode(a.roomCode || 'FC-101') === roomFilter);
+          if (statusFilter && statusFilter !== 'all') apps = apps.filter((a) => String(a.queueStatus || '').toLowerCase() === statusFilter);
+          if (q) {
+            apps = apps.filter((a) => {
+              const hay = `${a.appId} ${a.applicantNameBn} ${a.applicantNameEn} ${a.canonicalDocNumber} ${a.mobileNumber} ${a.govFamilyId} ${a.collectorName} ${a.village} ${a.roomCode}`.toLowerCase();
+              return hay.includes(q);
+            });
+          }
+          apps.sort((a, b) => (Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0));
+          return Response.json({ success: true, total: apps.length, applications: apps.slice(0, limit) }, { headers: ADMIN_HEADERS });
+        }
+
+        if (request.method === 'PATCH') {
+          const body = await request.json().catch(() => ({}));
+          const targetIds = Array.isArray(body.appIds)
+            ? body.appIds.map((x) => String(x || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96)).filter(Boolean)
+            : (body.appId ? [String(body.appId).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96)] : []);
+          if (!targetIds.length) {
+            return Response.json({ success: false, error: 'appId বা appIds প্রয়োজন।' }, { status: 400, headers: ADMIN_HEADERS });
+          }
+          const allowedStatuses = new Set(['draft', 'queued', 'claimed', 'submitted', 'needs_fix']);
+          const nextStatus = body.queueStatus !== undefined ? String(body.queueStatus || '').trim().toLowerCase() : null;
+          if (nextStatus !== null && !allowedStatuses.has(nextStatus)) {
+            return Response.json({ success: false, error: 'অবৈধ queueStatus।' }, { status: 400, headers: ADMIN_HEADERS });
+          }
+          const nextRoom = body.roomCode !== undefined ? normalizeWorkerRoomCode(body.roomCode) : null;
+          const nextGovId = body.govFamilyId !== undefined ? normalizeDigits(body.govFamilyId).replace(/[^0-9A-Za-z_-]/g, '').slice(0, 64) : null;
+          const nextFixNote = body.fixNote !== undefined ? String(body.fixNote || '').trim().slice(0, 400) : null;
+          const nextClaimedBy = body.claimedBy !== undefined ? String(body.claimedBy || '').trim().slice(0, 64) : null;
+
+          const updatedIds = [];
+          const touchedRooms = new Set();
+          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+            const appsMap = { ...(idx?.apps || {}) };
+            for (const tid of targetIds) {
+              const cur = appsMap[tid];
+              if (!cur) continue;
+              const nextEntry = { ...cur, updated_at_ms: now, updatedAtMs: now };
+              if (nextStatus !== null) { nextEntry.queue_status = nextStatus; nextEntry.queueStatus = nextStatus; }
+              if (nextRoom !== null) { nextEntry.room_code = nextRoom; nextEntry.roomCode = nextRoom; }
+              if (nextGovId !== null) { nextEntry.gov_family_id = nextGovId; nextEntry.govFamilyId = nextGovId; }
+              if (nextFixNote !== null) { nextEntry.fix_note = nextFixNote; nextEntry.fixNote = nextFixNote; }
+              if (nextClaimedBy !== null) { nextEntry.claimed_by = nextClaimedBy; nextEntry.claimedBy = nextClaimedBy; }
+              appsMap[tid] = nextEntry;
+              updatedIds.push(tid);
+              touchedRooms.add(normalizeWorkerRoomCode(nextEntry.room_code || nextEntry.roomCode || 'FC-101'));
+            }
+            return { data: { apps: appsMap }, result: { ok: true } };
+          });
+
+          for (const tid of updatedIds) {
+            const fullDoc = await r2ReadJson(env, `apps/docs/${tid}.json`, null).catch(() => null);
+            if (fullDoc) {
+              const nextDoc = { ...fullDoc, updated_at_ms: now, updatedAtMs: now };
+              if (nextStatus !== null) { nextDoc.queue_status = nextStatus; nextDoc.queueStatus = nextStatus; }
+              if (nextRoom !== null) { nextDoc.room_code = nextRoom; nextDoc.roomCode = nextRoom; }
+              if (nextGovId !== null) { nextDoc.gov_family_id = nextGovId; nextDoc.govFamilyId = nextGovId; }
+              if (nextFixNote !== null) { nextDoc.fix_note = nextFixNote; nextDoc.fixNote = nextFixNote; }
+              if (nextClaimedBy !== null) { nextDoc.claimed_by = nextClaimedBy; nextDoc.claimedBy = nextClaimedBy; }
+              await r2PutJson(env, `apps/docs/${tid}.json`, nextDoc).catch(() => {});
+            }
+          }
+          for (const rc of touchedRooms) {
+            await emitWorkerRoomSyncSignal(env, rc, 'application_status', `🛡️ অ্যাডমিন ${updatedIds.length}টি আবেদন আপডেট করেছেন`, { updatedIds, updatedAtMs: now }, {
+              senderName: 'অ্যাডমিন', senderClient: 'admin', senderId: 'admin_panel'
+            }).catch(() => {});
+          }
+          await appendAdminAuditLog(env, {
+            action: 'admin_edit_applications',
+            target: updatedIds.slice(0, 3).join(', ') + (updatedIds.length > 3 ? ` (+${updatedIds.length - 3})` : ''),
+            detail: `status=${nextStatus ?? '-'}, room=${nextRoom ?? '-'}, govId=${nextGovId ?? '-'}`
+          });
+          return Response.json({ success: true, updatedCount: updatedIds.length, updatedIds }, { headers: ADMIN_HEADERS });
+        }
+
+        if (request.method === 'DELETE') {
+          const body = await request.json().catch(() => ({}));
+          const qId = url.searchParams.get('id') || url.searchParams.get('appId') || '';
+          const targetIds = Array.isArray(body.appIds)
+            ? body.appIds.map((x) => String(x || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96)).filter(Boolean)
+            : [(qId || body.appId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96)].filter(Boolean);
+          if (!targetIds.length) {
+            return Response.json({ success: false, error: 'মুছতে appId বা appIds প্রয়োজন।' }, { status: 400, headers: ADMIN_HEADERS });
+          }
+          const deletedIds = [];
+          const touchedRooms = new Set();
+          await r2UpdateJsonWithCas(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }), (idx) => {
+            const appsMap = { ...(idx?.apps || {}) };
+            for (const tid of targetIds) {
+              if (appsMap[tid]) {
+                touchedRooms.add(normalizeWorkerRoomCode(appsMap[tid].room_code || appsMap[tid].roomCode || 'FC-101'));
+                delete appsMap[tid];
+                deletedIds.push(tid);
+              }
+            }
+            return { data: { apps: appsMap }, result: { ok: true } };
+          });
+          const bucket = getMediaBucket(env);
+          if (typeof bucket.delete === 'function') {
+            for (const tid of targetIds) {
+              await Promise.allSettled([
+                bucket.delete(`apps/docs/${tid}.json`),
+                bucket.delete(`apps/media/${tid}.json`)
+              ]);
+            }
+          }
+          for (const rc of touchedRooms) {
+            await emitWorkerRoomSyncSignal(env, rc, 'application_status', `🗑️ অ্যাডমিন ${deletedIds.length}টি আবেদন মুছে ফেলেছেন`, { deletedIds, deleted: true, updatedAtMs: now }, {
+              senderName: 'অ্যাডমিন', senderClient: 'admin', senderId: 'admin_panel'
+            }).catch(() => {});
+          }
+          await appendAdminAuditLog(env, { action: 'admin_delete_applications', target: `${deletedIds.length} apps`, detail: deletedIds.slice(0, 8).join(', ') });
+          return Response.json({ success: true, deletedCount: deletedIds.length, deletedIds }, { headers: ADMIN_HEADERS });
+        }
+      }
+
+      // 9. Cross-Room Master Houses Control
+      if (path === '/api/admin/houses') {
+        if (request.method === 'GET') {
+          const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
+          const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+          const gps = String(url.searchParams.get('gps') || 'all').trim().toLowerCase();
+          const limit = Math.min(3000, Math.max(10, Number(url.searchParams.get('limit') || 500)));
+          const idx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
+          let houses = Object.entries(idx?.houses || {}).map(([id, h]) => compactSummaryEntry(id, h));
+          if (roomFilter) houses = houses.filter((h) => normalizeWorkerRoomCode(h.room_code || 'FC-101') === roomFilter);
+          if (gps === 'with') houses = houses.filter((h) => Number.isFinite(Number(h.lat)) && Number.isFinite(Number(h.lng)) && !(Number(h.lat) === 0 && Number(h.lng) === 0));
+          else if (gps === 'without') houses = houses.filter((h) => !Number.isFinite(Number(h.lat)) || !Number.isFinite(Number(h.lng)) || (Number(h.lat) === 0 && Number(h.lng) === 0));
+          if (q) {
+            houses = houses.filter((h) => `${h.docId} ${h.lady_name} ${h.nid_number} ${h.family_id} ${h.village} ${h.contact_phone} ${h.room_code} ${h.notes}`.toLowerCase().includes(q));
+          }
+          houses.sort((a, b) => (Date.parse(b.updated_at || '') || 0) - (Date.parse(a.updated_at || '') || 0));
+          return Response.json({ success: true, total: houses.length, houses: houses.slice(0, limit) }, { headers: ADMIN_HEADERS });
+        }
+
+        if (request.method === 'PATCH') {
+          const body = await request.json().catch(() => ({}));
+          const docId = String(body.docId || body.doc_id || '').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 96);
+          if (!docId) return Response.json({ success: false, error: 'docId প্রয়োজন।' }, { status: 400, headers: ADMIN_HEADERS });
+          const nowIso = new Date(now).toISOString();
+          const patch = { docId, updated_at: nowIso };
+          if (body.room_code !== undefined) patch.room_code = normalizeWorkerRoomCode(body.room_code);
+          if (body.village !== undefined) patch.village = String(body.village || '').trim().slice(0, 120);
+          if (body.notes !== undefined) patch.notes = String(body.notes || '').trim().slice(0, 600);
+          if (body.survey_status !== undefined) patch.survey_status = String(body.survey_status || '').trim().slice(0, 48);
+          if (body.lady_name !== undefined) { patch.lady_name = String(body.lady_name || '').trim().slice(0, 140); patch.primary_lady_name_bn = patch.lady_name; }
+          if (body.nid_number !== undefined) patch.nid_number = normalizeDigits(body.nid_number).replace(/[^0-9]/g, '').slice(0, 24);
+          if (body.contact_phone !== undefined) patch.contact_phone = String(body.contact_phone || '').trim().slice(0, 32);
+
+          let updatedEntry = null;
+          await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+            const houses = { ...(idx?.houses || {}) };
+            const cards = { ...(idx?.cards || {}) };
+            const merged = compactSummaryEntry(docId, { ...(houses[docId] || {}), ...patch });
+            houses[docId] = merged;
+            if (cards[docId]) cards[docId] = compactSummaryEntry(docId, { ...cards[docId], ...patch });
+            updatedEntry = merged;
+            return { data: { houses, cards }, result: { ok: true } };
+          });
+          const curDoc = await r2ReadJson(env, `houses/docs/${docId}.json`, null).catch(() => null);
+          if (curDoc) {
+            await r2PutJson(env, `houses/docs/${docId}.json`, { ...curDoc, ...patch }).catch(() => {});
+          }
+          await appendAdminAuditLog(env, { action: 'admin_edit_house', target: docId, detail: `room=${patch.room_code || '-'}, status=${patch.survey_status || '-'}` });
+          return Response.json({ success: true, house: updatedEntry }, { headers: ADMIN_HEADERS });
+        }
+
+        if (request.method === 'DELETE') {
+          const docId = String(url.searchParams.get('docId') || url.searchParams.get('id') || '').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 96);
+          if (!docId) return Response.json({ success: false, error: 'docId প্রয়োজন।' }, { status: 400, headers: ADMIN_HEADERS });
+          let touchedRoom = 'FC-101';
+          await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
+            const houses = { ...(idx?.houses || {}) };
+            const cards = { ...(idx?.cards || {}) };
+            if (houses[docId]?.room_code) touchedRoom = normalizeWorkerRoomCode(houses[docId].room_code);
+            delete houses[docId];
+            delete cards[docId];
+            return { data: { houses, cards }, result: { ok: true } };
+          });
+          const bucket = getMediaBucket(env);
+          if (typeof bucket.delete === 'function') {
+            await Promise.allSettled([
+              bucket.delete(`houses/docs/${docId}.json`),
+              bucket.delete(`cards/docs/${docId}.json`)
+            ]);
+          }
+          await emitWorkerRoomSyncSignal(env, touchedRoom, 'survey_house_saved', `🗑️ অ্যাডমিন বাড়ির রেকর্ড মুছেছেন: ${docId}`, { docId, deleted: true }, {
+            senderName: 'অ্যাডমিন', senderClient: 'admin', senderId: 'admin_panel'
+          }).catch(() => {});
+          await appendAdminAuditLog(env, { action: 'admin_delete_house', target: docId, detail: `Room ${touchedRoom}` });
+          return Response.json({ success: true, deletedId: docId }, { headers: ADMIN_HEADERS });
+        }
+      }
+
+      // 10. Telemetry, Survey Timer Analytics & Admin Audit Log
+      if (path === '/api/admin/telemetry' && request.method === 'GET') {
+        const [logsDoc, timersDoc, auditDoc] = await Promise.all([
+          r2ReadJson(env, R2_LOGS_RECENT_KEY, () => ({ logs: [] })).catch(() => ({ logs: [] })),
+          r2ReadJson(env, R2_TIMERS_RECENT_KEY, () => ({ timers: [] })).catch(() => ({ timers: [] })),
+          r2ReadJson(env, R2_ADMIN_AUDIT_LOG_KEY, () => ({ logs: [] })).catch(() => ({ logs: [] }))
+        ]);
+        const timers = Array.isArray(timersDoc?.timers) ? timersDoc.timers : [];
+        const byCol = new Map();
+        for (const t of timers) {
+          const name = String(t?.collector_name || t?.collectorName || 'অজানা').trim() || 'অজানা';
+          const dur = Math.max(0, Number(t?.duration_sec ?? t?.durationSec ?? 0) || 0);
+          const rec = byCol.get(name) || { collectorName: name, count: 0, totalSec: 0, rooms: new Set(), lastAt: '' };
+          rec.count += 1;
+          rec.totalSec += dur;
+          if (t?.room_code || t?.roomCode) rec.rooms.add(normalizeWorkerRoomCode(t.room_code || t.roomCode));
+          const tsStr = String(t?.ended_at || t?.created_at || '');
+          if (tsStr > rec.lastAt) rec.lastAt = tsStr;
+          byCol.set(name, rec);
+        }
+        const collectorLeaderboard = Array.from(byCol.values())
+          .map((c) => ({
+            collectorName: c.collectorName,
+            count: c.count,
+            totalSec: Math.round(c.totalSec),
+            avgSec: c.count ? Math.round(c.totalSec / c.count) : 0,
+            rooms: Array.from(c.rooms),
+            lastAt: c.lastAt
+          }))
+          .sort((a, b) => b.count - a.count);
+        return Response.json({
+          success: true,
+          errorLogs: (Array.isArray(logsDoc?.logs) ? logsDoc.logs : []).slice(0, 150),
+          timers: timers.slice(0, 200),
+          collectorLeaderboard,
+          auditLogs: (Array.isArray(auditDoc?.logs) ? auditDoc.logs : []).slice(0, 150)
+        }, { headers: ADMIN_HEADERS });
+      }
+
+      // 11. R2 Storage Maintenance & Disaster-Recovery Backup
+      if (path === '/api/admin/maintenance' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const action = String(body.action || '').trim().toLowerCase();
+        const bucket = getMediaBucket(env);
+
+        if (action === 'compact_houses') {
+          let beforeBytes = 0;
+          let afterBytes = 0;
+          let houseCount = 0;
+          let cardCount = 0;
+          await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (curIdx) => {
+            beforeBytes = utf8ByteLength(JSON.stringify(curIdx || {}));
+            const nextH = {};
+            const nextC = {};
+            for (const [id, h] of Object.entries(curIdx?.houses || {})) nextH[id] = compactSummaryEntry(id, h);
+            for (const [id, c] of Object.entries(curIdx?.cards || {})) nextC[id] = compactSummaryEntry(id, c);
+            houseCount = Object.keys(nextH).length;
+            cardCount = Object.keys(nextC).length;
+            const nextObj = { houses: nextH, cards: nextC };
+            afterBytes = utf8ByteLength(JSON.stringify(nextObj));
+            return { data: nextObj, result: { ok: true } };
+          }, 5);
+          const savedBytes = Math.max(0, beforeBytes - afterBytes);
+          await appendAdminAuditLog(env, { action: 'compact_houses', target: R2_HOUSES_INDEX_KEY, detail: `${Math.round(beforeBytes / 1024)}KB -> ${Math.round(afterBytes / 1024)}KB (saved ${Math.round(savedBytes / 1024)}KB)` });
+          return Response.json({ success: true, action, beforeBytes, afterBytes, savedBytes, houseCount, cardCount }, { headers: ADMIN_HEADERS });
+        }
+
+        if (action === 'sweep_auth') {
+          const deleted = await sweepExpiredR2AuthArtifacts(env, { force: true });
+          await appendAdminAuditLog(env, { action: 'sweep_auth', target: 'auth/*', detail: `Deleted ${deleted} expired auth artifacts` });
+          return Response.json({ success: true, action, deleted }, { headers: ADMIN_HEADERS });
+        }
+
+        if (action === 'delete_backup_artifacts') {
+          const deletedKeys = [];
+          let reclaimedBytes = 0;
+          if (typeof bucket.list === 'function' && typeof bucket.delete === 'function') {
+            const listing = await bucket.list({ prefix: 'indexes/', limit: 100 }).catch(() => null);
+            for (const obj of (listing?.objects || [])) {
+              if (obj?.key && /\.backup/i.test(obj.key)) {
+                await bucket.delete(obj.key).catch(() => {});
+                deletedKeys.push(obj.key);
+                reclaimedBytes += Number(obj.size || 0);
+              }
+            }
+          }
+          await appendAdminAuditLog(env, { action: 'delete_backup_artifacts', target: `${deletedKeys.length} files`, detail: `Reclaimed ${Math.round(reclaimedBytes / 1024)}KB` });
+          return Response.json({ success: true, action, deletedKeys, reclaimedBytes }, { headers: ADMIN_HEADERS });
+        }
+
+        if (action === 'delete_test_rooms') {
+          const roster = await buildAdminRoomRoster();
+          const requested = Array.isArray(body.rooms) ? new Set(body.rooms.map((r) => normalizeWorkerRoomCode(r))) : null;
+          const targets = roster.filter((r) => r.isStrayTestRoom && (!requested || requested.has(r.room)));
+          const deletedRooms = [];
+          for (const r of targets) {
+            if (typeof bucket.delete === 'function') {
+              await Promise.allSettled([
+                bucket.delete(roomStateKey(r.room)),
+                bucket.delete(roomPeersKey(r.room)),
+                bucket.delete(`collector_access/${r.room}.json`),
+                bucket.delete(`auth/room_revocations/${r.room}.json`)
+              ]);
+            }
+            deletedRooms.push(r.room);
+          }
+          if (deletedRooms.length) {
+            await r2UpdateJsonWithCas(env, R2_ADMIN_ROOM_TOKENS_KEY, () => ({ rooms: {} }), (cur) => {
+              const roomsMap = { ...(cur?.rooms || {}) };
+              for (const rc of deletedRooms) delete roomsMap[rc];
+              return { data: { rooms: roomsMap }, result: { ok: true } };
+            }).catch(() => {});
+            if (env && env.FC_MEDIA) _adminRoomRegBucketCache.delete(env.FC_MEDIA);
+          }
+          await appendAdminAuditLog(env, { action: 'delete_test_rooms', target: `${deletedRooms.length} rooms`, detail: deletedRooms.join(', ') || '(none)' });
+          return Response.json({ success: true, action, deletedRooms }, { headers: ADMIN_HEADERS });
+        }
+
+        if (action === 'clear_error_logs') {
+          await r2PutJson(env, R2_LOGS_RECENT_KEY, { logs: [] });
+          await appendAdminAuditLog(env, { action: 'clear_error_logs', target: R2_LOGS_RECENT_KEY, detail: 'Cleared all error logs' });
+          return Response.json({ success: true, action }, { headers: ADMIN_HEADERS });
+        }
+
+        if (action === 'export_snapshot') {
+          const [config, rooms, appIdx, houseIdx, timersDoc, auditDoc] = await Promise.all([
+            readAdminRemoteConfig(env, { bypassCache: true }),
+            buildAdminRoomRoster(),
+            r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} })).catch(() => ({ apps: {} })),
+            r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} })).catch(() => ({ houses: {}, cards: {} })),
+            r2ReadJson(env, R2_TIMERS_RECENT_KEY, () => ({ timers: [] })).catch(() => ({ timers: [] })),
+            r2ReadJson(env, R2_ADMIN_AUDIT_LOG_KEY, () => ({ logs: [] })).catch(() => ({ logs: [] }))
+          ]);
+          await appendAdminAuditLog(env, { action: 'export_snapshot', target: 'full_backup', detail: `Apps: ${Object.keys(appIdx?.apps || {}).length}, Houses: ${Object.keys(houseIdx?.houses || {}).length}` });
+          return Response.json({
+            success: true,
+            exportedAt: new Date(now).toISOString(),
+            config,
+            rooms: rooms.map(({ dynamicTokens, ...safe }) => safe),
+            applications: Object.values(appIdx?.apps || {}).map((a) => parseSurveyApplicationDoc(a)),
+            houses: Object.entries(houseIdx?.houses || {}).map(([id, h]) => compactSummaryEntry(id, h)),
+            timers: Array.isArray(timersDoc?.timers) ? timersDoc.timers : [],
+            auditLogs: Array.isArray(auditDoc?.logs) ? auditDoc.logs : []
+          }, { headers: ADMIN_HEADERS });
+        }
+
+        return Response.json({ success: false, error: 'অজানা maintenance action।' }, { status: 400, headers: ADMIN_HEADERS });
+      }
+
+      return Response.json({ success: false, error: 'Admin endpoint not found.' }, { status: 404, headers: ADMIN_HEADERS });
+    }
+
     // Health check endpoint (minimal public surface; secret/storage flags only exposed to authenticated admins)
     if (path === '/api/info') {
-      const infoAdminTok = String(env.FC_ADMIN_TOKEN || '').trim();
-      const infoSupAdmin = String(request.headers.get('x-admin-token') || '').trim();
-      const infoIsAdmin = Boolean(infoAdminTok && infoSupAdmin && await timingSafeEqualStr(infoSupAdmin, infoAdminTok));
+      const infoRemoteCfg = await readAdminRemoteConfig(env);
       return Response.json({
         status: 'online',
         edge: 'cloudflare-worker',
@@ -6543,7 +7683,8 @@ ${JSON.stringify(sourceOnly)}`;
         storage: 'cloudflare-r2',
         cloneAppVersion: '3.2.0',
         primaryOrigin: PRIMARY_ORIGIN,
-        ...(infoIsAdmin ? {
+        remoteConfig: infoRemoteCfg,
+        ...(authIsAdmin ? {
           hasEnvApiKey: Boolean(env.GEMINI_API_KEY),
           hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY),
           hasR2Storage: Boolean(env.FC_MEDIA)
@@ -6552,12 +7693,13 @@ ${JSON.stringify(sourceOnly)}`;
         bdtPerUsd: BDT_PER_USD,
         deepSeekPeakNow: isDeepSeekPeakUtc(),
         pricing: AI_MODEL_CATALOG,
-        features: ['room_messaging', 'cloud_room_sync', 'realtime_sse', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control', 'cloudflare_r2_storage', 'gemini_free_mode']
+        features: ['room_messaging', 'cloud_room_sync', 'realtime_sse', 'nid_data_share', 'summary_share', 'survey_timer', 'survey_applications_queue', 'collector_roster_control', 'cloudflare_r2_storage', 'gemini_free_mode', 'admin_remote_control']
       }, { headers: CORS_HEADERS });
     }
 
     let targetPath = path;
     if (path === '/' || path === '') targetPath = '/index.html';
+    else if (path === '/admin' || path === '/admin/') targetPath = '/admin/index.html';
     else if (path === '/bookmarklet' || path === '/bookmarklet/') targetPath = '/bookmarklet/index.html';
     else if (path === '/bookmarklet.min.js') targetPath = '/bookmarklet/bookmarklet.min.js';
     else if (path === '/online-application-family-card' || path === '/online-application-family-card/') targetPath = '/online-application-family-card/index.html';
@@ -6565,8 +7707,11 @@ ${JSON.stringify(sourceOnly)}`;
     const shouldNoCache = (
       path === '/' ||
       path === '' ||
+      path === '/admin' ||
+      path.startsWith('/admin/') ||
       path === '/bookmarklet' ||
       path.startsWith('/online-application-family-card') ||
+      targetPath.startsWith('/admin/') ||
       targetPath.startsWith('/bookmarklet/') ||
       targetPath.startsWith('/online-application-family-card/') ||
       targetPath === '/index.html' ||
@@ -6580,7 +7725,9 @@ ${JSON.stringify(sourceOnly)}`;
         ? '/bookmarklet/bookmarklet.min.js'
         : (path === '/bookmarklet'
           ? '/bookmarklet/'
-          : (path === '/online-application-family-card' ? '/online-application-family-card/' : (path || '/')));
+          : (path === '/admin'
+            ? '/admin/'
+            : (path === '/online-application-family-card' ? '/online-application-family-card/' : (path || '/'))));
       const assetReq = new Request(new URL(assetsPath + url.search, request.url), request);
       const assetRes = await env.ASSETS.fetch(assetReq);
       if (assetRes && assetRes.status !== 404) {

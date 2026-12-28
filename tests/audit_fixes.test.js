@@ -11550,4 +11550,184 @@ test('Cloudflare quota protection: no 403 infinite recursion, _routes.json, CORS
   assert.ok(srvSrc.includes('timingSafeEqualServerStr') && srvSrc.includes('isAllowedServerCorsOrigin'), 'server.js must use timing-safe token comparison and strict CORS allowlist');
 });
 
+test('Full /admin Control Panel: zero-trust auth, dynamic room tokens, room pause, remote config kill-switches, master CRUD, R2 maintenance & UI parity', async () => {
+  // 1. Static UI & security checks
+  const adminHtml = readRepoFile('public/admin/index.html');
+  const adminJs = readRepoFile('public/admin/app.js');
+  const adminCss = readRepoFile('public/admin/style.css');
+  assert.match(adminHtml, /id="adminLoginGate"/);
+  assert.match(adminHtml, /data-tab="overview"/);
+  assert.match(adminHtml, /data-tab="remote"/);
+  assert.match(adminHtml, /data-tab="rooms"/);
+  assert.match(adminHtml, /data-tab="sessions"/);
+  assert.match(adminHtml, /data-tab="data"/);
+  assert.match(adminHtml, /data-tab="broadcast"/);
+  assert.match(adminHtml, /data-tab="telemetry"/);
+  assert.match(adminHtml, /data-tab="maintenance"/);
+  assert.ok(adminCss.includes('.login-gate') && adminCss.includes('.rooms-grid'));
+  assert.ok(adminJs.includes('sessionStorage.setItem(SESSION_KEY') && !adminJs.includes('localStorage'), '/admin must only store short-lived admin session in sessionStorage, never localStorage');
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public/admin/app.js')], { stdio: 'pipe' });
+
+  // 2. Worker /api/admin/* end-to-end tests in sandbox with mock R2
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const modBody = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const r2 = createMockR2Bucket();
+  // Seed a bloated houses index, a backup artifact, and a stray test room to verify maintenance
+  await r2.put('indexes/houses_compact.json', JSON.stringify({
+    houses: {
+      h_1: { docId: 'h_1', lady_name: 'রাহেলা বেগম', room_code: 'FC-101', lat: 23.77, lng: 89.32, photo_data: 'data:image/jpeg;base64,' + 'A'.repeat(2500) }
+    },
+    cards: {}
+  }));
+  await r2.put('indexes/apps_summary.backup_pre_compact.json', JSON.stringify({ apps: {} }));
+  await r2.put('rooms/DIAG-99/state.json', JSON.stringify({ room: 'DIAG-99', meta: {}, peers: {}, messages: [] }));
+
+  const wCtx = createSandbox({
+    Response,
+    Request,
+    Headers,
+    AbortController,
+    fetch: async () => new Response('ok', { status: 200 }),
+  });
+  vm.runInContext(modBody, wCtx);
+
+  const env = {
+    FC_ENVIRONMENT: 'production',
+    FC_ADMIN_TOKEN: 'SUPER_ADMIN_SECRET_999',
+    FC_COLLECTOR_ROOM_TOKENS: JSON.stringify({ 'FC-101': ['ROOM_101_TOKEN'] }),
+    FC_MEDIA: r2,
+    ASSETS: { fetch: async () => new Response('<html>admin</html>', { status: 200 }) }
+  };
+  const callWorker = (u, init = {}) => wCtx.__workerExport.fetch(new Request(`https://familycard-10n.pages.dev${u}`, init), env, { waitUntil() {} });
+
+  // 2a. Default-deny /api/admin/* for unauthenticated & regular room tokens
+  assert.equal((await callWorker('/api/admin/overview')).status, 403);
+  assert.equal((await callWorker('/api/admin/overview', { headers: { 'x-fc-room': 'FC-101', 'x-collector-token': 'ROOM_101_TOKEN' } })).status, 403);
+  assert.equal((await callWorker('/api/admin/config', { method: 'PUT', headers: { 'x-fc-room': 'FC-101', 'x-collector-token': 'ROOM_101_TOKEN', 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
+
+  // 2b. Login rejects wrong token, accepts valid FC_ADMIN_TOKEN and returns 4h x-admin-session
+  const badLogin = await callWorker('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'WRONG' }) });
+  assert.equal(badLogin.status, 403);
+  const okLogin = await callWorker('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'SUPER_ADMIN_SECRET_999' }) });
+  assert.equal(okLogin.status, 200);
+  const loginJson = await okLogin.json();
+  assert.equal(loginJson.success, true);
+  assert.ok(loginJson.sessionToken && loginJson.sessionToken.length >= 32);
+  const adminHdrs = { 'x-admin-session': loginJson.sessionToken, 'Content-Type': 'application/json' };
+
+  // 2c. Overview loads cleanly with x-admin-session
+  const ovRes = await callWorker('/api/admin/overview', { headers: adminHdrs });
+  assert.equal(ovRes.status, 200);
+  const ovJson = await ovRes.json();
+  assert.equal(ovJson.success, true);
+  assert.equal(ovJson.houseStats.total, 1);
+  assert.ok(ovJson.r2Stats.backupArtifacts.some((b) => b.key.includes('backup_pre_compact')));
+
+  // 2d. Dynamic room creation + token auth + room pause enforcement
+  const createRoomRes = await callWorker('/api/admin/rooms', {
+    method: 'POST',
+    headers: adminHdrs,
+    body: JSON.stringify({ action: 'upsert_room', room: 'FC-202', label: 'Ward 2', token: 'DYN_TOK_202_SECRET' })
+  });
+  assert.equal(createRoomRes.status, 200);
+  const dynRoomPing = await callWorker('/api/room-messages?room=FC-202&metaOnly=1', {
+    headers: { 'x-fc-room': 'FC-202', 'x-collector-token': 'DYN_TOK_202_SECRET' }
+  });
+  assert.equal(dynRoomPing.status, 200);
+
+  // Pause FC-202 -> room client immediately gets 403
+  await callWorker('/api/admin/rooms', {
+    method: 'POST',
+    headers: adminHdrs,
+    body: JSON.stringify({ action: 'toggle_pause', room: 'FC-202', paused: true })
+  });
+  const pausedPing = await callWorker('/api/room-messages?room=FC-202&metaOnly=1', {
+    headers: { 'x-fc-room': 'FC-202', 'x-collector-token': 'DYN_TOK_202_SECRET' }
+  });
+  assert.equal(pausedPing.status, 403);
+  assert.equal((await pausedPing.json()).roomPaused, true);
+
+  // 2e. Remote Config save + piggyback on /api/room-messages & /api/info + server-side kill-switch enforcement
+  const cfgPut = await callWorker('/api/admin/config', {
+    method: 'PUT',
+    headers: adminHdrs,
+    body: JSON.stringify({
+      config: {
+        surfaces: { web: true, clone: true, bookmarklet: false, extension: true },
+        features: { allowNewSubmissions: false, ocrEnabled: true },
+        ai: { serverOcrEnabled: false, defaultProvider: 'gemini_free', forceProvider: true },
+        announcement: { enabled: true, level: 'warning', title: 'নোটিশ', text: 'সন্ধ্যা ৬টায় সার্ভার আপডেট' }
+      }
+    })
+  });
+  assert.equal(cfgPut.status, 200);
+  const cfgSaved = (await cfgPut.json()).config;
+  assert.equal(cfgSaved.surfaces.bookmarklet, false);
+
+  const roomMetaRes = await callWorker('/api/room-messages?room=FC-101&metaOnly=1', {
+    headers: { 'x-fc-room': 'FC-101', 'x-collector-token': 'ROOM_101_TOKEN' }
+  });
+  const roomMetaJson = await roomMetaRes.json();
+  assert.equal(roomMetaJson.meta.remoteConfig.surfaces.bookmarklet, false);
+  assert.equal(roomMetaJson.meta.remoteConfig.announcement.title, 'নোটিশ');
+
+  // Server-side kill-switch blocks non-admin new submission & server OCR
+  const blockedSub = await callWorker('/api/applications', {
+    method: 'POST',
+    headers: { 'x-fc-room': 'FC-101', 'x-collector-token': 'ROOM_101_TOKEN', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ room_code: 'FC-101', payload: { step1: { docNumber: '19901234567890123' } } })
+  });
+  assert.equal(blockedSub.status, 403);
+
+  const blockedOcr = await callWorker('/api/ocr-nid', {
+    method: 'POST',
+    headers: { 'x-fc-room': 'FC-101', 'x-collector-token': 'ROOM_101_TOKEN', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageBase64: 'AAAA' })
+  });
+  assert.equal(blockedOcr.status, 503);
+
+  // 2f. Pairing mint + single-session instant kick
+  const mintRes = await callWorker('/api/admin/rooms', {
+    method: 'POST',
+    headers: adminHdrs,
+    body: JSON.stringify({ action: 'mint_pairing', room: 'FC-101', collectorName: 'রহিম' })
+  });
+  const mintJson = await mintRes.json();
+  assert.ok(mintJson.code && mintJson.code.length === 12);
+  const exchJson = await (await callWorker(`/api/pairing-code?code=${mintJson.code}`)).json();
+  assert.ok(exchJson.sessionToken);
+  const sessListJson = await (await callWorker('/api/admin/sessions', { headers: adminHdrs })).json();
+  assert.equal(sessListJson.sessions.length, 1);
+  const targetHash = sessListJson.sessions[0].tokenHash;
+  await callWorker(`/api/admin/sessions?hash=${targetHash}`, { method: 'DELETE', headers: adminHdrs });
+  const kickedRes = await callWorker('/api/room-messages?room=FC-101&metaOnly=1', {
+    headers: { 'x-fc-room': 'FC-101', 'x-device-session': exchJson.sessionToken }
+  });
+  assert.equal(kickedRes.status, 403);
+
+  // 2g. R2 Maintenance: compact_houses, delete_backup_artifacts, delete_test_rooms
+  const compRes = await (await callWorker('/api/admin/maintenance', { method: 'POST', headers: adminHdrs, body: JSON.stringify({ action: 'compact_houses' }) })).json();
+  assert.equal(compRes.success, true);
+  assert.ok(compRes.afterBytes < compRes.beforeBytes, 'compact_houses should shrink bloated houses_compact.json');
+
+  const delBkRes = await (await callWorker('/api/admin/maintenance', { method: 'POST', headers: adminHdrs, body: JSON.stringify({ action: 'delete_backup_artifacts' }) })).json();
+  assert.ok(delBkRes.deletedKeys.includes('indexes/apps_summary.backup_pre_compact.json'));
+
+  const delTestRoomsRes = await (await callWorker('/api/admin/maintenance', { method: 'POST', headers: adminHdrs, body: JSON.stringify({ action: 'delete_test_rooms' }) })).json();
+  assert.ok(delTestRoomsRes.deletedRooms.includes('DIAG-99'));
+
+  // 2h. Admin logout invalidates x-admin-session immediately
+  const logoutRes = await callWorker('/api/admin/logout', { method: 'POST', headers: adminHdrs });
+  assert.equal(logoutRes.status, 200);
+  const afterLogoutRes = await callWorker('/api/admin/overview', { headers: adminHdrs });
+  assert.equal(afterLogoutRes.status, 403);
+
+  // 2i. All 4 clients contain remote admin config hooks
+  assert.ok(readRepoFile('app.js').includes('applyWebRemoteAdminConfig'));
+  assert.ok(readRepoFile('public/online-application-family-card/app.js').includes('applyCloneRemoteAdminConfig'));
+  assert.ok(readRepoFile('bookmarklet/bookmarklet.js').includes('applyBmRemoteAdminConfig'));
+  assert.ok(readRepoFile('extension/content.js').includes('applyExtRemoteAdminConfig'));
+});
+
+
 

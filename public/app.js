@@ -1048,8 +1048,87 @@ function renderPeersStatus(peers = [], roomCode = normalizeRoomCode(elRoomCode.v
   }
 }
 
+let _lastAppliedWebRemoteCfgVer = 0;
+
+function applyWebRemoteAdminConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object' || typeof document === 'undefined') return;
+  const ver = Number(cfg.configVer || 0);
+  if (ver > 0 && ver === _lastAppliedWebRemoteCfgVer) return;
+  _lastAppliedWebRemoteCfgVer = ver;
+  window.__fcRemoteConfig = cfg;
+
+  // 1. Surface Kill-Switch (Web App Maintenance Lock)
+  const maintId = 'fcWebAdminMaintOverlay';
+  let maintEl = document.getElementById(maintId);
+  if (cfg.surfaces && cfg.surfaces.web === false) {
+    if (!maintEl) {
+      maintEl = document.createElement('div');
+      maintEl.id = maintId;
+      maintEl.style.cssText = 'position:fixed;inset:0;z-index:999999;background:rgba(11,30,59,0.96);color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:inherit;';
+      document.body.appendChild(maintEl);
+    }
+    const msg = String(cfg.maintenanceMessage || 'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে।');
+    maintEl.innerHTML = `<div style="max-width:460px;background:#16325c;border:1.5px solid rgba(45,212,191,0.45);border-radius:18px;padding:28px 24px;box-shadow:0 24px 60px rgba(0,0,0,0.45);"><div style="font-size:40px;margin-bottom:8px;">🛠️</div><h2 style="margin:0 0 10px;font-size:21px;">সিস্টেম সাময়িকভাবে বন্ধ আছে</h2><p style="margin:0 0 18px;font-size:14.5px;color:#e2e8f0;line-height:1.6;"></p><a href="/admin/" style="display:inline-block;padding:8px 14px;border-radius:9px;background:rgba(255,255,255,0.14);color:#99f6e4;text-decoration:none;font-size:12.5px;font-weight:700;">🛡️ অ্যাডমিন লগইন</a></div>`;
+    const p = maintEl.querySelector('p');
+    if (p) p.textContent = msg;
+  } else if (maintEl) {
+    maintEl.remove();
+  }
+
+  // 2. Global Announcement Banner
+  const banId = 'fcWebAdminBanner';
+  let banEl = document.getElementById(banId);
+  const ann = cfg.announcement || {};
+  const dismissedTs = Number(sessionStorage.getItem('fc_web_ann_dismissed_ts') || 0);
+  if (ann.enabled && (ann.title || ann.text) && Number(ann.updatedAtMs || 0) !== dismissedTs) {
+    const colors = {
+      info: { bg: '#eff6ff', bd: '#93c5fd', fg: '#1e3a8a' },
+      warning: { bg: '#fffbeb', bd: '#fcd34d', fg: '#92400e' },
+      urgent: { bg: '#fef2f2', bd: '#f87171', fg: '#991b1b' },
+      success: { bg: '#f0fdf4', bd: '#86efac', fg: '#166534' }
+    }[ann.level] || { bg: '#eff6ff', bd: '#93c5fd', fg: '#1e3a8a' };
+    if (!banEl) {
+      banEl = document.createElement('div');
+      banEl.id = banId;
+      document.body.prepend(banEl);
+    }
+    banEl.style.cssText = `position:sticky;top:0;z-index:9999;background:${colors.bg};color:${colors.fg};border-bottom:2px solid ${colors.bd};padding:10px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13.5px;font-weight:700;`;
+    banEl.innerHTML = `<div><span>📢 </span><span class="fc-ann-title"></span><span class="fc-ann-body" style="font-weight:500;"></span></div><button type="button" style="border:none;background:rgba(0,0,0,0.08);color:inherit;border-radius:6px;padding:3px 9px;cursor:pointer;font-weight:800;">✕</button>`;
+    banEl.querySelector('.fc-ann-title').textContent = ann.title ? `${ann.title}: ` : '';
+    banEl.querySelector('.fc-ann-body').textContent = ann.text || '';
+    banEl.querySelector('button').onclick = () => {
+      try { sessionStorage.setItem('fc_web_ann_dismissed_ts', String(ann.updatedAtMs || Date.now())); } catch (_) {}
+      banEl.remove();
+    };
+  } else if (banEl && !ann.enabled) {
+    banEl.remove();
+  }
+
+  // 3. Feature Flags & Forced AI Policy
+  const feats = cfg.features || {};
+  const radarSec = document.getElementById('nearbyRadarSection');
+  if (radarSec) radarSec.style.display = feats.nearbyRadar === false ? 'none' : '';
+  const ocrBtn = document.getElementById('btnScanNid');
+  if (ocrBtn) ocrBtn.disabled = feats.ocrEnabled === false;
+  if (cfg.ai && cfg.ai.forceProvider) {
+    const provSel = document.getElementById('aiProviderSelect');
+    if (provSel && cfg.ai.defaultProvider) {
+      provSel.value = cfg.ai.defaultProvider;
+      provSel.disabled = true;
+    }
+    const modSel = document.getElementById('geminiModelSelect');
+    if (modSel && cfg.ai.defaultGeminiModel) {
+      modSel.value = cfg.ai.defaultGeminiModel;
+      modSel.disabled = true;
+    }
+  }
+}
+
 function reconcileServerMetaVersions(metaObj = {}, isInitial = false) {
   if (!metaObj || typeof metaObj !== 'object') return;
+  if (metaObj.remoteConfig && typeof applyWebRemoteAdminConfig === 'function') {
+    applyWebRemoteAdminConfig(metaObj.remoteConfig);
+  }
   const appsV = Number(metaObj.apps_ver || 0);
   const housesV = Number(metaObj.houses_ver || 0);
   const timersV = Number(metaObj.timers_ver || 0);

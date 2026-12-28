@@ -22362,8 +22362,85 @@ ${JSON.stringify(sourceOnly)}`;
     return isNew;
   }
 
+  let _lastAppliedBmRemoteCfgVer = 0;
+
+  function applyBmRemoteAdminConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object' || typeof document === 'undefined') return;
+    const ver = Number(cfg.configVer || 0);
+    if (ver > 0 && ver === _lastAppliedBmRemoteCfgVer) return;
+    _lastAppliedBmRemoteCfgVer = ver;
+    window.__fcRemoteConfig = cfg;
+
+    // 1. Surface Kill-Switch (Bookmarklet Pause / Maintenance)
+    const maintId = 'fc-bm-admin-maint-pill';
+    let maintEl = document.getElementById(maintId);
+    const dockEl = document.getElementById('fc-bm-dock');
+    const qBarEl = document.getElementById('fc-bm-top-queue-bar');
+    if (cfg.surfaces && cfg.surfaces.bookmarklet === false) {
+      window.__fcAdminKillSwitch = true;
+      if (dockEl) dockEl.style.display = 'none';
+      if (qBarEl) qBarEl.style.display = 'none';
+      if (!maintEl) {
+        maintEl = document.createElement('div');
+        maintEl.id = maintId;
+        maintEl.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483000;background:#991b1b;color:#fff;padding:10px 15px;border-radius:12px;font-size:12.5px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.35);max-width:340px;border:1.5px solid #fca5a5;';
+        document.body.appendChild(maintEl);
+      }
+      maintEl.textContent = `🛠️ বুকমার্কলেট স্থগিত: ${String(cfg.maintenanceMessage || 'রক্ষণাবেক্ষণ চলছে।')}`;
+    } else {
+      window.__fcAdminKillSwitch = false;
+      if (maintEl) maintEl.remove();
+      if (dockEl && dockEl.style.display === 'none') dockEl.style.display = '';
+      if (qBarEl && qBarEl.style.display === 'none') qBarEl.style.display = '';
+    }
+
+    // 2. Global Announcement Banner
+    const banId = 'fc-bm-admin-banner';
+    let banEl = document.getElementById(banId);
+    const ann = cfg.announcement || {};
+    const dismissedTs = Number(sessionStorage.getItem('fc_bm_ann_dismissed_ts') || 0);
+    if (ann.enabled && (ann.title || ann.text) && Number(ann.updatedAtMs || 0) !== dismissedTs) {
+      const colors = {
+        info: { bg: '#eff6ff', bd: '#60a5fa', fg: '#1e3a8a' },
+        warning: { bg: '#fffbeb', bd: '#f59e0b', fg: '#92400e' },
+        urgent: { bg: '#fef2f2', bd: '#ef4444', fg: '#991b1b' },
+        success: { bg: '#f0fdf4', bd: '#22c55e', fg: '#166534' }
+      }[ann.level] || { bg: '#eff6ff', bd: '#60a5fa', fg: '#1e3a8a' };
+      if (!banEl) {
+        banEl = document.createElement('div');
+        banEl.id = banId;
+        document.body.appendChild(banEl);
+      }
+      banEl.style.cssText = `position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:2147482999;background:${colors.bg};color:${colors.fg};border:1.5px solid ${colors.bd};border-radius:10px;padding:8px 14px;display:flex;align-items:center;gap:10px;font-size:12.5px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.22);max-width:92vw;`;
+      banEl.innerHTML = `<span>📢 <b class="fc-ann-t"></b><span class="fc-ann-b" style="font-weight:500;"></span></span><button type="button" style="border:none;background:rgba(0,0,0,0.1);color:inherit;border-radius:6px;padding:2px 7px;cursor:pointer;font-weight:800;">✕</button>`;
+      banEl.querySelector('.fc-ann-t').textContent = ann.title ? `${ann.title}: ` : '';
+      banEl.querySelector('.fc-ann-b').textContent = ann.text || '';
+      banEl.querySelector('button').onclick = () => {
+        try { sessionStorage.setItem('fc_bm_ann_dismissed_ts', String(ann.updatedAtMs || Date.now())); } catch (_) {}
+        banEl.remove();
+      };
+    } else if (banEl && !ann.enabled) {
+      banEl.remove();
+    }
+
+    // 3. Feature Flags & AI Policy
+    const feats = cfg.features || {};
+    window.__fcDisableAutoPilot = feats.autoPilot === false;
+    window.__fcDisableAiSupervisor = feats.aiSupervisor === false;
+    const turboBtn = document.getElementById('fc-bm-turbo-btn');
+    if (turboBtn) turboBtn.style.display = feats.autoPilot === false ? 'none' : '';
+    const fabBtn = document.getElementById('fc-bm-fab');
+    if (fabBtn) fabBtn.style.display = feats.ocrEnabled === false ? 'none' : '';
+    if (cfg.ai && cfg.ai.forceProvider && cfg.ai.defaultProvider) {
+      try { localStorage.setItem('fc_bm_ai_provider', cfg.ai.defaultProvider); } catch (_) {}
+    }
+  }
+
   function reconcileBmRoomMetaVersions(metaObj = {}, isInitial = false) {
     if (!metaObj || typeof metaObj !== 'object') return;
+    if (metaObj.remoteConfig && typeof applyBmRemoteAdminConfig === 'function') {
+      applyBmRemoteAdminConfig(metaObj.remoteConfig);
+    }
     const appsV = Number(metaObj.apps_ver || 0);
     const colV = Number(metaObj.collectors_ver || 0);
     let needQueue = false;

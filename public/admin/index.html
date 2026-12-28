@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <title>🛡️ ফ্যামিলি কার্ড অ্যাডমিন কন্ট্রোল প্যানেল</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/admin/style.css">
+</head>
+<body>
+  <!-- Zero-Trust Login Gate -->
+  <div id="adminLoginGate" class="login-gate">
+    <div class="login-card">
+      <div class="login-badge">🛡️ ZERO-TRUST ADMIN CONSOLE</div>
+      <h1>ফ্যামিলি কার্ড অ্যাডমিন প্যানেল</h1>
+      <p class="login-sub">সকল ওয়েব অ্যাপ, Clone App, বুকমার্কলেট, ক্রোম এক্সটেনশন, রুম টোকেন, সেশন এবং R2 ডাটাবেজ নিয়ন্ত্রণ কেন্দ্র।</p>
+      <form id="adminLoginForm" class="login-form" autocomplete="off">
+        <label for="adminTokenInput">অ্যাডমিন টোকেন (<code>FC_ADMIN_TOKEN</code>)</label>
+        <div class="input-with-eye">
+          <input id="adminTokenInput" type="password" placeholder="অ্যাডমিন মাস্টার টোকেন লিখুন..." required autocomplete="current-password">
+          <button type="button" id="btnToggleAdminToken" class="icon-btn" title="দেখুন / লুকান">👁️</button>
+        </div>
+        <button type="submit" id="btnAdminLogin" class="btn btn-primary btn-block">🔓 সুরক্ষিত সেশন শুরু করুন (৪ ঘণ্টা)</button>
+        <div id="adminLoginError" class="login-error" style="display:none;"></div>
+      </form>
+      <div class="login-foot">
+        <span>🔒 মূল টোকেন ব্রাউজারে সেভ হয় না — কেবল ৪ ঘণ্টার অস্থায়ী সেশন <code>sessionStorage</code>-এ থাকে।</span>
+        <a href="/" class="back-link">← মূল ড্যাশবোর্ডে ফিরুন</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Admin Shell -->
+  <div id="adminApp" class="admin-shell" style="display:none;">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-mark">🛡️</div>
+        <div>
+          <div class="brand-title">ফ্যামিলি কার্ড অ্যাডমিন কন্ট্রোল</div>
+          <div class="brand-sub" id="adminStatusLine">লোড হচ্ছে...</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span class="session-pill" id="adminSessionCountdown" title="অ্যাডমিন সেশন মেয়াদ">⏱️ সেশন সক্রিয়</span>
+        <button type="button" id="btnRefreshAll" class="btn btn-ghost">🔄 রিফ্রেশ</button>
+        <a href="/" class="btn btn-ghost">🏠 মূল অ্যাপ</a>
+        <button type="button" id="btnAdminLogout" class="btn btn-danger">🚪 লগআউট</button>
+      </div>
+    </header>
+
+    <div class="admin-layout">
+      <nav class="sidebar" id="adminNav" aria-label="অ্যাডমিন মেনু">
+        <button class="nav-item active" data-tab="overview"><span>📊</span> ওভারভিউ</button>
+        <button class="nav-item" data-tab="remote"><span>🎛️</span> রিমোট কন্ট্রোল</button>
+        <button class="nav-item" data-tab="rooms"><span>🔑</span> রুম ও টোকেন</button>
+        <button class="nav-item" data-tab="sessions"><span>👥</span> সেশন ও সহকারী</button>
+        <button class="nav-item" data-tab="data"><span>📋</span> মাস্টার ডাটা</button>
+        <button class="nav-item" data-tab="broadcast"><span>📢</span> ব্রডকাস্ট</button>
+        <button class="nav-item" data-tab="telemetry"><span>🪵</span> লগ ও অডিট</button>
+        <button class="nav-item" data-tab="maintenance"><span>🧹</span> R2 মেইনটেন্যান্স</button>
+      </nav>
+
+      <main class="main-content">
+        <!-- TAB 1: OVERVIEW -->
+        <section id="tab-overview" class="tab-pane active">
+          <div class="pane-head">
+            <h2>📊 লাইভ সিস্টেম ওভারভিউ</h2>
+            <span class="chip" id="ovConfigVerChip">Config v1</span>
+          </div>
+
+          <div class="kpi-grid" id="ovKpiGrid">
+            <div class="kpi-card">
+              <div class="kpi-label">মোট আবেদন (সকল রুম)</div>
+              <div class="kpi-value" id="kpiTotalApps">—</div>
+              <div class="kpi-sub" id="kpiAppsBreakdown">লোড হচ্ছে...</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">মোট বাড়ির পিন ও কার্ড</div>
+              <div class="kpi-value" id="kpiTotalHouses">—</div>
+              <div class="kpi-sub" id="kpiHousesBreakdown">লোড হচ্ছে...</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">সক্রিয় রুম ও অনলাইন পিয়ার</div>
+              <div class="kpi-value" id="kpiRoomsOnline">—</div>
+              <div class="kpi-sub" id="kpiSessionsCount">লোড হচ্ছে...</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">R2 ইনডেক্স সাইজ</div>
+              <div class="kpi-value" id="kpiR2Size">—</div>
+              <div class="kpi-sub" id="kpiR2Health">লোড হচ্ছে...</div>
+            </div>
+          </div>
+
+          <div class="panel-grid-2">
+            <div class="card">
+              <div class="card-head">
+                <h3>⚡ কুইক কিল-সুইচ (তাৎক্ষণিক নিয়ন্ত্রণ)</h3>
+                <button type="button" class="btn btn-sm btn-ghost" data-jump-tab="remote">বিস্তারিত →</button>
+              </div>
+              <div id="ovQuickSwitches" class="switch-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>🔐 সার্ভার এনভায়রনমেন্ট ও সিক্রেট</h3>
+                <span class="chip chip-ok" id="ovEnvMode">production</span>
+              </div>
+              <div id="ovEnvChecks" class="kv-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>📜 সাম্প্রতিক অ্যাডমিন অ্যাক্টিভিটি</h3>
+              <button type="button" class="btn btn-sm btn-ghost" data-jump-tab="telemetry">সব অডিট লগ →</button>
+            </div>
+            <div id="ovRecentAudit" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: REMOTE CONTROL -->
+        <section id="tab-remote" class="tab-pane">
+          <div class="pane-head">
+            <h2>🎛️ রিমোট কন্ট্রোল ও ফিচার ফ্ল্যাগ</h2>
+            <button type="button" id="btnSaveRemoteConfig" class="btn btn-primary">💾 কনফিগ সেভ ও লাইভ পুশ করুন</button>
+          </div>
+
+          <div class="panel-grid-2">
+            <div class="card">
+              <div class="card-head"><h3>🛑 সার্ফেস কিল-সুইচ (রক্ষণাবেক্ষণ মোড)</h3></div>
+              <p class="help-text">যেকোনো প্ল্যাটফর্ম বন্ধ করলে চলমান সব ডিভাইসে লাইভ SSE-এর মাধ্যমে রক্ষণাবেক্ষণ স্ক্রিন চালু হয়ে যাবে।</p>
+              <div class="switch-list">
+                <label class="switch-row">
+                  <div><b>🌐 মূল ওয়েব ড্যাশবোর্ড (Web App)</b><small>familycard-10n.pages.dev/</small></div>
+                  <input type="checkbox" id="cfgSurfWeb" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>📱 Clone App (ফিল্ড সার্ভে ফর্ম)</b><small>/online-application-family-card/</small></div>
+                  <input type="checkbox" id="cfgSurfClone" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>🔖 Bookmarklet (পোর্টাল অটোপাইলট)</b><small>fc.bhata.gov.bd ইনজেক্টেড প্যানেল</small></div>
+                  <input type="checkbox" id="cfgSurfBookmarklet" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>🧩 Chrome Extension</b><small>অটো-ইনজেক্টেড ব্রাউজার এক্সটেনশন</small></div>
+                  <input type="checkbox" id="cfgSurfExtension" checked>
+                </label>
+              </div>
+              <div class="field-group" style="margin-top:12px;">
+                <label for="cfgMaintenanceMsg">রক্ষণাবেক্ষণ বার্তা (Maintenance Message)</label>
+                <textarea id="cfgMaintenanceMsg" rows="2"></textarea>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>🧩 ফিচার ফ্ল্যাগ (সব ক্লায়েন্ট)</h3></div>
+              <div class="switch-list">
+                <label class="switch-row">
+                  <div><b>📷 NID OCR স্ক্যানিং</b><small>ক্লায়েন্ট ও সার্ভারে NID স্ক্যান</small></div>
+                  <input type="checkbox" id="cfgFeatOcr" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>🚀 Auto-Pilot অটোফিল</b><small>বুকমার্কলেট ও এক্সটেনশন অটোপাইলট</small></div>
+                  <input type="checkbox" id="cfgFeatAutopilot" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>🛡️ AI Supervisor রিভিউ</b><small>রিজেকশন প্রিভেনশন AI চেক</small></div>
+                  <input type="checkbox" id="cfgFeatSupervisor" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>📡 Nearby Live Radar & Map</b><small>আশেপাশের বাড়ি ও লাইভ ম্যাপ রাডার</small></div>
+                  <input type="checkbox" id="cfgFeatRadar" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>📥 CSV এক্সপোর্ট</b><small>বুকমার্কলেট ও ড্যাশবোর্ড CSV ডাউনলোড</small></div>
+                  <input type="checkbox" id="cfgFeatCsv" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>☁️ Auto Draft Cloud Sync</b><small>Clone App স্বয়ংক্রিয় ড্রাফট ব্যাকআপ</small></div>
+                  <input type="checkbox" id="cfgFeatAutoDraft" checked>
+                </label>
+                <label class="switch-row">
+                  <div><b>📝 নতুন আবেদন জমা (Allow Submissions)</b><small>বন্ধ করলে নতুন আবেদন সাবমিট ব্লক হবে (সার্ভার এনফোর্সড)</small></div>
+                  <input type="checkbox" id="cfgFeatAllowSub" checked>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-grid-2">
+            <div class="card">
+              <div class="card-head"><h3>🤖 AI ও OCR পলিসি</h3></div>
+              <div class="form-grid-2">
+                <div class="field-group">
+                  <label for="cfgAiProvider">ডিফল্ট AI প্রোভাইডার</label>
+                  <select id="cfgAiProvider">
+                    <option value="economy">Economy (Gemini Lite)</option>
+                    <option value="gemini_free">Gemini Free Mode</option>
+                    <option value="gemini">Gemini Standard</option>
+                    <option value="gemini_lite">Gemini Flash Lite</option>
+                    <option value="deepseek">DeepSeek Flash</option>
+                    <option value="auto">Auto Fallback</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="cfgAiModel">ডিফল্ট Gemini মডেল</label>
+                  <select id="cfgAiModel">
+                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                    <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+                    <option value="gemma-4-26b-a4b-it">gemma-4-26b-a4b-it</option>
+                    <option value="gemma-4-31b-it">gemma-4-31b-it</option>
+                    <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="cfgMaxOcr">ঘণ্টাপ্রতি সর্বোচ্চ OCR (প্রতি IP)</label>
+                  <input id="cfgMaxOcr" type="number" min="5" max="500" value="60">
+                </div>
+                <div class="field-group">
+                  <label>সার্ভার OCR ও লক</label>
+                  <div class="checkbox-stack">
+                    <label><input type="checkbox" id="cfgServerOcr" checked> সার্ভার OCR চালু</label>
+                    <label><input type="checkbox" id="cfgForceProvider"> সব ডিভাইসে এই প্রোভাইডার ফোর্স করুন</label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>📍 ডিফল্ট এলাকা ও ন্যূনতম ভার্সন</h3></div>
+              <div class="form-grid-3">
+                <div class="field-group"><label for="cfgDefDiv">বিভাগ</label><input id="cfgDefDiv" type="text" placeholder="যেমন: খুলনা"></div>
+                <div class="field-group"><label for="cfgDefDist">জেলা</label><input id="cfgDefDist" type="text" placeholder="যেমন: যশোর"></div>
+                <div class="field-group"><label for="cfgDefUpz">উপজেলা</label><input id="cfgDefUpz" type="text" placeholder="যেমন: অভয়নগর"></div>
+                <div class="field-group"><label for="cfgDefUni">ইউনিয়ন/পৌরসভা</label><input id="cfgDefUni" type="text"></div>
+                <div class="field-group"><label for="cfgDefWard">ওয়ার্ড</label><input id="cfgDefWard" type="text"></div>
+                <div class="field-group"><label for="cfgMinBmVer">Min Bookmarklet Ver</label><input id="cfgMinBmVer" type="text" placeholder="যেমন: 4.5.0"></div>
+              </div>
+              <div class="form-grid-2" style="margin-top:8px;">
+                <div class="field-group">
+                  <label for="cfgDefVillages">ডিফল্ট গ্রামের তালিকা (কমা বা নতুন লাইনে)</label>
+                  <textarea id="cfgDefVillages" rows="2" placeholder="গ্রাম ১, গ্রাম ২, গ্রাম ৩"></textarea>
+                </div>
+                <div class="field-group">
+                  <label for="cfgMinCloneVer">Min Clone App Ver</label>
+                  <input id="cfgMinCloneVer" type="text" placeholder="যেমন: 3.2.0">
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: ROOMS & TOKENS -->
+        <section id="tab-rooms" class="tab-pane">
+          <div class="pane-head">
+            <h2>🔑 রুম ও ডাইনামিক টোকেন ম্যানেজার</h2>
+            <button type="button" id="btnReloadRooms" class="btn btn-ghost">🔄 তালিকা রিফ্রেশ</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>➕ নতুন রুম তৈরি করুন (Cloudflare রি-ডিপ্লয় ছাড়াই)</h3></div>
+            <form id="createRoomForm" class="inline-form">
+              <input id="newRoomCode" type="text" placeholder="রুম কোড (যেমন: FC-102)" required maxlength="32">
+              <input id="newRoomLabel" type="text" placeholder="এলাকা / লেবেল (যেমন: ওয়ার্ড ২ উত্তর)" maxlength="80">
+              <input id="newRoomToken" type="text" placeholder="কাস্টম টোকেন (খালি রাখলে অটো তৈরি হবে)">
+              <button type="submit" class="btn btn-primary">✨ রুম ও টোকেন তৈরি</button>
+            </form>
+          </div>
+
+          <div id="roomsListWrap" class="rooms-grid"></div>
+        </section>
+
+        <!-- TAB 4: SESSIONS & COLLECTORS -->
+        <section id="tab-sessions" class="tab-pane">
+          <div class="pane-head">
+            <h2>👥 সক্রিয় ডিভাইস সেশন ও সহকারী নিয়ন্ত্রণ</h2>
+            <div class="head-actions">
+              <button type="button" id="btnReloadSessions" class="btn btn-ghost">🔄 রিফ্রেশ</button>
+              <button type="button" id="btnKickAllSessions" class="btn btn-danger">🚨 সকল ডিভাইস লগআউট</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>📱 সক্রিয় ডিভাইস সেশনসমূহ (<span id="sessionsCountBadge">0</span>)</h3>
+              <span class="help-text">যে কোনো ডিভাইস এক ক্লিকে তাৎক্ষণিক ডিসকানেক্ট (Kick) করুন।</span>
+            </div>
+            <div id="sessionsTableWrap" class="table-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>🚫 রুমভিত্তিক সহকারী ব্লক / আনব্লক</h3></div>
+            <div id="collectorAccessWrap" class="rooms-grid"></div>
+          </div>
+        </section>
+
+        <!-- TAB 5: MASTER DATA -->
+        <section id="tab-data" class="tab-pane">
+          <div class="pane-head">
+            <h2>📋 মাস্টার ডাটা (সকল রুমের আবেদন ও বাড়ি)</h2>
+            <div class="head-actions">
+              <button type="button" id="btnExportAppsCsv" class="btn btn-ghost">📥 আবেদন CSV</button>
+              <button type="button" id="btnExportHousesCsv" class="btn btn-ghost">📥 বাড়ি CSV</button>
+            </div>
+          </div>
+
+          <div class="subtabs">
+            <button class="subtab active" data-subtab="apps">📝 আবেদনসমূহ (<span id="masterAppsCount">0</span>)</button>
+            <button class="subtab" data-subtab="houses">🏠 বাড়ির পিনসমূহ (<span id="masterHousesCount">0</span>)</button>
+          </div>
+
+          <!-- Apps Subpane -->
+          <div id="subpane-apps" class="subpane active">
+            <div class="card">
+              <div class="filter-bar">
+                <input id="filterAppsSearch" type="search" placeholder="নাম, NID, মোবাইল, Govt ID, সহকারী, গ্রাম খুঁজুন...">
+                <select id="filterAppsRoom"><option value="">সকল রুম</option></select>
+                <select id="filterAppsStatus">
+                  <option value="all">সকল স্ট্যাটাস</option>
+                  <option value="draft">ড্রাফট (draft)</option>
+                  <option value="queued">কিউ (queued)</option>
+                  <option value="claimed">ক্লেইমড (claimed)</option>
+                  <option value="submitted">সাবমিটেড (submitted)</option>
+                  <option value="needs_fix">সংশোধন (needs_fix)</option>
+                </select>
+                <button type="button" id="btnLoadMasterApps" class="btn btn-primary">🔍 খুঁজুন</button>
+              </div>
+              <div id="bulkAppsBar" class="bulk-bar" style="display:none;">
+                <span>নির্বাচিত: <b id="bulkAppsSelectedCount">0</b>টি</span>
+                <select id="bulkAppsStatusSel">
+                  <option value="">স্ট্যাটাস পরিবর্তন...</option>
+                  <option value="queued">queued</option>
+                  <option value="submitted">submitted</option>
+                  <option value="needs_fix">needs_fix</option>
+                  <option value="draft">draft</option>
+                </select>
+                <button type="button" id="btnBulkAppsApply" class="btn btn-sm btn-primary">আপডেট</button>
+                <button type="button" id="btnBulkAppsDelete" class="btn btn-sm btn-danger">🗑️ নির্বাচিত মুছুন</button>
+              </div>
+              <div id="masterAppsTableWrap" class="table-wrap"></div>
+            </div>
+          </div>
+
+          <!-- Houses Subpane -->
+          <div id="subpane-houses" class="subpane">
+            <div class="card">
+              <div class="filter-bar">
+                <input id="filterHousesSearch" type="search" placeholder="নাম, NID, গ্রাম, ফোন, ডক আইডি খুঁজুন...">
+                <select id="filterHousesRoom"><option value="">সকল রুম</option></select>
+                <select id="filterHousesGps">
+                  <option value="all">সব বাড়ি</option>
+                  <option value="with">GPS আছে</option>
+                  <option value="without">GPS নেই</option>
+                </select>
+                <button type="button" id="btnLoadMasterHouses" class="btn btn-primary">🔍 খুঁজুন</button>
+              </div>
+              <div id="masterHousesTableWrap" class="table-wrap"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 6: BROADCAST -->
+        <section id="tab-broadcast" class="tab-pane">
+          <div class="pane-head">
+            <h2>📢 গ্লোবাল ব্যানার ও লাইভ রুম ব্রডকাস্ট</h2>
+          </div>
+
+          <div class="panel-grid-2">
+            <div class="card">
+              <div class="card-head"><h3>📣 নতুন ঘোষণা পাঠান</h3></div>
+              <form id="broadcastForm" class="stack-form">
+                <div class="form-grid-2">
+                  <div class="field-group">
+                    <label for="bcLevel">ধরন (Severity)</label>
+                    <select id="bcLevel">
+                      <option value="info">ℹ️ তথ্য (Info)</option>
+                      <option value="warning">⚠️ সতর্কতা (Warning)</option>
+                      <option value="urgent">🚨 জরুরি (Urgent)</option>
+                      <option value="success">✅ সাফল্য (Success)</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label for="bcTargetRoom">রুম পুশ টার্গেট</label>
+                    <select id="bcTargetRoom"><option value="ALL">সকল সক্রিয় রুম (ALL)</option></select>
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label for="bcTitle">শিরোনাম</label>
+                  <input id="bcTitle" type="text" placeholder="যেমন: জরুরি নির্দেশনা" maxlength="120">
+                </div>
+                <div class="field-group">
+                  <label for="bcText">বার্তা</label>
+                  <textarea id="bcText" rows="3" placeholder="সব ফিল্ড সহকারী ও অপারেটরদের জন্য বার্তা লিখুন..." required maxlength="600"></textarea>
+                </div>
+                <div class="checkbox-stack">
+                  <label><input type="checkbox" id="bcUpdateBanner" checked> সব অ্যাপের উপরে পিন করা গ্লোবাল ব্যানার হিসেবে দেখান</label>
+                  <label><input type="checkbox" id="bcPushRooms" checked> নির্বাচিত রুমের লাইভ চ্যাটেও তাৎক্ষণিক বার্তা পাঠান</label>
+                </div>
+                <div class="btn-row">
+                  <button type="submit" class="btn btn-primary">🚀 ব্রডকাস্ট পাঠান</button>
+                  <button type="button" id="btnClearBanner" class="btn btn-danger">🧹 পিন করা ব্যানার মুছুন</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>👁️ বর্তমান সক্রিয় গ্লোবাল ব্যানার</h3></div>
+              <div id="currentBannerPreview" class="banner-preview">কোনো সক্রিয় গ্লোবাল ব্যানার নেই।</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 7: TELEMETRY & AUDIT -->
+        <section id="tab-telemetry" class="tab-pane">
+          <div class="pane-head">
+            <h2>🪵 এরর লগ, সার্ভে টাইমার ও অডিট ট্রেইল</h2>
+            <button type="button" id="btnReloadTelemetry" class="btn btn-ghost">🔄 রিফ্রেশ</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>🏆 ফিল্ড সহকারী সার্ভে টাইমার লিডারবোর্ড</h3></div>
+            <div id="telemetryLeaderboard" class="table-wrap"></div>
+          </div>
+
+          <div class="panel-grid-2">
+            <div class="card">
+              <div class="card-head">
+                <h3>🚨 ক্লায়েন্ট এরর লগ (<span id="errorLogsCount">0</span>)</h3>
+                <button type="button" id="btnClearErrorLogs" class="btn btn-sm btn-danger">🗑️ লগ ক্লিয়ার</button>
+              </div>
+              <div id="telemetryErrorLogs" class="log-feed"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>🛡️ অ্যাডমিন অডিট লগ (<span id="auditLogsCount">0</span>)</h3></div>
+              <div id="telemetryAuditLogs" class="log-feed"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 8: R2 MAINTENANCE -->
+        <section id="tab-maintenance" class="tab-pane">
+          <div class="pane-head">
+            <h2>🧹 R2 স্টোরেজ মেইনটেন্যান্স ও ব্যাকআপ</h2>
+            <button type="button" id="btnExportFullBackup" class="btn btn-primary">💾 সম্পূর্ণ JSON ব্যাকআপ ডাউনলোড</button>
+          </div>
+
+          <div class="maint-grid">
+            <div class="card maint-card">
+              <h3>🗜️ Houses Index কম্প্যাক্ট করুন</h3>
+              <p class="help-text"><code>indexes/houses_compact.json</code>-এর অপ্রয়োজনীয় বড় ফিল্ড সরিয়ে সাইজ ৮০%+ কমান এবং স্পিড বাড়ান।</p>
+              <div class="maint-stat" id="maintHousesStat">সাইজ: —</div>
+              <button type="button" class="btn btn-primary" data-maint="compact_houses">⚡ এখনই কম্প্যাক্ট করুন</button>
+            </div>
+
+            <div class="card maint-card">
+              <h3>🔑 মেয়াদোত্তীর্ণ Auth ক্লিনআপ</h3>
+              <p class="help-text">মেয়াদোত্তীর্ণ <code>auth/sessions/</code>, <code>auth/event-tickets/</code>, <code>pairing/</code> ও <code>auth/admin-sessions/</code> ফাইল মুছে ফেলুন।</p>
+              <div class="maint-stat" id="maintAuthStat">স্বয়ংক্রিয় + ম্যানুয়াল সুইপ</div>
+              <button type="button" class="btn btn-ghost" data-maint="sweep_auth">🧹 Auth সুইপ চালান</button>
+            </div>
+
+            <div class="card maint-card">
+              <h3>🗑️ পুরোনো ব্যাকআপ আর্টিফ্যাক্ট মুছুন</h3>
+              <p class="help-text"><code>indexes/*.backup*.json</code> জাতীয় পুরোনো ফাইল মুছে R2 স্টোরেজ খালি করুন।</p>
+              <div class="maint-stat" id="maintBackupStat">ব্যাকআপ ফাইল: —</div>
+              <button type="button" class="btn btn-warning" data-maint="delete_backup_artifacts">🗑️ ব্যাকআপ ফাইল মুছুন</button>
+            </div>
+
+            <div class="card maint-card">
+              <h3>🧪 অপ্রয়োজনীয় টেস্ট রুম মুছুন</h3>
+              <p class="help-text">০ আবেদনযুক্ত খালি টেস্ট রুম (<code>DIAG-*</code>, <code>QXMW8</code>, <code>VERIFY-*</code>) পরিষ্কার করুন।</p>
+              <div class="maint-stat" id="maintTestRoomsStat">টেস্ট রুম: —</div>
+              <button type="button" class="btn btn-danger" data-maint="delete_test_rooms">🧹 টেস্ট রুম মুছুন</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>📦 R2 ইনডেক্স অবজেক্টসমূহ</h3></div>
+            <div id="r2IndexTableWrap" class="table-wrap"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Generic Edit / Pairing QR Modal -->
+  <div id="adminModalOverlay" class="modal-overlay" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="adminModalTitle">সম্পাদনা</h3>
+        <button type="button" id="btnCloseAdminModal" class="icon-btn">✕</button>
+      </div>
+      <div id="adminModalBody" class="modal-body"></div>
+      <div id="adminModalFoot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="adminToast" class="toast" style="display:none;" role="status" aria-live="polite"></div>
+
+  <script src="/admin/app.js"></script>
+</body>
+</html>

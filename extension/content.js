@@ -4732,6 +4732,75 @@
     return false;
   }
 
+  let _lastAppliedExtRemoteCfgVer = 0;
+
+  function applyExtRemoteAdminConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object' || typeof document === 'undefined') return;
+    const ver = Number(cfg.configVer || 0);
+    if (ver > 0 && ver === _lastAppliedExtRemoteCfgVer) return;
+    _lastAppliedExtRemoteCfgVer = ver;
+    window.__fcRemoteConfig = cfg;
+
+    const maintId = 'fc-ext-admin-maint-pill';
+    let maintEl = document.getElementById(maintId);
+    const badgeEl = document.getElementById('fc-assistant-badge');
+    const cardEl = document.getElementById('fc-assistant-card');
+    const qBarEl = document.getElementById('fc-ext-top-queue-bar');
+    if (cfg.surfaces && cfg.surfaces.extension === false) {
+      window.__fcAdminKillSwitch = true;
+      if (badgeEl) badgeEl.style.display = 'none';
+      if (cardEl) cardEl.style.display = 'none';
+      if (qBarEl) qBarEl.style.display = 'none';
+      if (!maintEl) {
+        maintEl = document.createElement('div');
+        maintEl.id = maintId;
+        maintEl.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483000;background:#991b1b;color:#fff;padding:10px 15px;border-radius:12px;font-size:12.5px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.35);max-width:340px;border:1.5px solid #fca5a5;';
+        document.body.appendChild(maintEl);
+      }
+      maintEl.textContent = `🛠️ এক্সটেনশন স্থগিত: ${String(cfg.maintenanceMessage || 'রক্ষণাবেক্ষণ চলছে।')}`;
+    } else {
+      window.__fcAdminKillSwitch = false;
+      if (maintEl) maintEl.remove();
+      if (badgeEl && badgeEl.style.display === 'none') badgeEl.style.display = '';
+      if (cardEl && cardEl.style.display === 'none') cardEl.style.display = '';
+      if (qBarEl && qBarEl.style.display === 'none') qBarEl.style.display = '';
+    }
+
+    const banId = 'fc-ext-admin-banner';
+    let banEl = document.getElementById(banId);
+    const ann = cfg.announcement || {};
+    const dismissedTs = Number(sessionStorage.getItem('fc_ext_ann_dismissed_ts') || 0);
+    if (ann.enabled && (ann.title || ann.text) && Number(ann.updatedAtMs || 0) !== dismissedTs) {
+      const colors = {
+        info: { bg: '#eff6ff', bd: '#60a5fa', fg: '#1e3a8a' },
+        warning: { bg: '#fffbeb', bd: '#f59e0b', fg: '#92400e' },
+        urgent: { bg: '#fef2f2', bd: '#ef4444', fg: '#991b1b' },
+        success: { bg: '#f0fdf4', bd: '#22c55e', fg: '#166534' }
+      }[ann.level] || { bg: '#eff6ff', bd: '#60a5fa', fg: '#1e3a8a' };
+      if (!banEl) {
+        banEl = document.createElement('div');
+        banEl.id = banId;
+        document.body.appendChild(banEl);
+      }
+      banEl.style.cssText = `position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:2147482999;background:${colors.bg};color:${colors.fg};border:1.5px solid ${colors.bd};border-radius:10px;padding:8px 14px;display:flex;align-items:center;gap:10px;font-size:12.5px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.22);max-width:92vw;`;
+      banEl.innerHTML = `<span>📢 <b class="fc-ann-t"></b><span class="fc-ann-b" style="font-weight:500;"></span></span><button type="button" style="border:none;background:rgba(0,0,0,0.1);color:inherit;border-radius:6px;padding:2px 7px;cursor:pointer;font-weight:800;">✕</button>`;
+      banEl.querySelector('.fc-ann-t').textContent = ann.title ? `${ann.title}: ` : '';
+      banEl.querySelector('.fc-ann-b').textContent = ann.text || '';
+      banEl.querySelector('button').onclick = () => {
+        try { sessionStorage.setItem('fc_ext_ann_dismissed_ts', String(ann.updatedAtMs || Date.now())); } catch (_) {}
+        banEl.remove();
+      };
+    } else if (banEl && !ann.enabled) {
+      banEl.remove();
+    }
+
+    const feats = cfg.features || {};
+    window.__fcDisableAutoPilot = feats.autoPilot === false;
+    window.__fcDisableAiSupervisor = feats.aiSupervisor === false;
+    const fabBtn = document.getElementById('fc-fab-scan-btn');
+    if (fabBtn) fabBtn.style.display = feats.ocrEnabled === false ? 'none' : '';
+  }
+
   async function fetchRoomMessages(forceFull = false) {
     if (document.hidden && !forceFull) return;
     if (isExtApiPausedForRoom(roomCode, forceFull)) return;
@@ -4787,6 +4856,9 @@
           }
           if (ej && ej.success) {
             extApiAuthBlockedRoom = '';
+            if (ej.meta?.remoteConfig && typeof applyExtRemoteAdminConfig === 'function') {
+              applyExtRemoteAdminConfig(ej.meta.remoteConfig);
+            }
             const clearedAt = Number(ej.meta?.cleared_at_ms || 0);
             const lastId = String(ej.meta?.last_msg_id || '');
             const sig = `${targetRoom}|${lastId}|${clearedAt}`;

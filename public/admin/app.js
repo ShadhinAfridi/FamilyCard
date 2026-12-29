@@ -428,13 +428,15 @@
           if (act === 'mint_pairing') {
             const collectorName = prompt(`"${room}" রুমের পেয়ারিং কোডে সহকারীর নাম (ঐচ্ছিক):`, '') ?? '';
             const res = await adminApi('/api/admin/rooms', { method: 'POST', body: { action: 'mint_pairing', room, collectorName } });
-            const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(res.pairUrl)}`;
+            // Never transmit live single-use pairing secrets (?pair=CODE) to third-party QR servers
+            const safeQrUrl = `${location.origin}/online-application-family-card/?room=${encodeURIComponent(room)}${collectorName ? `&collector=${encodeURIComponent(collectorName)}` : ''}`;
+            const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(safeQrUrl)}`;
             openModal(
               `📲 পেয়ারিং কোড — ${room}`,
               `<div class="qr-box">
-                <img src="${esc(qrUrl)}" alt="Pairing QR" width="220" height="220">
+                <img src="${esc(qrUrl)}" alt="Room QR" width="220" height="220">
                 <div style="font-size:22px;font-weight:800;letter-spacing:0.12em;color:#0b1e3b;">${esc(res.code)}</div>
-                <small style="color:#475569;">মেয়াদ: ৫ মিনিট (${esc(fmtTime(res.expiresAtMs))})</small>
+                <small style="color:#475569;">মেয়াদ: ৫ মিনিট (${esc(fmtTime(res.expiresAtMs))}) · নিরাপত্তার জন্য QR-এ পেয়ারিং কোড নেই; নিচের লিংক বা কোড দিন</small>
                 <input type="text" id="adminPairUrlInput" readonly value="${esc(res.pairUrl)}">
               </div>`,
               `<button type="button" class="btn btn-primary" id="btnCopyPairUrl">📋 লিংক কপি</button>

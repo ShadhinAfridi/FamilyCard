@@ -5286,6 +5286,9 @@ ${JSON.stringify(sourceOnly)}`;
         }
 
         if (request.method === 'DELETE') {
+          if (!authIsAdmin && authMethod !== 'collector_token' && authMethod !== 'local_dev') {
+            return Response.json({ success: false, error: 'রুমের চ্যাট মুছতে কোঅর্ডিনেটর বা অ্যাডমিন অনুমতি প্রয়োজন।' }, { status: 403, headers: ROOM_RESP_HEADERS });
+          }
           const requestedRoom = url.searchParams.get('room');
           if (!authIsAdmin && requestedRoom && normalizeWorkerRoomCode(requestedRoom) !== authRoom) {
             return Response.json({ success: false, error: 'এই রুমের বার্তা মুছতে অনুমতি নেই।' }, { status: 403, headers: ROOM_RESP_HEADERS });

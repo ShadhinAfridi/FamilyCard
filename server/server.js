@@ -3790,6 +3790,9 @@ app.post(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res) =
 
 app.delete(['/api/room-messages', '/api/rooms/:room/messages'], async (req, res) => {
   try {
+    if (!req.authIsAdmin && req.authMethod !== 'collector_token' && req.authMethod !== 'local_dev') {
+      return res.status(403).json({ success: false, error: 'রুমের চ্যাট মুছতে কোঅর্ডিনেটর বা অ্যাডমিন অনুমতি প্রয়োজন।' });
+    }
     const room = normalizeRoomCode(req.params.room || req.query.room || req.body?.room);
     const clearedAt = Date.now();
     roomClearedAtStore.set(room, clearedAt);

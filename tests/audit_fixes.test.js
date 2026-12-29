@@ -3080,7 +3080,7 @@ test('Step 3 (ছবি ও সনাক্তকরণ / tab="9") 3-slot inspec
   assert.match(oaHtml, /id="prevPhotoMeta"/);
   assert.match(oaHtml, /id="prevSignatureMeta"/);
   assert.match(oaHtml, /id="prevHouseMeta"/);
-  assert.match(oaHtml, /accept="image\/jpeg,image\/jpg,image\/png,\.jpg,\.jpeg,\.png"/);
+  assert.match(oaHtml, /accept="image\/jpeg,image\/jpg,image\/png(?:,image\/webp)?,\.jpg,\.jpeg,\.png(?:,\.webp)?"/);
 
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
   assert.match(bmSrc, /function fitDataUrlForPortalSlot\(/);
@@ -11949,6 +11949,40 @@ test('Full-Project Expert QA Regressions: Cross-room isolation, ReferenceError f
   assert.ok(bgSrc.includes('/^(?:gemini-|gemma-)/i.test(normModel)'), 'Extension background.js must allow Gemma 4 models');
   assert.ok(mbSrc.includes('function findReqEl('), 'Extension main_bridge.js must sanitize reqId selectors');
   assert.ok(popupHtml.includes('name="viewport"'), 'Extension popup.html must include viewport meta');
+});
+
+test('Image Fields & Media Pipeline QA: EXIF auto-orientation guard, 600x400 house enforcement, single-copy R2 storage & SVG/XSS rejection', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const serverSrc = readRepoFile('server/server.js');
+  const appSrc = readRepoFile('app.js');
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+
+  // 1. All 4 frontends guard manual EXIF rotation with CSS.supports('image-orientation', 'from-image')
+  for (const [label, src] of [
+    ['app.js', appSrc],
+    ['clone app.js', cloneSrc],
+    ['bookmarklet.js', bmSrc],
+    ['extension/content.js', extSrc],
+  ]) {
+    assert.match(src, /CSS\.supports\('image-orientation',\s*'from-image'\)/, `${label} must skip manual EXIF rotation when browser auto-orients`);
+  }
+
+  // 2. House photo 600x400 dimension guard present in bookmarklet & extension
+  assert.match(bmSrc, /if \(isHouse \|\| file\.size > maxBytes \|\| needsFormatConvert\)/, 'Bookmarklet attachMediaGuardian must inspect house photo dimensions even when <=198KB');
+  assert.match(bmSrc, /const hasStrictDimCap = targetW <= 600 \|\| targetH <= 400;/, 'Bookmarklet fitDataUrlForPortalSlot must check pixel dimensions on strict-cap slots');
+  assert.match(extSrc, /if \(isHouse \|\| file\.size > maxBytes \|\| needsFormatConvert\)/, 'Extension attachMediaGuardian must inspect house photo dimensions even when <=190KB');
+  assert.match(extSrc, /styleAttrBg/, 'Extension inspectMediaSlot must extract inline base64 background-image previews');
+
+  // 3. Backend raster image validation & zero 2x snake_case+camelCase R2 storage duplication
+  assert.match(workerSrc, /const isValidStoredImageMediaValue = /, 'Worker must validate raster image format on media save');
+  assert.match(serverSrc, /const isValidStoredImageMediaValue = /, 'Local server must validate raster image format on media save');
+  assert.doesNotMatch(workerSrc, /nextMedia\[it\.key\] = it\.val;\s*nextMedia\[it\.camel\] = it\.val;/, 'Worker must not store duplicate snake_case + camelCase copies in R2');
+
+  // 4. Clone App blocks SVG data URLs in pickMedia and displays clean HTTPS server preview label
+  assert.ok(cloneSrc.includes('data:image\\/(?:jpeg|jpg|png|webp);base64,'), 'Clone App pickMedia must restrict data URLs to raster images');
+  assert.match(cloneSrc, /প্রস্তুত \(সার্ভার ছবি\) ✅/, 'Clone App preview must show clean label for HTTPS server photos');
 });
 
 

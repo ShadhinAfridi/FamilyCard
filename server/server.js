@@ -5123,8 +5123,20 @@ async function handleApplicationsWriteRoute(req, res) {
         { key: 'nid_front_data', flag: 'nid_ref', val: media.nidFrontData ? String(media.nidFrontData) : '' },
         { key: 'nid_back_data', flag: 'nid_back', val: media.nidBackData ? String(media.nidBackData) : '' }
       ].filter((it) => Boolean(it.val));
+      const isValidStoredImageMediaValue = (val) => {
+        const s = String(val || '').trim();
+        if (!s) return false;
+        if (/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) return true;
+        if (/^https:\/\/[^\s"'<>]+$/i.test(s)) return true;
+        return false;
+      };
       const keptItems = [];
       for (const it of rawMediaItems) {
+        if (!isValidStoredImageMediaValue(it.val)) {
+          omittedMediaFields.push(it.flag);
+          mediaErrors.push(`${it.flag} (invalid image format — JPG/PNG/WebP required)`);
+          continue;
+        }
         const sz = utf8ByteLength(it.val);
         const cap = PER_FIELD_CAP_BYTES[it.key] || 380 * 1024;
         if (sz > cap) {

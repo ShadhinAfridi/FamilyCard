@@ -4062,7 +4062,7 @@
     const pickMedia = (val) => {
       const s = String(val || '').trim();
       if (!s || s === '[cached]') return '';
-      if (s.startsWith('data:image/') || /^https?:\/\//i.test(s)) return s;
+      if (/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(s) || /^https?:\/\//i.test(s)) return s;
       return '';
     };
     const resolvedMedia = {
@@ -4484,8 +4484,13 @@
         img.src = activeMedia[k];
         img.style.display = 'block';
         if (meta) {
-          const kb = Math.max(1, Math.round(((String(activeMedia[k]).split(',')[1] || '').length * 0.75) / 1024));
-          meta.textContent = `প্রস্তুত (~${toBnDigits(kb)} KB) ✅`;
+          const valStr = String(activeMedia[k] || '');
+          if (/^https?:\/\//i.test(valStr)) {
+            meta.textContent = 'প্রস্তুত (সার্ভার ছবি) ✅';
+          } else {
+            const kb = Math.max(1, Math.round(((valStr.split(',')[1] || '').length * 0.75) / 1024));
+            meta.textContent = `প্রস্তুত (~${toBnDigits(kb)} KB) ✅`;
+          }
         }
       } else {
         img.removeAttribute('src');
@@ -4591,7 +4596,8 @@
       reader.onload = async () => {
         let orientation = 1;
         try {
-          if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+          const browserAutoExif = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('image-orientation', 'from-image');
+          if (!browserAutoExif && /jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
             orientation = parseJpegExifOrientation(await file.arrayBuffer());
           }
         } catch (_) {}

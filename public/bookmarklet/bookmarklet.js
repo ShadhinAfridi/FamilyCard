@@ -6919,7 +6919,8 @@ Return ONLY a single valid JSON object with keys: doc_type, detected_language, d
         }
         let orientation = 1;
         try {
-          if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+          const browserAutoExif = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('image-orientation', 'from-image');
+          if (!browserAutoExif && /jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
             orientation = parseJpegExifOrientation(await file.arrayBuffer());
           }
         } catch (_) {}
@@ -14961,7 +14962,8 @@ ${JSON.stringify(sourceOnly)}`;
       reader.onload = async (e) => {
         let orientation = 1;
         try {
-          if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+          const browserAutoExif = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('image-orientation', 'from-image');
+          if (!browserAutoExif && /jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
             orientation = parseBmJpegExifOrientation(await file.arrayBuffer());
           }
         } catch (_) {}
@@ -15101,14 +15103,16 @@ ${JSON.stringify(sourceOnly)}`;
       const maxBytes = 198 * 1024;
       const needsFormatConvert = !/^image\/(jpeg|png)$/i.test(file.type || '') || !/\.(jpe?g|png)$/i.test(file.name || '');
 
-      // Only intercept files that actually violate portal limits (>198KB or non-JPG/PNG);
-      // NEVER block valid JPG/PNG uploads with stopImmediatePropagation() so Vuetify <v-file-input> previews work natively!
-      if (file.size > maxBytes || needsFormatConvert) {
+      const isHouse = slotType === 'house';
+      // Only intercept files that actually violate portal limits (>198KB or non-JPG/PNG),
+      // PLUS house photos which have a strict 600x400px portal limit even when <=198KB
+      // (already-compliant <=600x400 house files pass through untouched via preserveIfCompliant).
+      if (isHouse || file.size > maxBytes || needsFormatConvert) {
         e.stopImmediatePropagation();
         try {
           inputEl.__isOptimizing = true;
-          const label = slotType === 'house' ? 'বাড়ির ছবি' : (slotType === 'signature' ? 'স্বাক্ষর' : 'আবেদনকারীর ছবি');
-          const result = await compressAndFitImage(file, maxW, maxH, maxBytes, !needsFormatConvert && file.size <= maxBytes, { cropAspect });
+          const label = isHouse ? 'বাড়ির ছবি' : (slotType === 'signature' ? 'স্বাক্ষর' : 'আবেদনকারীর ছবি');
+          const result = await compressAndFitImage(file, maxW, maxH, maxBytes, !needsFormatConvert && file.size <= maxBytes, { cropAspect: isHouse && !needsFormatConvert && file.size <= maxBytes ? 0 : cropAspect });
 
           if (!result.passthrough) {
             const dt = new DataTransfer();
@@ -25484,12 +25488,12 @@ ${JSON.stringify(sourceOnly)}`;
       return Math.max(0, Math.floor(encoded.length * 3 / 4) - padding);
     };
     // Server-loaded Step 3 images: return original bytes verbatim with ZERO quality loss / re-encoding
-    // whenever already a portal-accepted JPEG/PNG within the portal byte limit!
-    if (
-      preserveQuality
+    // whenever already a portal-accepted JPEG/PNG within the portal byte limit AND (for strict dimension slots like 600x400 house) within pixel limits!
+    const isCompliantServerFormat = preserveQuality
       && /^data:image\/(jpeg|jpg|png);base64,/i.test(dataUrl)
-      && dataUrlByteLength(dataUrl) <= byteLimit
-    ) {
+      && dataUrlByteLength(dataUrl) <= byteLimit;
+    const hasStrictDimCap = targetW <= 600 || targetH <= 400;
+    if (isCompliantServerFormat && (!hasStrictDimCap || typeof Image === 'undefined')) {
       return Promise.resolve(dataUrl);
     }
     if (typeof Image === 'undefined' || typeof document === 'undefined') {
@@ -25503,6 +25507,9 @@ ${JSON.stringify(sourceOnly)}`;
           const w0 = img.naturalWidth || img.width || 0;
           const h0 = img.naturalHeight || img.height || 0;
           if (!w0 || !h0) throw new Error('ছবির মাত্রা নির্ধারণ করা যায়নি');
+          if (isCompliantServerFormat && w0 <= targetW && h0 <= targetH) {
+            return resolve(dataUrl);
+          }
           const originalAspect = w0 / h0;
           const aspectMatch = !cropAspect || Math.abs(originalAspect - cropAspect) <= cropAspect * 0.005;
           if (

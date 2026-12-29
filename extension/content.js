@@ -3812,7 +3812,8 @@
         }
         let orientation = 1;
         try {
-          if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+          const browserAutoExif = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('image-orientation', 'from-image');
+          if (!browserAutoExif && /jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
             orientation = parseJpegExifOrientation(await file.arrayBuffer());
           }
         } catch (_) {}
@@ -8619,6 +8620,11 @@
 
     inputEl.addEventListener('change', async (e) => {
       if (inputEl.__isOptimizing) return;
+      if (inputEl.__fcPreOptimized) {
+        inputEl.__fcPreOptimized = false;
+        setTimeout(traceSection3Media, 120);
+        return;
+      }
       const file = inputEl.files?.[0];
       if (!file) {
         traceSection3Media();
@@ -8627,12 +8633,12 @@
 
       const isHouse = (slotType === 'house');
       const isSig = (slotType === 'signature');
-      const maxW = isHouse ? 600 : 800;
-      const maxH = isHouse ? 400 : (isSig ? 400 : 800);
+      const maxW = isHouse ? 600 : 1000;
+      const maxH = isHouse ? 400 : (isSig ? 400 : 1000);
       const maxBytes = 190 * 1024;
       const needsFormatConvert = !/^image\/(jpeg|png)$/i.test(file.type || '') || !/\.(jpe?g|png)$/i.test(file.name || '');
 
-      if (file.size > maxBytes || needsFormatConvert) {
+      if (isHouse || file.size > maxBytes || needsFormatConvert) {
         e.stopImmediatePropagation();
         try {
           inputEl.__isOptimizing = true;
@@ -8749,9 +8755,10 @@
     const col = cardWrap || ((rawPreviewCard && !isOuterFormEl(rawPreviewCard)) ? rawPreviewCard : null) || previewEl?.closest?.('.col, [class*="col-"]') || null;
     const imgDiv = previewEl?.querySelector?.('.v-image__image') || col?.querySelector?.('.v-image__image') || previewEl;
     const imgTag = (previewEl?.tagName === 'IMG' ? previewEl : null) || previewEl?.querySelector?.('img') || col?.querySelector?.('img') || null;
+    const styleAttrBg = (imgDiv?.getAttribute?.('style') || '').match(/background-image\s*:\s*url\(["']?([^"')]+)["']?\)/i)?.[1] || '';
     const bg = imgDiv?.style?.backgroundImage || '';
     const urlMatch = bg.match(/url\(["']?([^"')]+)["']?\)/);
-    let url = ((urlMatch ? urlMatch[1] : '') || (imgTag?.getAttribute?.('src') || imgTag?.src || '')).replace(/&quot;/g, '').trim();
+    let url = ((urlMatch && urlMatch[1].includes('base64,') ? urlMatch[1] : '') || styleAttrBg || (urlMatch ? urlMatch[1] : '') || (imgTag?.getAttribute?.('src') || imgTag?.src || '')).replace(/&quot;/g, '').trim();
     const isPlaceholderClass = Boolean(
       previewEl?.classList?.contains('fc-signature-preview--placeholder') ||
       previewEl?.classList?.contains('fc-photo-preview--placeholder') ||
@@ -8934,20 +8941,25 @@
       hiddenInp = document.createElement('input');
       hiddenInp.type = 'file';
       hiddenInp.id = 'fc-s3-photo-file-picker';
-      hiddenInp.accept = 'image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png';
+      hiddenInp.accept = 'image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.png,.webp';
       hiddenInp.style.display = 'none';
       document.body.appendChild(hiddenInp);
     }
-    hiddenInp.onchange = () => {
+    hiddenInp.onchange = async () => {
       const f = hiddenInp.files?.[0];
       hiddenInp.value = '';
       if (!f) return;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const rawUrl = String(reader.result || '');
-        if (rawUrl) await applyExtStep3PhotoDataUrlToPortal(tab9Root, rawUrl);
-      };
-      reader.readAsDataURL(f);
+      try {
+        const fitted = await compressAndFitImage(f, 1000, 1000, 190 * 1024, true);
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const rawUrl = String(reader.result || '');
+          if (rawUrl) await applyExtStep3PhotoDataUrlToPortal(tab9Root, rawUrl);
+        };
+        reader.readAsDataURL(fitted.file);
+      } catch (_) {
+        showToast('⚠️ ছবি পড়া যায়নি।');
+      }
     };
     hiddenInp.click();
   }
@@ -15468,22 +15480,32 @@
         }
         if (activeLockedMedia && (forceRefill || !activeStepDoneFlags[`${appId}_tab9`])) {
           const curS3 = typeof inspectSection3Media === 'function' ? inspectSection3Media(tab9) : null;
+          const fileInputs = Array.from(tab9.querySelectorAll('input[type="file"]'));
           const slots = [
-            [curS3?.photo, '#image', activeLockedMedia.photoData, 'applicant_photo.jpg'],
-            [curS3?.signature, '#signature', activeLockedMedia.signatureData, 'applicant_signature.jpg'],
-            [curS3?.house, '#house_image', activeLockedMedia.houseData, 'house_photo.jpg']
+            { slotState: curS3?.photo, sel: '#image', idx: 0, re: /ছবি|photo/i, dUrl: activeLockedMedia.photoData, fname: 'applicant_photo.jpg', maxW: 1000, maxH: 1000 },
+            { slotState: curS3?.signature, sel: '#signature', idx: 1, re: /স্বাক্ষর|signature/i, dUrl: activeLockedMedia.signatureData, fname: 'applicant_signature.jpg', maxW: 1000, maxH: 400 },
+            { slotState: curS3?.house, sel: '#house_image', idx: 2, re: /বাড়ির|বাড়ি|বাড়ির|house/i, dUrl: activeLockedMedia.houseData, fname: 'house_photo.jpg', maxW: 600, maxH: 400 }
           ];
           let attached = 0;
-          for (const [slotState, sel, dUrl, fname] of slots) {
-            if (!dUrl) continue;
-            if (!forceRefill && slotState && (slotState.status === 'ok' || slotState.status === 'uploading')) continue;
-            const inp = tab9.querySelector(sel);
+          for (const sp of slots) {
+            if (!sp.dUrl) continue;
+            if (!forceRefill && sp.slotState && (sp.slotState.status === 'ok' || sp.slotState.status === 'uploading')) continue;
+            const inp = tab9.querySelector(sp.sel)
+              || fileInputs.find((el) => sp.re.test(el.closest('.fc-media-col, .col, .v-input, div')?.textContent || ''))
+              || fileInputs[sp.idx];
             if (!inp) continue;
-            const f = dataUrlToExtFile(dUrl, fname);
+            let f = dataUrlToExtFile(sp.dUrl, sp.fname);
+            if (f && typeof compressAndFitImage === 'function') {
+              try {
+                const fitted = await compressAndFitImage(f, sp.maxW, sp.maxH, 190 * 1024, true);
+                if (fitted?.file) f = fitted.file;
+              } catch (_) {}
+            }
             if (f && typeof DataTransfer !== 'undefined') {
               const dt = new DataTransfer();
               dt.items.add(f);
               inp.files = dt.files;
+              inp.__fcPreOptimized = true;
               inp.dispatchEvent(new Event('change', { bubbles: true }));
               inp.dispatchEvent(new Event('input', { bubbles: true }));
               attached++;

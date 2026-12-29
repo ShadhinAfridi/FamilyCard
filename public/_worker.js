@@ -6730,8 +6730,20 @@ ${JSON.stringify(sourceOnly)}`;
             ].filter((it) => Boolean(it.val));
 
             const byteLen = (s) => new TextEncoder().encode(s).length;
+            const isValidStoredImageMediaValue = (val) => {
+              const s = String(val || '').trim();
+              if (!s) return false;
+              if (/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) return true;
+              if (/^https:\/\/[^\s"'<>]+$/i.test(s)) return true;
+              return false;
+            };
             const keptItems = [];
             for (const it of rawMediaItems) {
+              if (!isValidStoredImageMediaValue(it.val)) {
+                omittedMediaFields.push(it.flag);
+                mediaErrors.push(`${it.flag} (invalid image format — JPG/PNG/WebP required)`);
+                continue;
+              }
               const sz = byteLen(it.val);
               const cap = PER_FIELD_CAP_BYTES[it.key] || 380 * 1024;
               if (sz > cap) {
@@ -6757,13 +6769,18 @@ ${JSON.stringify(sourceOnly)}`;
               try {
                 const prevMedia = await r2ReadJson(env, `apps/media/${appId}.json`, () => ({ app_id: appId })).catch(() => ({ app_id: appId }));
                 const nextMedia = { ...(prevMedia || {}), app_id: appId, updated_at_ms: now };
+                // Migrate any legacy snake_case keys to canonical camelCase to eliminate 2x R2 storage bloat
+                for (const sp of MEDIA_FIELD_SPECS) {
+                  if (!nextMedia[sp.camel] && nextMedia[sp.key]) nextMedia[sp.camel] = nextMedia[sp.key];
+                  delete nextMedia[sp.key];
+                }
                 for (const sp of clearedMediaSpecs) {
                   delete nextMedia[sp.key];
                   delete nextMedia[sp.camel];
                 }
                 for (const it of keptItems) {
-                  nextMedia[it.key] = it.val;
                   nextMedia[it.camel] = it.val;
+                  delete nextMedia[it.key];
                 }
                 const putRes = await r2PutJson(env, `apps/media/${appId}.json`, nextMedia);
                 if (putRes) {

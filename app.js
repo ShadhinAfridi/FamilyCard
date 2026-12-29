@@ -2582,7 +2582,8 @@ function applyWebCanvasExifOrientation(ctx, width, height, orientation) {
     let rawDataUrl = event.target.result;
     let exifOrientation = 1;
     try {
-      if (/jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
+      const browserAutoExif = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('image-orientation', 'from-image');
+      if (!browserAutoExif && /jpe?g/i.test(file.type || file.name || '') && typeof file.arrayBuffer === 'function') {
         exifOrientation = parseWebJpegExifOrientation(await file.arrayBuffer());
       }
     } catch (_) {}

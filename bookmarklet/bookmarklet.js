@@ -7450,6 +7450,7 @@ ${JSON.stringify(sourceOnly)}`;
             signal: controller.signal
           });
           clearTimeout(timer);
+          if (res.status === 401 || res.status === 402) return partialData;
           if (!res.ok) continue;
           const jsonRes = await res.json().catch(() => ({}));
           const content = extractDsMsg(jsonRes);

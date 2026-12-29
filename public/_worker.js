@@ -4252,8 +4252,9 @@ async function handleWorkerFetch(request, env, ctx) {
         const keySlot = ['auto', 'gemini', 'deepseek'].includes(body.defaultKeySlot) ? body.defaultKeySlot : 'deepseek';
         const rawUserApiKey = String(body.apiKey || '').trim();
         const rawUserDsKey = String(body.deepseekApiKey || '').trim();
-        const userGKey = /^sk-/i.test(rawUserApiKey) ? '' : rawUserApiKey;
-        const userDKey = rawUserDsKey || (/^sk-/i.test(rawUserApiKey) ? rawUserApiKey : '');
+        const looksLikeDsInGeneric = Boolean(rawUserApiKey && (/^sk-/i.test(rawUserApiKey) || (aiProvider === 'deepseek' && !/^AIza/i.test(rawUserApiKey))));
+        const userGKey = looksLikeDsInGeneric ? '' : rawUserApiKey;
+        const userDKey = rawUserDsKey || (looksLikeDsInGeneric ? rawUserApiKey : '');
         const envGKey = String(env.GEMINI_API_KEY || '').trim();
         const envDKey = String(env.DEEPSEEK_API_KEY || '').trim();
         const suppliedOcrRooms = [body.room, body.roomCode, body.room_code].filter((r) => String(r || '').trim());
@@ -4843,7 +4844,7 @@ ${JSON.stringify(sourceOnly)}`;
                   if (!dsRes.ok) {
                     const msg = dsJson?.error?.message || dsJson?.message || `HTTP ${dsRes.status}`;
                     if (dsRes.status === 401 || dsRes.status === 403) {
-                      const err = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই।');
+                      const err = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই (platform.deepseek.com থেকে সঠিক sk-... কী দিন)।');
                       err.statusCode = dsRes.status === 401 ? 400 : 403;
                       err.isAuthError = true;
                       throw err;

@@ -2687,7 +2687,7 @@ async function handleDirectOCR(req, sender = null) {
 
 // Forward to backend server if user has a server configured
 async function forwardToServer(serverUrl, imageBase64, mimeType, maritalStatus, religion, mobileNumber, docType = 'auto', aiProvider = 'economy', apiKey = '', deepseekApiKey = '', geminiModel = DEFAULT_GEMINI_MODEL, deepseekModel = 'deepseek-flash', defaultKeySlot = 'auto') {
-  const url = `${serverUrl.replace(/\/+$/, '')}/api/extract-nid`;
+  const url = `${serverUrl.replace(/\/+$/, '')}/api/v2/extract-nid`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
   try {

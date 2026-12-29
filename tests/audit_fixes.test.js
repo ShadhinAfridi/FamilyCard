@@ -1807,7 +1807,7 @@ test('Map system & GPS tracking audit fixes: ghost prevention, R2 lossless merge
   assert.match(extSrc, /EDGE_SURVEY_TIMER_API/, 'content.js must route timer sync through Edge API');
 
   assert.match(cssSrc, /@keyframes\s+ping\s*\{/, 'style.css must define @keyframes ping for pulsing GPS marker');
-  assert.match(htmlSrc, /id="btnLiveGpsTrack"/, 'index.html must include live GPS tracking toggle button');
+  assert.match(htmlSrc, /id="btnCenterMyLocation"/, 'index.html must include one-tap GPS locate button');
   assert.match(htmlSrc, /id="houseSortSelect"/, 'index.html must include house sort selector');
   assert.match(htmlSrc, /data-filter="no_gps"/, 'index.html must include no_gps filter chip');
   assert.match(appSrc, /server\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery/, 'app.js satellite layer must include Esri World Imagery tileerror fallback');
@@ -11454,7 +11454,7 @@ test('Multi-Page & Per-Status CSV Export Center: Formula-Injection Guard, Pagina
   assert.ok(bootFetches.some((u) => u.includes('/api/v2/applications')), 'Bookmarklet must immediately fetch /api/v2/applications on boot when authorized');
 });
 
-test('Live Nearby Applications & House Info Radar works in both Main App and Clone App', () => {
+test('Lightweight Location Mode: Live Nearby Radar & continuous watchPosition removed from Main App and Clone App (one-tap GPS + Google Maps preserved)', () => {
   const mainHtml = readRepoFile('index.html');
   const mainJs = readRepoFile('app.js');
   const mainCss = readRepoFile('style.css');
@@ -11462,61 +11462,25 @@ test('Live Nearby Applications & House Info Radar works in both Main App and Clo
   const cloneJs = readRepoFile('public/online-application-family-card/app.js');
   const cloneCss = readRepoFile('public/online-application-family-card/style.css');
 
-  // 1. Main App UI, CSS, and JS hooks
-  for (const id of ['liveNearbyRadarCard', 'btnNearbyToggleRadar', 'btnNearbyLocateNow', 'nearbyRadiusGroup', 'nearbyStatusGroup', 'chkNearbyHideOffice', 'chkNearbyVibrate', 'nearbyAtHouseBox', 'nearbySurroundingFeed', 'btnMapAutoFollow', 'mapLiveAtHouseHud']) {
-    assert.ok(mainHtml.includes(`id="${id}"`), `Main index.html missing #${id}`);
+  // 1. Main App: Nearby Radar & continuous watchPosition removed; one-tap locate + map preserved
+  for (const id of ['liveNearbyRadarCard', 'btnNearbyToggleRadar', 'btnLiveGpsTrack', 'btnMapAutoFollow', 'mapLiveAtHouseHud']) {
+    assert.ok(!mainHtml.includes(`id="${id}"`), `Main index.html must not contain removed radar element #${id}`);
   }
-  assert.ok(mainCss.includes('.nearby-radar-card') && mainCss.includes('.nearby-at-house-box') && mainCss.includes('.map-live-house-hud'), 'Main style.css missing nearby radar & live map HUD styles');
-  assert.ok(mainJs.includes('myLocationInnerRadarCircle') && mainJs.includes('myLocationOuterRadarCircle') && mainJs.includes('mapAutoFollowEnabled'), 'Main app.js must draw inner/outer Leaflet radar rings and support auto-follow');
+  assert.ok(mainHtml.includes('id="btnCenterMyLocation"') && mainHtml.includes('id="surveyMap"'), 'Main index.html must preserve one-tap locate button and map');
+  assert.ok(!mainCss.includes('.nearby-radar-card') && !mainCss.includes('.map-live-house-hud'), 'Main style.css must not carry unused nearby radar CSS');
+  assert.ok(!mainJs.includes('navigator.geolocation.watchPosition'), 'Main app.js must not run continuous watchPosition');
+  assert.ok(mainJs.includes('navigator.geolocation.getCurrentPosition'), 'Main app.js must preserve single-shot getCurrentPosition');
   assert.ok(!mainJs.includes('tile.openstreetmap.org'), 'Main app.js must not use Referer-blocked tile.openstreetmap.org');
-  assert.ok(mainJs.includes('__repinNearbyRecordToLiveGps') && mainJs.includes('NEARBY_SPATIAL_CACHE_KEY'), 'Main app.js missing repin & offline cache');
 
-  // 2. Clone App UI, CSS, and JS hooks (including embedded Leaflet Live Map)
-  assert.ok(cloneHtml.includes('leaflet@1.9.4/dist/leaflet.css') && cloneHtml.includes('leaflet@1.9.4/dist/leaflet.js'), 'Clone index.html must load Leaflet 1.9.4');
-  for (const id of ['btnToggleNearbyRadar', 'oaLiveAtHouseBar', 'oaNearbyPanel', 'btnOaNearbyLiveToggle', 'btnOaNearbyLocateNow', 'oaNearbyRadiusGroup', 'oaNearbyStatusGroup', 'chkOaNearbyHideOffice', 'oaNearbyAtHouseBox', 'oaNearbyFeed', 'btnWizardOpenNearby', 'oaNearbyMap', 'oaMapLiveHud', 'btnOaMapAutoFollow', 'btnOaMapSatellite', 'btnOaMapScope']) {
-    assert.ok(cloneHtml.includes(`id="${id}"`), `Clone index.html missing #${id}`);
+  // 2. Clone App: Nearby Radar panel, Leaflet map & continuous watchPosition removed; one-tap form GPS preserved
+  assert.ok(!cloneHtml.includes('leaflet@1.9.4'), 'Clone index.html must not load heavy Leaflet library after radar removal');
+  for (const id of ['btnToggleNearbyRadar', 'oaLiveAtHouseBar', 'oaNearbyPanel', 'btnWizardOpenNearby', 'oaNearbyMap']) {
+    assert.ok(!cloneHtml.includes(`id="${id}"`), `Clone index.html must not contain removed radar element #${id}`);
   }
-  assert.ok(cloneCss.includes('.oa-nearby-panel') && cloneCss.includes('.oa-live-house-bar') && cloneCss.includes('.oa-nearby-map-canvas'), 'Clone style.css missing nearby radar & live map styles');
-  assert.ok(cloneJs.includes('fetchCloneNearbySpatialData') && cloneJs.includes('repinOaNearbyHouseToLiveGps') && cloneJs.includes('OA_NEARBY_CACHE_KEY') && cloneJs.includes('renderOaNearbyMap'), 'Clone app.js missing nearby spatial fetch, live map, repin & offline cache');
-  assert.ok(!cloneJs.includes('tile.openstreetmap.org'), 'Clone app.js must not use Referer-blocked tile.openstreetmap.org');
-
-  // 3. Functional math & cluster checks via extracted helpers from app.js
-  const sandbox = {};
-  const extractFn = (src, name) => {
-    const start = src.indexOf(`function ${name}(`);
-    assert.ok(start !== -1, `Missing function ${name}`);
-    let depth = 0;
-    let end = -1;
-    let seenOpen = false;
-    for (let i = start; i < src.length; i++) {
-      if (src[i] === '{') { depth++; seenOpen = true; }
-      else if (src[i] === '}') { depth--; if (seenOpen && depth === 0) { end = i + 1; break; } }
-    }
-    assert.ok(end > start, `Unclosed function ${name}`);
-    return src.slice(start, end);
-  };
-  const snippet = [
-    extractFn(mainJs, 'isValidLatLng'),
-    extractFn(mainJs, 'calculateDistanceMeters'),
-    extractFn(mainJs, 'calculateBearingBn'),
-    extractFn(mainJs, 'getAdaptiveAtHouseRadius')
-  ].join('\n');
-  vm.runInNewContext(snippet, sandbox);
-
-  // Adaptive At-House radius: min 25m, acc+8m, capped 40m
-  assert.equal(sandbox.getAdaptiveAtHouseRadius(5), 25);
-  assert.equal(sandbox.getAdaptiveAtHouseRadius(20), 28);
-  assert.equal(sandbox.getAdaptiveAtHouseRadius(60), 40);
-
-  // Compass bearing checks (North, East, South, West)
-  assert.equal(sandbox.calculateBearingBn(23.7700, 89.3200, 23.7710, 89.3200).labelBn, 'উত্তর');
-  assert.equal(sandbox.calculateBearingBn(23.7700, 89.3200, 23.7700, 89.3210).labelBn, 'পূর্ব');
-  assert.equal(sandbox.calculateBearingBn(23.7700, 89.3200, 23.7690, 89.3200).labelBn, 'দক্ষিণ');
-  assert.equal(sandbox.calculateBearingBn(23.7700, 89.3200, 23.7700, 89.3190).labelBn, 'পশ্চিম');
-
-  // Distance sanity (~111m per 0.001 deg lat)
-  const d111 = sandbox.calculateDistanceMeters(23.7700, 89.3200, 23.7710, 89.3200);
-  assert.ok(d111 >= 108 && d111 <= 115, `Expected ~111m, got ${d111}`);
+  assert.ok(!cloneCss.includes('.oa-nearby-panel') && !cloneCss.includes('.oa-live-house-bar'), 'Clone style.css must not carry unused nearby radar CSS');
+  assert.ok(!cloneJs.includes('navigator.geolocation.watchPosition'), 'Clone app.js must not run continuous watchPosition');
+  assert.ok(cloneJs.includes('navigator.geolocation.getCurrentPosition'), 'Clone app.js must preserve single-shot form GPS capture');
+  assert.ok(!cloneJs.includes('fetchCloneNearbySpatialData') && !cloneJs.includes('renderOaNearbyMap'), 'Clone app.js must not include removed radar functions');
 });
 
 test('Cloudflare quota protection: no 403 infinite recursion, _routes.json v2 zombie shield, CORS preflight cache, SSE clean reconnect, isolate auth cache & client circuit breakers', () => {
@@ -11552,7 +11516,7 @@ test('Cloudflare quota protection: no 403 infinite recursion, _routes.json v2 zo
   assert.ok(!mainJs.includes('&t=${Date.now()}') && !mainJs.includes('?t=${Date.now()}'), 'Main app.js must not bust CORS preflight cache with t=Date.now()');
 
   const cloneJs = readRepoFile('public/online-application-family-card/app.js');
-  assert.ok(cloneJs.includes('isCloneApiPausedForRoom') && cloneJs.includes('resetCloneApiCircuitBreaker') && cloneJs.includes('oaNearbyLastAttemptMs'), 'Clone app.js must include auth/405 circuit breaker and nearby cooldown');
+  assert.ok(cloneJs.includes('isCloneApiPausedForRoom') && cloneJs.includes('resetCloneApiCircuitBreaker'), 'Clone app.js must include auth/405 circuit breaker');
   assert.ok(cloneJs.includes('mapCloneApiPathToV2'), 'Clone app.js must route data calls through /api/v2/* and strip cache-busters');
 
   // Strict full-server access-token security audit invariants
@@ -11973,9 +11937,9 @@ test('Full-Project Expert QA Regressions: Cross-room isolation, ReferenceError f
   assert.ok(serverSrc.includes('function verifyCollectorTokenIfConfigured('), 'server.js must define verifyCollectorTokenIfConfigured');
   assert.ok(serverSrc.includes("'x-admin-session'"), 'server.js production edge proxy must forward x-admin-session');
   assert.ok(!appSrc.includes('EDGE_BASE') && !appSrc.includes('getWebApiAuthHeaders'), 'app.js must not reference undefined EDGE_BASE/getWebApiAuthHeaders');
-  assert.ok(appSrc.includes("getElementById('liveNearbyRadarCard')") && appSrc.includes("getElementById('btnCapture')"), 'app.js remote config must target real DOM IDs');
+  assert.ok(appSrc.includes("getElementById('btnCapture')"), 'app.js remote config must target real DOM IDs');
   assert.ok(!indexHtml.includes('onclick='), 'index.html must have zero inline onclick handlers');
-  assert.ok(cloneSrc.includes('function getActiveRoomCode()') && cloneSrc.includes('function getCloneApiAuthHeaders(') && cloneSrc.includes('let openCloneNearbyRadarPanel ='), 'Clone App must define hoisted logout/radar helpers');
+  assert.ok(cloneSrc.includes('function getActiveRoomCode()') && cloneSrc.includes('function getCloneApiAuthHeaders('), 'Clone App must define hoisted logout/auth helpers');
   assert.ok(adminJs.includes('/^[=+\\-@\\t\\r]/'), 'Admin CSV export must guard against Excel formula injection');
   assert.ok(adminHtml.includes('value="in_progress"') && adminCss.includes(':focus-visible'), 'Admin panel must use canonical in_progress status and :focus-visible styles');
   assert.ok(!bmSrc.includes('if (!st.required || st.solved || scrapeFamilyId())'), 'Bookmarklet Step 11 Turnstile timer must not re-trigger infinitely via scrapeFamilyId()');

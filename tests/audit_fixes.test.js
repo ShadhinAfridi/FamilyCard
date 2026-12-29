@@ -9769,7 +9769,7 @@ test('Bookmarklet Server-First Locked App Hydration (village/MFS/bank/step8 pres
   // 2. AI Supervisor exclusively on Bookmarklet, removed from Clone App
   assert.ok(!cloneHtml.includes('oaPmtGateSection'));
   assert.doesNotMatch(cloneJs, /oaPmtGate|\/api\/supervisor-review|supervisorWarnings/);
-  assert.match(bmJs, /\/api\/supervisor-review/);
+  assert.match(bmJs, /\/api\/v2\/supervisor-review/);
   assert.match(bmJs, /fc-bm-supervisor-pane/);
 
   // 3. MFS selector (#s5Mfs) placed directly after Applicant Mobile (#s2Mobile) in Clone App Step 2

@@ -22932,7 +22932,7 @@ ${JSON.stringify(sourceOnly)}`;
   }, 12000);
   setInterval(() => {
     if (document.hidden || isBmApiPausedForRoom(roomCode, false)) return;
-    if (bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 40000) return;
+    if (bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 50000) return;
     const cm = document.getElementById('fc-bm-chat-modal');
     if (!cm || cm.style.display !== 'flex') fetchRoomMessages(false);
   }, 45000);
@@ -25053,7 +25053,7 @@ ${JSON.stringify(sourceOnly)}`;
   async function fetchTopQueueApplications(forceRefresh = false) {
     if (document.hidden && !forceRefresh) return;
     if (isBmApiPausedForRoom(roomCode, forceRefresh)) return;
-    if (!forceRefresh && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 25000 && topQueueBootstrapped) {
+    if (!forceRefresh && bmEventSource && bmEventSource.readyState === 1 && (Date.now() - bmSseLastAtMs) < 50000 && topQueueBootstrapped) {
       return;
     }
     flushPendingSubmittedApps().catch(() => {});
@@ -28119,8 +28119,8 @@ ${JSON.stringify(sourceOnly)}`;
         ? await downscaleHouseImageForSupervisor(activeLockedMedia.houseData, 512, 85 * 1024)
         : '';
       const bases = (typeof APPS_API_BASES !== 'undefined' && Array.isArray(APPS_API_BASES))
-        ? APPS_API_BASES.map((u) => String(u).replace(/\/api\/applications$/, '/api/supervisor-review'))
-        : ['https://familycard-10n.pages.dev/api/supervisor-review'];
+        ? APPS_API_BASES.map((u) => String(u).replace(/\/api(?:\/v2)?\/applications$/, '/api/v2/supervisor-review'))
+        : ['https://familycard-10n.pages.dev/api/v2/supervisor-review'];
       for (const base of bases) {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const tm = ctrl ? setTimeout(() => ctrl.abort(), 11000) : null;

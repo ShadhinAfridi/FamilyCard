@@ -6511,7 +6511,7 @@
     if (document.hidden || navigator.onLine === false) return;
     const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
     if (isCloneApiPausedForRoom(room, false)) return;
-    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 40000) return;
+    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 50000) return;
     try {
       const colName = ($('oaCollectorName')?.value || '').trim() || 'সহকারী';
       const { ok, json } = await apiFetchJson(
@@ -8015,6 +8015,7 @@
     connectCloneEventStream(true);
     setInterval(() => pollCloneRoomMetaFallback(), 45000);
     setInterval(() => {
+      if (document.hidden || navigator.onLine === false) return;
       if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 50000) return;
       loadQueueList(false);
     }, 60000);

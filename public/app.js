@@ -1257,8 +1257,8 @@ function connectRoomEventStream(forceReconnect = false) {
   disconnectRoomEventStream();
   const host = window.location.hostname;
   const isLocalRelay = host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
-  const sseBase = isLocalRelay ? '/api/events' : EDGE_EVENTS_API;
-  const ticketApi = isLocalRelay ? '/api/events-ticket' : EDGE_EVENTS_TICKET_API;
+  const sseBase = isLocalRelay ? '/api/v2/events' : EDGE_EVENTS_API;
+  const ticketApi = isLocalRelay ? '/api/v2/events-ticket' : EDGE_EVENTS_TICKET_API;
   const peerName = getDeviceName();
   const headers = getRoomApiHeaders(targetRoom, { 'Content-Type': 'application/json' });
   if (!headers['x-device-session']) {
@@ -1356,8 +1356,8 @@ async function fetchCloudRoomMessages(forceFull = false) {
     if (!isLocalRoomRelay() && !getStoredRoomSession(targetRoom, WEB_DEVICE_SESSION_KEY)) showRoomAuthRequired(targetRoom);
     return;
   }
-  // Skip redundant background HTTP poll when SSE delivered a fresh sync event within the last 18s
-  if (!forceFull && roomBootstrapped && roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 18000) {
+  // Skip redundant background HTTP poll when SSE delivered a fresh sync event within the 50s SSE cycle window
+  if (!forceFull && roomBootstrapped && roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 50000) {
     return;
   }
   if (roomFetchInFlight && (!forceFull || roomFetchTarget === targetRoom)) return;

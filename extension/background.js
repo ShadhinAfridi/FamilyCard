@@ -443,7 +443,7 @@ function extractTextFromGeminiResponse(res) {
   return '';
 }
 
-const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
+const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/v2/error-logs';
 
 function hasBengaliScript(str) {
   return /[\u0980-\u09FF]/.test(String(str || ''));

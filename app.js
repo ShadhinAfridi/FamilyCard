@@ -50,13 +50,13 @@ const elChatReplyBar = document.getElementById('chatReplyBar');
 const elChatReplyText = document.getElementById('chatReplyText');
 const elBtnChatCancelReply = document.getElementById('btnChatCancelReply');
 
-const EDGE_ROOM_API = 'https://familycard-10n.pages.dev/api/room-messages';
-const EDGE_EVENTS_API = 'https://familycard-10n.pages.dev/api/events';
-const EDGE_EVENTS_TICKET_API = 'https://familycard-10n.pages.dev/api/events-ticket';
+const EDGE_ROOM_API = 'https://familycard-10n.pages.dev/api/v2/room-messages';
+const EDGE_EVENTS_API = 'https://familycard-10n.pages.dev/api/v2/events';
+const EDGE_EVENTS_TICKET_API = 'https://familycard-10n.pages.dev/api/v2/events-ticket';
 const EDGE_PAIRING_API = 'https://familycard-10n.pages.dev/api/pairing-code';
-const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
-const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
-const EDGE_HOUSES_API = 'https://familycard-10n.pages.dev/api/houses';
+const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/v2/error-logs';
+const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/v2/survey-timer';
+const EDGE_HOUSES_API = 'https://familycard-10n.pages.dev/api/v2/houses';
 const WEB_DEVICE_SESSION_KEY = 'fc_web_device_session_v1';
 const ROOM_DEVICE_SESSION_PREFIX = 'fc_device_session_v1:';
 const isStaticHost = /(?:^|\.)github\.io$/i.test(window.location.hostname || '');
@@ -328,10 +328,11 @@ async function syncWebSurveyTimerToDb(entry, opts = {}) {
     localStorage.setItem(SURVEY_TIMER_PENDING_KEY, JSON.stringify(next.slice(-30)));
   } catch (_) {}
 
+  if (!opts.forceCloud) return false;
   let synced = false;
   try {
     const isLocalRelay = isLocalRoomRelay();
-    const endpoints = isLocalRelay ? ['/api/survey-timer', EDGE_SURVEY_TIMER_API] : [EDGE_SURVEY_TIMER_API];
+    const endpoints = isLocalRelay ? ['/api/v2/survey-timer', EDGE_SURVEY_TIMER_API] : [EDGE_SURVEY_TIMER_API];
     for (const apiEndpoint of endpoints) {
       const apiRes = await fetch(apiEndpoint, {
         method: 'POST',
@@ -356,18 +357,7 @@ async function syncWebSurveyTimerToDb(entry, opts = {}) {
 }
 
 async function flushPendingWebSurveyTimers() {
-  if (isFlushingWebTimers || navigator.onLine === false) return;
-  isFlushingWebTimers = true;
-  try {
-    const q = JSON.parse(localStorage.getItem(SURVEY_TIMER_PENDING_KEY) || '[]');
-    if (!Array.isArray(q) || q.length === 0) return;
-    for (const item of q.slice(0, 10)) {
-      await syncWebSurveyTimerToDb(item, { skipDocPatch: true });
-    }
-  } catch (_) {}
-  finally {
-    isFlushingWebTimers = false;
-  }
+  // Local-only survey timer mode (no background cloud POSTs)
 }
 
 async function endWebSurveyTimer(endReason = 'survey_ended', opts = {}) {
@@ -464,11 +454,11 @@ async function fetchWebSurveyTimerHistory() {
   } catch (_) {}
   try {
     const isLocalRelay = isLocalRoomRelay();
-    const endpoints = isLocalRelay ? ['/api/survey-timer', EDGE_SURVEY_TIMER_API] : [EDGE_SURVEY_TIMER_API];
+    const endpoints = isLocalRelay ? ['/api/v2/survey-timer', EDGE_SURVEY_TIMER_API] : [EDGE_SURVEY_TIMER_API];
     let remote = [];
     for (const baseEp of endpoints) {
       const room = normalizeRoomCode(elRoomCode?.value || 'FC-101');
-      const r = await fetch(`${baseEp}?limit=100&t=${Date.now()}`, {
+      const r = await fetch(`${baseEp}?limit=100`, {
         cache: 'no-store',
         headers: getRoomApiHeaders(room)
       }).catch(() => null);
@@ -1191,7 +1181,7 @@ async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, metaObj = null,
     const tmr = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
     const sinceParam = lastSeenRoomMsgTs > 0 ? `&since=${encodeURIComponent(lastSeenRoomMsgTs)}` : '';
     const fullRes = await fetch(
-      `${EDGE_ROOM_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=0${sinceParam}&t=${Date.now()}`,
+      `${EDGE_ROOM_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=0${sinceParam}`,
       {
         cache: 'no-store',
         headers: getRoomApiHeaders(targetRoom),
@@ -1334,6 +1324,15 @@ function connectRoomEventStream(forceReconnect = false) {
         renderPeersStatus(data.peers, targetRoom);
       }
     });
+    es.addEventListener('reconnect', () => {
+      if (roomEventSource === es) {
+        disconnectRoomEventStream();
+        mainSseConsecutiveErrors = 0;
+        if (!document.hidden && navigator.onLine !== false && !isMainApiPausedForRoom(targetRoom, false)) {
+          sseReconnectTimer = setTimeout(() => connectRoomEventStream(true), 12000);
+        }
+      }
+    });
     es.onerror = () => {
       // Exponential backoff reconnect so closed/error streams never spam /api/events-ticket
       if (es.readyState === 2 && roomEventSource === es) {
@@ -1384,7 +1383,7 @@ async function fetchCloudRoomMessages(forceFull = false) {
   try {
     // 1. Primary: Cloudflare Edge API (zero 404s on brand-new rooms + atomic peer heartbeat)
     try {
-      const edgeUrl = `${EDGE_ROOM_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(MY_CLIENT_ID)}&peerName=${encodeURIComponent(peerName)}&peerClient=companion&t=${Date.now()}`;
+      const edgeUrl = `${EDGE_ROOM_API}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(MY_CLIENT_ID)}&peerName=${encodeURIComponent(peerName)}&peerClient=companion`;
       const er = await fetchWithTimeout(edgeUrl, {
         cache: 'no-store',
         headers: getRoomApiHeaders(targetRoom)
@@ -2766,7 +2765,7 @@ btnCapture.addEventListener('click', async () => {
         let resp = null;
         if (!isStaticHost) {
           updateWebScanProgress(32, 'AI সার্ভারে ছবি পাঠানো হচ্ছে...', 'ধাপ: OCR রিকোয়েস্ট প্রসেস হচ্ছে');
-          resp = await fetch('/api/ocr-nid', {
+          resp = await fetch('/api/v2/ocr-nid', {
             method: 'POST',
             headers: getRoomApiHeaders(room, { 'Content-Type': 'application/json' }),
             body: payload
@@ -2774,7 +2773,7 @@ btnCapture.addEventListener('click', async () => {
         }
         if (!resp || resp.status === 404 || resp.status === 405 || !/application\/json/i.test(resp.headers.get('content-type') || '')) {
           updateWebScanProgress(48, 'Cloudflare Edge OCR-এ পাঠানো হচ্ছে...', 'ধাপ: Edge রুট প্রসেসিং');
-          resp = await fetch('https://familycard-10n.pages.dev/api/ocr-nid', {
+          resp = await fetch('https://familycard-10n.pages.dev/api/v2/ocr-nid', {
             method: 'POST',
             headers: getRoomApiHeaders(room, { 'Content-Type': 'application/json' }),
             body: payload
@@ -3966,7 +3965,7 @@ function startLiveGpsTracking() {
         ? calculateDistanceMeters(nearbyLastRenderPos.lat, nearbyLastRenderPos.lng, sample.lat, sample.lng)
         : 999;
       const elapsedMs = Date.now() - nearbyLastRenderAtMs;
-      if (movedM === null || movedM >= 4 || elapsedMs >= 2500) {
+      if (movedM === null || movedM >= 15 || elapsedMs >= 10000) {
         nearbyLastRenderPos = { lat: sample.lat, lng: sample.lng };
         nearbyLastRenderAtMs = Date.now();
         renderLiveNearbyRadar({ fromLiveWatch: true });
@@ -4865,7 +4864,7 @@ async function syncHouseRecordToCloud(houseObj) {
   if (!houseObj || !houseObj.docId) return false;
   const endpoints = [];
   if (!isStaticHost && typeof window !== 'undefined' && window.location?.origin) {
-    endpoints.push(`${window.location.origin}/api/houses`);
+    endpoints.push(`${window.location.origin}/api/v2/houses`);
   }
   endpoints.push(EDGE_HOUSES_API);
   const room = normalizeRoomCode(elRoomCode?.value || houseObj.room_code || 'FC-101');
@@ -4997,17 +4996,17 @@ async function fetchAllSurveyHouses(opts = {}) {
     const pendingOffline = loadPendingOfflineHouses();
     const endpoints = [];
     if (!isStaticHost && typeof window !== 'undefined' && window.location?.origin) {
-      endpoints.push(`${window.location.origin}/api/houses`);
+      endpoints.push(`${window.location.origin}/api/v2/houses`);
     }
     endpoints.push(EDGE_HOUSES_API);
 
     let housesList = [];
     let cardsList = [];
-    const sinceQuery = deltaOnly ? `&since=${encodeURIComponent(Math.max(0, lastHousesServerSyncMs - 5000))}` : '';
+    const sinceQuery = deltaOnly ? `?since=${encodeURIComponent(Math.max(0, lastHousesServerSyncMs - 5000))}` : '';
     for (const ep of endpoints) {
       try {
         const room = normalizeRoomCode(elRoomCode?.value || 'FC-101');
-        const res = await fetch(`${ep}?t=${Date.now()}${sinceQuery}`, {
+        const res = await fetch(`${ep}${sinceQuery}`, {
           cache: 'no-store',
           headers: getRoomApiHeaders(room)
         }).catch(() => null);
@@ -5455,7 +5454,7 @@ function switchView(target, opts = {}) {
 }
 
 // Live Team Observer Module (Survey Applications Queue & Collector Monitor)
-const EDGE_APPLICATIONS_API = 'https://familycard-10n.pages.dev/api/applications';
+const EDGE_APPLICATIONS_API = 'https://familycard-10n.pages.dev/api/v2/applications';
 let observerAppsList = [];
 let observerSummaryCache = null;
 let observerFilterStatus = 'all';
@@ -5902,7 +5901,7 @@ async function fetchTeamObserverApplications(opts = {}) {
   const mySeq = ++observerFetchSeq;
   const endpoints = [];
   if (!isStaticHost) {
-    endpoints.push(`${window.location.origin}/api/applications?room=${encodeURIComponent(room)}&limit=2000&lite=1`);
+    endpoints.push(`${window.location.origin}/api/v2/applications?room=${encodeURIComponent(room)}&limit=2000&lite=1`);
   }
   endpoints.push(`${EDGE_APPLICATIONS_API}?room=${encodeURIComponent(room)}&limit=2000&lite=1`);
   for (const ep of endpoints) {
@@ -6847,26 +6846,26 @@ function setupWebSurveyTimer() {
 
 setupWebSurveyTimer();
 
-// Initial Map Module Boot
+// Initial Map Module Boot (lazy-load houses only when Map view is opened to save Worker quota)
 setupSurveyMapEventListeners();
 if (!isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false)) {
-  fetchAllSurveyHouses();
+  if (viewMap && viewMap.style.display !== 'none') fetchAllSurveyHouses();
   fetchTeamObserverApplications();
 }
 setInterval(() => {
   if (document.hidden || navigator.onLine === false) return;
   if (isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false)) return;
-  if (roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 25000) return;
+  if (roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 50000) return;
   const obsOpen = Boolean(viewObserver && viewObserver.style.display !== 'none');
-  if (obsOpen || Date.now() % 40000 < 20000) {
+  if (obsOpen) {
     fetchTeamObserverApplications();
   }
-}, 20000);
+}, 60000);
 setInterval(() => {
   if (!document.hidden && navigator.onLine !== false && viewMap && viewMap.style.display !== 'none' && !isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false)) {
     fetchAllSurveyHouses({ deltaOnly: true });
   }
-}, 35000);
+}, 120000);
 
 if (fcBroadcastChan) {
   fcBroadcastChan.onmessage = (ev) => {
@@ -6886,7 +6885,7 @@ if (fcBroadcastChan) {
 initSocket();
 connectRoomEventStream(true);
 fetchCloudRoomMessages(true);
-roomPollTimer = setInterval(() => fetchCloudRoomMessages(false), 8000);
+roomPollTimer = setInterval(() => fetchCloudRoomMessages(false), 30000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (isLiveGpsTracking && typeof stopLiveGpsTracking === 'function') stopLiveGpsTracking();

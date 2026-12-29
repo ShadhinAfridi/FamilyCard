@@ -552,9 +552,9 @@
   };
 
   const FC_ERROR_LOGS_KEY = 'fc_error_logs';
-  const CARDS_API_BASE = 'https://familycard-10n.pages.dev/api/cards';
-  const HOUSES_API_BASE = 'https://familycard-10n.pages.dev/api/houses';
-  const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/error-logs';
+  const CARDS_API_BASE = 'https://familycard-10n.pages.dev/api/v2/cards';
+  const HOUSES_API_BASE = 'https://familycard-10n.pages.dev/api/v2/houses';
+  const EDGE_ERROR_LOGS_API = 'https://familycard-10n.pages.dev/api/v2/error-logs';
   const __fcExtRecentDedup = new Map();
 
   function getLocalErrorLogs() {
@@ -4198,7 +4198,7 @@
   }
 
   // --- Cross-Device Room Messaging & Cloud/Socket Bridge ---
-  const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/room-messages';
+  const ROOM_EDGE_API = 'https://familycard-10n.pages.dev/api/v2/room-messages';
   const SILENT_ROOM_MSG_TYPES = new Set(['survey_house_saved', 'survey_timer_ended', 'application_queued', 'application_status']);
   function normalizeRoomCode(r) {
     const clean = String(r || 'FC-101').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
@@ -4879,7 +4879,7 @@
     }
     for (const edgeBase of [ROOM_EDGE_API]) {
       try {
-        const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=extension&t=${Date.now()}`;
+        const edgeUrl = `${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=${useMetaOnly ? '1' : '0'}&peerId=${encodeURIComponent(myClientId)}&peerName=${encodeURIComponent(myDeviceName)}&peerClient=extension`;
         const er = await fetchRoomTimeout(edgeUrl, { cache: 'no-store', headers: roomAuthHdrs }, 8000);
         if (targetRoom !== roomCode) return;
         if (er.status === 401 || er.status === 403) {
@@ -4922,7 +4922,7 @@
 
             let listPayload = ej;
             if (useMetaOnly) {
-              const fullRes = await fetchRoomTimeout(`${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=0&t=${Date.now()}`, { cache: 'no-store', headers: roomAuthHdrs }, 8000);
+              const fullRes = await fetchRoomTimeout(`${edgeBase}?room=${encodeURIComponent(targetRoom)}&metaOnly=0`, { cache: 'no-store', headers: roomAuthHdrs }, 8000);
               if (targetRoom !== roomCode) return;
               listPayload = fullRes.ok ? await fullRes.json().catch(() => ({})) : {};
               if (Array.isArray(listPayload.peers)) renderPeersStatus(listPayload.peers, targetRoom);
@@ -5066,12 +5066,12 @@
     if (document.hidden || isExtApiPausedForRoom(roomCode, false)) return;
     const cm = document.getElementById('fc-chat-modal');
     if (cm && cm.style.display === 'flex') fetchRoomMessages(false);
-  }, 5000);
+  }, 12000);
   setInterval(() => {
     if (document.hidden || isExtApiPausedForRoom(roomCode, false)) return;
     const cm = document.getElementById('fc-chat-modal');
     if (!cm || cm.style.display !== 'flex') fetchRoomMessages(false);
-  }, 15000);
+  }, 45000);
 
   // --- WebSocket Connection for Cross-Device Mode ---
   function connectSocket() {
@@ -6408,6 +6408,7 @@
       updated_at: nowIso
     };
     try {
+      if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized()) return false;
       const hRes = await fetchExtApi(HOUSES_API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -6416,13 +6417,6 @@
       const ok = Boolean(hRes && hRes.ok);
       if (ok) {
         lastSyncedMapSig = sig;
-        if (typeof sendRoomMessage === 'function') {
-          sendRoomMessage({
-            type: 'survey_house_saved',
-            text: `📍 ${applicantName} (${plusCode})`,
-            payload: housePayload
-          }).catch(() => {});
-        }
       }
       return ok;
     } catch (_) {
@@ -7118,6 +7112,12 @@
       }
       pendingFields = fields;
 
+      // Quota-safe mode: keep instant local browser backup by default; only POST /api/v2/cards on explicit manual cloud backup
+      if (reason !== 'manual_cloud_backup') {
+        updateBackupUIBadge('💾 লোকাল ব্যাকআপ সংরক্ষিত ✅');
+        return true;
+      }
+
       const ac = new AbortController();
       const tm = setTimeout(() => ac.abort(), 8500);
 
@@ -7131,7 +7131,7 @@
           backup: backupData,
           latestBackupJson: safeCloudJson,
           fields,
-          snapshot: true
+          snapshot: false
         }),
         signal: ac.signal
       });
@@ -7816,8 +7816,7 @@
     }
   }
 
-  window.addEventListener('online', () => { if (isExtRoomFeatureAuthorized()) flushOfflineBackupQueue(false); });
-  setInterval(() => { if (!document.hidden && isExtRoomFeatureAuthorized()) flushOfflineBackupQueue(false); }, 15000);
+  // Manual offline-backup flush only (removed 15s background interval to stop /api/cards quota burn)
 
   // Restore All Steps from Smart Cloud Backup
   async function restorePortalFromSmartBackup(customFid = '') {
@@ -8276,7 +8275,7 @@
       : getCachedFamilyScan(fid, false);
 
     // Auto-capture GPS location on Step 1 -> Step 2 transition
-    autoCaptureHouseLocationOnStep2(fid, cached?.name_bn || '');
+    // Background auto-GPS capture on Step 2 disabled to protect Worker quota & battery
 
     if (!tab1.__fcS2EditSyncAttached) {
       tab1.__fcS2EditSyncAttached = true;
@@ -14087,7 +14086,7 @@
   const PORTAL_TIMER_STORAGE_KEY = 'fc_portal_active_survey_timer_v1';
   const PORTAL_TIMER_PENDING_KEY = 'fc_portal_pending_survey_timers_v1';
   const PORTAL_TIMER_HISTORY_KEY = 'fc_portal_survey_timer_history_v1';
-  const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/survey-timer';
+  const EDGE_SURVEY_TIMER_API = 'https://familycard-10n.pages.dev/api/v2/survey-timer';
   let isFlushingPortalTimers = false;
 
   let activePortalTimer = null;
@@ -14315,6 +14314,9 @@
       localStorage.setItem(PORTAL_TIMER_PENDING_KEY, JSON.stringify(next.slice(-30)));
     } catch (_) {}
 
+    if (!opts.forceCloud) {
+      return false;
+    }
     let synced = false;
     // 1. Primary: Edge API (authenticated room session only in live runtime)
     const hasExtAuthHelper = typeof getExtApiHeaders === 'function';
@@ -14350,36 +14352,11 @@
   }
 
   function beaconPendingPortalTimers() {
-    try {
-      const timerAuthHdrs = typeof getExtApiHeaders === 'function' ? getExtApiHeaders(roomCode) : {};
-      if (!timerAuthHdrs['x-device-session'] || typeof fetch !== 'function') return;
-      const q = JSON.parse(localStorage.getItem(PORTAL_TIMER_PENDING_KEY) || '[]');
-      if (!Array.isArray(q) || q.length === 0) return;
-      for (const item of q.slice(0, 5)) {
-        if (!item || !item.sessionId) continue;
-        fetch(EDGE_SURVEY_TIMER_API, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...timerAuthHdrs },
-          body: JSON.stringify({ ...item, skipDocPatch: true }),
-          keepalive: true
-        }).catch(() => {});
-      }
-    } catch (_) {}
+    // Local-only timer mode: no background cloud POSTs
   }
 
   async function flushPendingPortalTimers() {
-    if (isFlushingPortalTimers) return;
-    isFlushingPortalTimers = true;
-    try {
-      const q = JSON.parse(localStorage.getItem(PORTAL_TIMER_PENDING_KEY) || '[]');
-      if (!Array.isArray(q) || q.length === 0) return;
-      for (const item of q.slice(0, 10)) {
-        await persistPortalSurveyTimerToDb(item, { skipDocPatch: true });
-      }
-    } catch (_) {}
-    finally {
-      isFlushingPortalTimers = false;
-    }
+    // Local-only timer mode: no background cloud POSTs
   }
 
   async function endPortalSurveyTimer(endReason = 'portal_submit', opts = {}) {
@@ -14413,22 +14390,7 @@
     pushPortalTimerLocalHistory(finalState);
     updateExtTimerBadgeUI();
 
-    if (!opts.skipBroadcast && typeof sendRoomMessage === 'function') {
-      Promise.resolve(sendRoomMessage({
-        type: 'survey_timer_ended',
-        text: `⏱️ জরিপ সম্পন্ন (${finalState.applicantName || finalState.familyId || finalState.docId || 'সার্ভে'}): ${durationLabel}`,
-        payload: {
-          sessionId: finalState.sessionId,
-          familyId: finalState.familyId,
-          docId: finalState.docId,
-          applicantName: finalState.applicantName,
-          endedAtMs: finalState.endedAtMs,
-          durationSec: finalState.durationSec,
-          durationLabel: finalState.durationLabel,
-          endReason: finalState.endReason
-        }
-      })).catch(() => {});
-    }
+    // Local-only timer completion (skip survey_timer_ended room broadcast)
 
     const synced = await persistPortalSurveyTimerToDb(finalState, { skipDocPatch: Boolean(opts.skipDocPatch) });
     if (activePortalTimer && activePortalTimer.sessionId === finalState.sessionId) {
@@ -14521,9 +14483,6 @@
           st.familyId = curFid;
           if (!st.docId) st.docId = curFid;
           updated = true;
-        }
-        if (curFid && typeof autoCaptureHouseLocationOnStep2 === 'function') {
-          autoCaptureHouseLocationOnStep2(curFid, st.applicantName || lastExtractedData?.name_bn || '');
         }
         if (lastExtractedData?.name_bn && !st.applicantName) {
           st.applicantName = lastExtractedData.name_bn;
@@ -14654,8 +14613,6 @@
     window.addEventListener('popstate', () => setTimeout(syncPortalSurveyLifecycle, 120));
     window.addEventListener('hashchange', () => setTimeout(syncPortalSurveyLifecycle, 120));
     window.addEventListener('pagehide', () => {
-      beaconPendingPortalTimers();
-      flushPendingPortalTimers();
       try {
         if (activeMediaStream) {
           activeMediaStream.getTracks().forEach(t => t.stop());
@@ -14663,8 +14620,6 @@
         }
       } catch (_) {}
     });
-    window.addEventListener('online', () => { flushPendingPortalTimers(); });
-    setInterval(() => { if (!document.hidden && navigator.onLine !== false) flushPendingPortalTimers(); }, 60000);
   }
 
   async function openExtTimerModal() {
@@ -14733,7 +14688,7 @@
     if (timerHistHdrs['x-device-session']) {
       for (const apiUrl of [EDGE_SURVEY_TIMER_API]) {
         try {
-          const r = await fetch(`${apiUrl}?limit=100&t=${Date.now()}`, { cache: 'no-store', headers: timerHistHdrs }).catch(() => null);
+          const r = await fetch(`${apiUrl}?limit=100`, { cache: 'no-store', headers: timerHistHdrs }).catch(() => null);
           if (r && r.ok) {
             const j = await r.json().catch(() => ({}));
             if (Array.isArray(j.timers) && j.timers.length > 0) {
@@ -14772,10 +14727,10 @@
   // 📥 APPLICATIONS QUEUE TOP BAR & ZERO-MISMATCH LOCK ENGINE (Extension Parity)
   // ==========================================================================
   const EXT_APPS_API_BASES = [
-    'https://familycard-10n.pages.dev/api/applications'
+    'https://familycard-10n.pages.dev/api/v2/applications'
   ];
   const EXT_COLLECTORS_API_BASES = [
-    'https://familycard-10n.pages.dev/api/collectors'
+    'https://familycard-10n.pages.dev/api/v2/collectors'
   ];
   const EXT_ACTIVE_APP_SESSION_KEY = 'fc_bm_active_locked_app_v1';
   const EXT_PENDING_SUBMITTED_KEY = 'fc_bm_pending_submitted_apps_v1';
@@ -14943,7 +14898,7 @@
     }
   }
 
-  function getExtApiBases(apiPath = '/api/applications') {
+  function getExtApiBases(apiPath = '/api/v2/applications') {
     const list = [];
     const srv = String(serverUrl || '').trim().replace(/\/+$/, '');
     const isHttpsPage = typeof window !== 'undefined' && window.location?.protocol === 'https:';
@@ -14955,13 +14910,17 @@
   }
 
   async function callExtAppsApi(pathSuffix = '', fetchOpts = {}) {
+    const authHeaders = getExtApiHeaders(roomCode);
+    if (!authHeaders['x-device-session']) {
+      return { ok: false, status: 401, json: { success: false, error: 'Unauthorized' } };
+    }
     let lastResp = null;
-    const bases = getExtApiBases('/api/applications');
+    const bases = getExtApiBases('/api/v2/applications');
     for (const base of bases) {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
       try {
-        const headers = { ...(fetchOpts.headers || {}), ...getExtApiHeaders(roomCode) };
+        const headers = { ...(fetchOpts.headers || {}), ...authHeaders };
         const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (tm) clearTimeout(tm);
         if (res.status === 404 || res.status >= 500) {
@@ -14979,13 +14938,17 @@
   }
 
   async function callExtHousesApi(pathSuffix = '', fetchOpts = {}) {
+    const authHeaders = getExtApiHeaders(roomCode);
+    if (!authHeaders['x-device-session']) {
+      return { ok: false, status: 401, json: { success: false, error: 'Unauthorized' } };
+    }
     let lastResp = null;
-    const bases = getExtApiBases('/api/houses');
+    const bases = getExtApiBases('/api/v2/houses');
     for (const base of bases) {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
       try {
-        const headers = { ...(fetchOpts.headers || {}), ...getExtApiHeaders(roomCode) };
+        const headers = { ...(fetchOpts.headers || {}), ...authHeaders };
         const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (tm) clearTimeout(tm);
         if (res.status === 404 || res.status >= 500) {
@@ -15897,13 +15860,13 @@
     if (document.hidden && !forceRefresh) return;
     if (isExtApiPausedForRoom(targetRoom, forceRefresh)) return;
     const now = Date.now();
-    const housesFresh = !forceRefresh && extPortalHousesCache.room === targetRoom && (now - extPortalHousesCache.fetchedAtMs) < 60000;
-    const appsFresh = !forceRefresh && extPortalAllAppsCache.room === targetRoom && (now - extPortalAllAppsCache.fetchedAtMs) < 60000;
-    if (housesFresh && appsFresh) return;
+    // Portal Table now uses only /api/v2/applications?lite=1 (already includes village & GPS coords) — skipping /api/houses cuts requests in HALF
+    const appsFresh = !forceRefresh && extPortalAllAppsCache.room === targetRoom && (now - extPortalAllAppsCache.fetchedAtMs) < 90000;
+    if (appsFresh) return;
     if (!forceRefresh && extPortalTableLastAttemptMs > 0) {
       const cooldownMs = extPortalTableFailCount > 0
         ? Math.min(180000, 30000 * Math.pow(2, Math.min(3, extPortalTableFailCount - 1)))
-        : 30000;
+        : 45000;
       if ((now - extPortalTableLastAttemptMs) < cooldownMs) return;
     }
     if (extPortalTablePromise) return extPortalTablePromise;
@@ -15915,27 +15878,6 @@
       let sawQuotaOrHardFail = false;
       try {
         const jobs = [];
-        if (!housesFresh) {
-          jobs.push(
-            callExtHousesApi(`?room=${encodeURIComponent(targetRoom)}&t=${Date.now()}`).then((r) => {
-              if (!r) { sawQuotaOrHardFail = true; return; }
-              if (r.status === 401 || r.status === 403) { sawAuthError = true; return; }
-              if (r.status === 405 || r.status === 429) { sawQuotaOrHardFail = true; return; }
-              if (r.ok && r.json && r.json.success) {
-                extPortalHousesCache = {
-                  houses: Array.isArray(r.json.houses) ? r.json.houses : [],
-                  cards: Array.isArray(r.json.cards) ? r.json.cards : [],
-                  room: targetRoom,
-                  fetchedAtMs: Date.now()
-                };
-                markExtPortalTableIndexDirty();
-                updatedAny = true;
-              } else {
-                sawQuotaOrHardFail = true;
-              }
-            }).catch(() => { sawQuotaOrHardFail = true; })
-          );
-        }
         if (!appsFresh) {
           jobs.push(
             callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=2000&lite=1`).then((r) => {
@@ -17259,7 +17201,7 @@
   injectExtTopQueueBar();
   renderExtTopQueueBar();
   fetchExtTopQueueApplications(true);
-  setInterval(() => fetchExtTopQueueApplications(false), 20000);
+  setInterval(() => fetchExtTopQueueApplications(false), 60000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !isExtApiPausedForRoom(roomCode, false)) fetchExtTopQueueApplications(true);
   });
@@ -17430,19 +17372,13 @@
       handleSection11Consent();
       updateSummaryBadge(false);
 
-      // Auto Smart Cloud Backup (true non-starving throttle)
+      // Local Smart Backup only (zero cloud /api/cards or /api/houses traffic)
       const extBackupId = scrapeFamilyId() || (typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : '');
       if (extBackupId && !smartBackupThrottleTimer) {
         smartBackupThrottleTimer = setTimeout(() => {
           smartBackupThrottleTimer = null;
           triggerSmartCloudBackup('extension_step_change', false);
-          if (typeof syncApplicantMapLocation === 'function') {
-            syncApplicantMapLocation({
-              familyId: scrapeFamilyId() || '',
-              nid: typeof getPrimaryApplicantNid === 'function' ? getPrimaryApplicantNid() : ''
-            });
-          }
-        }, 4500);
+        }, 6000);
       }
       } finally {
         isRunningExtAutomations = false;

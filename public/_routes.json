@@ -1,7 +1,12 @@
 {
   "version": 1,
   "include": [
-    "/api/*",
+    "/api/v2/*",
+    "/api/admin/*",
+    "/api/info",
+    "/api/health",
+    "/api/pairing-code",
+    "/api/auth/*",
     "/bookmarklet.min.js",
     "/extension.zip"
   ],

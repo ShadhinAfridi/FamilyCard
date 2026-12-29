@@ -83,6 +83,48 @@ let _lastAuthArtifactSweepMs = 0;
 
 const _adminConfigBucketCache = new WeakMap();
 const _adminRoomRegBucketCache = new WeakMap();
+const _authLookupBucketCache = new WeakMap();
+const AUTH_ISOLATE_CACHE_TTL_MS = 25 * 1000;
+
+function getAuthBucketCacheMap(env) {
+  const bucket = env && env.FC_MEDIA;
+  if (!bucket || (bucket._store && typeof bucket._store.get === 'function')) return null;
+  let map = _authLookupBucketCache.get(bucket);
+  if (!map) {
+    map = new Map();
+    _authLookupBucketCache.set(bucket, map);
+  }
+  return map;
+}
+
+function readAuthIsolateCache(env, cacheKey) {
+  const map = getAuthBucketCacheMap(env);
+  if (!map) return { hit: false, value: null };
+  const entry = map.get(cacheKey);
+  if (!entry) return { hit: false, value: null };
+  if ((Date.now() - entry.atMs) > AUTH_ISOLATE_CACHE_TTL_MS) {
+    map.delete(cacheKey);
+    return { hit: false, value: null };
+  }
+  return { hit: true, value: entry.value };
+}
+
+function writeAuthIsolateCache(env, cacheKey, value) {
+  const map = getAuthBucketCacheMap(env);
+  if (!map) return;
+  if (map.size > 400) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(cacheKey, { atMs: Date.now(), value });
+}
+
+function invalidateAuthIsolateCache(env, cacheKey = '') {
+  const map = getAuthBucketCacheMap(env);
+  if (!map) return;
+  if (!cacheKey) { map.clear(); return; }
+  map.delete(cacheKey);
+}
 
 function defaultAdminRemoteConfig() {
   return {
@@ -2588,12 +2630,6 @@ async function syncWorkerToR2(data = {}, body = {}, env = {}) {
       patch.location_source = String(body.locationSource || 'application_start').slice(0, 40);
     }
     await r2PutJson(env, `cards/docs/${rawId}.json`, patch);
-    await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
-      const houses = { ...(idx?.houses || {}) };
-      const cards = { ...(idx?.cards || {}) };
-      cards[rawId] = compactSummaryEntry(rawId, patch);
-      return { data: { houses, cards }, result: { ok: true } };
-    }).catch(() => {});
     return true;
   } catch (err) {
     console.error('[WorkerR2] family_cards sync error:', err?.message || err);
@@ -3840,7 +3876,8 @@ async function handleSupervisorReview(payload, context = {}, env = {}) {
 
 async function handleWorkerFetch(request, env, ctx) {
     const url = new URL(request.url);
-    const path = url.pathname;
+    const rawPath = url.pathname;
+    const path = rawPath.startsWith('/api/v2/') ? (`/api/${rawPath.slice('/api/v2/'.length)}`) : rawPath;
     const reqOrigin = String(request.headers.get('Origin') || '').trim();
     const originAllowed = isAllowedCorsOrigin(reqOrigin, env);
 
@@ -3877,12 +3914,16 @@ async function handleWorkerFetch(request, env, ctx) {
     // Collector access control helpers (stored in Cloudflare R2 collector_access/{room}.json)
     async function getRoomBlockedCollectors(roomCode) {
       const cleanRoom = normalizeWorkerRoomCode(roomCode || 'FC-101');
+      const cacheKey = `blocked:${cleanRoom}`;
+      const cached = readAuthIsolateCache(env, cacheKey);
+      if (cached.hit) return Array.isArray(cached.value) ? cached.value : [];
       try {
         const doc = await r2ReadJson(env, `collector_access/${cleanRoom}.json`, null);
-        if (doc && Array.isArray(doc.blocked_collectors)) {
-          return doc.blocked_collectors.map((x) => String(x || '').trim()).filter(Boolean);
-        }
-        return [];
+        const list = (doc && Array.isArray(doc.blocked_collectors))
+          ? doc.blocked_collectors.map((x) => String(x || '').trim()).filter(Boolean)
+          : [];
+        writeAuthIsolateCache(env, cacheKey, list);
+        return list;
       } catch (err) {
         console.warn('[CollectorAccess] read warning:', err?.message || err);
         return [];
@@ -3898,6 +3939,7 @@ async function handleWorkerFetch(request, env, ctx) {
           blocked_collectors: unique,
           updated_at_ms: Date.now()
         });
+        writeAuthIsolateCache(env, `blocked:${cleanRoom}`, unique);
         return { ok: true, blocked: unique };
       } catch (err) {
         return { ok: false, blocked: unique, error: err?.message || 'collector_access R2 write failure' };
@@ -3971,7 +4013,13 @@ async function handleWorkerFetch(request, env, ctx) {
         if (request.headers.get('x-device-session')) {
           try {
             const tokenHash = await hashWorkerDeviceSessionToken(supplied);
-            const session = await r2ReadJson(env, `auth/sessions/${tokenHash}.json`, null);
+            const sessCacheKey = `sess:${tokenHash}`;
+            const cachedSess = readAuthIsolateCache(env, sessCacheKey);
+            let session = cachedSess.hit ? cachedSess.value : undefined;
+            if (!cachedSess.hit) {
+              session = await r2ReadJson(env, `auth/sessions/${tokenHash}.json`, null);
+              writeAuthIsolateCache(env, sessCacheKey, session || null);
+            }
             const baseValid = Boolean(
               session
               && normalizeWorkerRoomCode(session.room) === authRoom
@@ -3979,8 +4027,14 @@ async function handleWorkerFetch(request, env, ctx) {
               && (isLogoutPath || (Array.isArray(session.scopes) && session.scopes.includes(requiredScope)))
             );
             if (baseValid) {
-              // Enforce room-wide revocation timestamp & instant blocked-collector revocation
-              const revDoc = await r2ReadJson(env, `auth/room_revocations/${authRoom}.json`, null).catch(() => null);
+              // Enforce room-wide revocation timestamp & instant blocked-collector revocation (isolate-cached to prevent R2 404 storm)
+              const revCacheKey = `rev:${authRoom}`;
+              const cachedRev = readAuthIsolateCache(env, revCacheKey);
+              let revDoc = cachedRev.hit ? cachedRev.value : undefined;
+              if (!cachedRev.hit) {
+                revDoc = await r2ReadJson(env, `auth/room_revocations/${authRoom}.json`, null).catch(() => null);
+                writeAuthIsolateCache(env, revCacheKey, revDoc || null);
+              }
               const revokedBeforeMs = Number(revDoc?.revokedBeforeMs || 0);
               const sessionRevokedByRoom = revokedBeforeMs > 0 && Number(session.createdAtMs || 0) < revokedBeforeMs;
               const sessCol = String(session.collectorName || '').trim();
@@ -3990,6 +4044,7 @@ async function handleWorkerFetch(request, env, ctx) {
                 sessBlocked = blockedList.some((b) => b.toLowerCase() === sessCol.toLowerCase());
               }
               if (sessionRevokedByRoom || sessBlocked) {
+                invalidateAuthIsolateCache(env, sessCacheKey);
                 const delRevoked = getMediaBucket(env).delete(`auth/sessions/${tokenHash}.json`).catch(() => {});
                 if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delRevoked);
                 else await delRevoked;
@@ -4084,6 +4139,7 @@ async function handleWorkerFetch(request, env, ctx) {
     // Immediate session logout (deletes active R2 session token + opportunistic expired-token sweep)
     if (path === '/api/auth/logout' && request.method === 'POST') {
       if (authSessionHash) {
+        invalidateAuthIsolateCache(env, `sess:${authSessionHash}`);
         try { await getMediaBucket(env).delete(`auth/sessions/${authSessionHash}.json`); } catch (_) {}
       }
       const sweepPromise = sweepExpiredR2AuthArtifacts(env);
@@ -4105,6 +4161,7 @@ async function handleWorkerFetch(request, env, ctx) {
       }
       const revokedBeforeMs = Date.now();
       await r2PutJson(env, `auth/room_revocations/${targetRoom}.json`, { room: targetRoom, revokedBeforeMs });
+      writeAuthIsolateCache(env, `rev:${targetRoom}`, { room: targetRoom, revokedBeforeMs });
       return Response.json({ success: true, room: targetRoom, revokedBeforeMs }, {
         headers: { ...CORS_HEADERS, 'Cache-Control': 'no-store, no-cache, must-revalidate' }
       });
@@ -5039,7 +5096,6 @@ ${JSON.stringify(sourceOnly)}`;
             try { controller.enqueue(encoder.encode(txt)); } catch (_) {}
           };
           try {
-            sendRaw('retry: 4000\n\n');
             let cursorTs = initialSince;
             let lastSentSig = '';
             const maxTicks = onceOnly ? 1 : 14;
@@ -5086,7 +5142,12 @@ ${JSON.stringify(sourceOnly)}`;
                 sendRaw(`: keepalive ${nowMs}\n\n`);
               }
 
-              if (onceOnly || tick === maxTicks - 1) break;
+              if (onceOnly || tick === maxTicks - 1) {
+                if (!onceOnly) {
+                  sendRaw(`event: reconnect\ndata: ${JSON.stringify({ reason: 'cycle_end', cursorTs: cursorTs || nowMs })}\n\n`);
+                }
+                break;
+              }
               await new Promise((r) => setTimeout(r, 3000));
             }
           } catch (err) {
@@ -5588,31 +5649,8 @@ ${JSON.stringify(sourceOnly)}`;
           if (requestedRoom) nextCard.room_code = requestedRoom;
           await r2PutJson(env, `cards/docs/${docId}.json`, nextCard);
 
+          // Lightweight background mirror for nid_ key only; do NOT bloat indexes/houses_compact.json or write legacy cards/backups/* snapshots
           const bgWork = (async () => {
-            await r2UpdateJsonWithCas(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }), (idx) => {
-              const houses = { ...(idx?.houses || {}) };
-              const cards = { ...(idx?.cards || {}) };
-              cards[docId] = compactSummaryEntry(docId, nextCard);
-              if (rawNid.length >= 10 && docId !== `nid_${rawNid}`) {
-                const existingNidIdx = cards[`nid_${rawNid}`];
-                const canUpdateNidIdx = authIsAdmin || !existingNidIdx || normalizeWorkerRoomCode(existingNidIdx.room_code || '') === requestedRoom;
-                if (canUpdateNidIdx) {
-                  const nidEntry = {
-                    nid_number: rawNid,
-                    family_id: docId,
-                    ...(requestedRoom ? { room_code: requestedRoom } : {}),
-                    ...(nextCard.name_bn ? { name_bn: nextCard.name_bn } : {}),
-                    ...(nextCard.dob ? { dob: nextCard.dob } : {}),
-                    ...(nextCard.mobile_number ? { mobile_number: nextCard.mobile_number } : {}),
-                    ...(nextCard.summary_readiness_pct !== undefined ? { summary_readiness_pct: nextCard.summary_readiness_pct } : {}),
-                    backup_timestamp: nextCard.backup_timestamp || nowIso
-                  };
-                  cards[`nid_${rawNid}`] = compactSummaryEntry(`nid_${rawNid}`, nidEntry);
-                }
-              }
-              return { data: { houses, cards }, result: { ok: true } };
-            }).catch(() => {});
-
             if (rawNid.length >= 10 && docId !== `nid_${rawNid}`) {
               const prevNidDoc = await r2ReadJson(env, `cards/docs/nid_${rawNid}.json`, null).catch(() => null);
               const canUpdateNidDoc = authIsAdmin || !prevNidDoc || normalizeWorkerRoomCode(prevNidDoc.room_code || '') === requestedRoom;
@@ -5627,18 +5665,9 @@ ${JSON.stringify(sourceOnly)}`;
                   ...(nextCard.dob ? { dob: nextCard.dob } : {}),
                   ...(nextCard.mobile_number ? { mobile_number: nextCard.mobile_number } : {}),
                   ...(nextCard.summary_readiness_pct !== undefined ? { summary_readiness_pct: nextCard.summary_readiness_pct } : {}),
-                  backup_timestamp: nextCard.backup_timestamp || nowIso,
-                  ...(nextCard.latest_backup_json ? { latest_backup_json: nextCard.latest_backup_json } : {})
+                  backup_timestamp: nextCard.backup_timestamp || nowIso
                 }).catch(() => {});
               }
-            }
-
-            if (body.snapshot !== false && body.backup && typeof body.backup === 'object') {
-              await r2PutJson(env, `cards/backups/${docId}/bk_${Date.now()}.json`, {
-                backup_json: clampUtf8String(JSON.stringify(body.backup), 420000),
-                timestamp: body.backup.backupTimestamp || nowIso,
-                readiness_pct: Math.round(Number(body.backup.readinessPct) || 0)
-              }).catch(() => {});
             }
           })();
           if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(bgWork);
@@ -7434,10 +7463,12 @@ ${JSON.stringify(sourceOnly)}`;
 
           if (action === 'revoke_sessions') {
             await r2PutJson(env, `auth/room_revocations/${room}.json`, { room, revokedBeforeMs: now });
+            writeAuthIsolateCache(env, `rev:${room}`, { room, revokedBeforeMs: now });
             const allSess = await listActiveDeviceSessions();
             let kicked = 0;
             for (const s of allSess) {
               if (s.room === room) {
+                invalidateAuthIsolateCache(env, `sess:${s.tokenHash}`);
                 await getMediaBucket(env).delete(`auth/sessions/${s.tokenHash}.json`).catch(() => {});
                 kicked++;
               }
@@ -7551,16 +7582,19 @@ ${JSON.stringify(sourceOnly)}`;
           const all = url.searchParams.get('all') === '1';
           const bucket = getMediaBucket(env);
           if (hash) {
+            invalidateAuthIsolateCache(env, `sess:${hash}`);
             await bucket.delete(`auth/sessions/${hash}.json`).catch(() => {});
             await appendAdminAuditLog(env, { action: 'kick_session', target: hash.slice(0, 12), detail: 'Single device session terminated' });
             return Response.json({ success: true, kicked: 1, hash }, { headers: ADMIN_HEADERS });
           }
           if (room) {
             await r2PutJson(env, `auth/room_revocations/${room}.json`, { room, revokedBeforeMs: now });
+            writeAuthIsolateCache(env, `rev:${room}`, { room, revokedBeforeMs: now });
             const list = await listActiveDeviceSessions();
             let kicked = 0;
             for (const s of list) {
               if (s.room === room) {
+                invalidateAuthIsolateCache(env, `sess:${s.tokenHash}`);
                 await bucket.delete(`auth/sessions/${s.tokenHash}.json`).catch(() => {});
                 kicked++;
               }
@@ -7569,6 +7603,7 @@ ${JSON.stringify(sourceOnly)}`;
             return Response.json({ success: true, kicked, room }, { headers: ADMIN_HEADERS });
           }
           if (all) {
+            invalidateAuthIsolateCache(env);
             const list = await listActiveDeviceSessions();
             const touchedRooms = new Set();
             for (const s of list) {

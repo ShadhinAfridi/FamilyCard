@@ -303,6 +303,17 @@ const PROTECTED_API_PREFIXES = [
 const localDeviceSessions = new Map();
 const localEventTickets = new Map();
 
+// Transparent /api/v2/* -> /api/* alias so local server matches Cloudflare Worker v2 shield
+app.use((req, res, next) => {
+  if (typeof req.url === 'string' && req.url.startsWith('/api/v2/')) {
+    req.url = '/api/' + req.url.slice('/api/v2/'.length);
+    if (typeof req.originalUrl === 'string' && req.originalUrl.startsWith('/api/v2/')) {
+      req.originalUrl = '/api/' + req.originalUrl.slice('/api/v2/'.length);
+    }
+  }
+  next();
+});
+
 app.use('/api', async (req, res, next) => {
   const requestPath = String(req.originalUrl || req.url || '').split('?')[0];
   const reqOrigin = String(req.headers.origin || '').trim();

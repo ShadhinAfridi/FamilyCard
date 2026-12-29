@@ -686,11 +686,22 @@
     }).join(' ').replace(/\s+/g, ' ').trim();
   }
 
+  function mapCloneApiPathToV2(pathAndQuery) {
+    const raw = String(pathAndQuery || '');
+    // Route data APIs through /api/v2/* shield & strip &t= cache-busters so CORS preflights stay cached
+    const cleaned = raw.replace(/([?&])t=\d+&?/g, (m, sep) => (sep === '?' ? '?' : '')).replace(/[?&]$/, '');
+    if (/^\/api\/(?:applications|houses|cards|sync-card|room-messages|rooms|events|events-ticket|survey-timer|collectors|ocr-nid|extract-nid|supervisor-review|error-logs)(?:[/?#]|$)/.test(cleaned)) {
+      return '/api/v2/' + cleaned.slice('/api/'.length);
+    }
+    return cleaned;
+  }
+
   async function apiFetchJson(pathAndQuery, options = {}) {
+    const resolvedPath = mapCloneApiPathToV2(pathAndQuery);
     const urls = [];
-    if (!IS_STATIC_HOST) urls.push(`${API_ORIGIN}${pathAndQuery}`);
-    if (!urls.includes(`${EDGE_API_FALLBACK}${pathAndQuery}`)) urls.push(`${EDGE_API_FALLBACK}${pathAndQuery}`);
-    const isOcrCall = /\/api\/(?:ocr|extract)-nid/i.test(String(pathAndQuery));
+    if (!IS_STATIC_HOST) urls.push(`${API_ORIGIN}${resolvedPath}`);
+    if (!urls.includes(`${EDGE_API_FALLBACK}${resolvedPath}`)) urls.push(`${EDGE_API_FALLBACK}${resolvedPath}`);
+    const isOcrCall = /\/api\/(?:v2\/)?(?:ocr|extract)-nid/i.test(String(resolvedPath));
     const timeoutMs = Number(options.timeoutMs || (isOcrCall ? 45000 : 18000));
     const mergedHeaders = { ...(options.headers || {}) };
     const requestRoom = normalizeRoomCode(
@@ -798,51 +809,18 @@
   }
 
   function syncCloneSurveyTimerState(state) {
+    // Local-only survey timer mode (zero /api/survey-timer network writes)
     const payload = cloneSurveyTimerPayload(state);
-    updatePendingCloneTimer(payload);
-    cloneTimerSyncChain = cloneTimerSyncChain.catch(() => false).then(async () => {
-      if (navigator.onLine === false) return false;
-      try {
-        const result = await apiFetchJson('/api/survey-timer', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        if (!result.ok || !result.json?.success) throw new Error(result.json?.error || `HTTP ${result.status}`);
-        updatePendingCloneTimer(payload, true);
-        if (cloneSurveyTimer?.sessionId === payload.sessionId) {
-          cloneSurveyTimer = { ...cloneSurveyTimer, syncedToDb: true };
-          saveCloneSurveyTimer(cloneSurveyTimer);
-        }
-        return true;
-      } catch (error) {
-        if (cloneSurveyTimer?.sessionId === payload.sessionId) {
-          cloneSurveyTimer = { ...cloneSurveyTimer, syncedToDb: false };
-          saveCloneSurveyTimer(cloneSurveyTimer);
-        }
-        updateDraftSaveStatus('error', `টাইমার সার্ভারে সিঙ্ক হয়নি; অনলাইনে/রুমে সংযুক্ত হলে আবার চেষ্টা হবে: ${error.message}`);
-        return false;
-      }
-    });
-    return cloneTimerSyncChain;
+    updatePendingCloneTimer(payload, true);
+    if (cloneSurveyTimer?.sessionId === payload.sessionId) {
+      cloneSurveyTimer = { ...cloneSurveyTimer, syncedToDb: true };
+      saveCloneSurveyTimer(cloneSurveyTimer);
+    }
+    return Promise.resolve(true);
   }
 
   async function flushPendingCloneSurveyTimers() {
-    if (navigator.onLine === false) return;
-    let pending = [];
-    try {
-      const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.surveyTimerPending) || '[]');
-      pending = Array.isArray(raw) ? raw : [];
-    } catch (error) {
-      updateDraftSaveStatus('error', `টাইমার সিঙ্ক কিউ পড়া যায়নি: ${error.message}`);
-      return;
-    }
-    const scope = getCloneDraftScope();
-    for (const payload of pending) {
-      if (normalizeRoomCode(payload?.roomCode || '') !== scope.roomCode
-        || String(payload?.collectorName || '').trim().toLocaleLowerCase() !== scope.collectorName.toLocaleLowerCase()) continue;
-      await syncCloneSurveyTimerState(payload);
-    }
+    // Local-only survey timer mode
   }
 
   function ensureCloneSurveyStarted(startReason = 'first_interaction') {
@@ -6495,7 +6473,7 @@
       return;
     }
     if (room !== normalizeRoomCode($('oaRoomCode')?.value || 'FC-101')) return;
-    const url = `${baseOrigin}/api/events?room=${encodeURIComponent(room)}&ticket=${encodeURIComponent(ticket)}&since=${encodeURIComponent(cloneLastMsgTs)}&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app`;
+    const url = `${baseOrigin}/api/v2/events?room=${encodeURIComponent(room)}&ticket=${encodeURIComponent(ticket)}&since=${encodeURIComponent(cloneLastMsgTs)}&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app`;
     try {
       const es = new EventSource(url);
       cloneEventSource = es;
@@ -6509,6 +6487,15 @@
         try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
         if (!data || !data.success) return;
         applyCloneMetaSync(data.meta || {}, data.messages || []);
+      });
+      es.addEventListener('reconnect', () => {
+        if (cloneEventSource === es) {
+          disconnectCloneEventStream();
+          cloneSseConsecutiveErrors = 0;
+          if (!document.hidden && navigator.onLine !== false && !isCloneApiPausedForRoom(room, false)) {
+            cloneSseReconnectTimer = setTimeout(() => connectCloneEventStream(true), 12000);
+          }
+        }
       });
       es.onerror = () => {
         if (es.readyState === 2 && cloneEventSource === es) {
@@ -6530,11 +6517,11 @@
     if (document.hidden || navigator.onLine === false) return;
     const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
     if (isCloneApiPausedForRoom(room, false)) return;
-    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 20000) return;
+    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 40000) return;
     try {
       const colName = ($('oaCollectorName')?.value || '').trim() || 'সহকারী';
       const { ok, json } = await apiFetchJson(
-        `/api/room-messages?room=${encodeURIComponent(room)}&metaOnly=1&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app&t=${Date.now()}`,
+        `/api/room-messages?room=${encodeURIComponent(room)}&metaOnly=1&peerId=${encodeURIComponent(CLONE_PEER_ID)}&peerName=${encodeURIComponent(colName)}&peerClient=clone_app`,
         { timeoutMs: 7000 }
       );
       if (ok && json?.success && json.meta) {
@@ -8497,13 +8484,11 @@
       oaNearbyLastAttemptMs = Date.now();
       try {
         const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
-        const [appsRes, housesRes] = await Promise.all([
-          apiFetchJson(`/api/applications?room=${encodeURIComponent(room)}&status=all&page=1&limit=500&lite=1`, { timeoutMs: 12000 }).catch(() => ({ ok: false })),
-          apiFetchJson(`/api/houses?t=${Date.now()}`, { timeoutMs: 12000 }).catch(() => ({ ok: false }))
-        ]);
+        // Lightweight spatial fetch: read GPS coords directly from /api/v2/applications?lite=1 (skips /api/houses to halve Worker calls)
+        const appsRes = await apiFetchJson(`/api/applications?room=${encodeURIComponent(room)}&status=all&page=1&limit=500&lite=1`, { timeoutMs: 12000 }).catch(() => ({ ok: false }));
         const appsArr = (appsRes.ok && Array.isArray(appsRes.json?.applications)) ? appsRes.json.applications : [];
-        const housesArr = (housesRes.ok && Array.isArray(housesRes.json?.houses)) ? housesRes.json.houses : [];
-        const cardsArr = (housesRes.ok && Array.isArray(housesRes.json?.cards)) ? housesRes.json.cards : [];
+        const housesArr = [];
+        const cardsArr = [];
 
         // Build lookup of houses by nid / docId to enrich apps that lack direct lat/lng
         const houseLookup = new Map();
@@ -8692,7 +8677,7 @@
           const movedM = oaNearbyLastRenderPos
             ? oaCalcDistanceMeters(oaNearbyLastRenderPos.lat, oaNearbyLastRenderPos.lng, sample.lat, sample.lng)
             : 999;
-          if (movedM === null || movedM >= 4 || (Date.now() - oaNearbyLastRenderAtMs) >= 2500) {
+          if (movedM === null || movedM >= 15 || (Date.now() - oaNearbyLastRenderAtMs) >= 10000) {
             oaNearbyLastRenderPos = { lat: sample.lat, lng: sample.lng };
             oaNearbyLastRenderAtMs = Date.now();
             renderCloneNearbyRadar({ fromLiveWatch: true });
@@ -9167,11 +9152,11 @@
       refreshCloneBlockedCollectors().then(() => loadQueueList(true));
     }
     connectCloneEventStream(true);
-    setInterval(() => pollCloneRoomMetaFallback(), 12000);
+    setInterval(() => pollCloneRoomMetaFallback(), 45000);
     setInterval(() => {
-      if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 25000) return;
+      if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 50000) return;
       loadQueueList(false);
-    }, 25000);
+    }, 60000);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         flushScheduledDraftSave();

@@ -1109,12 +1109,14 @@ test('app.js: Mobile survey timer starts, stops on survey end, stores to Firesto
   assert.equal(t1Again.sessionId, t1.sessionId);
   assert.equal(t1Again.startedAtMs, 1000000);
 
-  // 2) End survey and store in DB (primary route: Edge /api/survey-timer)
+  // 2) End survey locally by default (zero automatic /api/survey-timer network writes), and support explicit forceCloud sync
   const ended1 = await ctx.endWebSurveyTimer('house_saved', { endedAtMs: 1125000, docId: '555999', applicantName: 'রহিমা' });
   assert.equal(ended1.status, 'ended');
   assert.equal(ended1.durationSec, 125);
-  assert.equal(ended1.syncedToDb, true);
-  assert.ok(calls.some((c) => c.url.includes('/api/survey-timer') && c.body?.sessionId === t1.sessionId && c.body?.docId === '555999'));
+  assert.equal(calls.length, 0, 'Default survey timer completion must stay local-only to protect Worker quota');
+  const forceSynced = await ctx.syncWebSurveyTimerToDb(ended1, { forceCloud: true });
+  assert.equal(forceSynced, true);
+  assert.ok(calls.some((c) => /\/api\/(?:v2\/)?survey-timer/.test(c.url) && c.body?.sessionId === t1.sessionId && c.body?.docId === '555999'));
 
   // 3) Starting next new survey after previous ended creates a fresh sessionId
   const t2 = ctx.ensureWebSurveyTimerStarted({ startReason: 'ocr_scan', docNumber: '777888' });
@@ -1255,12 +1257,13 @@ test('extension/content.js & bookmarklet/bookmarklet.js: portal survey timer aut
     const ended = ctx.getPortalSurveyTimerState();
     assert.equal(ended.status, 'ended', `${relPath}: timer must stop on portal submit click`);
     assert.ok(ended.durationSec >= 44, `${relPath}: durationSec preserves total elapsed time`);
+    assert.equal(fetchCalls.length, 0, `${relPath}: default timer completion must stay local-only (zero cloud /api/survey-timer spam)`);
+    assert.equal(roomMsgs.filter((m) => m.type === 'survey_timer_ended').length, 0, `${relPath}: must not spam survey_timer_ended to room`);
+    await ctx.persistPortalSurveyTimerToDb(ended, { forceCloud: true });
     assert.ok(
-      fetchCalls.some((c) => c.url.includes('/api/survey-timer') && c.body?.sessionId === 'mob_1' && c.body?.familyId === '987654')
-      || fetchCalls.some((c) => c.url.includes('/SURVEY_TIMERS/logs/mob_1')),
-      `${relPath}: persists timer log to Edge API or Firestore`
+      fetchCalls.some((c) => /\/api\/(?:v2\/)?survey-timer/.test(c.url) && c.body?.sessionId === 'mob_1' && c.body?.familyId === '987654'),
+      `${relPath}: explicit forceCloud persists timer log to Edge API`
     );
-    assert.ok(roomMsgs.some((m) => m.type === 'survey_timer_ended'), `${relPath}: broadcasts survey_timer_ended`);
 
     // 5) Confirmation modal Cancel ("না") resumes active timer; Confirm ("হ্যাঁ") re-ends cleanly
     const cancelBtn = {
@@ -1310,7 +1313,7 @@ test('bookmarklet: DeepSeek OCR failure does not throw prefModel ReferenceError 
   const mockFetch = async (url, init = {}) => {
     const u = String(url);
     calls.push({ url: u, headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
-    if (u.includes('/api/error-logs')) {
+    if (/\/api\/(?:v2\/)?error-logs/.test(u)) {
       telemetry.push(init.body ? JSON.parse(init.body) : null);
       return { ok: true, status: 200, json: async () => ({ success: true }) };
     }
@@ -1953,7 +1956,7 @@ test('Map system & GPS tracking audit fixes: ghost prevention, R2 lossless merge
     geoShouldFail = false;
     await gCtx.autoCaptureHouseLocationOnStep2('fid_retry_1', 'রহিমা');
     assert.equal(gCtx.hasGeoCapturedForFid, 'fid_retry_1', `${label}: must lock hasGeoCapturedForFid after valid GPS capture`);
-    assert.ok(patchUrls.some(u => u.includes('/api/houses')), `${label}: must POST GPS house record to authenticated /api/houses`);
+    assert.ok(patchUrls.some(u => /\/api\/(?:v2\/)?houses/.test(u)), `${label}: must POST GPS house record to authenticated /api/v2/houses`);
   }
 });
 
@@ -4687,7 +4690,7 @@ test('Sajib-side address defaults (Pangsha/Kalimohar/Ward 07/Basakushtia), zero 
   const subLocCands = candSandbox.buildAddressSelectCandidates('subLocation', 'ইউনিয়ন');
   assert.ok(subLocCands.includes('ইউনিয়ন') && subLocCands.includes('ইউনিয়ন'));
 
-  assert.match(bmSrc, /APPS_API_BASES\s*=\s*\[\s*'https:\/\/familycard-10n\.pages\.dev\/api\/applications'/);
+  assert.match(bmSrc, /APPS_API_BASES\s*=\s*\[\s*'https:\/\/familycard-10n\.pages\.dev\/api\/v2\/applications'/);
   assert.match(bmSrc, /if \(!activeLockedMedia && !activeMediaFetchAttempted\[appId\]\)/);
   assert.match(bmSrc, /applyActiveAppNominee\(tab8,\s*p\.step7_nominee,\s*\{\s*force:\s*forceRefill\s*\}\)/);
 });
@@ -5775,7 +5778,7 @@ test('Step 1 fresh/draft timer start, start-location map sync, NID->familyId bac
     gps: { lat: 23.7921, lng: 89.4231, accuracy: 8, plusCode: '7MMFQCVC+R6', timestamp: Date.now() }
   });
   assert.equal(okFresh, true);
-  assert.ok(patchedUrls.some(u => u.includes('/api/houses')));
+  assert.ok(patchedUrls.some(u => /\/api\/(?:v2\/)?houses/.test(u)));
   assert.equal(patchedBodies[0].docId, 'nid_7762907660');
   assert.equal(patchedBodies[0].house.primary_lady_name_bn, 'মোছাঃ রাহিমা খাতুন');
   assert.equal(patchedBodies[0].house.nid_number, '7762907660');
@@ -8486,15 +8489,15 @@ test('Server Sync Parity: Worker R2 & Node JSON Store expose /api/cards, /api/ho
 
 test('Client Sync Parity: Bookmarklet, Extension & Web App route cards/houses through authenticated Edge APIs', () => {
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
-  assert.match(bmSrc, /CARDS_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/cards'/);
-  assert.match(bmSrc, /HOUSES_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/houses'/);
+  assert.match(bmSrc, /CARDS_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/v2\/cards'/);
+  assert.match(bmSrc, /HOUSES_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/v2\/houses'/);
   assert.match(bmSrc, /async function syncDirectPortalSubmissionToQueue\(/);
   assert.match(bmSrc, /lastKnownPortalFamilyId/);
   assert.match(bmSrc, /msg\.type === 'application_queued' \|\| msg\.type === 'application_status' \|\| msg\.type === 'survey_house_saved'/);
 
   const extSrc = readRepoFile('extension/content.js');
-  assert.match(extSrc, /CARDS_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/cards'/);
-  assert.match(extSrc, /HOUSES_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/houses'/);
+  assert.match(extSrc, /CARDS_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/v2\/cards'/);
+  assert.match(extSrc, /HOUSES_API_BASE = 'https:\/\/familycard-10n\.pages\.dev\/api\/v2\/houses'/);
   assert.match(extSrc, /async function syncExtDirectPortalSubmissionToQueue\(/);
   assert.match(extSrc, /lastKnownPortalFamilyId/);
   assert.match(extSrc, /msg\.type === 'application_queued' \|\| msg\.type === 'application_status' \|\| msg\.type === 'survey_house_saved'/);
@@ -8502,7 +8505,7 @@ test('Client Sync Parity: Bookmarklet, Extension & Web App route cards/houses th
   const webSrc = readRepoFile('app.js');
   const pubWebSrc = readRepoFile('public/app.js');
   assert.equal(webSrc, pubWebSrc, 'app.js and public/app.js must stay identical');
-  assert.match(webSrc, /EDGE_HOUSES_API = 'https:\/\/familycard-10n\.pages\.dev\/api\/houses'/);
+  assert.match(webSrc, /EDGE_HOUSES_API = 'https:\/\/familycard-10n\.pages\.dev\/api\/v2\/houses'/);
   assert.match(webSrc, /fetchTeamObserverApplications\(\)/);
   assert.doesNotMatch(extractDeclCode(webSrc, ['fetchAllSurveyHouses'], 'script'), /fetchFirestoreCollectionAll/);
   assert.doesNotMatch(extractDeclCode(webSrc, ['syncHouseRecordToCloud'], 'script'), /FIRESTORE_HOUSES_BASE/);
@@ -10832,7 +10835,7 @@ test('Security Hardening (Phases 1-3): strict CORS allowlist, security headers/C
 
   // 3. Server-key-first zero-key bookmarklet OCR bridge & Clone App revoke-all-devices control
   assert.match(bmJs, /function hasAuthenticatedEdgeRoomSession\(/);
-  assert.match(bmJs, /https:\/\/familycard-10n\.pages\.dev\/api\/ocr-nid/);
+  assert.match(bmJs, /https:\/\/familycard-10n\.pages\.dev\/api\/v2\/ocr-nid/);
   assert.match(readRepoFile('public/online-application-family-card/index.html'), /id="btnOaRevokeAllRoomDevices"/);
   assert.match(readRepoFile('public/online-application-family-card/app.js'), /\/api\/auth\/revoke-room/);
 });
@@ -11419,12 +11422,14 @@ test('Multi-Page & Per-Status CSV Export Center: Formula-Injection Guard, Pagina
   const mkStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), key: (i) => Array.from(m.keys())[i] ?? null, get length() { return m.size; } }; };
   const bootFetches = [];
   const bootDoc = { head, body, documentElement: docEl, hidden: false, readyState: 'complete', createElement: makeEl, createTextNode: (t) => ({ textContent: String(t) }), getElementById: (id) => elById.get(id) || null, querySelector: (sel) => (sel?.startsWith('#') ? (elById.get(sel.slice(1)) || null) : null), querySelectorAll: () => [], addEventListener() {}, removeEventListener() {} };
+  const bootStore = mkStore();
+  bootStore.setItem('fc_device_session_v1:FC-101', JSON.stringify({ room: 'FC-101', token: 'boot-test-session', expiresAtMs: Date.now() + 3600000 }));
   const bootWin = {
     document: bootDoc,
     location: { href: 'https://fc.bhata.gov.bd/online-application-family-card/applied', hostname: 'fc.bhata.gov.bd', pathname: '/online-application-family-card/applied', origin: 'https://fc.bhata.gov.bd', search: '' },
     history: { pushState() {}, replaceState() {} },
     navigator: { userAgent: 'Mozilla/5.0', onLine: true, clipboard: { writeText: async () => {} } },
-    localStorage: mkStore(), sessionStorage: mkStore(),
+    localStorage: bootStore, sessionStorage: mkStore(),
     addEventListener() {}, removeEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
@@ -11446,7 +11451,7 @@ test('Multi-Page & Per-Status CSV Export Center: Formula-Injection Guard, Pagina
   vm.runInContext(bmSrc, vm.createContext(bootWin), { filename: 'bookmarklet_full_boot.js' });
   assert.equal(bootWin.__familyCardAssistantLoaded, true, 'Full bookmarklet boot must reach completion without TDZ/ReferenceError');
   assert.ok(elById.has('fc-bm-top-queue-bar'), 'Top queue bar must mount on boot');
-  assert.ok(bootFetches.some((u) => u.includes('/api/applications')), 'Bookmarklet must immediately fetch /api/applications on boot');
+  assert.ok(bootFetches.some((u) => u.includes('/api/v2/applications')), 'Bookmarklet must immediately fetch /api/v2/applications on boot when authorized');
 });
 
 test('Live Nearby Applications & House Info Radar works in both Main App and Clone App', () => {
@@ -11514,32 +11519,41 @@ test('Live Nearby Applications & House Info Radar works in both Main App and Clo
   assert.ok(d111 >= 108 && d111 <= 115, `Expected ~111m, got ${d111}`);
 });
 
-test('Cloudflare quota protection: no 403 infinite recursion, _routes.json, CORS preflight cache, SSE tuning & client circuit breakers', () => {
+test('Cloudflare quota protection: no 403 infinite recursion, _routes.json v2 zombie shield, CORS preflight cache, SSE clean reconnect, isolate auth cache & client circuit breakers', () => {
   const routesJson = JSON.parse(readRepoFile('public/_routes.json'));
   assert.equal(routesJson.version, 1);
-  assert.ok(Array.isArray(routesJson.include) && routesJson.include.includes('/api/*'), 'public/_routes.json must include /api/*');
+  assert.ok(Array.isArray(routesJson.include) && routesJson.include.includes('/api/v2/*'), 'public/_routes.json must route /api/v2/* to Worker');
+  assert.ok(!routesJson.include.includes('/api/*'), 'public/_routes.json must NOT route legacy /api/* zombie-extension paths to Worker');
   assert.ok(!routesJson.include.includes('/*'), 'public/_routes.json must not wildcard all static assets');
 
   const workerSrc = readRepoFile('cloudflare/worker.js');
   assert.ok(workerSrc.includes("'Access-Control-Max-Age': '86400'"), 'worker.js CORS_HEADERS must cache preflights for 24h');
-  assert.ok(workerSrc.includes("sendRaw('retry: 4000\\n\\n')"), 'worker.js SSE must use calm 4s retry');
+  assert.ok(workerSrc.includes("rawPath.startsWith('/api/v2/')"), 'worker.js must normalize /api/v2/* to /api/*');
+  assert.ok(workerSrc.includes('AUTH_ISOLATE_CACHE_TTL_MS') && workerSrc.includes('readAuthIsolateCache'), 'worker.js must isolate-cache auth/revocation/collector R2 lookups');
+  assert.ok(workerSrc.includes('event: reconnect\\ndata:'), 'worker.js SSE must send clean reconnect event instead of triggering 403 retry on consumed one-time ticket');
+  assert.ok(!workerSrc.includes('cards/backups/${docId}'), 'worker.js must not write legacy cards/backups/* snapshots');
   assert.ok(workerSrc.includes('setTimeout(r, 3000)'), 'worker.js SSE must tick at 3s intervals to save R2 reads');
 
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
   assert.ok(bmSrc.includes('enhancePortalApplicationsTable(true, { skipFetch: true })'), 'Bookmarklet fetchPortalTableServerData must pass skipFetch:true to prevent infinite recursion');
   assert.ok(bmSrc.includes('portalTableLastAttemptMs') && bmSrc.includes('isBmApiPausedForRoom'), 'Bookmarklet must enforce cooldown & 403/405 circuit breaker');
+  assert.ok(!bmSrc.includes('&t=${Date.now()}'), 'Bookmarklet must not bust CORS preflight cache with &t=Date.now()');
+  assert.ok(bmSrc.includes("es.addEventListener('reconnect'"), 'Bookmarklet SSE must handle clean reconnect event');
 
   const extSrc = readRepoFile('extension/content.js');
   assert.ok(extSrc.includes('enhanceExtPortalApplicationsTable(true, { skipFetch: true })'), 'Extension fetchExtPortalTableServerData must pass skipFetch:true to prevent infinite recursion');
   assert.ok(extSrc.includes('extPortalTableLastAttemptMs') && extSrc.includes('isExtApiPausedForRoom'), 'Extension must enforce cooldown & 403/405 circuit breaker');
+  assert.ok(!extSrc.includes('&t=${Date.now()}'), 'Extension must not bust CORS preflight cache with &t=Date.now()');
   assert.ok(!extSrc.includes("const liteParam = forceRefresh ? '' : '&lite=1'"), 'Extension must always request &lite=1 to avoid 10ms CPU limit breaches');
   assert.ok(extSrc.includes('if (document.hidden || isExtApiPausedForRoom(roomCode, false)) return;'), 'Extension intervals must pause in hidden tabs and when auth-blocked');
 
   const mainJs = readRepoFile('app.js');
   assert.ok(mainJs.includes('isMainApiPausedForRoom') && mainJs.includes('resetMainApiCircuitBreaker'), 'Main app.js must include auth/405 circuit breaker');
+  assert.ok(!mainJs.includes('&t=${Date.now()}') && !mainJs.includes('?t=${Date.now()}'), 'Main app.js must not bust CORS preflight cache with t=Date.now()');
 
   const cloneJs = readRepoFile('public/online-application-family-card/app.js');
   assert.ok(cloneJs.includes('isCloneApiPausedForRoom') && cloneJs.includes('resetCloneApiCircuitBreaker') && cloneJs.includes('oaNearbyLastAttemptMs'), 'Clone app.js must include auth/405 circuit breaker and nearby cooldown');
+  assert.ok(cloneJs.includes('mapCloneApiPathToV2'), 'Clone app.js must route data calls through /api/v2/* and strip cache-busters');
 
   // Strict full-server access-token security audit invariants
   assert.ok(workerSrc.includes("if (path.startsWith('/api/'))"), 'worker.js must default-deny ALL /api/* routes');

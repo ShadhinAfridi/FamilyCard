@@ -6261,19 +6261,15 @@
 
       const timer = setTimeout(finish, timeoutMs);
       const onSuccess = (pos) => {
-        samples++;
-        const loc = {
+        clearTimeout(timer);
+        bestSample = {
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
           accuracy: Math.max(1, Math.round(pos.coords.accuracy || 10)),
           plusCode: encodePlusCode(pos.coords.latitude, pos.coords.longitude),
           timestamp: Date.now()
         };
-        if (!bestSample || loc.accuracy < bestSample.accuracy) bestSample = loc;
-        if (loc.accuracy <= 12 || samples >= 3) {
-          clearTimeout(timer);
-          finish();
-        }
+        finish();
       };
       const onError = (err) => {
         console.warn('[Geolocation] notice:', err.message);
@@ -6281,17 +6277,12 @@
         finish();
       };
 
-      if (typeof navigator.geolocation.watchPosition === 'function') {
-        watchId = navigator.geolocation.watchPosition(onSuccess, onError, {
-          enableHighAccuracy: true,
-          timeout: timeoutMs,
-          maximumAge: forceFresh ? 0 : 3000
-        });
-      } else if (typeof navigator.geolocation.getCurrentPosition === 'function') {
+      // Single-shot getCurrentPosition (no continuous watchPosition drain)
+      if (typeof navigator.geolocation.getCurrentPosition === 'function') {
         navigator.geolocation.getCurrentPosition(onSuccess, onError, {
           enableHighAccuracy: true,
           timeout: timeoutMs,
-          maximumAge: forceFresh ? 0 : 3000
+          maximumAge: forceFresh ? 0 : 15000
         });
       } else {
         clearTimeout(timer);

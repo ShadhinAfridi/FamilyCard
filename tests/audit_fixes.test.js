@@ -1932,15 +1932,13 @@ test('Map system & GPS tracking audit fixes: ghost prevention, R2 lossless merge
       fetchExtApi: async (u) => { patchUrls.push(String(u)); return { ok: true }; },
       navigator: {
         geolocation: {
-          watchPosition: (ok, err) => {
+          getCurrentPosition: (ok, err) => {
             if (geoShouldFail) {
               setTimeout(() => err({ code: 3, message: 'timeout' }), 5);
             } else {
               setTimeout(() => ok({ coords: { latitude: 23.7571, longitude: 89.6441, accuracy: 8 } }), 5);
             }
-            return 1;
           },
-          clearWatch: () => {},
         },
       },
     });
@@ -11481,6 +11479,8 @@ test('Lightweight Location Mode: Live Nearby Radar & continuous watchPosition re
   assert.ok(!cloneJs.includes('navigator.geolocation.watchPosition'), 'Clone app.js must not run continuous watchPosition');
   assert.ok(cloneJs.includes('navigator.geolocation.getCurrentPosition'), 'Clone app.js must preserve single-shot form GPS capture');
   assert.ok(!cloneJs.includes('fetchCloneNearbySpatialData') && !cloneJs.includes('renderOaNearbyMap'), 'Clone app.js must not include removed radar functions');
+  assert.ok(!readRepoFile('bookmarklet/bookmarklet.js').includes('navigator.geolocation.watchPosition'), 'Bookmarklet must not use watchPosition');
+  assert.ok(!readRepoFile('extension/content.js').includes('navigator.geolocation.watchPosition'), 'Extension must not use watchPosition');
 });
 
 test('Cloudflare quota protection: no 403 infinite recursion, _routes.json v2 zombie shield, CORS preflight cache, SSE clean reconnect, isolate auth cache & client circuit breakers', () => {

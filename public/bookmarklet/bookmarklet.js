@@ -14078,13 +14078,9 @@ ${JSON.stringify(sourceOnly)}`;
         else runNetworkFallback();
       }, timeoutMs);
       const onSuccess = (pos) => {
-        samples++;
-        const loc = toSample(pos);
-        if (!bestSample || loc.accuracy < bestSample.accuracy) bestSample = loc;
-        if (loc.accuracy <= 12 || samples >= 3) {
-          clearTimeout(timer);
-          finish();
-        }
+        clearTimeout(timer);
+        bestSample = toSample(pos);
+        finish();
       };
       const onError = (err) => {
         console.warn('[Geolocation] notice:', err.message);
@@ -14093,17 +14089,12 @@ ${JSON.stringify(sourceOnly)}`;
         else runNetworkFallback(err);
       };
 
-      if (typeof navigator.geolocation.watchPosition === 'function') {
-        watchId = navigator.geolocation.watchPosition(onSuccess, onError, {
-          enableHighAccuracy: true,
-          timeout: timeoutMs,
-          maximumAge: forceFresh ? 0 : 3000
-        });
-      } else if (typeof navigator.geolocation.getCurrentPosition === 'function') {
+      // Single-shot getCurrentPosition (no continuous watchPosition drain)
+      if (typeof navigator.geolocation.getCurrentPosition === 'function') {
         navigator.geolocation.getCurrentPosition(onSuccess, onError, {
           enableHighAccuracy: true,
           timeout: timeoutMs,
-          maximumAge: forceFresh ? 0 : 3000
+          maximumAge: forceFresh ? 0 : 15000
         });
       } else {
         clearTimeout(timer);

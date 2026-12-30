@@ -290,6 +290,8 @@ function isAllowedServerCorsOrigin(origin) {
 
 app.use(cors({
   origin: (origin, cb) => cb(null, isAllowedServerCorsOrigin(origin)),
+  allowedHeaders: ['Content-Type', 'Authorization', 'If-None-Match', 'x-collector-token', 'x-device-session', 'x-fc-room', 'x-fc-client', 'x-admin-token', 'x-admin-session', 'x-migrate-secret'],
+  exposedHeaders: ['ETag', 'X-FC-Cache', 'X-FC-Shard'],
   maxAge: 86400
 }));
 app.use(express.json({ limit: '25mb' }));
@@ -4671,6 +4673,14 @@ app.get('/api/applications', async (req, res) => {
       .filter(Boolean)
       .sort((a, b) => (b.updatedAtMs || b.submittedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.submittedAtMs || a.createdAtMs || 0));
     if (roomFilter) allApps = allApps.filter((a) => a.roomCode === roomFilter);
+    const maxAppTs = allApps.length ? Number(allApps[0]?.updatedAtMs || allApps[0]?.submittedAtMs || allApps[0]?.createdAtMs || 0) : 0;
+    const localAppsEtag = `W/"apps-${roomFilter || 'ALL'}-${allApps.length}-${maxAppTs}-${liteMode ? 1 : 0}-${skipSummary ? 1 : 0}-${summaryOnly ? 1 : 0}-${page}-${limit}-${statusFilter}-${docsParamRaw.length}"`;
+    res.setHeader('ETag', localAppsEtag);
+    const inmHdr = String(req.headers['if-none-match'] || '').trim();
+    if (inmHdr && (inmHdr === '*' || inmHdr === localAppsEtag || inmHdr.replace(/^W\//i, '') === localAppsEtag.replace(/^W\//i, ''))) {
+      res.setHeader('X-FC-Cache', 'REVALIDATED');
+      return res.status(304).end();
+    }
 
     if (docsParamRaw) {
       const reqDocs = Array.from(new Set(

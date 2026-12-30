@@ -11496,7 +11496,7 @@ test('Cloudflare quota protection: no 403 infinite recursion, _routes.json v2 zo
   assert.ok(workerSrc.includes('AUTH_ISOLATE_CACHE_TTL_MS') && workerSrc.includes('readAuthIsolateCache'), 'worker.js must isolate-cache auth/revocation/collector R2 lookups');
   assert.ok(workerSrc.includes('event: reconnect\\ndata:'), 'worker.js SSE must send clean reconnect event instead of triggering 403 retry on consumed one-time ticket');
   assert.ok(!workerSrc.includes('cards/backups/${docId}'), 'worker.js must not write legacy cards/backups/* snapshots');
-  assert.match(workerSrc, /setTimeout\(r,\s*(?:3000|6000)\)/, 'worker.js SSE must tick at >=3s intervals to save R2 reads');
+  assert.match(workerSrc, /setTimeout\(r,\s*(?:3000|6000|nextWaitMs)\)/, 'worker.js SSE must tick at >=3s or adaptive intervals to save R2 reads');
 
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
   assert.ok(bmSrc.includes('enhancePortalApplicationsTable(true, { skipFetch: true })'), 'Bookmarklet fetchPortalTableServerData must pass skipFetch:true to prevent infinite recursion');
@@ -12073,6 +12073,116 @@ test('On-Demand Paging, Batch ?docs= Lookup & Smart Caching across Worker, Serve
   assert.match(cloneSrc, /cloneQueuePageCache/, 'Clone App Queue must use paginated smart cache & lazy badge-only boot');
   assert.match(adminSrc, /appsPageCache/, 'Admin Panel must paginate master apps (50/page) with smart cache');
 });
+
+test('Load Balancing & Edge Engineering: Singleflight R2 coalescing, room index sharding, ETag 304, adaptive SSE, AI key pool, static offload & multi-tab SSE leader mux', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const routesJson = JSON.parse(readRepoFile('public/_routes.json'));
+  const headersTxt = readRepoFile('public/_headers');
+  const appSrc = readRepoFile('app.js');
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+  const d1Sql = readRepoFile('cloudflare/d1_schema.sql');
+  const doSrc = readRepoFile('cloudflare/room_hub_do.js');
+
+  // 1. Static zero-Worker asset delivery
+  assert.ok(!routesJson.include.includes('/bookmarklet.min.js'), '/bookmarklet.min.js must be served statically with 0 Worker invocations');
+  assert.ok(!routesJson.include.includes('/extension.zip'), '/extension.zip must be served statically with 0 Worker invocations');
+  assert.match(headersTxt, /\/bookmarklet\.min\.js[\s\S]*Access-Control-Allow-Origin:/, '_headers must carry CORS for static /bookmarklet.min.js');
+  assert.match(d1Sql, /CREATE TABLE IF NOT EXISTS applications/, 'D1 scaling schema must be present');
+  assert.match(doSrc, /export class RoomHubDO/, 'Durable Object WebSocket Hibernation hub must be present');
+
+  // 2. Worker Singleflight R2 Coalescing + Per-Room Sharding + ETag 304 live execution
+  let r2GetCalls = 0;
+  const backing = new Map();
+  backing.set('indexes/apps_summary.json', JSON.stringify({
+    apps: {
+      APP_A1: { appId: 'APP_A1', canonicalDocNumber: '2000000001', applicantNameBn: 'আলেয়া', roomCode: 'FC-101', queueStatus: 'queued', updatedAtMs: 1700000001000 },
+      APP_B1: { appId: 'APP_B1', canonicalDocNumber: '2000000002', applicantNameBn: 'বেগম', roomCode: 'FC-202', queueStatus: 'queued', updatedAtMs: 1700000002000 }
+    }
+  }));
+  const countingR2 = {
+    async get(k) {
+      r2GetCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      if (!backing.has(k)) return null;
+      const raw = backing.get(k);
+      return { etag: `e_${raw.length}`, text: async () => raw, json: async () => JSON.parse(raw) };
+    },
+    async put(k, v) {
+      const s = typeof v === 'string' ? v : JSON.stringify(v);
+      backing.set(k, s);
+      return { etag: `e_${s.length}` };
+    },
+    async delete(k) { backing.delete(k); },
+    async list() { return { objects: [] }; }
+  };
+
+  const wCode = workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {');
+  const wCtx = vm.createContext({
+    console, URL, URLSearchParams, Request, Response, Headers, ReadableStream, TextEncoder, TextDecoder,
+    crypto: globalThis.crypto, fetch: globalThis.fetch, setTimeout, clearTimeout, Date, Math, JSON, Object, Array, Set, Map, WeakMap, RegExp, Error, Promise, Number, String, Boolean, parseInt, parseFloat, isNaN, isFinite, btoa, atob
+  });
+  vm.runInContext(wCode, wCtx);
+  const wEnv = {
+    FC_ENVIRONMENT: 'production',
+    FC_MEDIA: countingR2,
+    FC_ADMIN_TOKEN: 'adm-lb-tok',
+    FC_COLLECTOR_ROOM_TOKENS: JSON.stringify({ 'FC-101': ['col-lb-101'], 'FC-202': ['col-lb-202'] }),
+    ASSETS: { fetch: async () => new Response('ok') }
+  };
+  const h101 = { 'x-fc-room': 'FC-101', 'x-collector-token': 'col-lb-101' };
+
+  // 2a. Singleflight coalescing: 5 parallel reads of the same key should trigger 1 R2 GET, not 5
+  const pendingWaitUntils = [];
+  const execCtx = { waitUntil(p) { pendingWaitUntils.push(Promise.resolve(p)); } };
+  const callsBefore = r2GetCalls;
+  const burstRes = await Promise.all(
+    Array.from({ length: 5 }, () => wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/v2/applications?room=FC-101&lite=1', { headers: h101 }), wEnv, execCtx))
+  );
+  await Promise.all(pendingWaitUntils);
+  assert.ok(burstRes.every((r) => r.status === 200), 'All 5 burst requests must succeed');
+  const burstReads = r2GetCalls - callsBefore;
+  assert.ok(burstReads <= 4, `Singleflight + isolate cache must coalesce parallel R2 reads (got ${burstReads})`);
+
+  // 2b. Lazy room shard created for FC-101 containing ONLY FC-101 apps
+  assert.ok(backing.has('indexes/rooms/FC-101/apps_summary.json'), 'FC-101 room shard must be lazily materialized');
+  const shard101 = JSON.parse(backing.get('indexes/rooms/FC-101/apps_summary.json'));
+  assert.ok(shard101.apps.APP_A1 && !shard101.apps.APP_B1, 'FC-101 room shard must contain ONLY FC-101 apps');
+
+  // 2c. Weak ETag + Conditional 304 Not Modified
+  const etag = burstRes[0].headers.get('ETag');
+  assert.ok(etag && etag.startsWith('W/"apps-'), `Response must emit weak ETag (got ${etag})`);
+  const res304 = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/v2/applications?room=FC-101&lite=1', {
+    headers: { ...h101, 'If-None-Match': etag }
+  }), wEnv, execCtx);
+  assert.equal(res304.status, 304, 'Matching If-None-Match must return HTTP 304 Not Modified');
+  assert.equal(res304.headers.get('X-FC-Cache'), 'REVALIDATED');
+
+  // 2d. Adaptive SSE backoff, 60s peer write throttle, AI key pool & OCR dedup cache present
+  assert.match(workerSrc, /idleTicks < 3 \? 6000 : \(idleTicks < 6 \? 12000 : 18000\)/, 'SSE must use adaptive idle backoff (6s->12s->18s)');
+  assert.match(workerSrc, /nowMs - Number\(prev\.seenAt \|\| 0\)\) < 60000/, 'Peer presence R2 writes must throttle to 60s');
+  assert.match(workerSrc, /parseWorkerKeyPool\(/, 'Worker must support multi-key AI key pools');
+  assert.match(workerSrc, /getCachedOcrResult\(/, 'Worker must support SHA-256 OCR deduplication cache');
+  assert.match(workerSrc, /computeMediaBundleHash\(/, 'Worker must compute mediaHash for IDB skip');
+
+  // 3. Client-side SSE leader election, ETag 304 & failover router checks across all 4 clients
+  assert.match(appSrc, /navigator\.locks\.request\(`fc_sse_leader_/, 'Main Web App must elect single SSE leader tab');
+  assert.match(appSrc, /fetchWebJsonWithEtag/, 'Main Web App must send If-None-Match and handle 304');
+  assert.match(cloneSrc, /navigator\.locks\.request\(`fc_sse_leader_/, 'Clone App must share SSE leader lock with Web App');
+  assert.match(cloneSrc, /If-None-Match/, 'Clone App must send If-None-Match and handle 304');
+  assert.match(bmSrc, /navigator\.locks\.request\(`fc_bm_sse_leader_/, 'Bookmarklet must elect single SSE leader tab across portal tabs');
+  assert.match(bmSrc, /canReuseIdbMedia/, 'Bookmarklet must skip &includeMedia=1 when IndexedDB mediaHash matches');
+  assert.match(extSrc, /extEtagCache/, 'Extension must send If-None-Match and handle 304 with multi-origin cooldown');
+});
+
+
+
+
+
+
+
+
 
 
 

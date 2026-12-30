@@ -28,6 +28,18 @@
   Vary: Origin
   Cache-Control: no-cache, no-store, must-revalidate
 
+/bookmarklet.min.js
+  Access-Control-Allow-Origin: https://fc.bhata.gov.bd
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Vary: Origin
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/extension.zip
+  Access-Control-Allow-Origin: https://fc.bhata.gov.bd
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Vary: Origin
+  Cache-Control: no-cache, no-store, must-revalidate
+
 /online-application-family-card/*
   Cache-Control: no-cache, no-store, must-revalidate
 

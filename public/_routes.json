@@ -6,9 +6,7 @@
     "/api/info",
     "/api/health",
     "/api/pairing-code",
-    "/api/auth/*",
-    "/bookmarklet.min.js",
-    "/extension.zip"
+    "/api/auth/*"
   ],
   "exclude": []
 }

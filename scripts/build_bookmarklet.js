@@ -114,6 +114,9 @@ async function build() {
 
   fs.writeFileSync(publicMinPath, bookmarkletCode, 'utf8');
   console.log(`[Build] Written ${publicMinPath} (${bookmarkletCode.length} chars)`);
+  const publicRootMinPath = path.join(rootDir, 'public', 'bookmarklet.min.js');
+  fs.writeFileSync(publicRootMinPath, bookmarkletCode, 'utf8');
+  console.log(`[Build] Written ${publicRootMinPath} (static zero-Worker root copy)`);
 
   fs.writeFileSync(publicAppMinPath, rawMinCode, 'utf8');
   console.log(`[Build] Written ${publicAppMinPath} (${rawMinCode.length} chars - pure minified JS)`);

@@ -1213,6 +1213,68 @@ async function applyCloudMetaAndMaybeFetchMessages({ targetRoom, metaObj = null,
   return false;
 }
 
+// Multi-Tab SSE Leader Multiplexer (BroadcastChannel + navigator.locks) + Conditional ETag 304 Cache
+const FC_SSE_MUX_CHANNEL_NAME = 'fc_sse_mux_v1';
+const fcSseMuxChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel(FC_SSE_MUX_CHANNEL_NAME) : null;
+let fcMainSseIsLeader = false;
+let fcMainSseLeaderRoom = '';
+let fcMainSseLockRelease = null;
+const fcMainEtagCache = new Map();
+
+function applyMainSseSyncPayload(targetRoom, data) {
+  if (!data || !data.success) return;
+  if (normalizeRoomCode(elRoomCode?.value || 'FC-101') !== targetRoom) return;
+  sseLastEventAtMs = Date.now();
+  mainSseConsecutiveErrors = 0;
+  mainApiAuthBlockedRoom = '';
+  const wasBoot = roomBootstrapped;
+  const meta = data.meta || {};
+  const clearedAt = Number(meta.cleared_at_ms || 0);
+  if (clearedAt > lastClearedAtMs) {
+    lastClearedAtMs = clearedAt;
+    if (clearedAt > lastSeenRoomMsgTs) lastSeenRoomMsgTs = clearedAt;
+    for (const [k, v] of roomMsgMap.entries()) {
+      if (v.ts <= lastClearedAtMs) roomMsgMap.delete(k);
+    }
+    renderRoomChat();
+  }
+  if (Array.isArray(data.messages) && data.messages.length > 0) {
+    let anyHouse = false;
+    data.messages.forEach((m) => {
+      if (handleIncomingRoomMessage(m, { isBootstrap: !wasBoot, skipRender: true })) anyHouse = true;
+    });
+    renderRoomChat();
+    if (anyHouse && typeof renderMapHouses === 'function') renderMapHouses();
+  } else if (!wasBoot) {
+    renderRoomChat();
+  }
+  reconcileServerMetaVersions(meta, !wasBoot);
+  roomBootstrapped = true;
+  lastRoomMetaSig = `${targetRoom}|${String(meta.last_msg_id || '')}|${clearedAt}|${Number(meta.sync_seq || 0)}`;
+  if (Array.isArray(data.peers)) {
+    renderPeersStatus(data.peers, targetRoom);
+  }
+}
+
+if (fcSseMuxChan) {
+  fcSseMuxChan.onmessage = (ev) => {
+    const msg = ev?.data;
+    if (!msg || msg.sender === MY_CLIENT_ID) return;
+    if (msg.type === 'sse_sync' && msg.room && msg.data) {
+      applyMainSseSyncPayload(normalizeRoomCode(msg.room), msg.data);
+    }
+  };
+}
+
+function releaseMainSseLeadership() {
+  fcMainSseIsLeader = false;
+  fcMainSseLeaderRoom = '';
+  if (typeof fcMainSseLockRelease === 'function') {
+    try { fcMainSseLockRelease(); } catch (_) {}
+    fcMainSseLockRelease = null;
+  }
+}
+
 function disconnectRoomEventStream() {
   if (sseReconnectTimer) {
     clearTimeout(sseReconnectTimer);
@@ -1223,6 +1285,45 @@ function disconnectRoomEventStream() {
     roomEventSource = null;
   }
   roomEventSourceRoom = '';
+  releaseMainSseLeadership();
+}
+
+const fcOriginCooldowns = new Map();
+function getWebEdgeOriginPool() {
+  const list = ['https://familycard-10n.pages.dev'];
+  try {
+    const rawMirrors = localStorage.getItem('fc_edge_mirrors') || '';
+    rawMirrors.split(/[\s,;]+/).forEach((u) => {
+      const clean = u.trim().replace(/\/+$/, '');
+      if (/^https:\/\/[a-z0-9.-]+/i.test(clean) && !list.includes(clean)) list.push(clean);
+    });
+  } catch (_) {}
+  const now = Date.now();
+  const healthy = list.filter((o) => (fcOriginCooldowns.get(o) || 0) <= now);
+  return healthy.length ? healthy : list;
+}
+
+async function fetchWebJsonWithEtag(url, opts = {}) {
+  const method = String(opts.method || 'GET').toUpperCase();
+  const headers = { ...(opts.headers || {}) };
+  const cached = method === 'GET' ? fcMainEtagCache.get(url) : null;
+  if (cached && cached.etag && !headers['If-None-Match']) {
+    headers['If-None-Match'] = cached.etag;
+  }
+  const res = await fetch(url, { ...opts, headers });
+  if (res.status === 304 && cached) {
+    return { ok: true, status: 200, notModified: true, json: cached.json, res };
+  }
+  const json = await res.json().catch(() => null);
+  const etag = res.headers?.get?.('ETag') || '';
+  if (method === 'GET' && res.ok && etag && json) {
+    if (fcMainEtagCache.size > 60) {
+      const oldest = fcMainEtagCache.keys().next().value;
+      if (oldest) fcMainEtagCache.delete(oldest);
+    }
+    fcMainEtagCache.set(url, { etag, json, atMs: Date.now() });
+  }
+  return { ok: res.ok, status: res.status, notModified: false, json, res };
 }
 
 let mainApiAuthBlockedRoom = '';
@@ -1254,11 +1355,39 @@ function connectRoomEventStream(forceReconnect = false) {
   if (!forceReconnect && roomEventSource && roomEventSourceRoom === targetRoom && roomEventSource.readyState !== 2) {
     return;
   }
-  disconnectRoomEventStream();
+  // Multi-Tab Single-Leader Election: only 1 tab per browser+room holds the live SSE stream and relays to followers via BroadcastChannel
+  if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function' && (!fcMainSseIsLeader || fcMainSseLeaderRoom !== targetRoom)) {
+    if (fcMainSseLeaderRoom && fcMainSseLeaderRoom !== targetRoom) releaseMainSseLeadership();
+    navigator.locks.request(`fc_sse_leader_${targetRoom}`, { ifAvailable: true }, (lock) => {
+      if (!lock) {
+        // Another open tab already holds the SSE stream for this room; act as zero-request follower
+        fcMainSseIsLeader = false;
+        return;
+      }
+      fcMainSseIsLeader = true;
+      fcMainSseLeaderRoom = targetRoom;
+      return new Promise((resolve) => {
+        fcMainSseLockRelease = resolve;
+        startMainLeaderEventStream(targetRoom, forceReconnect);
+      });
+    }).catch(() => startMainLeaderEventStream(targetRoom, forceReconnect));
+    return;
+  }
+  startMainLeaderEventStream(targetRoom, forceReconnect);
+}
+
+function startMainLeaderEventStream(targetRoom, forceReconnect = false) {
+  if (!forceReconnect && roomEventSource && roomEventSourceRoom === targetRoom && roomEventSource.readyState !== 2) {
+    return;
+  }
+  if (sseReconnectTimer) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
+  if (roomEventSource) { try { roomEventSource.close(); } catch (_) {} roomEventSource = null; }
+  roomEventSourceRoom = '';
   const host = window.location.hostname;
   const isLocalRelay = host === 'localhost' || host === '127.0.0.1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
-  const sseBase = isLocalRelay ? '/api/v2/events' : EDGE_EVENTS_API;
-  const ticketApi = isLocalRelay ? '/api/v2/events-ticket' : EDGE_EVENTS_TICKET_API;
+  const activeOrigin = getWebEdgeOriginPool()[0] || 'https://familycard-10n.pages.dev';
+  const sseBase = isLocalRelay ? '/api/v2/events' : `${activeOrigin}/api/v2/events`;
+  const ticketApi = isLocalRelay ? '/api/v2/events-ticket' : `${activeOrigin}/api/v2/events-ticket`;
   const peerName = getDeviceName();
   const headers = getRoomApiHeaders(targetRoom, { 'Content-Type': 'application/json' });
   if (!headers['x-device-session']) {
@@ -1277,6 +1406,7 @@ function connectRoomEventStream(forceReconnect = false) {
         mainApiAuthBlockedRoom = targetRoom;
         showRoomAuthRequired(targetRoom);
       } else if (ticketResponse.status === 405 || ticketResponse.status === 429 || (ticketResponse.ok && !ticketResult)) {
+        fcOriginCooldowns.set(activeOrigin, Date.now() + 300000);
         mainApiQuotaBackoffUntilMs = Date.now() + 90000;
       }
       return;
@@ -1288,38 +1418,12 @@ function connectRoomEventStream(forceReconnect = false) {
     roomEventSourceRoom = targetRoom;
     es.addEventListener('sync', (ev) => {
       if (normalizeRoomCode(elRoomCode?.value || 'FC-101') !== targetRoom) return;
-      sseLastEventAtMs = Date.now();
-      mainSseConsecutiveErrors = 0;
-      mainApiAuthBlockedRoom = '';
       let data = null;
       try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
       if (!data || !data.success) return;
-      const wasBoot = roomBootstrapped;
-      const meta = data.meta || {};
-      const clearedAt = Number(meta.cleared_at_ms || 0);
-      if (clearedAt > lastClearedAtMs) {
-        lastClearedAtMs = clearedAt;
-        if (clearedAt > lastSeenRoomMsgTs) lastSeenRoomMsgTs = clearedAt;
-        for (const [k, v] of roomMsgMap.entries()) {
-          if (v.ts <= lastClearedAtMs) roomMsgMap.delete(k);
-        }
-        renderRoomChat();
-      }
-      if (Array.isArray(data.messages) && data.messages.length > 0) {
-        let anyHouse = false;
-        data.messages.forEach((m) => {
-          if (handleIncomingRoomMessage(m, { isBootstrap: !wasBoot, skipRender: true })) anyHouse = true;
-        });
-        renderRoomChat();
-        if (anyHouse && typeof renderMapHouses === 'function') renderMapHouses();
-      } else if (!wasBoot) {
-        renderRoomChat();
-      }
-      reconcileServerMetaVersions(meta, !wasBoot);
-      roomBootstrapped = true;
-      lastRoomMetaSig = `${targetRoom}|${String(meta.last_msg_id || '')}|${clearedAt}|${Number(meta.sync_seq || 0)}`;
-      if (Array.isArray(data.peers)) {
-        renderPeersStatus(data.peers, targetRoom);
+      applyMainSseSyncPayload(targetRoom, data);
+      if (fcSseMuxChan) {
+        try { fcSseMuxChan.postMessage({ type: 'sse_sync', room: targetRoom, sender: MY_CLIENT_ID, data }); } catch (_) {}
       }
     });
     es.addEventListener('reconnect', () => {
@@ -5833,29 +5937,36 @@ async function fetchTeamObserverApplications(opts = {}) {
   if (!isStaticHost) {
     endpoints.push(`${window.location.origin}/api/v2/applications?${qs.toString()}`);
   }
-  endpoints.push(`${EDGE_APPLICATIONS_API}?${qs.toString()}`);
+  getWebEdgeOriginPool().forEach((origin) => {
+    const ep = `${origin}/api/v2/applications?${qs.toString()}`;
+    if (!endpoints.includes(ep)) endpoints.push(ep);
+  });
   for (const ep of endpoints) {
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tmr = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
-      const res = await fetch(ep, {
+      const fetched = await fetchWebJsonWithEtag(ep, {
         cache: 'no-store',
         headers: getRoomApiHeaders(room),
         ...(ctrl ? { signal: ctrl.signal } : {})
       });
       if (tmr) clearTimeout(tmr);
       if (mySeq !== observerFetchSeq || normalizeRoomCode(elRoomCode?.value || 'FC-101') !== room) return;
-      if (res.status === 401 || res.status === 403) {
+      if (fetched.status === 401 || fetched.status === 403) {
         mainApiAuthBlockedRoom = room;
         showRoomAuthRequired(room);
         return;
       }
-      if (res.status === 405 || res.status === 429) {
-        mainApiQuotaBackoffUntilMs = Date.now() + 90000;
-        return;
+      if (fetched.status === 405 || fetched.status === 429) {
+        try { fcOriginCooldowns.set(new URL(ep).origin, Date.now() + 300000); } catch (_) {}
+        if (ep === endpoints[endpoints.length - 1]) {
+          mainApiQuotaBackoffUntilMs = Date.now() + 90000;
+          return;
+        }
+        continue;
       }
-      if (!res.ok) continue;
-      const json = await res.json().catch(() => null);
+      if (!fetched.ok) continue;
+      const json = fetched.json;
       if (!json) {
         mainApiQuotaBackoffUntilMs = Date.now() + 90000;
         continue;

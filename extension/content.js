@@ -14901,6 +14901,21 @@
     }
   }
 
+  const extEtagCache = new Map();
+  const extOriginCooldowns = new Map();
+  const extSyncMuxChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fc_ext_sync_mux_v1') : null;
+  if (extSyncMuxChan) {
+    extSyncMuxChan.onmessage = (ev) => {
+      const msg = ev?.data;
+      if (!msg || msg.sender === myClientId) return;
+      if (msg.type === 'room_meta' && msg.room === roomCode && msg.meta) {
+        if (msg.meta.remoteConfig && typeof applyExtRemoteAdminConfig === 'function') {
+          applyExtRemoteAdminConfig(msg.meta.remoteConfig);
+        }
+      }
+    };
+  }
+
   function getExtApiBases(apiPath = '/api/v2/applications') {
     const list = [];
     const srv = String(serverUrl || '').trim().replace(/\/+$/, '');
@@ -14909,7 +14924,19 @@
     if (isSafeUrl) list.push(`${srv}${apiPath}`);
     const edge = `https://familycard-10n.pages.dev${apiPath}`;
     if (!list.includes(edge)) list.push(edge);
-    return list;
+    try {
+      const mirrors = localStorage.getItem('fc_edge_mirrors') || '';
+      mirrors.split(/[\s,;]+/).forEach((u) => {
+        const clean = u.trim().replace(/\/+$/, '');
+        if (/^https:\/\/[a-z0-9.-]+/i.test(clean)) {
+          const ep = `${clean}${apiPath}`;
+          if (!list.includes(ep)) list.push(ep);
+        }
+      });
+    } catch (_) {}
+    const now = Date.now();
+    const healthy = list.filter((ep) => (extOriginCooldowns.get(ep) || 0) <= now);
+    return healthy.length ? healthy : list;
   }
 
   async function callExtAppsApi(pathSuffix = '', fetchOpts = {}) {
@@ -14917,6 +14944,9 @@
     if (!authHeaders['x-device-session']) {
       return { ok: false, status: 401, json: { success: false, error: 'Unauthorized' } };
     }
+    const method = String(fetchOpts.method || 'GET').toUpperCase();
+    const etagKey = `apps|${roomCode}|${pathSuffix}`;
+    const cachedEtag = method === 'GET' ? extEtagCache.get(etagKey) : null;
     let lastResp = null;
     const bases = getExtApiBases('/api/v2/applications');
     for (const base of bases) {
@@ -14924,14 +14954,31 @@
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
       try {
         const headers = { ...(fetchOpts.headers || {}), ...authHeaders };
+        if (cachedEtag && cachedEtag.etag && !headers['If-None-Match']) {
+          headers['If-None-Match'] = cachedEtag.etag;
+        }
         const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (tm) clearTimeout(tm);
-        if (res.status === 404 || res.status >= 500) {
+        if (res.status === 304 && cachedEtag) {
+          return { ok: true, status: 200, notModified: true, json: cachedEtag.json };
+        }
+        if (res.status === 405 || res.status === 429 || res.status === 404 || res.status >= 500) {
+          if (res.status === 405 || res.status === 429 || res.status >= 502) {
+            extOriginCooldowns.set(base, Date.now() + 300000);
+          }
           const j5 = await res.json().catch(() => null);
           lastResp = { ok: false, status: res.status, json: j5 };
           continue;
         }
         const json = await res.json().catch(() => null);
+        const respEtag = res.headers?.get?.('ETag') || '';
+        if (method === 'GET' && res.ok && respEtag && json) {
+          if (extEtagCache.size > 80) {
+            const oldest = extEtagCache.keys().next().value;
+            if (oldest) extEtagCache.delete(oldest);
+          }
+          extEtagCache.set(etagKey, { etag: respEtag, json, atMs: Date.now() });
+        }
         if (json) return { ok: res.ok, status: res.status, json };
       } catch (_) {
         if (tm) clearTimeout(tm);
@@ -14945,6 +14992,9 @@
     if (!authHeaders['x-device-session']) {
       return { ok: false, status: 401, json: { success: false, error: 'Unauthorized' } };
     }
+    const method = String(fetchOpts.method || 'GET').toUpperCase();
+    const etagKey = `houses|${roomCode}|${pathSuffix}`;
+    const cachedEtag = method === 'GET' ? extEtagCache.get(etagKey) : null;
     let lastResp = null;
     const bases = getExtApiBases('/api/v2/houses');
     for (const base of bases) {
@@ -14952,14 +15002,27 @@
       const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
       try {
         const headers = { ...(fetchOpts.headers || {}), ...authHeaders };
+        if (cachedEtag && cachedEtag.etag && !headers['If-None-Match']) {
+          headers['If-None-Match'] = cachedEtag.etag;
+        }
         const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (tm) clearTimeout(tm);
-        if (res.status === 404 || res.status >= 500) {
+        if (res.status === 304 && cachedEtag) {
+          return { ok: true, status: 200, notModified: true, json: cachedEtag.json };
+        }
+        if (res.status === 405 || res.status === 429 || res.status === 404 || res.status >= 500) {
+          if (res.status === 405 || res.status === 429 || res.status >= 502) {
+            extOriginCooldowns.set(base, Date.now() + 300000);
+          }
           const j5 = await res.json().catch(() => null);
           lastResp = { ok: false, status: res.status, json: j5 };
           continue;
         }
         const json = await res.json().catch(() => null);
+        const respEtag = res.headers?.get?.('ETag') || '';
+        if (method === 'GET' && res.ok && respEtag && json) {
+          extEtagCache.set(etagKey, { etag: respEtag, json, atMs: Date.now() });
+        }
         if (json) return { ok: res.ok, status: res.status, json };
       } catch (_) {
         if (tm) clearTimeout(tm);

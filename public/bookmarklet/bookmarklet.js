@@ -22572,6 +22572,60 @@ ${JSON.stringify(sourceOnly)}`;
     if (needQueue) scheduleBmQueueRefresh(60);
   }
 
+  // Multi-Tab SSE Leader Multiplexer (BroadcastChannel + navigator.locks) across open portal tabs
+  const bmSseMuxChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fc_bm_sse_mux_v1') : null;
+  let bmSseIsLeader = false;
+  let bmSseLeaderRoom = '';
+  let bmSseLockRelease = null;
+
+  function applyBmSseSyncPayload(targetRoom, data) {
+    if (!data || !data.success || targetRoom !== roomCode) return;
+    bmSseLastAtMs = Date.now();
+    bmSseConsecutiveErrors = 0;
+    bmApiAuthBlockedRoom = '';
+    const wasBoot = roomBootstrapped;
+    const meta = data.meta || {};
+    const clearedAt = Number(meta.cleared_at_ms || 0);
+    if (clearedAt > lastRoomClearedMs) {
+      lastRoomClearedMs = clearedAt;
+      if (clearedAt > lastSeenBmRoomMsgTs) lastSeenBmRoomMsgTs = clearedAt;
+      for (const [k, v] of roomMsgMap.entries()) {
+        if (v.ts <= lastRoomClearedMs) roomMsgMap.delete(k);
+      }
+      renderChatFeed();
+    }
+    let anyNew = false;
+    if (Array.isArray(data.messages)) {
+      data.messages.forEach((m) => {
+        if (processIncomingRoomMsg(m, !wasBoot)) anyNew = true;
+      });
+    }
+    reconcileBmRoomMetaVersions(meta, !wasBoot);
+    roomBootstrapped = true;
+    lastRoomMetaSig = `${targetRoom}|${String(meta.last_msg_id || '')}|${clearedAt}|${Number(meta.sync_seq || 0)}`;
+    if (Array.isArray(data.peers)) renderPeersStatus(data.peers, targetRoom);
+    if (anyNew || !wasBoot) renderChatFeed();
+  }
+
+  if (bmSseMuxChan) {
+    bmSseMuxChan.onmessage = (ev) => {
+      const msg = ev?.data;
+      if (!msg || msg.sender === myClientId) return;
+      if (msg.type === 'sse_sync' && msg.room && msg.data) {
+        applyBmSseSyncPayload(normalizeRoomCode(msg.room), msg.data);
+      }
+    };
+  }
+
+  function releaseBmSseLeadership() {
+    bmSseIsLeader = false;
+    bmSseLeaderRoom = '';
+    if (typeof bmSseLockRelease === 'function') {
+      try { bmSseLockRelease(); } catch (_) {}
+      bmSseLockRelease = null;
+    }
+  }
+
   function disconnectBmRoomEventStream() {
     if (bmSseReconnectTimer) {
       clearTimeout(bmSseReconnectTimer);
@@ -22582,6 +22636,7 @@ ${JSON.stringify(sourceOnly)}`;
       bmEventSource = null;
     }
     bmEventSourceRoom = '';
+    releaseBmSseLeadership();
   }
 
   let bmApiAuthBlockedRoom = '';
@@ -22613,7 +22668,33 @@ ${JSON.stringify(sourceOnly)}`;
     if (!forceReconnect && bmEventSource && bmEventSourceRoom === targetRoom && bmEventSource.readyState !== 2) {
       return;
     }
-    disconnectBmRoomEventStream();
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function' && (!bmSseIsLeader || bmSseLeaderRoom !== targetRoom)) {
+      if (bmSseLeaderRoom && bmSseLeaderRoom !== targetRoom) releaseBmSseLeadership();
+      navigator.locks.request(`fc_bm_sse_leader_${targetRoom}`, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          // Another open portal tab already holds the SSE stream; receive broadcasts over BroadcastChannel
+          bmSseIsLeader = false;
+          return;
+        }
+        bmSseIsLeader = true;
+        bmSseLeaderRoom = targetRoom;
+        return new Promise((resolve) => {
+          bmSseLockRelease = resolve;
+          startBmLeaderEventStream(targetRoom, forceReconnect);
+        });
+      }).catch(() => startBmLeaderEventStream(targetRoom, forceReconnect));
+      return;
+    }
+    return startBmLeaderEventStream(targetRoom, forceReconnect);
+  }
+
+  async function startBmLeaderEventStream(targetRoom, forceReconnect = false) {
+    if (!forceReconnect && bmEventSource && bmEventSourceRoom === targetRoom && bmEventSource.readyState !== 2) {
+      return;
+    }
+    if (bmSseReconnectTimer) { clearTimeout(bmSseReconnectTimer); bmSseReconnectTimer = null; }
+    if (bmEventSource) { try { bmEventSource.close(); } catch (_) {} bmEventSource = null; }
+    bmEventSourceRoom = '';
     let ticket = '';
     try {
       const ticketResponse = await fetchBookmarkletApi(ROOM_TICKET_API, {
@@ -22648,34 +22729,13 @@ ${JSON.stringify(sourceOnly)}`;
       bmEventSourceRoom = targetRoom;
       es.addEventListener('sync', (ev) => {
         if (targetRoom !== roomCode) return;
-        bmSseLastAtMs = Date.now();
-        bmSseConsecutiveErrors = 0;
-        bmApiAuthBlockedRoom = '';
         let data = null;
         try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
         if (!data || !data.success) return;
-        const wasBoot = roomBootstrapped;
-        const meta = data.meta || {};
-        const clearedAt = Number(meta.cleared_at_ms || 0);
-        if (clearedAt > lastRoomClearedMs) {
-          lastRoomClearedMs = clearedAt;
-          if (clearedAt > lastSeenBmRoomMsgTs) lastSeenBmRoomMsgTs = clearedAt;
-          for (const [k, v] of roomMsgMap.entries()) {
-            if (v.ts <= lastRoomClearedMs) roomMsgMap.delete(k);
-          }
-          renderChatFeed();
+        applyBmSseSyncPayload(targetRoom, data);
+        if (bmSseMuxChan) {
+          try { bmSseMuxChan.postMessage({ type: 'sse_sync', room: targetRoom, sender: myClientId, data }); } catch (_) {}
         }
-        let anyNew = false;
-        if (Array.isArray(data.messages)) {
-          data.messages.forEach((m) => {
-            if (processIncomingRoomMsg(m, !wasBoot)) anyNew = true;
-          });
-        }
-        reconcileBmRoomMetaVersions(meta, !wasBoot);
-        roomBootstrapped = true;
-        lastRoomMetaSig = `${targetRoom}|${String(meta.last_msg_id || '')}|${clearedAt}|${Number(meta.sync_seq || 0)}`;
-        if (Array.isArray(data.peers)) renderPeersStatus(data.peers, targetRoom);
-        if (anyNew || !wasBoot) renderChatFeed();
       });
       es.addEventListener('reconnect', () => {
         if (bmEventSource === es) {
@@ -24046,26 +24106,66 @@ ${JSON.stringify(sourceOnly)}`;
     syncBmModalBodyLock();
   }
 
+  const bmAppsEtagCache = new Map();
+  const bmOriginCooldowns = new Map();
+  function getBmAppsApiPool() {
+    const pool = [...APPS_API_BASES];
+    try {
+      const mirrors = localStorage.getItem('fc_edge_mirrors') || '';
+      mirrors.split(/[\s,;]+/).forEach((u) => {
+        const clean = u.trim().replace(/\/+$/, '');
+        if (/^https:\/\/[a-z0-9.-]+/i.test(clean)) {
+          const ep = `${clean}/api/v2/applications`;
+          if (!pool.includes(ep)) pool.push(ep);
+        }
+      });
+    } catch (_) {}
+    const now = Date.now();
+    const healthy = pool.filter((ep) => (bmOriginCooldowns.get(ep) || 0) <= now);
+    return healthy.length ? healthy : pool;
+  }
+
   async function callAppsApi(pathSuffix = '', fetchOpts = {}) {
     const authHeaders = getBookmarkletApiHeaders(roomCode);
     if (!authHeaders['x-device-session'] && !authHeaders['x-admin-token'] && !authHeaders['x-collector-token']) {
       return { ok: false, status: 401, json: { success: false, error: 'Unauthorized' } };
     }
+    const method = String(fetchOpts.method || 'GET').toUpperCase();
+    const etagKey = `${roomCode}|${pathSuffix}`;
+    const cachedEtag = method === 'GET' ? bmAppsEtagCache.get(etagKey) : null;
     let lastResp = null;
+    const pool = getBmAppsApiPool();
     for (let attempt = 0; attempt < 2; attempt++) {
-      for (const base of APPS_API_BASES) {
+      for (const base of pool) {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const tm = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
         try {
           const headers = { ...(fetchOpts.headers || {}), ...authHeaders };
+          if (cachedEtag && cachedEtag.etag && !headers['If-None-Match']) {
+            headers['If-None-Match'] = cachedEtag.etag;
+          }
           const res = await fetch(`${base}${pathSuffix}`, { cache: 'no-store', ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
           if (tm) clearTimeout(tm);
-          if (res.status === 404 || res.status >= 500) {
+          if (res.status === 304 && cachedEtag) {
+            return { ok: true, status: 200, notModified: true, json: cachedEtag.json };
+          }
+          if (res.status === 405 || res.status === 429 || res.status === 404 || res.status >= 500) {
+            if (res.status === 405 || res.status === 429 || res.status >= 502) {
+              bmOriginCooldowns.set(base, Date.now() + 300000);
+            }
             const j5 = await res.json().catch(() => null);
             lastResp = { ok: false, status: res.status, json: j5 };
             continue;
           }
           const json = await res.json().catch(() => null);
+          const respEtag = res.headers?.get?.('ETag') || '';
+          if (method === 'GET' && res.ok && respEtag && json) {
+            if (bmAppsEtagCache.size > 80) {
+              const oldest = bmAppsEtagCache.keys().next().value;
+              if (oldest) bmAppsEtagCache.delete(oldest);
+            }
+            bmAppsEtagCache.set(etagKey, { etag: respEtag, json, atMs: Date.now() });
+          }
           if (json) return { ok: res.ok, status: res.status, json };
         } catch (_) {
           if (tm) clearTimeout(tm);
@@ -25284,12 +25384,22 @@ ${JSON.stringify(sourceOnly)}`;
         }
       }
 
-      let fullRes = await callAppsApi(`?id=${encodeURIComponent(appId)}&includeMedia=1`);
-      if (!fullRes?.ok && typeof getBmAppRecordFromIdb === 'function') {
-        const idbCached = await getBmAppRecordFromIdb(appId).catch(() => null);
-        if (idbCached?.application) {
-          fullRes = { ok: true, status: 200, json: { success: true, application: idbCached.application, media: idbCached.media || null } };
-        }
+      // Smart mediaHash IDB check: skip heavy &includeMedia=1 download if local IndexedDB already holds the exact same mediaHash!
+      const idbPrefetch = (typeof getBmAppRecordFromIdb === 'function')
+        ? await getBmAppRecordFromIdb(appId).catch(() => null)
+        : null;
+      const previewMediaHash = String(previewApp?.mediaHash || previewApp?.media_hash || '').trim();
+      const idbMediaHash = String(idbPrefetch?.application?.mediaHash || idbPrefetch?.application?.media_hash || '').trim();
+      const canReuseIdbMedia = Boolean(
+        previewMediaHash && idbMediaHash && previewMediaHash === idbMediaHash
+        && idbPrefetch?.media && (idbPrefetch.media.photoData || idbPrefetch.media.signatureData || idbPrefetch.media.houseData)
+      );
+      let fullRes = await callAppsApi(`?id=${encodeURIComponent(appId)}${canReuseIdbMedia ? '' : '&includeMedia=1'}`);
+      if (fullRes?.ok && canReuseIdbMedia && !fullRes.json?.media && idbPrefetch?.media) {
+        fullRes.json.media = idbPrefetch.media;
+      }
+      if (!fullRes?.ok && idbPrefetch?.application) {
+        fullRes = { ok: true, status: 200, json: { success: true, application: idbPrefetch.application, media: idbPrefetch.media || null } };
       }
       const appObj = fullRes?.json?.application || previewApp;
       if (!appObj) {

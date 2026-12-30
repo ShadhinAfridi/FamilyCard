@@ -696,11 +696,34 @@
     return cleaned;
   }
 
+  const cloneEtagCache = new Map();
+  const cloneOriginCooldowns = new Map();
+  const cloneSseMuxChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fc_sse_mux_v1') : null;
+  let cloneSseIsLeader = false;
+  let cloneSseLeaderRoom = '';
+  let cloneSseLockRelease = null;
+
+  function getCloneOriginPool() {
+    const origins = [];
+    if (!IS_STATIC_HOST) origins.push(API_ORIGIN);
+    if (!origins.includes(EDGE_API_FALLBACK)) origins.push(EDGE_API_FALLBACK);
+    try {
+      const mirrors = localStorage.getItem('fc_edge_mirrors') || '';
+      mirrors.split(/[\s,;]+/).forEach((u) => {
+        const clean = u.trim().replace(/\/+$/, '');
+        if (/^https:\/\/[a-z0-9.-]+/i.test(clean) && !origins.includes(clean)) origins.push(clean);
+      });
+    } catch (_) {}
+    const now = Date.now();
+    const healthy = origins.filter((o) => (cloneOriginCooldowns.get(o) || 0) <= now);
+    return healthy.length ? healthy : origins;
+  }
+
   async function apiFetchJson(pathAndQuery, options = {}) {
     const resolvedPath = mapCloneApiPathToV2(pathAndQuery);
-    const urls = [];
-    if (!IS_STATIC_HOST) urls.push(`${API_ORIGIN}${resolvedPath}`);
-    if (!urls.includes(`${EDGE_API_FALLBACK}${resolvedPath}`)) urls.push(`${EDGE_API_FALLBACK}${resolvedPath}`);
+    const origins = getCloneOriginPool();
+    const urls = origins.map((o) => `${o}${resolvedPath}`);
+    const method = String(options.method || 'GET').toUpperCase();
     const isOcrCall = /\/api\/(?:v2\/)?(?:ocr|extract)-nid/i.test(String(resolvedPath));
     const timeoutMs = Number(options.timeoutMs || (isOcrCall ? 45000 : 18000));
     const mergedHeaders = { ...(options.headers || {}) };
@@ -715,17 +738,32 @@
     if (deviceSession && !mergedHeaders['x-device-session']) {
       mergedHeaders['x-device-session'] = deviceSession.token;
     }
+    const etagCacheKey = `${requestRoom}|${resolvedPath}`;
+    const cachedEtagEntry = method === 'GET' ? cloneEtagCache.get(etagCacheKey) : null;
+    if (cachedEtagEntry && cachedEtagEntry.etag && !mergedHeaders['If-None-Match']) {
+      mergedHeaders['If-None-Match'] = cachedEtagEntry.etag;
+    }
     let lastErr = null;
     const maxTransientAttempts = isOcrCall ? 1 : 2;
     for (let attempt = 0; attempt < maxTransientAttempts; attempt++) {
       for (let i = 0; i < urls.length; i++) {
         const u = urls[i];
+        const curOrigin = origins[i] || EDGE_API_FALLBACK;
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
         try {
           const res = await fetch(u, { cache: 'no-store', ...options, headers: mergedHeaders, ...(ctrl ? { signal: ctrl.signal } : {}) });
+          if (res.status === 304 && cachedEtagEntry) {
+            cloneApiAuthBlockedRoom = '';
+            return { ok: true, status: 200, notModified: true, json: cachedEtagEntry.json };
+          }
           const json = await res.json().catch(() => null);
           const isTransient5xx = res.status === 502 || res.status === 503 || res.status === 504;
+          if ((isTransient5xx || res.status === 405 || res.status === 429) && i < urls.length - 1) {
+            cloneOriginCooldowns.set(curOrigin, Date.now() + 300000);
+            lastErr = new Error(json?.error || `HTTP ${res.status}`);
+            continue;
+          }
           if (isTransient5xx && !isOcrCall && attempt < maxTransientAttempts - 1) {
             lastErr = new Error(json?.error || `HTTP ${res.status}`);
             continue;
@@ -734,15 +772,25 @@
             cloneApiAuthBlockedRoom = requestRoom;
             setApiConnectionStatus('warn', `🔒 ${requestRoom} রুমে API অনুমতি নেই। সেটিংসে সঠিক রুম কোড ও অ্যাক্সেস টোকেন দিন, তারপর “এই ডিভাইস সংযোগ করুন” চাপুন।`);
           } else if (res.status === 405 || (res.ok && !json)) {
+            cloneOriginCooldowns.set(curOrigin, Date.now() + 300000);
             cloneApiQuotaBackoffUntilMs = Date.now() + 90000;
             setApiConnectionStatus('err', '⚠️ সার্ভারের দৈনিক ফ্রি কোটা শেষ হয়েছে বা API সাময়িকভাবে বন্ধ আছে (HTTP 405)। ভোর ৬:০০ টায় কোটা রিসেট হবে।');
           } else if (res.status === 429) {
+            cloneOriginCooldowns.set(curOrigin, Date.now() + 120000);
             cloneApiQuotaBackoffUntilMs = Date.now() + 60000;
             setApiConnectionStatus('warn', `⏳ অতিরিক্ত অনুরোধ (429)${json?.error ? `: ${json.error}` : ' — কিছুক্ষণ পরে চেষ্টা করুন।'}`);
           } else if (res.status >= 500) {
             setApiConnectionStatus('err', `⚠️ সার্ভার ত্রুটি (${res.status})${json?.error ? `: ${json.error}` : ''}`);
           } else if (res.ok) {
             cloneApiAuthBlockedRoom = '';
+            const respEtag = res.headers?.get?.('ETag') || '';
+            if (method === 'GET' && respEtag && json) {
+              if (cloneEtagCache.size > 60) {
+                const oldest = cloneEtagCache.keys().next().value;
+                if (oldest) cloneEtagCache.delete(oldest);
+              }
+              cloneEtagCache.set(etagCacheKey, { etag: respEtag, json, atMs: Date.now() });
+            }
             if (deviceSession) {
               setApiConnectionStatus('ok', `✅ ${requestRoom} রুমের সার্ভারে সংযুক্ত।`);
             } else {
@@ -6482,6 +6530,30 @@
     }
   }
 
+  if (cloneSseMuxChan) {
+    cloneSseMuxChan.onmessage = (ev) => {
+      const msg = ev?.data;
+      if (!msg || msg.sender === CLONE_PEER_ID) return;
+      if (msg.type === 'sse_sync' && msg.room && msg.data) {
+        const curRoom = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+        if (normalizeRoomCode(msg.room) !== curRoom) return;
+        cloneSseLastAtMs = Date.now();
+        cloneSseConsecutiveErrors = 0;
+        cloneApiAuthBlockedRoom = '';
+        applyCloneMetaSync(msg.data.meta || {}, msg.data.messages || []);
+      }
+    };
+  }
+
+  function releaseCloneSseLeadership() {
+    cloneSseIsLeader = false;
+    cloneSseLeaderRoom = '';
+    if (typeof cloneSseLockRelease === 'function') {
+      try { cloneSseLockRelease(); } catch (_) {}
+      cloneSseLockRelease = null;
+    }
+  }
+
   function disconnectCloneEventStream() {
     if (cloneSseReconnectTimer) {
       clearTimeout(cloneSseReconnectTimer);
@@ -6492,6 +6564,7 @@
       cloneEventSource = null;
     }
     cloneEventSourceRoom = '';
+    releaseCloneSseLeadership();
   }
 
   async function connectCloneEventStream(forceReconnect = false) {
@@ -6501,9 +6574,35 @@
     if (!forceReconnect && cloneEventSource && cloneEventSourceRoom === room && cloneEventSource.readyState !== 2) {
       return;
     }
-    disconnectCloneEventStream();
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function' && (!cloneSseIsLeader || cloneSseLeaderRoom !== room)) {
+      if (cloneSseLeaderRoom && cloneSseLeaderRoom !== room) releaseCloneSseLeadership();
+      navigator.locks.request(`fc_sse_leader_${room}`, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          // Another open tab on this origin already owns the SSE stream; listen via BroadcastChannel
+          cloneSseIsLeader = false;
+          return;
+        }
+        cloneSseIsLeader = true;
+        cloneSseLeaderRoom = room;
+        return new Promise((resolve) => {
+          cloneSseLockRelease = resolve;
+          startCloneLeaderEventStream(room, forceReconnect);
+        });
+      }).catch(() => startCloneLeaderEventStream(room, forceReconnect));
+      return;
+    }
+    return startCloneLeaderEventStream(room, forceReconnect);
+  }
+
+  async function startCloneLeaderEventStream(room, forceReconnect = false) {
+    if (!forceReconnect && cloneEventSource && cloneEventSourceRoom === room && cloneEventSource.readyState !== 2) {
+      return;
+    }
+    if (cloneSseReconnectTimer) { clearTimeout(cloneSseReconnectTimer); cloneSseReconnectTimer = null; }
+    if (cloneEventSource) { try { cloneEventSource.close(); } catch (_) {} cloneEventSource = null; }
+    cloneEventSourceRoom = '';
     const colName = ($('oaCollectorName')?.value || '').trim() || 'সহকারী';
-    const baseOrigin = (!IS_STATIC_HOST && !cloneSseUseEdgeFallback) ? API_ORIGIN : EDGE_API_FALLBACK;
+    const baseOrigin = getCloneOriginPool()[0] || ((!IS_STATIC_HOST && !cloneSseUseEdgeFallback) ? API_ORIGIN : EDGE_API_FALLBACK);
     let ticket = '';
     try {
       const { ok, json } = await apiFetchJson('/api/events-ticket', {
@@ -6531,6 +6630,9 @@
         try { data = JSON.parse(ev.data || '{}'); } catch (_) { return; }
         if (!data || !data.success) return;
         applyCloneMetaSync(data.meta || {}, data.messages || []);
+        if (cloneSseMuxChan) {
+          try { cloneSseMuxChan.postMessage({ type: 'sse_sync', room, sender: CLONE_PEER_ID, data }); } catch (_) {}
+        }
       });
       es.addEventListener('reconnect', () => {
         if (cloneEventSource === es) {

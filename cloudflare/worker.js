@@ -6,7 +6,8 @@ const PRIMARY_ORIGIN = 'https://familycard-10n.pages.dev';
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': 'https://familycard-10n.pages.dev',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-collector-token, x-device-session, x-fc-room, x-fc-client, x-admin-token, x-admin-session, x-migrate-secret',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, If-None-Match, x-collector-token, x-device-session, x-fc-room, x-fc-client, x-admin-token, x-admin-session, x-migrate-secret',
+  'Access-Control-Expose-Headers': 'ETag, X-FC-Cache, X-FC-Shard, X-FC-AI-Key-Pool',
   'Access-Control-Max-Age': '86400',
   'Vary': 'Origin'
 };
@@ -413,8 +414,30 @@ async function r2ReadWithEtag(env, key, defaultVal = null) {
 }
 
 const _r2IndexIsolateCache = new WeakMap();
+const _r2InFlightReads = new WeakMap();
 const R2_INDEX_CACHE_TTL_MS = 15 * 1000;
+const R2_ROOM_STATE_CACHE_TTL_MS = 4 * 1000;
+const R2_ROOM_PEERS_CACHE_TTL_MS = 8 * 1000;
 const R2_CACHEABLE_INDEX_KEYS = new Set([R2_APPS_INDEX_KEY, R2_HOUSES_INDEX_KEY]);
+
+function roomAppsIndexKey(room) {
+  return `indexes/rooms/${normalizeWorkerRoomCode(room)}/apps_summary.json`;
+}
+
+function roomHousesIndexKey(room) {
+  return `indexes/rooms/${normalizeWorkerRoomCode(room)}/houses_compact.json`;
+}
+
+function getR2KeyCacheTtlMs(key) {
+  const k = String(key || '');
+  if (!k) return 0;
+  if (R2_CACHEABLE_INDEX_KEYS.has(k)) return R2_INDEX_CACHE_TTL_MS;
+  if (/^indexes\/rooms\/[A-Z0-9_-]+\/(?:apps_summary|houses_compact)\.json$/.test(k)) return R2_INDEX_CACHE_TTL_MS;
+  if (/^rooms\/[A-Z0-9_-]+\/state\.json$/.test(k)) return R2_ROOM_STATE_CACHE_TTL_MS;
+  if (/^rooms\/[A-Z0-9_-]+\/peers\.json$/.test(k)) return R2_ROOM_PEERS_CACHE_TTL_MS;
+  if (/^collectors\/[A-Z0-9_-]+\.json$/.test(k)) return R2_INDEX_CACHE_TTL_MS;
+  return 0;
+}
 
 function getR2IndexCacheMap(env) {
   const bucket = env && env.FC_MEDIA;
@@ -427,20 +450,56 @@ function getR2IndexCacheMap(env) {
   return map;
 }
 
+function getR2InFlightMap(env) {
+  const bucket = env && env.FC_MEDIA;
+  if (!bucket) return null;
+  let map = _r2InFlightReads.get(bucket);
+  if (!map) {
+    map = new Map();
+    _r2InFlightReads.set(bucket, map);
+  }
+  return map;
+}
+
+function invalidateR2IsolateCache(env, key) {
+  const map = getR2IndexCacheMap(env);
+  if (map) map.delete(String(key || ''));
+}
+
 async function r2ReadJson(env, key, defaultVal = null) {
-  if (R2_CACHEABLE_INDEX_KEYS.has(key)) {
+  const ttlMs = getR2KeyCacheTtlMs(key);
+  if (ttlMs > 0) {
     const map = getR2IndexCacheMap(env);
     if (map) {
       const hit = map.get(key);
-      if (hit && (Date.now() - hit.atMs) <= R2_INDEX_CACHE_TTL_MS) {
+      if (hit && (Date.now() - hit.atMs) <= ttlMs) {
         return hit.data;
       }
     }
   }
-  const res = await r2ReadWithEtag(env, key, defaultVal);
-  if (R2_CACHEABLE_INDEX_KEYS.has(key) && res.exists && res.data) {
+  // Singleflight in-flight read coalescing: deduplicate concurrent R2 GETs for the same key
+  const inFlight = getR2InFlightMap(env);
+  if (inFlight && inFlight.has(key)) {
+    const shared = await inFlight.get(key);
+    return shared.exists ? shared.data : (typeof defaultVal === 'function' ? defaultVal() : defaultVal);
+  }
+  const readPromise = r2ReadWithEtag(env, key, defaultVal);
+  if (inFlight) inFlight.set(key, readPromise);
+  let res;
+  try {
+    res = await readPromise;
+  } finally {
+    if (inFlight && inFlight.get(key) === readPromise) inFlight.delete(key);
+  }
+  if (ttlMs > 0 && res.exists && res.data) {
     const map = getR2IndexCacheMap(env);
-    if (map) map.set(key, { atMs: Date.now(), data: res.data });
+    if (map) {
+      if (map.size > 200) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey) map.delete(oldestKey);
+      }
+      map.set(key, { atMs: Date.now(), data: res.data });
+    }
   }
   return res.data;
 }
@@ -454,7 +513,7 @@ async function r2PutJson(env, key, data, opts = {}) {
   };
   try {
     const res = await bucket.put(key, body, putOpts);
-    if (R2_CACHEABLE_INDEX_KEYS.has(key)) {
+    if (getR2KeyCacheTtlMs(key) > 0) {
       const map = getR2IndexCacheMap(env);
       if (map) map.set(key, { atMs: Date.now(), data });
     }
@@ -465,6 +524,270 @@ async function r2PutJson(env, key, data, opts = {}) {
     }
     throw err;
   }
+}
+
+// Per-room index sharding with transparent zero-downtime fallback to legacy global index
+async function r2ReadRoomAppsIndex(env, roomFilter = '', ctx = null) {
+  const cleanRoom = roomFilter ? normalizeWorkerRoomCode(roomFilter) : '';
+  if (!cleanRoom) {
+    const globalIdx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+    return { apps: globalIdx?.apps || {}, sharded: false, shardKey: R2_APPS_INDEX_KEY };
+  }
+  const sKey = roomAppsIndexKey(cleanRoom);
+  const shard = await r2ReadJson(env, sKey, null).catch(() => null);
+  if (shard && shard.sharded === true && shard.apps && typeof shard.apps === 'object') {
+    return { apps: shard.apps, sharded: true, shardKey: sKey };
+  }
+  const globalIdx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+  const roomApps = {};
+  for (const [id, rawApp] of Object.entries(globalIdx?.apps || {})) {
+    const rc = normalizeWorkerRoomCode(rawApp?.roomCode || rawApp?.room_code || 'FC-101');
+    if (rc === cleanRoom) roomApps[id] = rawApp;
+  }
+  if (Object.keys(roomApps).length > 0 && ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(
+      r2PutJson(env, sKey, { room: cleanRoom, sharded: true, updatedAtMs: Date.now(), apps: roomApps }).catch(() => {})
+    );
+  }
+  return { apps: roomApps, sharded: false, shardKey: R2_APPS_INDEX_KEY };
+}
+
+async function r2SyncRoomAppsShard(env, room, mutatorFn, ctx = null) {
+  const cleanRoom = normalizeWorkerRoomCode(room || 'FC-101');
+  const sKey = roomAppsIndexKey(cleanRoom);
+  const work = (async () => {
+    const existing = await r2ReadWithEtag(env, sKey, null).catch(() => ({ exists: false, etag: '', data: null }));
+    let seedRead = existing;
+    if (!existing?.exists || !existing?.data?.sharded) {
+      const globalIdx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} })).catch(() => ({ apps: {} }));
+      const roomApps = {};
+      for (const [id, rawApp] of Object.entries(globalIdx?.apps || {})) {
+        if (normalizeWorkerRoomCode(rawApp?.roomCode || rawApp?.room_code || 'FC-101') === cleanRoom) {
+          roomApps[id] = rawApp;
+        }
+      }
+      seedRead = { exists: Boolean(existing?.exists), etag: existing?.etag || '', data: { room: cleanRoom, sharded: true, apps: roomApps } };
+    }
+    await r2UpdateJsonWithCas(env, sKey, () => ({ room: cleanRoom, sharded: true, apps: {} }), (doc) => {
+      const nextMap = { ...(doc?.apps || {}) };
+      mutatorFn(nextMap);
+      return { data: { room: cleanRoom, sharded: true, updatedAtMs: Date.now(), apps: nextMap }, result: { ok: true } };
+    }, 4, seedRead).catch(() => {});
+  })();
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(work);
+  else await work;
+}
+
+async function r2ReadRoomHousesIndex(env, roomFilter = '', ctx = null) {
+  const cleanRoom = roomFilter ? normalizeWorkerRoomCode(roomFilter) : '';
+  if (!cleanRoom) {
+    const globalIdx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
+    return { houses: globalIdx?.houses || {}, cards: globalIdx?.cards || {}, sharded: false, shardKey: R2_HOUSES_INDEX_KEY };
+  }
+  const sKey = roomHousesIndexKey(cleanRoom);
+  const shard = await r2ReadJson(env, sKey, null).catch(() => null);
+  if (shard && shard.sharded === true && shard.houses && typeof shard.houses === 'object') {
+    return { houses: shard.houses, cards: shard.cards || {}, sharded: true, shardKey: sKey };
+  }
+  const globalIdx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
+  const roomHouses = {};
+  const roomCards = {};
+  for (const [id, h] of Object.entries(globalIdx?.houses || {})) {
+    if (normalizeWorkerRoomCode(h?.room_code || '') === cleanRoom) roomHouses[id] = h;
+  }
+  for (const [id, c] of Object.entries(globalIdx?.cards || {})) {
+    if (normalizeWorkerRoomCode(c?.room_code || '') === cleanRoom) roomCards[id] = c;
+  }
+  if ((Object.keys(roomHouses).length > 0 || Object.keys(roomCards).length > 0) && ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(
+      r2PutJson(env, sKey, { room: cleanRoom, sharded: true, updatedAtMs: Date.now(), houses: roomHouses, cards: roomCards }).catch(() => {})
+    );
+  }
+  return { houses: roomHouses, cards: roomCards, sharded: false, shardKey: R2_HOUSES_INDEX_KEY };
+}
+
+async function r2SyncRoomHousesShard(env, room, mutatorFn, ctx = null) {
+  const cleanRoom = normalizeWorkerRoomCode(room || 'FC-101');
+  const sKey = roomHousesIndexKey(cleanRoom);
+  const work = (async () => {
+    const existing = await r2ReadWithEtag(env, sKey, null).catch(() => ({ exists: false, etag: '', data: null }));
+    let seedRead = existing;
+    if (!existing?.exists || !existing?.data?.sharded) {
+      const globalIdx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} })).catch(() => ({ houses: {}, cards: {} }));
+      const roomHouses = {};
+      const roomCards = {};
+      for (const [id, h] of Object.entries(globalIdx?.houses || {})) {
+        if (normalizeWorkerRoomCode(h?.room_code || '') === cleanRoom) roomHouses[id] = h;
+      }
+      for (const [id, c] of Object.entries(globalIdx?.cards || {})) {
+        if (normalizeWorkerRoomCode(c?.room_code || '') === cleanRoom) roomCards[id] = c;
+      }
+      seedRead = { exists: Boolean(existing?.exists), etag: existing?.etag || '', data: { room: cleanRoom, sharded: true, houses: roomHouses, cards: roomCards } };
+    }
+    await r2UpdateJsonWithCas(env, sKey, () => ({ room: cleanRoom, sharded: true, houses: {}, cards: {} }), (doc) => {
+      const houses = { ...(doc?.houses || {}) };
+      const cards = { ...(doc?.cards || {}) };
+      mutatorFn(houses, cards);
+      return { data: { room: cleanRoom, sharded: true, updatedAtMs: Date.now(), houses, cards }, result: { ok: true } };
+    }, 4, seedRead).catch(() => {});
+  })();
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(work);
+  else await work;
+}
+
+// Fast deterministic Weak ETag + Conditional 304 Not Modified helpers
+function fnv1aHex(str = '') {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ ((c + i) & 0xff), 0x85ebca6b);
+  }
+  return ((h1 >>> 0).toString(16).padStart(8, '0')) + ((h2 >>> 0).toString(16).padStart(8, '0'));
+}
+
+function makeWeakEtag(prefix, parts = []) {
+  const sig = fnv1aHex(parts.map((p) => String(p ?? '')).join('|'));
+  return `W/"${String(prefix || 'fc')}-${sig}"`;
+}
+
+function checkConditionalNotModified(request, etag, baseHeaders = {}) {
+  if (!request || !etag) return null;
+  const inm = String(request.headers?.get?.('If-None-Match') || '').trim();
+  if (!inm) return null;
+  const cleanTarget = etag.replace(/^W\//i, '').trim();
+  const candidates = inm.split(',').map((s) => s.trim());
+  const matched = candidates.some((c) => c === '*' || c === etag || c.replace(/^W\//i, '').trim() === cleanTarget);
+  if (!matched) return null;
+  return new Response(null, {
+    status: 304,
+    headers: {
+      ...baseHeaders,
+      ETag: etag,
+      'X-FC-Cache': 'REVALIDATED'
+    }
+  });
+}
+
+function computeMediaBundleHash(mediaObj = {}) {
+  if (!mediaObj || typeof mediaObj !== 'object') return '';
+  const keys = ['photoData', 'signatureData', 'houseData', 'nidFrontData', 'nidBackData'];
+  const parts = [];
+  for (const k of keys) {
+    const v = String(mediaObj[k] || '').trim();
+    if (!v) continue;
+    const len = v.length;
+    const mid = Math.floor(len / 2);
+    parts.push(`${k}:${len}:${v.slice(0, 48)}:${v.slice(mid, mid + 32)}:${v.slice(-32)}`);
+  }
+  return parts.length ? fnv1aHex(parts.join('|')) : '';
+}
+
+// AI Provider Multi-Key Pool, Adaptive Health Router & SHA-256 OCR Deduplication Cache
+const _aiKeyCooldowns = new Map();
+const _aiKeyRrCursor = { gemini: 0, deepseek: 0 };
+const _aiProviderHealth = {
+  gemini: { ewmaMs: 2200, errStreak: 0, degradedUntilMs: 0 },
+  deepseek: { ewmaMs: 1800, errStreak: 0, degradedUntilMs: 0 }
+};
+const _ocrResultDedupCache = new Map();
+const OCR_DEDUP_CACHE_TTL_MS = 15 * 60 * 1000;
+const OCR_DEDUP_CACHE_MAX = 120;
+
+function parseWorkerKeyPool(userKey = '', envPrimary = '', envPool = '') {
+  const seen = new Set();
+  const out = [];
+  const pushMany = (raw) => {
+    for (const part of String(raw || '').split(/[\s,;]+/)) {
+      const k = part.trim();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+  };
+  if (userKey && String(userKey).trim()) {
+    pushMany(userKey);
+  }
+  pushMany(envPrimary);
+  pushMany(envPool);
+  return out;
+}
+
+function getOrderedHealthyKeyPool(provider, keys = []) {
+  if (!Array.isArray(keys) || keys.length <= 1) return Array.isArray(keys) ? [...keys] : [];
+  const now = Date.now();
+  const healthy = [];
+  const cooled = [];
+  for (const k of keys) {
+    const cdKey = `${provider}:${fnv1aHex(k)}`;
+    const until = Number(_aiKeyCooldowns.get(cdKey) || 0);
+    if (until > now) cooled.push({ k, until });
+    else healthy.push(k);
+  }
+  if (healthy.length > 1) {
+    const start = (_aiKeyRrCursor[provider] || 0) % healthy.length;
+    _aiKeyRrCursor[provider] = (start + 1) % healthy.length;
+    const rotated = [...healthy.slice(start), ...healthy.slice(0, start)];
+    cooled.sort((a, b) => a.until - b.until);
+    return [...rotated, ...cooled.map((x) => x.k)];
+  }
+  cooled.sort((a, b) => a.until - b.until);
+  return [...healthy, ...cooled.map((x) => x.k)];
+}
+
+function markAiKeyCooldown(provider, key, durationMs = 60000) {
+  if (!key) return;
+  const cdKey = `${provider}:${fnv1aHex(key)}`;
+  _aiKeyCooldowns.set(cdKey, Date.now() + Math.max(5000, Number(durationMs) || 60000));
+  if (_aiKeyCooldowns.size > 64) {
+    const now = Date.now();
+    for (const [k, until] of _aiKeyCooldowns.entries()) {
+      if (until <= now) _aiKeyCooldowns.delete(k);
+    }
+  }
+}
+
+function recordAiProviderOutcome(provider, ok, latencyMs = 0) {
+  const st = _aiProviderHealth[provider];
+  if (!st) return;
+  if (ok) {
+    st.errStreak = 0;
+    st.degradedUntilMs = 0;
+    if (latencyMs > 0) st.ewmaMs = Math.round(st.ewmaMs * 0.7 + latencyMs * 0.3);
+  } else {
+    st.errStreak += 1;
+    if (st.errStreak >= 2) {
+      st.degradedUntilMs = Date.now() + Math.min(120000, 20000 * st.errStreak);
+    }
+  }
+}
+
+function isAiProviderDegraded(provider) {
+  const st = _aiProviderHealth[provider];
+  return Boolean(st && st.degradedUntilMs > Date.now());
+}
+
+function getCachedOcrResult(cacheKey) {
+  if (!cacheKey) return null;
+  const hit = _ocrResultDedupCache.get(cacheKey);
+  if (!hit) return null;
+  if ((Date.now() - hit.atMs) > OCR_DEDUP_CACHE_TTL_MS) {
+    _ocrResultDedupCache.delete(cacheKey);
+    return null;
+  }
+  return hit.data ? JSON.parse(JSON.stringify(hit.data)) : null;
+}
+
+function setCachedOcrResult(cacheKey, data) {
+  if (!cacheKey || !data || typeof data !== 'object') return;
+  if (_ocrResultDedupCache.size >= OCR_DEDUP_CACHE_MAX) {
+    const oldest = _ocrResultDedupCache.keys().next().value;
+    if (oldest) _ocrResultDedupCache.delete(oldest);
+  }
+  _ocrResultDedupCache.set(cacheKey, { atMs: Date.now(), data: JSON.parse(JSON.stringify(data)) });
 }
 
 async function r2UpdateJsonWithCas(env, key, defaultFactory, mutatorFn, maxRetries = 6, initialRead = null) {
@@ -690,7 +1013,7 @@ function extractWorkerActivePeers(peersMap = {}, nowMs = Date.now()) {
   for (const [id, pf] of Object.entries(src)) {
     if (!pf || typeof pf !== 'object') continue;
     const seenAt = Number(pf.seenAt || 0);
-    if (nowMs - seenAt <= 45000) {
+    if (nowMs - seenAt <= 90000) {
       out.push({
         id,
         name: String(pf.name || 'ডিভাইস'),
@@ -731,8 +1054,8 @@ async function touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs = D
   const cur = await r2ReadWithEtag(env, pKey, () => ({ room: cleanRoom, peers: {} })).catch(() => ({ exists: false, etag: '', data: { room: cleanRoom, peers: {} } }));
   const curPeers = { ...(legacyPeers || {}), ...(cur.data?.peers || {}) };
   const prev = curPeers[cleanId];
-  // Throttle R2 peer writes to once per 12s per peer unless name/client changed (eliminates read-poll write storms)
-  if (prev && prev.name === safeName && prev.client === safeClient && (nowMs - Number(prev.seenAt || 0)) < 12000) {
+  // Throttle R2 peer writes to once per 60s per peer unless name/client changed (cuts Class-A peer write storms by ~80%)
+  if (prev && prev.name === safeName && prev.client === safeClient && (nowMs - Number(prev.seenAt || 0)) < 60000) {
     return extractWorkerActivePeers({ ...curPeers, [cleanId]: { ...prev, seenAt: nowMs } }, nowMs);
   }
   const updatedDoc = await r2UpdateJsonWithCas(env, pKey, () => ({ room: cleanRoom, peers: {} }), (doc) => {
@@ -2760,6 +3083,7 @@ function parseSurveyApplicationDoc(doc = {}) {
       has_photos: hPh,
       photoFlags: pFlg,
       photo_flags: pFlg,
+      ...(doc.mediaHash || doc.media_hash ? { mediaHash: String(doc.mediaHash || doc.media_hash).slice(0, 32) } : {}),
       village: String(doc.village || s4.village || ''),
       ward: String(doc.ward || s4.ward || ''),
       union: String(doc.union || s4.union || ''),
@@ -2848,6 +3172,7 @@ function compactAppSummaryEntry(doc = {}) {
     memberCount: Number(p.memberCount || 0) || 0,
     hasPhotos: Boolean(p.hasPhotos),
     photoFlags: p.photoFlags || '',
+    ...(p.mediaHash ? { mediaHash: p.mediaHash } : {}),
     village: p.village || '',
     ...(p.ward ? { ward: p.ward } : {}),
     ...(p.union ? { union: p.union } : {}),
@@ -2930,6 +3255,7 @@ function buildSurveyApplicationRecord(app) {
   const mCnt = Math.max(0, Math.round(Number(app.member_count) || 0));
   const hPh = Boolean(app.has_photos);
   const pFlg = String(app.photo_flags || '').slice(0, 80);
+  const mHash = String(app.media_hash || app.mediaHash || '').slice(0, 32);
   const village = String(app.village || '').slice(0, 120);
   const plusCode = String(app.plus_code || '').slice(0, 32);
   const createdAtMs = Math.max(0, Math.round(Number(app.created_at_ms) || Date.now()));
@@ -2955,6 +3281,7 @@ function buildSurveyApplicationRecord(app) {
     memberCount: mCnt, member_count: mCnt,
     hasPhotos: hPh, has_photos: hPh,
     photoFlags: pFlg, photo_flags: pFlg,
+    ...(mHash ? { mediaHash: mHash, media_hash: mHash } : {}),
     village,
     lat: hasGps ? Number(app.lat) : null,
     lng: hasGps ? Number(app.lng) : null,
@@ -4290,6 +4617,10 @@ async function handleWorkerFetch(request, env, ctx) {
         const userDKey = rawUserDsKey || (looksLikeDsInGeneric ? rawUserApiKey : '');
         const envGKey = String(env.GEMINI_API_KEY || '').trim();
         const envDKey = String(env.DEEPSEEK_API_KEY || '').trim();
+        const geminiKeyPool = getOrderedHealthyKeyPool('gemini', parseWorkerKeyPool(userGKey, envGKey, env.GEMINI_API_KEYS || ''));
+        const deepseekKeyPool = getOrderedHealthyKeyPool('deepseek', parseWorkerKeyPool(userDKey, envDKey, env.DEEPSEEK_API_KEYS || ''));
+        let geminiKeyIdx = 0;
+        let deepseekKeyIdx = 0;
         const suppliedOcrRooms = [body.room, body.roomCode, body.room_code].filter((r) => String(r || '').trim());
         if (!authIsAdmin && suppliedOcrRooms.some((r) => normalizeWorkerRoomCode(r) !== authRoom)) {
           return Response.json({ success: false, error: 'এই রুমের OCR অনুমোদিত নয়।' }, { status: 403, headers: CORS_HEADERS });
@@ -4305,8 +4636,26 @@ async function handleWorkerFetch(request, env, ctx) {
             return Response.json({ success: false, error: `সহকারী "${reqColName}"-এর এক্সেস কোঅর্ডিনেটর কর্তৃক স্থগিত করা হয়েছে।` }, { status: 403, headers: CORS_HEADERS });
           }
         }
-        let gKey = userGKey || envGKey;
-        let dKey = userDKey || envDKey;
+        let gKey = geminiKeyPool[0] || '';
+        let dKey = deepseekKeyPool[0] || '';
+        const rotateGeminiKey = (coolMs = 60000) => {
+          if (gKey) markAiKeyCooldown('gemini', gKey, coolMs);
+          if (geminiKeyIdx + 1 < geminiKeyPool.length) {
+            geminiKeyIdx += 1;
+            gKey = geminiKeyPool[geminiKeyIdx];
+            return true;
+          }
+          return false;
+        };
+        const rotateDeepSeekKey = (coolMs = 60000) => {
+          if (dKey) markAiKeyCooldown('deepseek', dKey, coolMs);
+          if (deepseekKeyIdx + 1 < deepseekKeyPool.length) {
+            deepseekKeyIdx += 1;
+            dKey = deepseekKeyPool[deepseekKeyIdx];
+            return true;
+          }
+          return false;
+        };
         const ocrDeadlineMs = Date.now() + 55000;
         let dsCompletionAlreadyRan = false;
         let gemCompletionAlreadyRan = false;
@@ -4348,6 +4697,23 @@ async function handleWorkerFetch(request, env, ctx) {
         rawBase64 = rawBase64.replace(/\s+/g, '');
         if (!rawBase64 || rawBase64.length < 8 || !/^[A-Za-z0-9+/=]+$/.test(rawBase64)) {
           return Response.json({ success: false, error: 'অবৈধ বা খালি ডকুমেন্ট ইমেজ ডেটা।' }, { status: 400, headers: CORS_HEADERS });
+        }
+
+        // SHA-256 Image Deduplication Cache (15-min isolate cache: 0 AI calls on retried/duplicate scans)
+        let ocrDedupKey = '';
+        const bypassOcrCache = body.bypassCache === true || url.searchParams.get('nocache') === '1';
+        if (!bypassOcrCache) {
+          try {
+            const imgDigest = await hashWorkerDeviceSessionToken(`${rawBase64.length}:${rawBase64.slice(0, 4096)}:${rawBase64.slice(-2048)}:${fnv1aHex(rawBase64)}`);
+            ocrDedupKey = `${imgDigest.slice(0, 24)}:${docType}:${aiProvider}:${prefGemModel}:${prefDsModel}`;
+            const cachedOcr = getCachedOcrResult(ocrDedupKey);
+            if (cachedOcr) {
+              cachedOcr.ocr_cache_hit = true;
+              return Response.json({ success: true, data: cachedOcr, cacheHit: true }, {
+                headers: { ...CORS_HEADERS, 'X-FC-Cache': 'HIT', 'X-FC-AI-Key-Pool': `g:${geminiKeyPool.length},d:${deepseekKeyPool.length}` }
+              });
+            }
+          } catch (_) {}
         }
 
         const promptText = buildGeminiPrompt(docType);
@@ -4533,10 +4899,12 @@ async function handleWorkerFetch(request, env, ctx) {
               }
               const controller = new AbortController();
               const timer = setTimeout(() => controller.abort(), Math.min(attempt.timeoutMs || 28000, remainingMs));
+              const reqStartedMs = Date.now();
               try {
+                const reqHeaders = { ...attempt.headers, 'x-goog-api-key': gKey };
                 const geminiRes = await fetch(attempt.url, {
                   method: 'POST',
-                  headers: attempt.headers,
+                  headers: reqHeaders,
                   body: JSON.stringify(attempt.body),
                   signal: controller.signal
                 });
@@ -4549,17 +4917,22 @@ async function handleWorkerFetch(request, env, ctx) {
                     geminiRes.status === 401 ||
                     (geminiRes.status === 403 && /API[_\s]?key|permission|unregistered|invalid|denied|forbidden/i.test(msg))
                   ) {
+                    if (rotateGeminiKey(300000)) continue;
                     const err = new Error('Gemini API Key সঠিক নয় বা অনুমতি নেই।');
                     err.statusCode = geminiRes.status === 400 ? 400 : geminiRes.status;
                     err.isAuthError = true;
                     throw err;
                   }
-                  if (geminiRes.status === 429 && retry429 < 2) {
-                    const { delayMs, rawMs } = calc429Backoff(geminiRes, retry429);
-                    const remBudget = ocrDeadlineMs - Date.now();
-                    if (rawMs <= 8000 && delayMs + 1500 <= remBudget) {
-                      await new Promise((r) => setTimeout(r, delayMs));
-                      continue;
+                  if (geminiRes.status === 429 || geminiRes.status === 503) {
+                    recordAiProviderOutcome('gemini', false, Date.now() - reqStartedMs);
+                    if (rotateGeminiKey(60000)) continue;
+                    if (geminiRes.status === 429 && retry429 < 2) {
+                      const { delayMs, rawMs } = calc429Backoff(geminiRes, retry429);
+                      const remBudget = ocrDeadlineMs - Date.now();
+                      if (rawMs <= 8000 && delayMs + 1500 <= remBudget) {
+                        await new Promise((r) => setTimeout(r, delayMs));
+                        continue;
+                      }
                     }
                   }
                   lastErr = `${attempt.label}: ${msg}`;
@@ -4570,6 +4943,7 @@ async function handleWorkerFetch(request, env, ctx) {
                 const p = parseOcrJsonText(outText);
                 p.ocr_model_used = attempt.label;
                 p.ocr_usage = computeScanUsageAndCost(attempt.model, gJson);
+                recordAiProviderOutcome('gemini', true, Date.now() - reqStartedMs);
                 return p;
               } catch (e) {
                 clearTimeout(timer);
@@ -4863,6 +5237,7 @@ ${JSON.stringify(sourceOnly)}`;
                   };
                   if (cfg.disableThinking) payload.thinking = { type: 'disabled' };
                   if (cfg.useJsonMode) payload.response_format = { type: 'json_object' };
+                  const dsReqStartedMs = Date.now();
                   const dsRes = await fetch(`${dsBase}/chat/completions`, {
                     method: 'POST',
                     headers: {
@@ -4877,22 +5252,28 @@ ${JSON.stringify(sourceOnly)}`;
                   if (!dsRes.ok) {
                     const msg = dsJson?.error?.message || dsJson?.message || `HTTP ${dsRes.status}`;
                     if (dsRes.status === 401 || dsRes.status === 403) {
+                      if (rotateDeepSeekKey(300000)) continue;
                       const err = new Error('DeepSeek API Key সঠিক নয় বা অনুমতি নেই (platform.deepseek.com থেকে সঠিক sk-... কী দিন)।');
                       err.statusCode = dsRes.status === 401 ? 400 : 403;
                       err.isAuthError = true;
                       throw err;
                     }
                     if (dsRes.status === 402) {
+                      if (rotateDeepSeekKey(300000)) continue;
                       const err = new Error('DeepSeek অ্যাকাউন্টে ব্যালেন্স শেষ।');
                       err.statusCode = 402;
                       throw err;
                     }
-                    if (dsRes.status === 429 && retry429 < 2) {
-                      const { delayMs, rawMs } = calc429Backoff(dsRes, retry429);
-                      const remBudget = ocrDeadlineMs - Date.now();
-                      if (rawMs <= 8000 && delayMs + 1500 <= remBudget) {
-                        await new Promise((r) => setTimeout(r, delayMs));
-                        continue;
+                    if (dsRes.status === 429 || dsRes.status === 503) {
+                      recordAiProviderOutcome('deepseek', false, Date.now() - dsReqStartedMs);
+                      if (rotateDeepSeekKey(60000)) continue;
+                      if (dsRes.status === 429 && retry429 < 2) {
+                        const { delayMs, rawMs } = calc429Backoff(dsRes, retry429);
+                        const remBudget = ocrDeadlineMs - Date.now();
+                        if (rawMs <= 8000 && delayMs + 1500 <= remBudget) {
+                          await new Promise((r) => setTimeout(r, delayMs));
+                          continue;
+                        }
                       }
                     }
                     lastErr = `${model}: DeepSeek Error (${dsRes.status}): ${msg}`;
@@ -4916,6 +5297,7 @@ ${JSON.stringify(sourceOnly)}`;
                   }
                   p.ocr_model_used = `${model} (api.deepseek.com)`;
                   p.ocr_usage = computeScanUsageAndCost(model, dsJson);
+                  recordAiProviderOutcome('deepseek', true, Date.now() - dsReqStartedMs);
                   return p;
                 } catch (e) {
                   clearTimeout(timer);
@@ -4977,7 +5359,10 @@ ${JSON.stringify(sourceOnly)}`;
           parsed = await runWorkerGemini('lite_only', false);
         } else if (aiProvider === 'gemini') {
           parsed = await runWorkerGemini('preferred', docType === 'birth_certificate');
-        } else if (keySlot === 'deepseek' && dKey) {
+        } else if (
+          ((keySlot === 'deepseek' && dKey && !(gKey && isAiProviderDegraded('deepseek') && !isAiProviderDegraded('gemini')))
+            || (aiProvider !== 'gemini_lite' && aiProvider !== 'gemini_free' && dKey && gKey && isAiProviderDegraded('gemini') && !isAiProviderDegraded('deepseek')))
+        ) {
           const errs = [];
           let errStatus = 0;
           const isPdfInput = /pdf/i.test(String(mimeType || ''));
@@ -5089,9 +5474,14 @@ ${JSON.stringify(sourceOnly)}`;
         }
         if (parsed && '_dsCompletionDone' in parsed) delete parsed._dsCompletionDone;
         validateAndNormalizeOcrData(parsed, body);
+        if (ocrDedupKey && !parsed.needs_review) {
+          setCachedOcrResult(ocrDedupKey, parsed);
+        }
         const syncPromise = syncWorkerToR2(parsed, { ...body, roomCode: ocrRoom, room: ocrRoom }, env);
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(syncPromise);
-        return Response.json({ success: true, data: parsed }, { headers: CORS_HEADERS });
+        return Response.json({ success: true, data: parsed }, {
+          headers: { ...CORS_HEADERS, 'X-FC-Cache': 'MISS', 'X-FC-AI-Key-Pool': `g:${geminiKeyPool.length},d:${deepseekKeyPool.length}` }
+        });
       } catch (err) {
         const logPromise = logWorkerErrorToR2({
           source: 'cloudflare-worker',
@@ -5132,6 +5522,7 @@ ${JSON.stringify(sourceOnly)}`;
           try {
             let cursorTs = initialSince;
             let lastSentSig = '';
+            let idleTicks = 0;
             const maxTicks = onceOnly ? 1 : 18;
 
             for (let tick = 0; tick < maxTicks; tick++) {
@@ -5149,6 +5540,7 @@ ${JSON.stringify(sourceOnly)}`;
 
               const sig = `${meta.sync_seq}|${meta.last_msg_id}|${meta.cleared_at_ms}|${meta.apps_ver}|${meta.houses_ver}|${meta.timers_ver}|${meta.collectors_ver}|${meta.config_ver}`;
               if (tick === 0 || sig !== lastSentSig) {
+                idleTicks = 0;
                 const peers = (tick === 0 && peerId)
                   ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {})
                   : await readWorkerRoomPeersList(room, nowMs, env, state?.peers || {});
@@ -5172,8 +5564,9 @@ ${JSON.stringify(sourceOnly)}`;
                   serverTime: nowMs
                 });
                 sendRaw(`id: ${cursorTs || nowMs}\nevent: sync\ndata: ${frameData}\n\n`);
-              } else if (tick % 4 === 0) {
-                sendRaw(`: keepalive ${nowMs}\n\n`);
+              } else {
+                idleTicks += 1;
+                if (tick % 4 === 0) sendRaw(`: keepalive ${nowMs}\n\n`);
               }
 
               if (onceOnly || tick === maxTicks - 1) {
@@ -5182,7 +5575,9 @@ ${JSON.stringify(sourceOnly)}`;
                 }
                 break;
               }
-              await new Promise((r) => setTimeout(r, 6000));
+              // Adaptive idle backoff: 6s active -> 12s after 3 idle ticks -> 18s after 6 idle ticks (stretches idle cycle to ~4 min)
+              const nextWaitMs = idleTicks < 3 ? 6000 : (idleTicks < 6 ? 12000 : 18000);
+              await new Promise((r) => setTimeout(r, nextWaitMs));
             }
           } catch (err) {
             sendRaw(`event: error\ndata: ${JSON.stringify({ error: err?.message || 'sse_error' })}\n\n`);
@@ -5225,14 +5620,20 @@ ${JSON.stringify(sourceOnly)}`;
             ? await touchWorkerRoomPeer(room, peerId, peerName, peerClient, nowMs, env, state?.peers || {})
             : await readWorkerRoomPeersList(room, nowMs, env, state?.peers || {});
           if (metaOnly) {
-            return Response.json({ success: true, room, meta, peers, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
+            const metaEtag = makeWeakEtag('rm-meta', [room, meta.sync_seq, meta.last_msg_id, meta.cleared_at_ms, meta.apps_ver, meta.houses_ver, meta.config_ver, peers.length]);
+            const notMod = checkConditionalNotModified(request, metaEtag, ROOM_RESP_HEADERS);
+            if (notMod) return notMod;
+            return Response.json({ success: true, room, meta, peers, serverTime: nowMs }, { headers: { ...ROOM_RESP_HEADERS, ETag: metaEtag } });
           }
           const rawMsgs = Array.isArray(state?.messages) ? state.messages : [];
           const messages = rawMsgs
             .map((m) => normalizeWorkerRoomMsg(m, room))
             .filter((m) => m.ts > clearedAtMs && (since <= 0 || m.ts > since))
             .sort((a, b) => a.ts - b.ts);
-          return Response.json({ success: true, room, meta, peers, messages, serverTime: nowMs }, { headers: ROOM_RESP_HEADERS });
+          const msgEtag = makeWeakEtag('rm', [room, since, meta.sync_seq, meta.last_msg_id, meta.cleared_at_ms, meta.config_ver, messages.length, peers.length]);
+          const notMod = checkConditionalNotModified(request, msgEtag, ROOM_RESP_HEADERS);
+          if (notMod) return notMod;
+          return Response.json({ success: true, room, meta, peers, messages, serverTime: nowMs }, { headers: { ...ROOM_RESP_HEADERS, ETag: msgEtag } });
         }
 
         if (request.method === 'POST') {
@@ -5732,9 +6133,10 @@ ${JSON.stringify(sourceOnly)}`;
           const roomFilter = authIsAdmin
             ? ((roomParam && onlyRoom) ? normalizeWorkerRoomCode(roomParam) : '')
             : authRoom;
-          const idx = await r2ReadJson(env, R2_HOUSES_INDEX_KEY, () => ({ houses: {}, cards: {} }));
+          const idx = await r2ReadRoomHousesIndex(env, roomFilter, ctx);
           const rawHouses = idx?.houses || {};
           const rawCards = idx?.cards || {};
+          const shardHdr = idx?.sharded ? `room:${roomFilter}` : 'global';
           let needsSelfHeal = false;
           let houses = Object.entries(rawHouses).map(([id, h]) => {
             if (!needsSelfHeal && isRawEntryNeedingCompaction(h)) needsSelfHeal = true;
@@ -5770,6 +6172,9 @@ ${JSON.stringify(sourceOnly)}`;
             houses = houses.filter((h) => getEntryMs(h) >= sinceMs);
             cards = cards.filter((c) => getEntryMs(c) >= sinceMs);
           }
+          const houseEtag = makeWeakEtag('houses', [roomFilter || 'ALL', sinceMs, housesVer, houses.length, cards.length]);
+          const notModHouses = checkConditionalNotModified(request, houseEtag, { ...HOUSE_HEADERS, 'X-FC-Shard': shardHdr });
+          if (notModHouses) return notModHouses;
           return Response.json({
             success: true,
             delta: sinceMs > 0,
@@ -5777,7 +6182,7 @@ ${JSON.stringify(sourceOnly)}`;
             serverTime: Date.now(),
             houses,
             cards
-          }, { headers: HOUSE_HEADERS });
+          }, { headers: { ...HOUSE_HEADERS, ETag: houseEtag, 'X-FC-Shard': shardHdr } });
         } catch (err) {
           return Response.json({ success: false, error: err.message, houses: [], cards: [] }, { status: 500, headers: HOUSE_HEADERS });
         }
@@ -5851,18 +6256,27 @@ ${JSON.stringify(sourceOnly)}`;
             if (!authIsAdmin && [houses[docId], cards[docId]].some((entry) => entry && normalizeWorkerRoomCode(entry.room_code || '') !== authRoom)) {
               return { abort: true, result: { ok: false } };
             }
-            houses[docId] = compactSummaryEntry(docId, { ...(houses[docId] || {}), ...patch });
-            cards[docId] = compactSummaryEntry(docId, { ...(cards[docId] || {}), ...patch });
+            const nextH = compactSummaryEntry(docId, { ...(houses[docId] || {}), ...patch });
+            const nextC = compactSummaryEntry(docId, { ...(cards[docId] || {}), ...patch });
+            houses[docId] = nextH;
+            cards[docId] = nextC;
             if (cleanFid && cleanNid && docId !== `nid_${cleanNid}` && houses[`nid_${cleanNid}`]) {
               if (authIsAdmin || normalizeWorkerRoomCode(houses[`nid_${cleanNid}`].room_code || '') === requestedRoom) {
                 houses[`nid_${cleanNid}`] = { ...houses[`nid_${cleanNid}`], family_id: cleanFid, updated_at: nowIso };
               }
             }
-            return { data: { houses, cards }, result: { ok: true } };
+            return { data: { houses, cards }, result: { ok: true, nextH, nextC } };
           });
           if (!indexWrite?.ok) {
             return Response.json({ success: false, error: 'এই রুমের রেকর্ড সম্পাদনার অনুমতি নেই।' }, { status: 403, headers: HOUSE_HEADERS });
           }
+          await r2SyncRoomHousesShard(env, requestedRoom, (hMap, cMap) => {
+            if (indexWrite.nextH) hMap[docId] = indexWrite.nextH;
+            if (indexWrite.nextC) cMap[docId] = indexWrite.nextC;
+            if (cleanFid && cleanNid && docId !== `nid_${cleanNid}` && hMap[`nid_${cleanNid}`]) {
+              hMap[`nid_${cleanNid}`] = { ...hMap[`nid_${cleanNid}`], family_id: cleanFid, updated_at: nowIso };
+            }
+          }, ctx);
 
           try {
             const requiredWrites = [
@@ -5971,9 +6385,13 @@ ${JSON.stringify(sourceOnly)}`;
           const govFidCheck = normalizeDigits(url.searchParams.get('govFamilyId') || url.searchParams.get('gov_family_id') || '').replace(/[^0-9]/g, '');
           const memberDocsParam = String(url.searchParams.get('memberDocs') || '').trim();
           const excludeAppId = String(url.searchParams.get('excludeAppId') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
+          const preRoomFilter = authIsAdmin
+            ? (url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '')
+            : authRoom;
 
-          const idx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
+          const idx = await r2ReadRoomAppsIndex(env, preRoomFilter, ctx);
           const allAppsRaw = Object.values(idx?.apps || {});
+          const appShardHdr = idx?.sharded ? `room:${preRoomFilter}` : 'global';
 
           const docsMatchVariants = (a, b) => {
             if (!a || !b) return false;
@@ -6141,6 +6559,29 @@ ${JSON.stringify(sourceOnly)}`;
           if (roomFilter) {
             allApps = allApps.filter((a) => a.roomCode === roomFilter);
           }
+          let maxAppUpdatedMs = 0;
+          for (const a of allApps) {
+            const ts = Number(a?.updatedAtMs || a?.submittedAtMs || a?.createdAtMs || 0) || 0;
+            if (ts > maxAppUpdatedMs) maxAppUpdatedMs = ts;
+          }
+          const appListEtag = makeWeakEtag('apps', [
+            roomFilter || 'ALL',
+            allApps.length,
+            maxAppUpdatedMs,
+            liteMode ? 1 : 0,
+            skipSummary ? 1 : 0,
+            summaryOnly ? 1 : 0,
+            docsParamRaw,
+            page,
+            limit,
+            statusFilter,
+            collectorFilter,
+            dateFilter,
+            searchFilter
+          ]);
+          const notModApps = checkConditionalNotModified(request, appListEtag, { ...APP_HEADERS, 'X-FC-Shard': appShardHdr });
+          if (notModApps) return notModApps;
+          const APP_RESP_HEADERS = { ...APP_HEADERS, ETag: appListEtag, 'X-FC-Shard': appShardHdr };
 
           // Targeted batch lookup for portal table paging (?docs=nid1,nid2,... up to 60 visible rows -> ~3 KB instead of 400+ KB)
           if (docsParamRaw) {
@@ -6166,7 +6607,7 @@ ${JSON.stringify(sourceOnly)}`;
               roomTotal: allApps.length,
               applications: matchedApps,
               summary: { total: allApps.length }
-            }, { headers: APP_HEADERS });
+            }, { headers: APP_RESP_HEADERS });
           }
 
           const todayDhakaKey = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
@@ -6276,7 +6717,7 @@ ${JSON.stringify(sourceOnly)}`;
               summaryOnly: true,
               applications: [],
               summary
-            }, { headers: APP_HEADERS });
+            }, { headers: APP_RESP_HEADERS });
           }
 
           let filtered = allApps;
@@ -6358,7 +6799,7 @@ ${JSON.stringify(sourceOnly)}`;
               hasNext: safePage < totalPages
             },
             summary
-          }, { headers: APP_HEADERS });
+          }, { headers: APP_RESP_HEADERS });
         } catch (err) {
           return Response.json({ success: false, error: err.message, applications: [] }, { status: 500, headers: APP_HEADERS });
         }
@@ -6422,6 +6863,9 @@ ${JSON.stringify(sourceOnly)}`;
             delete appsMap[targetId];
             return { data: { apps: appsMap }, result: { ok: true } };
           });
+          await r2SyncRoomAppsShard(env, existing.roomCode || 'FC-101', (roomMap) => {
+            delete roomMap[targetId];
+          }, ctx);
           const bucket = getMediaBucket(env);
           if (bucket && typeof bucket.delete === 'function') {
             await Promise.allSettled([
@@ -6610,9 +7054,13 @@ ${JSON.stringify(sourceOnly)}`;
             const actionRoom = authIsAdmin
               ? normalizeWorkerRoomCode(raw.room_code || raw.roomCode || updatedDoc.roomCode || 'FC-101')
               : authRoom;
-            // Commit per-app doc + room realtime signal synchronously for read-after-write consistency
+            // Commit per-app doc + room shard + room realtime signal synchronously for read-after-write consistency
+            const compactActionEntry = compactAppSummaryEntry(updatedDoc);
             await Promise.all([
               r2PutJson(env, `apps/docs/${targetId}.json`, updatedDoc).catch(() => {}),
+              r2SyncRoomAppsShard(env, actionRoom, (roomMap) => {
+                roomMap[targetId] = compactActionEntry;
+              }, ctx),
               emitWorkerRoomSyncSignal(env, actionRoom, 'application_status', `🔄 কিউ আপডেট: ${updatedDoc.applicantNameBn || updatedDoc.canonicalDocNumber || updatedDoc.appId} (${updatedDoc.queueStatus})`, {
                 appId: updatedDoc.appId,
                 canonicalDocNumber: updatedDoc.canonicalDocNumber,
@@ -6843,6 +7291,7 @@ ${JSON.stringify(sourceOnly)}`;
                 keptItems.splice(idx, 1);
               }
             }
+            let savedMediaHash = String(existingApp?.mediaHash || existingApp?.media_hash || '').trim();
             if (keptItems.length > 0 || (existingApp && clearedMediaSpecs.length > 0)) {
               try {
                 const prevMedia = await r2ReadJson(env, `apps/media/${appId}.json`, () => ({ app_id: appId })).catch(() => ({ app_id: appId }));
@@ -6860,6 +7309,8 @@ ${JSON.stringify(sourceOnly)}`;
                   nextMedia[it.camel] = it.val;
                   delete nextMedia[it.key];
                 }
+                savedMediaHash = computeMediaBundleHash(nextMedia);
+                nextMedia.mediaHash = savedMediaHash;
                 const putRes = await r2PutJson(env, `apps/media/${appId}.json`, nextMedia);
                 if (putRes) {
                   mediaSavedOk = true;
@@ -6874,6 +7325,7 @@ ${JSON.stringify(sourceOnly)}`;
             } else if (mediaErrors.length) {
               mediaError = mediaErrors.join('; ');
             }
+            if (savedMediaHash) raw._computedMediaHash = savedMediaHash;
           }
 
           const photoFlagsSet = new Set([...existingFlagsSet, ...uploadedMediaFlags]);
@@ -6926,6 +7378,7 @@ ${JSON.stringify(sourceOnly)}`;
             member_count: computedMemberCount,
             has_photos: photoFlagsList.length > 0,
             photo_flags: photoFlags,
+            media_hash: String(raw._computedMediaHash || existingApp?.mediaHash || existingApp?.media_hash || ''),
             village,
             lat: raw.lat ?? existingApp?.lat ?? null,
             lng: raw.lng ?? existingApp?.lng ?? null,
@@ -6946,6 +7399,10 @@ ${JSON.stringify(sourceOnly)}`;
             appsMap[appId] = compactSaved;
             return { data: { apps: appsMap }, result: { ok: true } };
           }, 6, idxReadBefore);
+          await r2SyncRoomAppsShard(env, requestedRoom, (roomMap) => {
+            if (shouldDeleteReplacedDraft && replacesDraftId) delete roomMap[replacesDraftId];
+            roomMap[appId] = compactSaved;
+          }, ctx);
           if (shouldDeleteReplacedDraft && replacesDraftId) {
             const bucket = getMediaBucket(env);
             if (bucket && typeof bucket.delete === 'function') {
@@ -7063,7 +7520,10 @@ ${JSON.stringify(sourceOnly)}`;
           ? normalizeWorkerRoomCode(url.searchParams.get('room') || 'FC-101')
           : authRoom;
         const blocked = await getRoomBlockedCollectors(room);
-        return Response.json({ success: true, room, blocked }, { headers: CORS_HEADERS });
+        const colEtag = makeWeakEtag('collectors', [room, blocked.join(',')]);
+        const notModCol = checkConditionalNotModified(request, colEtag, CORS_HEADERS);
+        if (notModCol) return notModCol;
+        return Response.json({ success: true, room, blocked }, { headers: { ...CORS_HEADERS, ETag: colEtag } });
       }
       if (request.method === 'POST') {
         if (!authIsAdmin) {
@@ -7872,6 +8332,23 @@ ${JSON.stringify(sourceOnly)}`;
             }
           }
           for (const rc of touchedRooms) {
+            await r2SyncRoomAppsShard(env, rc, (roomMap) => {
+              for (const tid of updatedIds) {
+                if (roomMap[tid]) {
+                  if (nextRoom !== null && nextRoom !== rc) {
+                    delete roomMap[tid];
+                  } else {
+                    const nextEntry = { ...roomMap[tid], updated_at_ms: now, updatedAtMs: now };
+                    if (nextStatus !== null) { nextEntry.queue_status = nextStatus; nextEntry.queueStatus = nextStatus; }
+                    if (nextRoom !== null) { nextEntry.room_code = nextRoom; nextEntry.roomCode = nextRoom; }
+                    if (nextGovId !== null) { nextEntry.gov_family_id = nextGovId; nextEntry.govFamilyId = nextGovId; }
+                    if (nextFixNote !== null) { nextEntry.fix_note = nextFixNote; nextEntry.fixNote = nextFixNote; }
+                    if (nextClaimedBy !== null) { nextEntry.claimed_by = nextClaimedBy; nextEntry.claimedBy = nextClaimedBy; }
+                    roomMap[tid] = nextEntry;
+                  }
+                }
+              }
+            }, ctx);
             await emitWorkerRoomSyncSignal(env, rc, 'application_status', `🛡️ অ্যাডমিন ${updatedIds.length}টি আবেদন আপডেট করেছেন`, { updatedIds, updatedAtMs: now }, {
               senderName: 'অ্যাডমিন', senderClient: 'admin', senderId: 'admin_panel'
             }).catch(() => {});
@@ -7918,6 +8395,9 @@ ${JSON.stringify(sourceOnly)}`;
             }
           }
           for (const rc of touchedRooms) {
+            await r2SyncRoomAppsShard(env, rc, (roomMap) => {
+              for (const tid of deletedIds) delete roomMap[tid];
+            }, ctx);
             await emitWorkerRoomSyncSignal(env, rc, 'application_status', `🗑️ অ্যাডমিন ${deletedIds.length}টি আবেদন মুছে ফেলেছেন`, { deletedIds, deleted: true, updatedAtMs: now }, {
               senderName: 'অ্যাডমিন', senderClient: 'admin', senderId: 'admin_panel'
             }).catch(() => {});

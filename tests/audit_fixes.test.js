@@ -7425,7 +7425,7 @@ test('Deep Line-by-Line Audit Regression Suite: Hang/Scroll, Dropdown Lock, Post
   // 4. Main Web App: Team Observer room input guard + &lite=1
   const webAppSrc = readRepoFile('app.js');
   assert.match(webAppSrc, /elRoomCode\?\.value/, 'app.js must safely read elRoomCode?.value');
-  assert.match(webAppSrc, /&lite=1/, 'app.js Team Observer must use &lite=1');
+  assert.match(webAppSrc, /(?:&lite=1|lite:\s*'1')/, 'app.js Team Observer must use lite=1');
 
   // 5. Backend parity (cloudflare/worker.js & server/server.js): ?doc= lookup, 413 payload_json guard, unknown schema enum, persistent Room Chat
   for (const rel of ['cloudflare/worker.js', 'server/server.js']) {
@@ -8656,7 +8656,7 @@ test('Server Errors & Realtime Sync Upgrades: R2 index compaction, peer write de
   assert.match(cloneJs, /currentOpenApp\.queueStatus === 'submitted'/);
   assert.match(bmJs, /connectBmRoomEventStream/);
   assert.match(bmJs, /expectedUpdatedAtMs/);
-  assert.match(bmJs, /callAppsApi\(`\?room=\$\{encodeURIComponent\(targetRoom\)\}&limit=(?:100|500)&lite=1`\)/);
+  assert.match(bmJs, /\?room=\$\{encodeURIComponent\(targetRoom\)\}&limit=(?:100|150|500)&lite=1/);
 });
 
 test('Reactive Member & Education Domain Rules (Head/Husband Edu+Literacy Sync, Husband Married Lock, BRC 17-Digit+Year Match, Age 0-4 Infant & Current Student Rules)', () => {
@@ -9001,7 +9001,7 @@ test('Bookmarklet Hang Fix, DB Full Load & Clone App Paginated Date/Time Work Hi
 
   const tqRenderMatch = bmSrc.match(/function renderTopQueueBar\([\s\S]*?\n  function /);
   assert.ok(tqRenderMatch && tqRenderMatch[0].includes('lastTopQueueSupBadgeCheckMs'), 'renderTopQueueBar must throttle/cache supervisor audit badge');
-  assert.match(bmSrc, /limit=500&lite=1/, 'Bookmarklet loads up to 500 DB applications per room poll');
+  assert.match(bmSrc, /limit=(?:150|500)&lite=1/, 'Bookmarklet loads paginated lite DB applications per room poll');
   assert.match(bmSrc, /data-tq-filter="draft"/, 'Bookmarklet queue bar exposes draft filter chip');
   assert.match(bmSrc, /observer\.takeRecords\(\)/, 'runPortalAutomations flushes own DOM mutations via observer.takeRecords()');
 
@@ -11496,7 +11496,7 @@ test('Cloudflare quota protection: no 403 infinite recursion, _routes.json v2 zo
   assert.ok(workerSrc.includes('AUTH_ISOLATE_CACHE_TTL_MS') && workerSrc.includes('readAuthIsolateCache'), 'worker.js must isolate-cache auth/revocation/collector R2 lookups');
   assert.ok(workerSrc.includes('event: reconnect\\ndata:'), 'worker.js SSE must send clean reconnect event instead of triggering 403 retry on consumed one-time ticket');
   assert.ok(!workerSrc.includes('cards/backups/${docId}'), 'worker.js must not write legacy cards/backups/* snapshots');
-  assert.ok(workerSrc.includes('setTimeout(r, 3000)'), 'worker.js SSE must tick at 3s intervals to save R2 reads');
+  assert.match(workerSrc, /setTimeout\(r,\s*(?:3000|6000)\)/, 'worker.js SSE must tick at >=3s intervals to save R2 reads');
 
   const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
   assert.ok(bmSrc.includes('enhancePortalApplicationsTable(true, { skipFetch: true })'), 'Bookmarklet fetchPortalTableServerData must pass skipFetch:true to prevent infinite recursion');
@@ -11983,6 +11983,95 @@ test('Image Fields & Media Pipeline QA: EXIF auto-orientation guard, 600x400 hou
   // 4. Clone App blocks SVG data URLs in pickMedia and displays clean HTTPS server preview label
   assert.ok(cloneSrc.includes('data:image\\/(?:jpeg|jpg|png|webp);base64,'), 'Clone App pickMedia must restrict data URLs to raster images');
   assert.match(cloneSrc, /প্রস্তুত \(সার্ভার ছবি\) ✅/, 'Clone App preview must show clean label for HTTPS server photos');
+});
+
+test('On-Demand Paging, Batch ?docs= Lookup & Smart Caching across Worker, Server, Bookmarklet, Extension, Web, Clone & Admin', async () => {
+  const workerSrc = readRepoFile('cloudflare/worker.js');
+  const serverSrc = readRepoFile('server/server.js');
+  const appSrc = readRepoFile('app.js');
+  const cloneSrc = readRepoFile('public/online-application-family-card/app.js');
+  const adminSrc = readRepoFile('public/admin/app.js');
+  const bmSrc = readRepoFile('bookmarklet/bookmarklet.js');
+  const extSrc = readRepoFile('extension/content.js');
+
+  // 1. Live Worker test: ?docs=, ?summaryOnly=1, ?skipSummary=1 & Admin pagination
+  const store = new Map();
+  const mockR2 = {
+    _store: store,
+    async get(k) { return store.has(k) ? { etag: 'e1', text: async () => store.get(k), json: async () => JSON.parse(store.get(k)) } : null; },
+    async put(k, v) { store.set(k, typeof v === 'string' ? v : JSON.stringify(v)); return { etag: 'e2' }; },
+    async delete(k) { store.delete(k); },
+    async list() { return { objects: [], truncated: false }; }
+  };
+  const appsMap = {};
+  for (let i = 1; i <= 5; i++) {
+    const id = `APP_100000000${i}`;
+    appsMap[id] = {
+      app_id: id,
+      canonical_doc_number: `100000000${i}`,
+      applicant_name_bn: `আবেদনকারী ${i}`,
+      room_code: 'FC-101',
+      queue_status: i <= 3 ? 'queued' : 'submitted',
+      gov_family_id: i > 3 ? `9000${i}` : '',
+      updated_at_ms: 1700000000000 + i * 1000
+    };
+  }
+  store.set('indexes/apps_summary.json', JSON.stringify({ apps: appsMap }));
+  const wCtx = createSandbox({
+    Response, Request, Headers, ReadableStream, AbortController, crypto, TextEncoder, TextDecoder, URL, URLSearchParams,
+    fetch: async () => new Response('{}', { status: 200 })
+  });
+  vm.runInContext(workerSrc.replace(/export\s+default\s+\{/, 'globalThis.__workerExport = {'), wCtx);
+  const wEnv = {
+    FC_ENVIRONMENT: 'production',
+    FC_ADMIN_TOKEN: 'adm-page-tok',
+    FC_COLLECTOR_ROOM_TOKENS: JSON.stringify({ 'FC-101': ['col-page-tok'] }),
+    FC_MEDIA: mockR2,
+    ASSETS: { fetch: async () => new Response('ok') }
+  };
+  const hCol = { 'x-fc-room': 'FC-101', 'x-collector-token': 'col-page-tok' };
+
+  // 1a. Batch ?docs= returns ONLY the 2 requested NIDs (plus roomTotal=5)
+  const batchRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/v2/applications?room=FC-101&docs=1000000001,1000000004&lite=1&skipSummary=1', { headers: hCol }), wEnv, { waitUntil() {} });
+  const batchJson = await batchRes.json();
+  assert.equal(batchRes.status, 200);
+  assert.equal(batchJson.batchMode, true);
+  assert.equal(batchJson.roomTotal, 5);
+  assert.equal(batchJson.applications.length, 2, 'Batch ?docs= must return ONLY matching visible page rows');
+
+  // 1b. ?summaryOnly=1 returns tiny counts with empty applications[]
+  const sumRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/v2/applications?room=FC-101&summaryOnly=1', { headers: hCol }), wEnv, { waitUntil() {} });
+  const sumJson = await sumRes.json();
+  assert.equal(sumRes.status, 200);
+  assert.equal(sumJson.summaryOnly, true);
+  assert.equal(sumJson.applications.length, 0);
+  assert.equal(sumJson.summary.queued, 3);
+  assert.equal(sumJson.summary.submitted, 2);
+
+  // 1c. ?skipSummary=1 omits full-room docHashes on page 2+
+  const p2Res = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/v2/applications?room=FC-101&page=2&limit=2&lite=1&skipSummary=1', { headers: hCol }), wEnv, { waitUntil() {} });
+  const p2Json = await p2Res.json();
+  assert.equal(p2Res.status, 200);
+  assert.equal(p2Json.applications.length, 2);
+  assert.equal(p2Json.pagination.page, 2);
+  assert.equal(p2Json.pagination.totalPages, 3);
+  assert.equal(p2Json.summary.docHashes.length, 0, 'skipSummary=1 must omit docHashes array');
+
+  // 1d. Admin /api/admin/applications supports page & limit
+  const admRes = await wCtx.__workerExport.fetch(new Request('https://familycard-10n.pages.dev/api/admin/applications?page=2&limit=2', { headers: { 'x-admin-token': 'adm-page-tok' } }), wEnv, { waitUntil() {} });
+  const admJson = await admRes.json();
+  assert.equal(admRes.status, 200);
+  assert.equal(admJson.page, 2);
+  assert.equal(admJson.total, 5);
+  assert.equal(admJson.applications.length, 2);
+
+  // 2. Client smart caching & on-demand paging checks
+  assert.match(serverSrc, /req\.query\.docs/, 'Local server must mirror ?docs= batch lookup');
+  assert.match(bmSrc, /async function fetchPortalTablePageDocs\(/, 'Bookmarklet must support page-only batch lookup');
+  assert.match(extSrc, /async function fetchExtPortalTablePageDocs\(/, 'Extension must support page-only batch lookup');
+  assert.match(appSrc, /observerPageCache/, 'Main Web App Observer must use paginated smart cache');
+  assert.match(cloneSrc, /cloneQueuePageCache/, 'Clone App Queue must use paginated smart cache & lazy badge-only boot');
+  assert.match(adminSrc, /appsPageCache/, 'Admin Panel must paginate master apps (50/page) with smart cache');
 });
 
 

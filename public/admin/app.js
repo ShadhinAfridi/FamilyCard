@@ -582,7 +582,12 @@
     }
   }
 
-  async function loadMasterApps() {
+  async function loadMasterApps(opts = {}) {
+    if (!state.appsPageCache) state.appsPageCache = new Map();
+    if (opts.page) state.appsPage = Math.max(1, Number(opts.page) || 1);
+    else if (opts.resetPage !== false && !opts.keepPage) state.appsPage = 1;
+    if (opts.force) state.appsPageCache.clear();
+    const curPage = Math.max(1, Number(state.appsPage) || 1);
     const params = new URLSearchParams();
     const q = $('filterAppsSearch').value.trim();
     const room = $('filterAppsRoom').value;
@@ -590,12 +595,37 @@
     if (q) params.set('q', q);
     if (room) params.set('room', room);
     if (status && status !== 'all') params.set('status', status);
-    params.set('limit', '600');
+    params.set('page', String(curPage));
+    params.set('limit', '50');
+    const cacheKey = params.toString();
+    if (!opts.force) {
+      const hit = state.appsPageCache.get(cacheKey);
+      if (hit && (Date.now() - hit.atMs) < 60000) {
+        state.apps = hit.applications;
+        state.appsPage = hit.page;
+        state.appsTotalPages = hit.totalPages;
+        state.appsTotal = hit.total;
+        state.selectedAppIds.clear();
+        $('masterAppsCount').textContent = hit.total;
+        renderMasterAppsTable();
+        return;
+      }
+    }
     try {
       const data = await adminApi(`/api/admin/applications?${params.toString()}`);
       state.apps = data.applications || [];
+      state.appsPage = Number(data.page || curPage);
+      state.appsTotalPages = Number(data.totalPages || 1);
+      state.appsTotal = Number(data.total ?? state.apps.length);
+      state.appsPageCache.set(cacheKey, {
+        atMs: Date.now(),
+        applications: state.apps,
+        page: state.appsPage,
+        totalPages: state.appsTotalPages,
+        total: state.appsTotal
+      });
       state.selectedAppIds.clear();
-      $('masterAppsCount').textContent = data.total ?? state.apps.length;
+      $('masterAppsCount').textContent = state.appsTotal;
       renderMasterAppsTable();
     } catch (err) {
       showToast(err.message, true);
@@ -640,7 +670,20 @@
           </td>
         </tr>
       `).join('')
-    }</tbody></table>`;
+    }</tbody></table>${(state.appsTotalPages || 1) > 1 ? `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;">
+        <button type="button" class="btn btn-xs btn-ghost" data-admin-apps-page="prev" ${(state.appsPage || 1) > 1 ? '' : 'disabled'}>◀ পূর্বের পেজ</button>
+        <span style="font-size:12px;font-weight:700;">পেজ ${state.appsPage || 1} / ${state.appsTotalPages || 1} (মোট ${state.appsTotal || state.apps.length})</span>
+        <button type="button" class="btn btn-xs btn-ghost" data-admin-apps-page="next" ${(state.appsPage || 1) < (state.appsTotalPages || 1) ? '' : 'disabled'}>পরের পেজ ▶</button>
+      </div>` : ''}`;
+    wrap.querySelectorAll('[data-admin-apps-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        const dir = btn.dataset.adminAppsPage;
+        const nextP = dir === 'next' ? ((state.appsPage || 1) + 1) : Math.max(1, (state.appsPage || 1) - 1);
+        loadMasterApps({ page: nextP, keepPage: true });
+      });
+    });
 
     $('chkAllMasterApps')?.addEventListener('change', (e) => {
       state.selectedAppIds.clear();

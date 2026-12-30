@@ -1356,8 +1356,8 @@ async function fetchCloudRoomMessages(forceFull = false) {
     if (!isLocalRoomRelay() && !getStoredRoomSession(targetRoom, WEB_DEVICE_SESSION_KEY)) showRoomAuthRequired(targetRoom);
     return;
   }
-  // Skip redundant background HTTP poll when SSE delivered a fresh sync event within the 50s SSE cycle window
-  if (!forceFull && roomBootstrapped && roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 50000) {
+  // Skip redundant background HTTP poll when SSE delivered a fresh sync event within the 120s SSE cycle window
+  if (!forceFull && roomBootstrapped && roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 120000) {
     return;
   }
   if (roomFetchInFlight && (!forceFull || roomFetchTarget === targetRoom)) return;
@@ -5355,6 +5355,11 @@ let observerFilterStatus = 'all';
 let observerFilterLocation = 'all';
 let observerViewMode = localStorage.getItem('fc_obs_view_mode') || 'table';
 let observerFetchSeq = 0;
+let observerCurrentPage = 1;
+const OBSERVER_PAGE_LIMIT = 30;
+let observerPaginationMeta = { page: 1, limit: OBSERVER_PAGE_LIMIT, totalItems: 0, totalPages: 1, hasPrev: false, hasNext: false };
+const observerPageCache = new Map();
+const OBSERVER_PAGE_CACHE_TTL_MS = 120 * 1000;
 
 function resolveObserverAppLocation(a) {
   if (!a || typeof a !== 'object') return { hasCoords: false, lat: null, lng: null, plusCode: '', addressLine: '', village: '', ward: '', union: '', mapsUrl: '', houseNotes: '' };
@@ -5786,18 +5791,49 @@ function renderTeamObserverUI() {
         </div>
       </div>
     `;
-  }).join('');
+  }).join('') + (observerPaginationMeta && observerPaginationMeta.totalPages > 1 ? `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-outline btn-sm" data-obs-page="prev" ${observerPaginationMeta.hasPrev ? '' : 'disabled'}>◀ পূর্বের পেজ</button>
+      <span style="font-size:0.8rem;font-weight:700;color:#0f172a;">পেজ ${toBnDigits(observerPaginationMeta.page)} / ${toBnDigits(observerPaginationMeta.totalPages)} (মোট ${toBnDigits(observerPaginationMeta.totalItems)}টি)</span>
+      <button type="button" class="btn btn-outline btn-sm" data-obs-page="next" ${observerPaginationMeta.hasNext ? '' : 'disabled'}>পরের পেজ ▶</button>
+    </div>
+  ` : '');
 }
 
 async function fetchTeamObserverApplications(opts = {}) {
   const room = normalizeRoomCode(elRoomCode?.value || 'FC-101');
   if (isMainApiPausedForRoom(room, Boolean(opts.force))) return;
+  if (opts.page) observerCurrentPage = Math.max(1, Number(opts.page) || 1);
+  if (opts.force) observerPageCache.clear();
+  const qVal = (document.getElementById('obsSearchInput')?.value || '').trim();
+  const stVal = observerFilterStatus || 'all';
+  const pageNum = Math.max(1, Number(observerCurrentPage) || 1);
+  const cacheKey = `${room}|${stVal}|${pageNum}|${qVal}`;
+  if (!opts.force) {
+    const hit = observerPageCache.get(cacheKey);
+    if (hit && (Date.now() - hit.atMs) < OBSERVER_PAGE_CACHE_TTL_MS) {
+      observerAppsList = hit.applications;
+      if (hit.summary) observerSummaryCache = hit.summary;
+      observerPaginationMeta = hit.pagination || observerPaginationMeta;
+      renderTeamObserverUI();
+      return;
+    }
+  }
   const mySeq = ++observerFetchSeq;
+  const qs = new URLSearchParams({
+    room,
+    page: String(pageNum),
+    limit: String(OBSERVER_PAGE_LIMIT),
+    status: stVal,
+    lite: '1'
+  });
+  if (qVal) qs.set('q', qVal);
+  if (pageNum > 1 && observerSummaryCache) qs.set('skipSummary', '1');
   const endpoints = [];
   if (!isStaticHost) {
-    endpoints.push(`${window.location.origin}/api/v2/applications?room=${encodeURIComponent(room)}&limit=2000&lite=1`);
+    endpoints.push(`${window.location.origin}/api/v2/applications?${qs.toString()}`);
   }
-  endpoints.push(`${EDGE_APPLICATIONS_API}?room=${encodeURIComponent(room)}&limit=2000&lite=1`);
+  endpoints.push(`${EDGE_APPLICATIONS_API}?${qs.toString()}`);
   for (const ep of endpoints) {
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -5827,7 +5863,18 @@ async function fetchTeamObserverApplications(opts = {}) {
       if (json && json.success && Array.isArray(json.applications)) {
         mainApiAuthBlockedRoom = '';
         observerAppsList = json.applications;
-        observerSummaryCache = json.summary || null;
+        if (json.summary && !(pageNum > 1 && observerSummaryCache && !json.summary.total)) {
+          observerSummaryCache = json.summary;
+        }
+        observerPaginationMeta = (json.pagination && typeof json.pagination === 'object')
+          ? json.pagination
+          : { page: pageNum, limit: OBSERVER_PAGE_LIMIT, totalItems: observerAppsList.length, totalPages: 1, hasPrev: false, hasNext: false };
+        observerPageCache.set(cacheKey, {
+          atMs: Date.now(),
+          applications: observerAppsList,
+          summary: observerSummaryCache,
+          pagination: observerPaginationMeta
+        });
         renderTeamObserverUI();
         if (mergeCloneApplicationsIntoMap(observerAppsList)) {
           renderMapHouses();
@@ -5859,12 +5906,23 @@ function setupSurveyMapEventListeners() {
       btnRefreshObs.disabled = true;
       btnRefreshObs.textContent = '⏳ লোড হচ্ছে...';
       try {
-        await fetchTeamObserverApplications();
+        await fetchTeamObserverApplications({ force: true, page: 1 });
         showMapToast(`✅ অবজারভার আপডেট হয়েছে (${toBnDigits(observerAppsList.length)}টি আবেদন)`);
       } finally {
         btnRefreshObs.disabled = false;
         btnRefreshObs.textContent = orig;
       }
+    });
+  }
+  const obsFeedWrap = document.getElementById('obsApplicationsFeed');
+  if (obsFeedWrap && !obsFeedWrap.dataset.pageBound) {
+    obsFeedWrap.dataset.pageBound = '1';
+    obsFeedWrap.addEventListener('click', (e) => {
+      const pBtn = e.target.closest('[data-obs-page]');
+      if (!pBtn || pBtn.disabled) return;
+      const dir = pBtn.getAttribute('data-obs-page');
+      const nextP = dir === 'next' ? (observerCurrentPage + 1) : Math.max(1, observerCurrentPage - 1);
+      fetchTeamObserverApplications({ page: nextP });
     });
   }
   const obsSearch = document.getElementById('obsSearchInput');
@@ -6163,16 +6221,16 @@ function setupWebSurveyTimer() {
 
 setupWebSurveyTimer();
 
-// Initial Map Module Boot (lazy-load houses only when Map view is opened to save Worker quota)
+// Initial Map & Observer Boot (strictly lazy-load only if that tab is actually visible — zero unnecessary Worker calls on Scanner boot!)
 setupSurveyMapEventListeners();
 if (!isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false)) {
   if (viewMap && viewMap.style.display !== 'none') fetchAllSurveyHouses();
-  fetchTeamObserverApplications();
+  if (viewObserver && viewObserver.style.display !== 'none') fetchTeamObserverApplications();
 }
 setInterval(() => {
   if (document.hidden || navigator.onLine === false) return;
   if (isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false)) return;
-  if (roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 50000) return;
+  if (roomEventSource && roomEventSource.readyState === 1 && (Date.now() - sseLastEventAtMs) < 120000) return;
   const obsOpen = Boolean(viewObserver && viewObserver.style.display !== 'none');
   if (obsOpen) {
     fetchTeamObserverApplications();
@@ -6210,7 +6268,7 @@ document.addEventListener('visibilitychange', () => {
   } else {
     connectRoomEventStream(true);
     fetchCloudRoomMessages(false);
-    fetchTeamObserverApplications();
+    if (viewObserver && viewObserver.style.display !== 'none') fetchTeamObserverApplications();
     if (viewMap && viewMap.style.display !== 'none' && !isMainApiPausedForRoom(elRoomCode?.value || 'FC-101', false) && Date.now() - lastMapFetchAtMs > 15000) {
       fetchAllSurveyHouses({ deltaOnly: true });
     }

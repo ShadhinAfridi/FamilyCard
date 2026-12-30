@@ -412,8 +412,36 @@ async function r2ReadWithEtag(env, key, defaultVal = null) {
   return { exists: true, etag: obj.etag || '', data };
 }
 
+const _r2IndexIsolateCache = new WeakMap();
+const R2_INDEX_CACHE_TTL_MS = 15 * 1000;
+const R2_CACHEABLE_INDEX_KEYS = new Set([R2_APPS_INDEX_KEY, R2_HOUSES_INDEX_KEY]);
+
+function getR2IndexCacheMap(env) {
+  const bucket = env && env.FC_MEDIA;
+  if (!bucket || (bucket._store && typeof bucket._store.get === 'function')) return null;
+  let map = _r2IndexIsolateCache.get(bucket);
+  if (!map) {
+    map = new Map();
+    _r2IndexIsolateCache.set(bucket, map);
+  }
+  return map;
+}
+
 async function r2ReadJson(env, key, defaultVal = null) {
+  if (R2_CACHEABLE_INDEX_KEYS.has(key)) {
+    const map = getR2IndexCacheMap(env);
+    if (map) {
+      const hit = map.get(key);
+      if (hit && (Date.now() - hit.atMs) <= R2_INDEX_CACHE_TTL_MS) {
+        return hit.data;
+      }
+    }
+  }
   const res = await r2ReadWithEtag(env, key, defaultVal);
+  if (R2_CACHEABLE_INDEX_KEYS.has(key) && res.exists && res.data) {
+    const map = getR2IndexCacheMap(env);
+    if (map) map.set(key, { atMs: Date.now(), data: res.data });
+  }
   return res.data;
 }
 
@@ -425,7 +453,12 @@ async function r2PutJson(env, key, data, opts = {}) {
     ...(opts.onlyIf ? { onlyIf: opts.onlyIf } : {})
   };
   try {
-    return await bucket.put(key, body, putOpts);
+    const res = await bucket.put(key, body, putOpts);
+    if (R2_CACHEABLE_INDEX_KEYS.has(key)) {
+      const map = getR2IndexCacheMap(env);
+      if (map) map.set(key, { atMs: Date.now(), data });
+    }
+    return res;
   } catch (err) {
     if (opts.onlyIf && /precondition|412|etag|conflict/i.test(String(err?.message || err))) {
       return null;
@@ -5099,7 +5132,7 @@ ${JSON.stringify(sourceOnly)}`;
           try {
             let cursorTs = initialSince;
             let lastSentSig = '';
-            const maxTicks = onceOnly ? 1 : 14;
+            const maxTicks = onceOnly ? 1 : 18;
 
             for (let tick = 0; tick < maxTicks; tick++) {
               if (request.signal && request.signal.aborted) break;
@@ -5149,7 +5182,7 @@ ${JSON.stringify(sourceOnly)}`;
                 }
                 break;
               }
-              await new Promise((r) => setTimeout(r, 3000));
+              await new Promise((r) => setTimeout(r, 6000));
             }
           } catch (err) {
             sendRaw(`event: error\ndata: ${JSON.stringify({ error: err?.message || 'sse_error' })}\n\n`);
@@ -6088,6 +6121,9 @@ ${JSON.stringify(sourceOnly)}`;
           }
 
           const liteMode = url.searchParams.get('lite') === '1';
+          const skipSummary = url.searchParams.get('skipSummary') === '1';
+          const summaryOnly = url.searchParams.get('summaryOnly') === '1';
+          const docsParamRaw = String(url.searchParams.get('docs') || '').trim();
           const parsedAppLimit = parseInt(url.searchParams.get('limit') || '120', 10);
           const maxAppLimit = liteMode ? 2000 : 500;
           const limit = Math.min(maxAppLimit, Math.max(1, Number.isFinite(parsedAppLimit) ? parsedAppLimit : 120));
@@ -6104,6 +6140,33 @@ ${JSON.stringify(sourceOnly)}`;
           let allApps = allAppsRaw.map((a) => parseSurveyApplicationDoc(a));
           if (roomFilter) {
             allApps = allApps.filter((a) => a.roomCode === roomFilter);
+          }
+
+          // Targeted batch lookup for portal table paging (?docs=nid1,nid2,... up to 60 visible rows -> ~3 KB instead of 400+ KB)
+          if (docsParamRaw) {
+            const reqDocs = Array.from(new Set(
+              docsParamRaw.split(',')
+                .map((s) => normalizeDigits(s).replace(/[^0-9]/g, ''))
+                .filter((s) => s.length >= 6 && s.length <= 24)
+            )).slice(0, 60);
+            const matchedApps = reqDocs.length
+              ? allApps.filter((a) => {
+                  const aDoc = normalizeDigits(a.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+                  const aGid = normalizeDigits(a.govFamilyId || '').replace(/[^0-9]/g, '');
+                  return reqDocs.some((d) => (
+                    (aDoc && docsMatchVariants(aDoc, d))
+                    || (aGid && aGid === d)
+                  ));
+                })
+              : [];
+            return Response.json({
+              success: true,
+              batchMode: true,
+              requestedCount: reqDocs.length,
+              roomTotal: allApps.length,
+              applications: matchedApps,
+              summary: { total: allApps.length }
+            }, { headers: APP_HEADERS });
           }
 
           const todayDhakaKey = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
@@ -6136,73 +6199,85 @@ ${JSON.stringify(sourceOnly)}`;
             }
           };
           const availableDatesSet = new Set();
-          for (const a of allApps) {
-            if (a.canonicalDocNumber) summary.docHashes.push(a.canonicalDocNumber);
-            const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
-            summary[st] = (summary[st] || 0) + 1;
-            if (st === 'submitted') {
-              if (String(a.govFamilyId || '').trim()) {
-                if (a.canonicalDocNumber) summary.submittedGovDocHashes.push(a.canonicalDocNumber);
-              } else {
-                summary.submittedNoGid += 1;
-              }
-            }
-            const cName = a.collectorName || 'অজানা';
-            if (!summary.byCollector[cName]) {
-              summary.byCollector[cName] = {
-                total: 0, draft: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0,
-                todayTotal: 0, todaySubmitted: 0,
-                ocrTracked: 0, cleanOcrCount: 0, ocrCorrectedCount: 0, totalCorrectedFields: 0,
-                accuracyPct: null, topCorrectedFields: {}
-              };
-            }
-            const cRec = summary.byCollector[cName];
-            cRec.total += 1;
-            if (cRec[st] !== undefined) cRec[st] += 1;
-            const appDay = toDhakaDayKey(getAppEventTs(a) || Date.now());
-            if (appDay) availableDatesSet.add(appDay);
-            if (appDay === todayDhakaKey) {
-              summary.todayTotal += 1;
-              cRec.todayTotal += 1;
+          if (!skipSummary) {
+            for (const a of allApps) {
+              if (!summaryOnly && a.canonicalDocNumber) summary.docHashes.push(a.canonicalDocNumber);
+              const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
+              summary[st] = (summary[st] || 0) + 1;
               if (st === 'submitted') {
-                summary.todaySubmitted += 1;
-                cRec.todaySubmitted += 1;
+                if (String(a.govFamilyId || '').trim()) {
+                  if (!summaryOnly && a.canonicalDocNumber) summary.submittedGovDocHashes.push(a.canonicalDocNumber);
+                } else {
+                  summary.submittedNoGid += 1;
+                }
+              }
+              const appDay = toDhakaDayKey(getAppEventTs(a) || Date.now());
+              if (appDay) availableDatesSet.add(appDay);
+              if (appDay === todayDhakaKey) {
+                summary.todayTotal += 1;
+                if (st === 'submitted') summary.todaySubmitted += 1;
+              }
+              if (summaryOnly) continue;
+              const cName = a.collectorName || 'অজানা';
+              if (!summary.byCollector[cName]) {
+                summary.byCollector[cName] = {
+                  total: 0, draft: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0,
+                  todayTotal: 0, todaySubmitted: 0,
+                  ocrTracked: 0, cleanOcrCount: 0, ocrCorrectedCount: 0, totalCorrectedFields: 0,
+                  accuracyPct: null, topCorrectedFields: {}
+                };
+              }
+              const cRec = summary.byCollector[cName];
+              cRec.total += 1;
+              if (cRec[st] !== undefined) cRec[st] += 1;
+              if (appDay === todayDhakaKey) {
+                cRec.todayTotal += 1;
+                if (st === 'submitted') cRec.todaySubmitted += 1;
+              }
+              const oStats = a.ocrStats || (a.payload && typeof a.payload === 'object' ? a.payload._ocrStats : null);
+              if (oStats && typeof oStats === 'object') {
+                const corrList = Array.isArray(oStats.correctedFields) ? oStats.correctedFields.filter(Boolean) : [];
+                const hadWarn = Boolean(oStats.hadWarnings);
+                const isClean = corrList.length === 0 && !hadWarn && oStats.wasCleanOcr !== false;
+                summary.ocrAnalytics.totalTracked += 1;
+                cRec.ocrTracked += 1;
+                if (appDay === todayDhakaKey) summary.ocrAnalytics.todayTotal += 1;
+                if (isClean) {
+                  summary.ocrAnalytics.cleanCount += 1;
+                  cRec.cleanOcrCount += 1;
+                } else {
+                  summary.ocrAnalytics.correctedCount += 1;
+                  cRec.ocrCorrectedCount += 1;
+                }
+                cRec.totalCorrectedFields += corrList.length;
+                for (const f of corrList) {
+                  summary.ocrAnalytics.fieldCorrectionCounts[f] = (summary.ocrAnalytics.fieldCorrectionCounts[f] || 0) + 1;
+                  cRec.topCorrectedFields[f] = (cRec.topCorrectedFields[f] || 0) + 1;
+                }
               }
             }
-            const oStats = a.ocrStats || (a.payload && typeof a.payload === 'object' ? a.payload._ocrStats : null);
-            if (oStats && typeof oStats === 'object') {
-              const corrList = Array.isArray(oStats.correctedFields) ? oStats.correctedFields.filter(Boolean) : [];
-              const hadWarn = Boolean(oStats.hadWarnings);
-              const isClean = corrList.length === 0 && !hadWarn && oStats.wasCleanOcr !== false;
-              summary.ocrAnalytics.totalTracked += 1;
-              cRec.ocrTracked += 1;
-              if (appDay === todayDhakaKey) summary.ocrAnalytics.todayTotal += 1;
-              if (isClean) {
-                summary.ocrAnalytics.cleanCount += 1;
-                cRec.cleanOcrCount += 1;
-              } else {
-                summary.ocrAnalytics.correctedCount += 1;
-                cRec.ocrCorrectedCount += 1;
-              }
-              cRec.totalCorrectedFields += corrList.length;
-              for (const f of corrList) {
-                summary.ocrAnalytics.fieldCorrectionCounts[f] = (summary.ocrAnalytics.fieldCorrectionCounts[f] || 0) + 1;
-                cRec.topCorrectedFields[f] = (cRec.topCorrectedFields[f] || 0) + 1;
+            for (const cRec of Object.values(summary.byCollector)) {
+              if (cRec.ocrTracked > 0) {
+                cRec.accuracyPct = Math.round((cRec.cleanOcrCount / cRec.ocrTracked) * 100);
               }
             }
-          }
-          for (const cRec of Object.values(summary.byCollector)) {
-            if (cRec.ocrTracked > 0) {
-              cRec.accuracyPct = Math.round((cRec.cleanOcrCount / cRec.ocrTracked) * 100);
+            if (summary.ocrAnalytics.totalTracked > 0) {
+              summary.ocrAnalytics.accuracyPct = Math.round((summary.ocrAnalytics.cleanCount / summary.ocrAnalytics.totalTracked) * 100);
             }
+            summary.ocrAnalytics.topFields = Object.entries(summary.ocrAnalytics.fieldCorrectionCounts)
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 6)
+              .map(([field, count]) => ({ field, count }));
           }
-          if (summary.ocrAnalytics.totalTracked > 0) {
-            summary.ocrAnalytics.accuracyPct = Math.round((summary.ocrAnalytics.cleanCount / summary.ocrAnalytics.totalTracked) * 100);
+          if (summaryOnly) {
+            summary.availableDates = Array.from(availableDatesSet).sort((a, b) => b.localeCompare(a));
+            return Response.json({
+              success: true,
+              summaryOnly: true,
+              applications: [],
+              summary
+            }, { headers: APP_HEADERS });
           }
-          summary.ocrAnalytics.topFields = Object.entries(summary.ocrAnalytics.fieldCorrectionCounts)
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 6)
-            .map(([field, count]) => ({ field, count }));
 
           let filtered = allApps;
           if (statusFilter === 'submitted_no_gid') {
@@ -7695,7 +7770,8 @@ ${JSON.stringify(sourceOnly)}`;
           const roomFilter = url.searchParams.get('room') ? normalizeWorkerRoomCode(url.searchParams.get('room')) : '';
           const statusFilter = String(url.searchParams.get('status') || '').trim().toLowerCase();
           const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
-          const limit = Math.min(2500, Math.max(10, Number(url.searchParams.get('limit') || 500)));
+          const limit = Math.min(2500, Math.max(1, Number(url.searchParams.get('limit') || 50)));
+          const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
           const idx = await r2ReadJson(env, R2_APPS_INDEX_KEY, () => ({ apps: {} }));
           let apps = Object.values(idx?.apps || {}).map((a) => parseSurveyApplicationDoc(a));
           if (roomFilter) apps = apps.filter((a) => normalizeWorkerRoomCode(a.roomCode || 'FC-101') === roomFilter);
@@ -7707,7 +7783,20 @@ ${JSON.stringify(sourceOnly)}`;
             });
           }
           apps.sort((a, b) => (Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0));
-          return Response.json({ success: true, total: apps.length, applications: apps.slice(0, limit) }, { headers: ADMIN_HEADERS });
+          const total = apps.length;
+          const totalPages = Math.max(1, Math.ceil(total / limit));
+          const safePage = Math.min(page, totalPages);
+          const start = (safePage - 1) * limit;
+          return Response.json({
+            success: true,
+            total,
+            page: safePage,
+            limit,
+            totalPages,
+            hasPrev: safePage > 1,
+            hasNext: safePage < totalPages,
+            applications: apps.slice(start, start + limit)
+          }, { headers: ADMIN_HEADERS });
         }
 
         if (request.method === 'PATCH') {

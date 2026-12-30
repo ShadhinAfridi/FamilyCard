@@ -4662,12 +4662,41 @@ app.get('/api/applications', async (req, res) => {
     const collectorFilter = String(req.query.collector || '').trim();
     const dateFilter = String(req.query.date || '').trim();
     const searchFilter = normalizeDigits(String(req.query.q || '').trim()).toLowerCase();
+    const skipSummary = req.query.skipSummary === '1';
+    const summaryOnly = req.query.summaryOnly === '1';
+    const docsParamRaw = String(req.query.docs || '').trim();
 
     let allApps = Object.entries(store.apps || {})
       .map(([k, v]) => normalizeStoredSurveyApplication(v, k))
       .filter(Boolean)
       .sort((a, b) => (b.updatedAtMs || b.submittedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.submittedAtMs || a.createdAtMs || 0));
     if (roomFilter) allApps = allApps.filter((a) => a.roomCode === roomFilter);
+
+    if (docsParamRaw) {
+      const reqDocs = Array.from(new Set(
+        docsParamRaw.split(',')
+          .map((s) => normalizeDigits(s).replace(/[^0-9]/g, ''))
+          .filter((s) => s.length >= 6 && s.length <= 24)
+      )).slice(0, 60);
+      const matchedApps = reqDocs.length
+        ? allApps.filter((a) => {
+            const aDoc = normalizeDigits(a.canonicalDocNumber || '').replace(/[^0-9]/g, '');
+            const aGid = normalizeDigits(a.govFamilyId || '').replace(/[^0-9]/g, '');
+            return reqDocs.some((d) => (
+              (aDoc && docsMatchVariants(aDoc, d))
+              || (aGid && aGid === d)
+            ));
+          })
+        : [];
+      return res.json({
+        success: true,
+        batchMode: true,
+        requestedCount: reqDocs.length,
+        roomTotal: allApps.length,
+        applications: matchedApps,
+        summary: { total: allApps.length }
+      });
+    }
 
     const todayDhakaKey = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
     const toDhakaDayKey = (ms) => {
@@ -4699,73 +4728,80 @@ app.get('/api/applications', async (req, res) => {
       }
     };
     const availableDatesSet = new Set();
-    for (const a of allApps) {
-      if (a.canonicalDocNumber) summary.docHashes.push(a.canonicalDocNumber);
-      const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
-      summary[st] = (summary[st] || 0) + 1;
-      if (st === 'submitted') {
-        if (String(a.govFamilyId || '').trim()) {
-          if (a.canonicalDocNumber) summary.submittedGovDocHashes.push(a.canonicalDocNumber);
-        } else {
-          summary.submittedNoGid += 1;
-        }
-      }
-      const cName = a.collectorName || 'অজানা';
-      if (!summary.byCollector[cName]) {
-        summary.byCollector[cName] = {
-          total: 0, draft: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0,
-          todayTotal: 0, todaySubmitted: 0,
-          ocrTracked: 0, cleanOcrCount: 0, ocrCorrectedCount: 0, totalCorrectedFields: 0,
-          accuracyPct: null, topCorrectedFields: {}
-        };
-      }
-      const cRec = summary.byCollector[cName];
-      cRec.total += 1;
-      if (cRec[st] !== undefined) cRec[st] += 1;
-      const appDay = toDhakaDayKey(getAppEventTs(a) || Date.now());
-      if (appDay) availableDatesSet.add(appDay);
-      if (appDay === todayDhakaKey) {
-        summary.todayTotal += 1;
-        cRec.todayTotal += 1;
+    if (!skipSummary) {
+      for (const a of allApps) {
+        if (!summaryOnly && a.canonicalDocNumber) summary.docHashes.push(a.canonicalDocNumber);
+        const st = ALLOWED_APPLICATION_STATUSES.has(a.queueStatus) ? a.queueStatus : 'queued';
+        summary[st] = (summary[st] || 0) + 1;
         if (st === 'submitted') {
-          summary.todaySubmitted += 1;
-          cRec.todaySubmitted += 1;
+          if (String(a.govFamilyId || '').trim()) {
+            if (!summaryOnly && a.canonicalDocNumber) summary.submittedGovDocHashes.push(a.canonicalDocNumber);
+          } else {
+            summary.submittedNoGid += 1;
+          }
+        }
+        const appDay = toDhakaDayKey(getAppEventTs(a) || Date.now());
+        if (appDay) availableDatesSet.add(appDay);
+        if (appDay === todayDhakaKey) {
+          summary.todayTotal += 1;
+          if (st === 'submitted') summary.todaySubmitted += 1;
+        }
+        if (summaryOnly) continue;
+        const cName = a.collectorName || 'অজানা';
+        if (!summary.byCollector[cName]) {
+          summary.byCollector[cName] = {
+            total: 0, draft: 0, queued: 0, in_progress: 0, needs_fix: 0, submitted: 0,
+            todayTotal: 0, todaySubmitted: 0,
+            ocrTracked: 0, cleanOcrCount: 0, ocrCorrectedCount: 0, totalCorrectedFields: 0,
+            accuracyPct: null, topCorrectedFields: {}
+          };
+        }
+        const cRec = summary.byCollector[cName];
+        cRec.total += 1;
+        if (cRec[st] !== undefined) cRec[st] += 1;
+        if (appDay === todayDhakaKey) {
+          cRec.todayTotal += 1;
+          if (st === 'submitted') cRec.todaySubmitted += 1;
+        }
+        const oStats = a.payload && typeof a.payload === 'object' ? a.payload._ocrStats : null;
+        if (oStats && typeof oStats === 'object') {
+          const corrList = Array.isArray(oStats.correctedFields) ? oStats.correctedFields.filter(Boolean) : [];
+          const hadWarn = Boolean(oStats.hadWarnings);
+          const isClean = corrList.length === 0 && !hadWarn && oStats.wasCleanOcr !== false;
+          summary.ocrAnalytics.totalTracked += 1;
+          cRec.ocrTracked += 1;
+          if (appDay === todayDhakaKey) summary.ocrAnalytics.todayTotal += 1;
+          if (isClean) {
+            summary.ocrAnalytics.cleanCount += 1;
+            cRec.cleanOcrCount += 1;
+          } else {
+            summary.ocrAnalytics.correctedCount += 1;
+            cRec.ocrCorrectedCount += 1;
+          }
+          cRec.totalCorrectedFields += corrList.length;
+          for (const f of corrList) {
+            summary.ocrAnalytics.fieldCorrectionCounts[f] = (summary.ocrAnalytics.fieldCorrectionCounts[f] || 0) + 1;
+            cRec.topCorrectedFields[f] = (cRec.topCorrectedFields[f] || 0) + 1;
+          }
         }
       }
-      const oStats = a.payload && typeof a.payload === 'object' ? a.payload._ocrStats : null;
-      if (oStats && typeof oStats === 'object') {
-        const corrList = Array.isArray(oStats.correctedFields) ? oStats.correctedFields.filter(Boolean) : [];
-        const hadWarn = Boolean(oStats.hadWarnings);
-        const isClean = corrList.length === 0 && !hadWarn && oStats.wasCleanOcr !== false;
-        summary.ocrAnalytics.totalTracked += 1;
-        cRec.ocrTracked += 1;
-        if (appDay === todayDhakaKey) summary.ocrAnalytics.todayTotal += 1;
-        if (isClean) {
-          summary.ocrAnalytics.cleanCount += 1;
-          cRec.cleanOcrCount += 1;
-        } else {
-          summary.ocrAnalytics.correctedCount += 1;
-          cRec.ocrCorrectedCount += 1;
-        }
-        cRec.totalCorrectedFields += corrList.length;
-        for (const f of corrList) {
-          summary.ocrAnalytics.fieldCorrectionCounts[f] = (summary.ocrAnalytics.fieldCorrectionCounts[f] || 0) + 1;
-          cRec.topCorrectedFields[f] = (cRec.topCorrectedFields[f] || 0) + 1;
+      for (const cRec of Object.values(summary.byCollector)) {
+        if (cRec.ocrTracked > 0) {
+          cRec.accuracyPct = Math.round((cRec.cleanOcrCount / cRec.ocrTracked) * 100);
         }
       }
-    }
-    for (const cRec of Object.values(summary.byCollector)) {
-      if (cRec.ocrTracked > 0) {
-        cRec.accuracyPct = Math.round((cRec.cleanOcrCount / cRec.ocrTracked) * 100);
+      if (summary.ocrAnalytics.totalTracked > 0) {
+        summary.ocrAnalytics.accuracyPct = Math.round((summary.ocrAnalytics.cleanCount / summary.ocrAnalytics.totalTracked) * 100);
       }
+      summary.ocrAnalytics.topFields = Object.entries(summary.ocrAnalytics.fieldCorrectionCounts)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([field, count]) => ({ field, count }));
     }
-    if (summary.ocrAnalytics.totalTracked > 0) {
-      summary.ocrAnalytics.accuracyPct = Math.round((summary.ocrAnalytics.cleanCount / summary.ocrAnalytics.totalTracked) * 100);
+    if (summaryOnly) {
+      summary.availableDates = Array.from(availableDatesSet).sort((a, b) => b.localeCompare(a));
+      return res.json({ success: true, summaryOnly: true, applications: [], summary });
     }
-    summary.ocrAnalytics.topFields = Object.entries(summary.ocrAnalytics.fieldCorrectionCounts)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([field, count]) => ({ field, count }));
 
     let filtered = allApps;
     if (statusFilter === 'submitted_no_gid') filtered = filtered.filter((a) => a.queueStatus === 'submitted' && !String(a.govFamilyId || '').trim());

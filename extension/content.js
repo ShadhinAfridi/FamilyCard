@@ -15105,6 +15105,9 @@
       bar.classList.toggle('collapsed', extTopQueueCollapsed);
       localStorage.setItem('fc_top_queue_collapsed', extTopQueueCollapsed ? '1' : '0');
       bar.querySelector('#fc-etq-toggle').textContent = extTopQueueCollapsed ? '◀ খুলুন' : '▶ ছোট';
+      if (!extTopQueueCollapsed && (!extQueueFullFetchedAtMs || (Date.now() - extQueueFullFetchedAtMs) > 120000)) {
+        fetchExtTopQueueApplications(false, { wantList: true });
+      }
     });
     bar.querySelector('#fc-etq-refresh').addEventListener('click', () => fetchExtTopQueueApplications(true));
     bar.querySelector('#fc-etq-search').addEventListener('input', (e) => {
@@ -15272,14 +15275,23 @@
     }
   }
 
-  async function fetchExtTopQueueApplications(forceRefresh = false) {
+  let extQueueLastFetchedAtMs = 0;
+  let extQueueFullFetchedAtMs = 0;
+  async function fetchExtTopQueueApplications(forceRefresh = false, opts = {}) {
     if (document.hidden && !forceRefresh) return;
     if (isExtApiPausedForRoom(roomCode, forceRefresh)) return;
+    const nowMs = Date.now();
+    const wantList = Boolean(opts?.wantList || forceRefresh || !extTopQueueCollapsed);
+    if (!forceRefresh && !wantList && extQueueLastFetchedAtMs > 0 && (nowMs - extQueueLastFetchedAtMs) < 120000) return;
+    if (!forceRefresh && wantList && extQueueFullFetchedAtMs > 0 && (nowMs - extQueueFullFetchedAtMs) < 60000) return;
     flushExtPendingSubmittedApps().catch(() => {});
     const mySeq = ++extQueueFetchSeq;
     const targetRoom = roomCode;
-    // Always pass lite=1 on queue list polls to stay well under Cloudflare Free 10ms CPU limit
-    const res = await callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=500&lite=1`);
+    // Smart on-demand fetch: collapsed tray fetches tiny summaryOnly=1 badge counts; expanded tray fetches lite list
+    const qs = wantList
+      ? `?room=${encodeURIComponent(targetRoom)}&limit=150&lite=1`
+      : `?room=${encodeURIComponent(targetRoom)}&summaryOnly=1`;
+    const res = await callExtAppsApi(qs);
     if (mySeq !== extQueueFetchSeq || targetRoom !== roomCode) return;
     if (res && (res.status === 401 || res.status === 403)) {
       extApiAuthBlockedRoom = normalizeRoomCode(targetRoom);
@@ -15313,8 +15325,12 @@
 
     if (res && res.ok && res.json && Array.isArray(res.json.applications)) {
       extApiAuthBlockedRoom = '';
-      extTopQueueApps = res.json.applications;
-      extTopQueueSummary = res.json.summary || null;
+      extQueueLastFetchedAtMs = Date.now();
+      if (!res.json.summaryOnly) {
+        extQueueFullFetchedAtMs = extQueueLastFetchedAtMs;
+        extTopQueueApps = res.json.applications;
+      }
+      if (res.json.summary) extTopQueueSummary = res.json.summary;
       reconcile(extTopQueueApps);
       renderExtTopQueueBar();
       if (typeof markExtPortalTableIndexDirty === 'function') markExtPortalTableIndexDirty();
@@ -15866,6 +15882,79 @@
 
   let extPortalTableLastAttemptMs = 0;
   let extPortalTableFailCount = 0;
+  let extPortalQueriedDocs = new Map();
+  let extPortalPageDocsPromise = null;
+  let extPortalRoomTotalHint = 0;
+  let extPortalLastVisibleDocs = [];
+  let extPortalAutoPageLoad = (() => { try { return localStorage.getItem('fc_portal_tbl_auto_page') === '1'; } catch (_) { return false; } })();
+  const EXT_PORTAL_PAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+  function getExtUncachedPageDocs(visibleDocs = [], targetRoom = normalizeRoomCode(roomCode || 'FC-101')) {
+    const now = Date.now();
+    const fullFresh = extPortalAllAppsCache.room === targetRoom && extPortalAllAppsCache.fullRoom && (now - extPortalAllAppsCache.fetchedAtMs) < EXT_PORTAL_PAGE_CACHE_TTL_MS;
+    if (fullFresh) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of (visibleDocs || [])) {
+      const d = normalizeDigits(String(raw || '')).replace(/[^0-9]/g, '');
+      if (d.length < 6 || seen.has(d)) continue;
+      seen.add(d);
+      const ts = extPortalQueriedDocs.get(`${targetRoom}|${d}`) || 0;
+      if (!ts || (now - ts) > EXT_PORTAL_PAGE_CACHE_TTL_MS) out.push(d);
+    }
+    return out;
+  }
+
+  async function fetchExtPortalTablePageDocs(visibleDocs = [], opts = {}) {
+    const targetRoom = normalizeRoomCode(roomCode || 'FC-101');
+    if (typeof isExtRoomFeatureAuthorized === 'function' && !isExtRoomFeatureAuthorized(targetRoom)) return false;
+    if (document.hidden && !opts.force) return false;
+    if (isExtApiPausedForRoom(targetRoom, Boolean(opts.force))) return false;
+    const docsToQuery = opts.force
+      ? Array.from(new Set((visibleDocs || []).map((x) => normalizeDigits(String(x || '')).replace(/[^0-9]/g, '')).filter((x) => x.length >= 6))).slice(0, 60)
+      : getExtUncachedPageDocs(visibleDocs, targetRoom).slice(0, 60);
+    if (!docsToQuery.length) return false;
+    if (extPortalPageDocsPromise) return extPortalPageDocsPromise;
+
+    extPortalPageDocsPromise = (async () => {
+      try {
+        const r = await callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&docs=${encodeURIComponent(docsToQuery.join(','))}&lite=1&skipSummary=1`);
+        if (!r) { extApiQuotaBackoffUntilMs = Date.now() + 60000; return false; }
+        if (r.status === 401 || r.status === 403) {
+          extApiAuthBlockedRoom = targetRoom;
+          if (typeof syncExtUnauthorizedUiVisibility === 'function') syncExtUnauthorizedUiVisibility();
+          enhanceExtPortalApplicationsTable(true, { skipFetch: true });
+          return false;
+        }
+        if (r.status === 405 || r.status === 429) { extApiQuotaBackoffUntilMs = Date.now() + 60000; return false; }
+        if (r.ok && r.json && Array.isArray(r.json.applications)) {
+          const nowTs = Date.now();
+          if (extPortalAllAppsCache.room !== targetRoom) {
+            extPortalAllAppsCache = { apps: [], room: targetRoom, fetchedAtMs: 0, fullRoom: false };
+          }
+          const byId = new Map((extPortalAllAppsCache.apps || []).map((a) => [a.appId, a]));
+          for (const app of r.json.applications) {
+            if (app && app.appId) byId.set(app.appId, app);
+          }
+          extPortalAllAppsCache.apps = Array.from(byId.values());
+          extPortalAllAppsCache.room = targetRoom;
+          if (Number(r.json.roomTotal) > 0) extPortalRoomTotalHint = Number(r.json.roomTotal);
+          for (const d of docsToQuery) extPortalQueriedDocs.set(`${targetRoom}|${d}`, nowTs);
+          extApiAuthBlockedRoom = '';
+          extPortalTableFailCount = 0;
+          markExtPortalTableIndexDirty();
+          enhanceExtPortalApplicationsTable(true, { skipFetch: true });
+          return true;
+        }
+        return false;
+      } catch (_) {
+        return false;
+      } finally {
+        extPortalPageDocsPromise = null;
+      }
+    })();
+    return extPortalPageDocsPromise;
+  }
 
   async function fetchExtPortalTableServerData(forceRefresh = false) {
     const targetRoom = normalizeRoomCode(roomCode || 'FC-101');
@@ -15873,8 +15962,8 @@
     if (document.hidden && !forceRefresh) return;
     if (isExtApiPausedForRoom(targetRoom, forceRefresh)) return;
     const now = Date.now();
-    // Portal Table now uses only /api/v2/applications?lite=1 (already includes village & GPS coords) — skipping /api/houses cuts requests in HALF
-    const appsFresh = !forceRefresh && extPortalAllAppsCache.room === targetRoom && (now - extPortalAllAppsCache.fetchedAtMs) < 90000;
+    // Full-room fetch (only used for CSV Export / 18+ Not-Submitted / explicit Full Refresh) — 5-minute smart cache
+    const appsFresh = !forceRefresh && extPortalAllAppsCache.room === targetRoom && extPortalAllAppsCache.fullRoom && (now - extPortalAllAppsCache.fetchedAtMs) < EXT_PORTAL_PAGE_CACHE_TTL_MS;
     if (appsFresh) return;
     if (!forceRefresh && extPortalTableLastAttemptMs > 0) {
       const cooldownMs = extPortalTableFailCount > 0
@@ -15893,7 +15982,7 @@
         const jobs = [];
         if (!appsFresh) {
           jobs.push(
-            callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=2000&lite=1`).then((r) => {
+            callExtAppsApi(`?room=${encodeURIComponent(targetRoom)}&limit=2000&lite=1&skipSummary=1`).then((r) => {
               if (!r) { sawQuotaOrHardFail = true; return; }
               if (r.status === 401 || r.status === 403) { sawAuthError = true; return; }
               if (r.status === 405 || r.status === 429) { sawQuotaOrHardFail = true; return; }
@@ -15901,8 +15990,10 @@
                 extPortalAllAppsCache = {
                   apps: r.json.applications,
                   room: targetRoom,
-                  fetchedAtMs: Date.now()
+                  fetchedAtMs: Date.now(),
+                  fullRoom: true
                 };
+                extPortalRoomTotalHint = r.json.applications.length;
                 markExtPortalTableIndexDirty();
                 updatedAny = true;
               } else {
@@ -16214,9 +16305,7 @@
     if (!ctx || !ctx.tableEl) return false;
     ensureExtPortalTableStyles();
     extPortalLastCtx = ctx;
-    if (!opts || !opts.skipFetch) {
-      fetchExtPortalTableServerData(false).catch(() => {});
-    }
+    // Page-observed & on-demand: NEVER auto-fetch full 2000-app DB on page open.
 
     const { tableEl, wrapEl, listType } = ctx;
     const ths = Array.from(tableEl.querySelectorAll('thead tr th')).filter((th) => !th.hasAttribute('data-fc-tbl-col'));
@@ -16385,6 +16474,16 @@
     }
 
     extPortalLastRows = rowsSnap;
+    const extVisibleDocs = [];
+    for (const rItem of rowsSnap) {
+      if (rItem?.docNumber) extVisibleDocs.push(rItem.docNumber);
+      if (rItem?.portalId) extVisibleDocs.push(rItem.portalId);
+    }
+    extPortalLastVisibleDocs = extVisibleDocs;
+    const extUncachedDocs = getExtUncachedPageDocs(extVisibleDocs, normalizeRoomCode(roomCode || 'FC-101'));
+    if ((!opts || !opts.skipFetch) && extPortalAutoPageLoad && extUncachedDocs.length > 0) {
+      fetchExtPortalTablePageDocs(extUncachedDocs, { force: false }).catch(() => {});
+    }
 
     if (!tableEl.dataset.fcExtTblDelegated) {
       tableEl.dataset.fcExtTblDelegated = '1';
@@ -16420,7 +16519,32 @@
         const ba = e.target.closest('[data-fc-ext-bar]');
         if (!ba) return;
         const act = ba.getAttribute('data-fc-ext-bar');
-        if (act === 'refresh') { resetExtApiCircuitBreaker(); showToast('🔄 সার্ভার রিফ্রেশ হচ্ছে...'); fetchExtPortalTableServerData(true); fetchExtTopQueueApplications(true); }
+        if (act === 'load_page') {
+          resetExtApiCircuitBreaker();
+          const docs = extPortalLastVisibleDocs || [];
+          if (!docs.length) { showToast('⚠️ এই পেজে কোনো NID/আইডি পাওয়া যায়নি।'); return; }
+          showToast(`📡 এই পেজের ${toBnDigits(docs.length)}টি আইডি লোড হচ্ছে...`);
+          fetchExtPortalTablePageDocs(docs, { force: false }).then((didFetch) => {
+            if (!didFetch) showToast('✅ এই পেজের সব তথ্য স্মার্ট ক্যাশে আছে!');
+          });
+        } else if (act === 'toggle_auto_page') {
+          extPortalAutoPageLoad = !extPortalAutoPageLoad;
+          try { localStorage.setItem('fc_portal_tbl_auto_page', extPortalAutoPageLoad ? '1' : '0'); } catch (_) {}
+          showToast(extPortalAutoPageLoad
+            ? '⚡ অটো-পেজ চালু — পেজ পাল্টালে শুধু ঐ পেজের সারি লোড হবে!'
+            : '🛑 অটো-পেজ বন্ধ — শুধু "📡 পেজ লোড" চাপলেই Worker কল হবে!');
+          enhanceExtPortalApplicationsTable(true, { skipFetch: !extPortalAutoPageLoad });
+        } else if (act === 'refresh') {
+          resetExtApiCircuitBreaker();
+          const docs = extPortalLastVisibleDocs || [];
+          if (docs.length) {
+            showToast(`🔄 এই পেজের ${toBnDigits(docs.length)}টি সারি রিফ্রেশ হচ্ছে...`);
+            fetchExtPortalTablePageDocs(docs, { force: true });
+          } else {
+            showToast('🔄 সার্ভার রিফ্রেশ হচ্ছে...');
+            fetchExtPortalTableServerData(true);
+          }
+        }
         else if (act === 'sync_all') {
           const targets = extPortalLastRows.filter((x) => x.app && (x.needsSubSync || x.needsGidLink));
           let ok = 0;
@@ -16436,7 +16560,8 @@
         }
       });
     }
-    const barSig = `${listType}|${totalRows}|${matchedRows}|${locRows}|${unsyncedRows}|${index.totalApps}|${index.totalHouses}|${extPortalTableFilter}|${roomCode}`;
+    const extTotalSrv = Math.max(index.totalApps, extPortalRoomTotalHint || 0);
+    const barSig = `${listType}|${totalRows}|${matchedRows}|${locRows}|${unsyncedRows}|${extTotalSrv}|${index.totalHouses}|${extPortalTableFilter}|${roomCode}|${extUncachedDocs.length}|${extPortalAutoPageLoad ? 1 : 0}`;
     if (bar.dataset.fcBarSig !== barSig) {
       bar.dataset.fcBarSig = barSig;
       const fs = [
@@ -16450,14 +16575,17 @@
       bar.innerHTML = `
         <div class="fc-ext-tbl-stats">
           <strong style="color:#0c4a6e;">📡 আমার সার্ভার (${escapeHtml(roomCode)})</strong>
-          <span class="fc-ext-tbl-chip ok">📋 সার্ভার: ${toBnDigits(index.totalApps)}</span>
+          <span class="fc-ext-tbl-chip ok">📋 সার্ভার: ${toBnDigits(extTotalSrv)}</span>
           <span class="fc-ext-tbl-chip loc">📍 ম্যাপ: ${toBnDigits(index.totalHouses)}</span>
           <span class="fc-ext-tbl-chip">ম্যাচ: ${toBnDigits(matchedRows)}/${toBnDigits(totalRows)}</span>
+          ${extUncachedDocs.length > 0 ? `<span class="fc-ext-tbl-chip warn">⏳ পেজ বাকি: ${toBnDigits(extUncachedDocs.length)}</span>` : '<span class="fc-ext-tbl-chip ok">⚡ পেজ ক্যাশড</span>'}
         </div>
         <div class="fc-ext-tbl-fbar">
           ${fs.map(([k, l]) => `<button type="button" class="fc-ext-tbl-fbtn ${extPortalTableFilter === k ? 'active' : ''}" data-fc-ext-filter="${k}">${l}</button>`).join('')}
+          <button type="button" class="fc-ext-tbl-fbtn action" data-fc-ext-bar="load_page">${extUncachedDocs.length > 0 ? `📡 পেজ লোড (${toBnDigits(extUncachedDocs.length)})` : '✅ পেজ লোডকৃত'}</button>
+          <button type="button" class="fc-ext-tbl-fbtn ${extPortalAutoPageLoad ? 'active' : ''}" data-fc-ext-bar="toggle_auto_page">⚡ অটো-পেজ: ${extPortalAutoPageLoad ? 'চালু' : 'বন্ধ'}</button>
           ${unsyncedRows > 0 ? `<button type="button" class="fc-ext-tbl-fbtn sync-all" data-fc-ext-bar="sync_all">⚡ সব সিঙ্ক (${toBnDigits(unsyncedRows)})</button>` : ''}
-          <button type="button" class="fc-ext-tbl-fbtn action" data-fc-ext-bar="refresh">🔄 রিফ্রেশ</button>
+          <button type="button" class="fc-ext-tbl-fbtn action" data-fc-ext-bar="refresh">🔄 পেজ রিফ্রেশ</button>
           <button type="button" class="fc-ext-tbl-fbtn sync-all" data-fc-ext-bar="not_submitted_18">⏳ জমা বাকি (১৮+)</button>
           <button type="button" class="fc-ext-tbl-fbtn" data-fc-ext-bar="csv">📥 CSV এক্সপোর্ট</button>
         </div>
@@ -17213,13 +17341,15 @@
   // Boot Extension Top Queue Tray AFTER all Portal Table / Export / 18+ / Not-Listed declarations (zero TDZ)
   injectExtTopQueueBar();
   renderExtTopQueueBar();
-  fetchExtTopQueueApplications(true);
-  setInterval(() => fetchExtTopQueueApplications(false), 60000);
+  fetchExtTopQueueApplications(false);
+  setInterval(() => {
+    if (!extTopQueueCollapsed) fetchExtTopQueueApplications(false);
+  }, 60000);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !isExtApiPausedForRoom(roomCode, false)) fetchExtTopQueueApplications(true);
+    if (!document.hidden && !extTopQueueCollapsed && !isExtApiPausedForRoom(roomCode, false)) fetchExtTopQueueApplications(false);
   });
   window.addEventListener('online', () => {
-    flushExtPendingSubmittedApps().then(() => fetchExtTopQueueApplications(true));
+    flushExtPendingSubmittedApps().then(() => { if (!extTopQueueCollapsed) fetchExtTopQueueApplications(false); });
   });
 
   // Auto-fill Step 1/2 and Sections 3-11 safely with debounced MutationObserver

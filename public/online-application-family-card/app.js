@@ -6134,8 +6134,34 @@
     listEl.querySelector('[data-queue-action="retry"]')?.addEventListener('click', () => loadQueueList(true));
   }
 
+  const cloneQueuePageCache = new Map();
+  const CLONE_QUEUE_PAGE_CACHE_TTL_MS = 90 * 1000;
+  let cloneQueueBadgeFetchedAtMs = 0;
+
+  async function loadQueueSummaryBadgeOnly(force = false) {
+    if (navigator.onLine === false) return;
+    const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
+    if (isCloneApiPausedForRoom(room, force)) return;
+    if (!force && cloneQueueBadgeFetchedAtMs > 0 && (Date.now() - cloneQueueBadgeFetchedAtMs) < 120000) return;
+    try {
+      const { ok, json } = await apiFetchJson(`/api/applications?room=${encodeURIComponent(room)}&summaryOnly=1`);
+      if (ok && json?.success && json.summary) {
+        cloneQueueBadgeFetchedAtMs = Date.now();
+        queueSummaryMeta = json.summary;
+        const activeCount = Number((json.summary.queued || 0) + (json.summary.needs_fix || 0) + (json.summary.in_progress || 0));
+        if ($('oaQueueCountBadge')) $('oaQueueCountBadge').textContent = toBnDigits(activeCount);
+      }
+    } catch (_) {}
+  }
+
   async function loadQueueList(force = false) {
     const isPanelOpen = Boolean($('oaQueuePanel') && $('oaQueuePanel').style.display !== 'none');
+    if (!isPanelOpen && !force) return;
+    if (!isPanelOpen && force) {
+      cloneQueuePageCache.clear();
+      await loadQueueSummaryBadgeOnly(false);
+      return;
+    }
     if (navigator.onLine === false) {
       if (force && isPanelOpen && queueItemsCache.length === 0) {
         renderQueueStatusMessage('📴 ইন্টারনেট সংযোগ নেই — অফলাইন থাকায় সার্ভারের কিউ লোড করা যাচ্ছে না।', 'warn');
@@ -6155,6 +6181,21 @@
       }
       return;
     }
+    const room = normalizeRoomCode($('oaRoomCode').value || 'FC-101');
+    const curPage = Math.max(1, activeQueuePage || 1);
+    const cacheKey = `${room}|${activeQueueFilter || 'all'}|${curPage}|${activeQueuePageSize || 25}|${activeQueueDateFilter || ''}|${activeQueueSearch || ''}`;
+    if (force) {
+      cloneQueuePageCache.clear();
+    } else {
+      const hit = cloneQueuePageCache.get(cacheKey);
+      if (hit && (Date.now() - hit.atMs) < CLONE_QUEUE_PAGE_CACHE_TTL_MS) {
+        queueItemsCache = hit.applications;
+        if (hit.summary) queueSummaryMeta = hit.summary;
+        if (hit.pagination) queuePaginationMeta = hit.pagination;
+        renderQueueList();
+        return;
+      }
+    }
     if (isLoadingQueue && !force) return;
     isLoadingQueue = true;
     const mySeq = ++queueLoadSeq;
@@ -6162,15 +6203,15 @@
       renderQueueStatusMessage('⏳ সার্ভার থেকে কাজের তালিকা ও কিউ লোড হচ্ছে...', 'info');
     }
     try {
-      const room = normalizeRoomCode($('oaRoomCode').value || 'FC-101');
       const qs = new URLSearchParams({
         room,
         status: activeQueueFilter || 'all',
-        page: String(Math.max(1, activeQueuePage || 1)),
+        page: String(curPage),
         limit: String(activeQueuePageSize || 25)
       });
       if (activeQueueDateFilter) qs.set('date', activeQueueDateFilter);
       if (activeQueueSearch) qs.set('q', activeQueueSearch);
+      if (curPage > 1 && queueSummaryMeta) qs.set('skipSummary', '1');
       const { ok, status, json } = await apiFetchJson(`/api/applications?${qs.toString()}&lite=1`);
       if (mySeq !== queueLoadSeq) return;
       if (!ok || !json?.success) {
@@ -6186,7 +6227,9 @@
         return;
       }
       queueItemsCache = Array.isArray(json.applications) ? json.applications : [];
-      queueSummaryMeta = json.summary || null;
+      if (json.summary && !(curPage > 1 && queueSummaryMeta && !json.summary.total)) {
+        queueSummaryMeta = json.summary;
+      }
       if (json.pagination && typeof json.pagination === 'object') {
         queuePaginationMeta = json.pagination;
         activeQueuePage = Number(json.pagination.page || activeQueuePage || 1);
@@ -6200,6 +6243,13 @@
           hasNext: false
         };
       }
+      cloneQueuePageCache.set(cacheKey, {
+        atMs: Date.now(),
+        applications: queueItemsCache,
+        summary: queueSummaryMeta,
+        pagination: queuePaginationMeta
+      });
+      cloneQueueBadgeFetchedAtMs = Date.now();
       try {
         const hashes = Array.isArray(json?.summary?.submittedGovDocHashes)
           ? json.summary.submittedGovDocHashes
@@ -6511,7 +6561,7 @@
     if (document.hidden || navigator.onLine === false) return;
     const room = normalizeRoomCode($('oaRoomCode')?.value || 'FC-101');
     if (isCloneApiPausedForRoom(room, false)) return;
-    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 50000) return;
+    if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 120000) return;
     try {
       const colName = ($('oaCollectorName')?.value || '').trim() || 'সহকারী';
       const { ok, json } = await apiFetchJson(
@@ -7951,7 +8001,7 @@
       const p = $('oaQueuePanel');
       const show = p.style.display === 'none';
       p.style.display = show ? 'block' : 'none';
-      if (show) loadQueueList(true);
+      if (show) loadQueueList(false);
     });
     $('btnRefreshQueue').addEventListener('click', () => loadQueueList(true));
     $('oaQueueList').addEventListener('click', (e) => {
@@ -8010,13 +8060,15 @@
       };
     }
     if (!isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', false)) {
-      refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+      refreshCloneBlockedCollectors().then(() => loadQueueSummaryBadgeOnly(false));
     }
     connectCloneEventStream(true);
     setInterval(() => pollCloneRoomMetaFallback(), 45000);
     setInterval(() => {
       if (document.hidden || navigator.onLine === false) return;
-      if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 50000) return;
+      const qpOpen = Boolean($('oaQueuePanel') && $('oaQueuePanel').style.display !== 'none');
+      if (!qpOpen) return;
+      if (cloneEventSource && cloneEventSource.readyState === 1 && (Date.now() - cloneSseLastAtMs) < 120000) return;
       loadQueueList(false);
     }, 60000);
     document.addEventListener('visibilitychange', () => {
@@ -8027,8 +8079,9 @@
       } else {
         flushPendingCloneSurveyTimers();
         connectCloneEventStream(true);
-        if (!isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', false)) {
-          refreshCloneBlockedCollectors().then(() => loadQueueList(true));
+        const qpOpen = Boolean($('oaQueuePanel') && $('oaQueuePanel').style.display !== 'none');
+        if (qpOpen && !isCloneApiPausedForRoom($('oaRoomCode')?.value || 'FC-101', false)) {
+          loadQueueList(false);
         }
       }
     });

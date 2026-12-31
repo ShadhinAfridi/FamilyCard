@@ -4639,7 +4639,9 @@ test('Sajib-side address defaults (Pangsha/Kalimohar/Ward 07/Basakushtia), zero 
   for (const id of ['s4Upazila', 's4PermUpazila']) assert.match(oaHtml, new RegExp(`id="${id}" value="পাংশা"`));
   for (const id of ['s4SubLocation', 's4PermSubLocation']) assert.match(oaHtml, new RegExp(`id="${id}" value="ইউনিয়ন"`));
   for (const id of ['s4Union', 's4PermUnion']) assert.match(oaHtml, new RegExp(`id="${id}" value="কলিমহর"`));
-  for (const id of ['s4Ward', 's4PermWard']) assert.match(oaHtml, new RegExp(`id="${id}" value="ওয়ার্ড নং ০৭"`));
+  for (const id of ['s4Ward', 's4PermWard']) {
+    assert.match(oaHtml, new RegExp(`<select id="${id}"[^>]*>[\\s\\S]*?<option value="ওয়ার্ড নং ০১">ওয়ার্ড নং ০১</option>[\\s\\S]*?<option value="ওয়ার্ড নং ০৭" selected>ওয়ার্ড নং ০৭</option>[\\s\\S]*?<option value="ওয়ার্ড নং ০৯">ওয়ার্ড নং ০৯</option>`));
+  }
   for (const id of ['s4Postcode', 's4PermPostcode']) assert.match(oaHtml, new RegExp(`id="${id}" value="7721"`));
   assert.match(oaHtml, /<select id="s4Village" required>[\s\S]*?<option value="বসাকুষ্টিয়া">/);
   assert.match(oaHtml, /id="s4PermVillage" value="বসাকুষ্টিয়া"/);
@@ -4734,25 +4736,28 @@ test('Clone App exposes applicant edits and only the village address field while
   }
   assert.doesNotMatch(oaHtml, /s4ProfileSelect|btnAddrProf/);
   const step4Chunk = oaHtml.slice(oaHtml.indexOf('data-step="4"'), oaHtml.indexOf('data-step="5"'));
+  assert.match(step4Chunk, /<select id="s4Ward" required>/);
+  assert.doesNotMatch(step4Chunk, /id="s4Ward"[^>]*readonly/);
   assert.match(step4Chunk, /<select id="s4Village"[^>]*>/);
   assert.doesNotMatch(step4Chunk, /id="s4Village"[^>]*readonly/);
-  for (const villageControl of ['btnToggleVillageLock', 'villageLockStatus', 'newVillageName', 'btnAddVillage', 'villageListChips']) {
-    assert.match(step4Chunk, new RegExp(`id="${villageControl}"`));
+  for (const addrControl of ['btnToggleAddressLock', 'addressLockStatus', 'wardQuickChips', 'btnToggleWardLock', 'wardLockStatus', 'btnToggleVillageLock', 'villageLockStatus', 'newVillageName', 'btnAddVillage', 'villageListChips', 's4FullAddressDetails']) {
+    assert.match(step4Chunk, new RegExp(`id="${addrControl}"`));
   }
+  assert.match(oaApp, /function getCloneWardConfig\(/);
+  assert.match(oaApp, /function toggleCloneWardLock\(/);
+  assert.match(oaApp, /function getCloneAddressLockConfig\(/);
+  assert.match(oaApp, /function toggleCloneAddressLock\(/);
   assert.match(oaApp, /function getCloneVillageConfig\(/);
   assert.match(oaApp, /function addCloneVillage\(/);
   assert.match(oaApp, /function removeCloneVillage\(/);
   assert.match(oaApp, /function toggleCloneVillageLock\(/);
-  assert.match(step4Chunk, /<div class="oa-row-3" style="display:none;">[\s\S]*id="s4Division"/);
-  assert.match(step4Chunk, /<div class="oa-row-3" style="display:none;">[\s\S]*id="s4Upazila"/);
-  assert.match(step4Chunk, /class="oa-field" style="display:none;">\s*<label for="s4Ward"/);
-  assert.match(step4Chunk, /class="oa-field" style="display:none;">\s*<label for="s4Postcode"/);
-  for (const hiddenId of ['s4Division', 's4District', 's4AreaType', 's4Upazila', 's4SubLocation', 's4Union', 's4Ward', 's4Postcode', 's4PermDivision', 's4PermDistrict', 's4PermAreaType', 's4PermUpazila', 's4PermSubLocation', 's4PermUnion', 's4PermWard', 's4PermPostcode', 's4PermVillage']) {
-    assert.match(step4Chunk, new RegExp(`id="${hiddenId}"[^>]*readonly`), `${hiddenId} must remain locked`);
+  for (const unlockedId of ['s4Division', 's4District', 's4AreaType', 's4Upazila', 's4SubLocation', 's4Union', 's4Ward', 's4Postcode', 's4PermDivision', 's4PermDistrict', 's4PermAreaType', 's4PermUpazila', 's4PermSubLocation', 's4PermUnion', 's4PermWard', 's4PermPostcode', 's4PermVillage']) {
+    assert.doesNotMatch(step4Chunk, new RegExp(`id="${unlockedId}"[^>]*readonly`), `${unlockedId} must be unlocked for operator selection`);
   }
-  assert.match(step4Chunk, /id="s4PermSame" checked disabled/);
-  assert.match(step4Chunk, /id="s4PermBox" style="display:none;"/);
-  assert.match(oaApp, /dst\.readOnly = true;/);
+  assert.match(step4Chunk, /id="s4PermSame" checked>/);
+  assert.doesNotMatch(step4Chunk, /id="s4PermSame"[^>]*disabled/);
+  assert.match(step4Chunk, /id="s4PermBox" style="display:none;/);
+  assert.match(oaApp, /dst\.readOnly = same;/);
   for (const payloadValue of [
     "division: $('s4Division').value.trim()",
     "district: $('s4District').value.trim()",
@@ -4913,6 +4918,309 @@ test('Clone App village list supports persistent selection, add/remove, and a lo
   sandbox.removeCloneVillage('চর নতুনপাড়া');
   assert.equal(villageSelect.value, 'বসাকুষ্টিয়া');
   assert.equal(storage.get('fc_default_village'), 'বসাকুষ্টিয়া');
+});
+
+test('Clone App unlocks Wards 1-9 & full address editing with independent Ward Lock and Full Address+Ward Lock', () => {
+  const src = readRepoFile('public/online-application-family-card/app.js');
+  const code = extractDeclCode(src, [
+    'WARD_OPTIONS_1_TO_9',
+    'normalizeWardOptionValue',
+    'SAJIB_DEFAULT_ADDRESS',
+    'STORAGE_KEYS',
+    'getCloneAddressLockConfig',
+    'getCloneWardConfig',
+    'renderCloneWardControls',
+    'persistCloneWardConfig',
+    'setCloneWardValue',
+    'toggleCloneWardLock',
+    'renderCloneAddressLockControls',
+    'toggleCloneAddressLock',
+    'getCloneVillageConfig',
+    'renderCloneVillageControls',
+    'persistCloneVillageConfig',
+    'setCloneVillageValue',
+    'getOaCustomDefaults',
+    'applyDefaultSajibAddressToForm',
+  ], 'script');
+
+  const storage = new Map();
+  const makeField = (val = '') => ({ value: val, disabled: false, readOnly: false, style: {}, innerHTML: '', options: [], setAttribute() {} });
+  const elements = {
+    s4Division: makeField('ঢাকা'),
+    s4District: makeField('রাজবাড়ী'),
+    s4AreaType: makeField('উপজেলা'),
+    s4Upazila: makeField('পাংশা'),
+    s4SubLocation: makeField('ইউনিয়ন'),
+    s4Union: makeField('কলিমহর'),
+    s4Ward: makeField('ওয়ার্ড নং ০৭'),
+    s4Postcode: makeField('7721'),
+    s4Village: makeField('বসাকুষ্টিয়া'),
+    s4PermSame: { checked: true },
+    s4PermDivision: makeField('ঢাকা'),
+    s4PermDistrict: makeField('রাজবাড়ী'),
+    s4PermAreaType: makeField('উপজেলা'),
+    s4PermUpazila: makeField('পাংশা'),
+    s4PermSubLocation: makeField('ইউনিয়ন'),
+    s4PermUnion: makeField('কলিমহর'),
+    s4PermWard: makeField('ওয়ার্ড নং ০৭'),
+    s4PermPostcode: makeField('7721'),
+    s4PermVillage: makeField('বসাকুষ্টিয়া'),
+    wardQuickChips: { innerHTML: '' },
+    btnToggleWardLock: { textContent: '', setAttribute() {} },
+    wardLockStatus: { textContent: '' },
+    btnToggleAddressLock: { textContent: '', setAttribute() {}, closest: () => ({ classList: { toggle() {} } }) },
+    addressLockStatus: { textContent: '' },
+    btnToggleVillageLock: { textContent: '', setAttribute() {} },
+    villageLockStatus: { textContent: '' },
+    villageListChips: { innerHTML: '' }
+  };
+  const sandbox = createSandbox({
+    localStorage: {
+      getItem: (key) => storage.has(key) ? storage.get(key) : null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: (key) => storage.delete(key)
+    },
+    document: { createElement: () => ({ value: '', textContent: '' }) },
+    $: (id) => elements[id] || null,
+    escapeHtml: (value) => String(value),
+    showBanner() {},
+    updatePermAddressVisibility() {},
+    collectFormPayload() {}
+  });
+  vm.runInContext(code, sandbox, { filename: 'clone-ward-lock.js' });
+
+  // 1. All 9 wards normalized and rendered cleanly
+  assert.equal(sandbox.WARD_OPTIONS_1_TO_9.length, 9);
+  assert.equal(sandbox.normalizeWardOptionValue('1'), 'ওয়ার্ড নং ০১');
+  assert.equal(sandbox.normalizeWardOptionValue('৯'), 'ওয়ার্ড নং ০৯');
+  assert.equal(sandbox.normalizeWardOptionValue('ওয়ার্ড নং ০৪'), 'ওয়ার্ড নং ০৪');
+
+  // 2. Select Ward 3 and lock ONLY ward
+  sandbox.setCloneWardValue('ওয়ার্ড নং ০৩');
+  assert.equal(elements.s4Ward.value, 'ওয়ার্ড নং ০৩');
+  assert.match(elements.s4Ward.innerHTML, /ওয়ার্ড নং ০১/);
+  assert.match(elements.s4Ward.innerHTML, /ওয়ার্ড নং ০৯/);
+  sandbox.toggleCloneWardLock();
+  assert.equal(elements.s4Ward.disabled, true);
+  assert.equal(storage.get('fc_oa_ward_locked'), 'true');
+  assert.equal(storage.get('fc_oa_locked_ward'), 'ওয়ার্ড নং ০৩');
+
+  // New application reset must keep locked Ward 3 while village remains unlocked
+  elements.s4Ward.value = 'ওয়ার্ড নং ০৭';
+  sandbox.applyDefaultSajibAddressToForm(true);
+  assert.equal(elements.s4Ward.value, 'ওয়ার্ড নং ০৩');
+  assert.equal(elements.s4PermWard.value, 'ওয়ার্ড নং ০৩');
+  assert.equal(elements.s4Village.disabled, false);
+
+  // Unlock ward
+  sandbox.toggleCloneWardLock();
+  assert.equal(elements.s4Ward.disabled, false);
+
+  // 3. Full Address + Ward Lock locks custom union, postcode, village, and ward 9 together
+  elements.s4Union.value = 'হাবাসপুর';
+  elements.s4Postcode.value = '7720';
+  elements.s4Ward.value = 'ওয়ার্ড নং ০৯';
+  elements.s4Village.value = 'চর হাবাসপুর';
+  sandbox.toggleCloneAddressLock();
+  assert.equal(storage.get('fc_oa_address_locked'), 'true');
+  assert.equal(elements.s4Ward.disabled, true);
+  assert.equal(elements.s4Village.disabled, true);
+  assert.equal(elements.s4Union.readOnly, true);
+  assert.equal(elements.s4Postcode.readOnly, true);
+
+  // Resetting form restores the full locked address with ward 9
+  elements.s4Union.value = 'কলিমহর';
+  elements.s4Ward.value = 'ওয়ার্ড নং ০১';
+  elements.s4Village.value = 'বসাকুষ্টিয়া';
+  sandbox.applyDefaultSajibAddressToForm(true);
+  assert.equal(elements.s4Union.value, 'হাবাসপুর');
+  assert.equal(elements.s4Ward.value, 'ওয়ার্ড নং ০৯');
+  assert.equal(elements.s4Village.value, 'চর হাবাসপুর');
+  assert.equal(elements.s4Postcode.value, '7720');
+
+  // Unlock full address restores editability
+  sandbox.toggleCloneAddressLock();
+  assert.equal(elements.s4Ward.disabled, false);
+  assert.equal(elements.s4Village.disabled, false);
+  assert.equal(elements.s4Union.readOnly, false);
+});
+
+test('Bookmarklet & Extension support Ward 1-9 selection, Ward Lock, Full Address+Ward Lock, and auto-sync unlocked portal Ward dropdowns', async () => {
+  for (const relPath of ['bookmarklet/bookmarklet.js', 'extension/content.js']) {
+    const src = readRepoFile(relPath);
+    assert.match(src, /id="fc-s4-ward-sel"/, `${relPath} must expose Ward 1-9 select in Step 4 toolbar`);
+    assert.match(src, /data-s4-act="toggle-ward-lock"/, `${relPath} must expose Ward Lock action in Step 4 toolbar`);
+    assert.match(src, /data-s4-act="toggle-addr-lock"/, `${relPath} must expose Address+Ward Lock action in Step 4 toolbar`);
+
+    const decls = [
+      'normalizeDigits',
+      'normalizeBn',
+      'toBnDigits',
+      'safeJsonParse',
+      'getSavedAddressConfig',
+      'saveAddressConfig',
+      'isPanelActiveVisible',
+      'isSection4PortalLoading',
+      'waitForSection4LoadingDone',
+      'buildAddressSelectCandidates',
+      'isNodeBetweenInOrder',
+      'getSection4AddressElements',
+      'isS4CheckboxChecked',
+      'setS4CheckboxState',
+      'syncAddressDropdownMap',
+      'syncCollectionAddressDropdowns',
+      'syncPermanentAddressFromCollection',
+      'inspectSection4Address',
+      'attachSection4EditGuard',
+      'handleSection4Address',
+    ];
+    const code = extractDeclCode(src, decls);
+    const storage = {};
+    const colVals = { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭' };
+    const permVals = { division: 'ঢাকা', district: 'রাজবাড়ী', areaType: 'উপজেলা', upazila: 'পাংশা', subLocation: 'ইউনিয়ন', union: 'কলিমহর', ward: 'ওয়ার্ড নং ০৭' };
+    let colPostVal = '7721';
+    let colVilVal = 'বসাকুষ্টিয়া';
+    let permPostVal = '7721';
+    let permVilVal = 'বসাকুষ্টিয়া';
+    let permChecked = true;
+
+    const chipCol = { textContent: 'ফ্যামিলি কার্ড তথ্য সংগ্রহের ঠিকানা', classList: { contains: (c) => c === 'v-chip' }, children: [] };
+    const chipPerm = { textContent: 'স্থায়ী ঠিকানা', classList: { contains: (c) => c === 'v-chip' }, children: [] };
+    const mkSel = (lbl, key, isPerm) => ({
+      children: [],
+      dataset: {},
+      classList: { contains: () => false },
+      addEventListener() {},
+      querySelector: (sel) => {
+        if (sel === 'label') return { textContent: lbl };
+        if (sel === '.v-select') return {};
+        if (sel === '.v-select__selection') {
+          const v = isPerm ? permVals[key] : colVals[key];
+          return v ? { textContent: v } : null;
+        }
+        return null;
+      }
+    });
+    const keys = ['division', 'district', 'areaType', 'upazila', 'subLocation', 'union', 'ward'];
+    const labels = { division: 'বিভাগ *', district: 'জেলা *', areaType: 'এলাকার ধরন *', upazila: 'উপজেলা *', subLocation: 'সাব লোকেশন *', union: 'ইউনিয়ন *', ward: 'ওয়ার্ড *' };
+    const colCols = keys.map((k) => mkSel(labels[k], k, false));
+    const permCols = keys.map((k) => mkSel(labels[k], k, true));
+    const colPostInp = { type: 'text', disabled: false, readOnly: false, dataset: {}, get value() { return colPostVal; }, set value(v) { colPostVal = v; }, addEventListener() {}, closest: (s) => (s.includes('.col') ? { querySelector: () => ({ textContent: 'পোস্ট কোড' }) } : null) };
+    const colVilInp = { type: 'text', disabled: false, readOnly: false, dataset: {}, get value() { return colVilVal; }, set value(v) { colVilVal = v; }, addEventListener() {}, closest: (s) => (s.includes('.col') ? { querySelector: () => ({ textContent: 'গ্রাম/বাড়ি নং *' }) } : null) };
+    const permPostInp = { type: 'number', disabled: false, readOnly: false, dataset: {}, get value() { return permPostVal; }, set value(v) { permPostVal = v; }, addEventListener() {}, closest: (s) => (s.includes('.col') ? { querySelector: () => ({ textContent: 'পোস্ট কোড' }) } : null) };
+    const permVilInp = { type: 'text', disabled: false, readOnly: false, dataset: {}, get value() { return permVilVal; }, set value(v) { permVilVal = v; }, addEventListener() {}, closest: (s) => (s.includes('.col') ? { querySelector: () => ({ textContent: 'গ্রাম/বাড়ি নং *' }) } : null) };
+    const permCb = {
+      type: 'checkbox',
+      get checked() { return permChecked; },
+      set checked(v) { permChecked = Boolean(v); },
+      getAttribute: (a) => (a === 'aria-checked' ? (permChecked ? 'true' : 'false') : null),
+      click() { permChecked = !permChecked; },
+      dispatchEvent() {},
+      addEventListener() {},
+      closest: () => null
+    };
+    const fakeTab2 = {
+      children: [chipCol, ...colCols, colPostInp, colVilInp, chipPerm, permCb, ...permCols, permPostInp, permVilInp],
+      dataset: {},
+      classList: { contains: () => true },
+      getAttribute: () => 'true',
+      style: {},
+      querySelectorAll: (sel) => {
+        if (sel.includes('.v-chip')) return [chipCol, chipPerm];
+        if (sel.includes('checkbox')) return [permCb];
+        if (sel.includes('input:not([type="hidden"])')) return [colPostInp, colVilInp, permCb, permPostInp, permVilInp];
+        if (sel.includes('.col')) return [...colCols, ...permCols];
+        return [];
+      },
+      querySelector: (sel) => (sel.includes('checkbox') ? permCb : null)
+    };
+
+    const ctx = createSandbox({
+      activeLockedApp: null,
+      lastAddressToolbarTab: null,
+      isSyncingSection4Dropdowns: false,
+      isHandlingSection4: false,
+      pendingSection4Force: false,
+      lastClickedS4DropdownSection: '',
+      injectSection4AddressToolbar: () => {},
+      updateSummaryBadge: () => {},
+      updateVillageSelectDropdown: () => {},
+      updateModalVillageSelect: () => {},
+      savedVillageList: [],
+      savedDefaultVillage: '',
+      savedPostcode: '7721',
+      inputPostcode: null,
+      selectVillage: null,
+      isElementVisible: () => true,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+      localStorage: {
+        getItem: (k) => (k in storage ? storage[k] : null),
+        setItem: (k, v) => { storage[k] = String(v); },
+        removeItem: (k) => { delete storage[k]; }
+      },
+      document: {
+        body: { children: [fakeTab2] },
+        activeElement: null,
+        getElementById: () => null,
+        querySelector: (sel) => (sel.includes('"2"') ? fakeTab2 : null),
+        querySelectorAll: () => []
+      },
+      setReactiveValue: (el, v) => { el.value = v; return true; },
+      selectSingleVuetifyOption: async (col, cands) => {
+        const ci = colCols.indexOf(col);
+        if (ci >= 0) { colVals[keys[ci]] = cands[0]; return true; }
+        const pi = permCols.indexOf(col);
+        if (pi >= 0) { permVals[keys[pi]] = cands[0]; return true; }
+        return false;
+      },
+      Event: class Event { constructor(t) { this.type = t; } }
+    });
+    vm.runInContext(code, ctx, { filename: relPath });
+
+    // 1. Lock Ward 4 -> attempting to change ward while locked must keep Ward 4
+    const lockedW = ctx.saveAddressConfig({ ward: '4', wardLocked: true });
+    assert.equal(lockedW.ward, 'ওয়ার্ড নং ০৪');
+    assert.equal(lockedW.wardLocked, true);
+    const blockedChange = ctx.saveAddressConfig({ ward: 'ওয়ার্ড নং ০৯' });
+    assert.equal(blockedChange.ward, 'ওয়ার্ড নং ০৪', `${relPath}: locked ward must reject accidental overwrite`);
+
+    // 2. Non-forced handleSection4Address must update unlocked portal Collection Ward (from prefilled 07 -> 04) AND Permanent Ward!
+    await ctx.handleSection4Address();
+    assert.equal(colVals.ward, 'ওয়ার্ড নং ০৪', `${relPath}: unlocked Collection Ward must update to locked Ward 04`);
+    assert.equal(permVals.ward, 'ওয়ার্ড নং ০৪', `${relPath}: Permanent Ward must mirror updated Ward 04`);
+
+    // 3. Full Address + Ward Lock (Ward 8 + custom village & postcode)
+    const lockedAddr = ctx.saveAddressConfig({
+      union: 'যশাই',
+      ward: '8',
+      postcode: '7722',
+      village: 'বালিয়াকান্দি পাড়া',
+      addressLocked: true
+    });
+    assert.equal(lockedAddr.addressLocked, true);
+    assert.equal(lockedAddr.wardLocked, true);
+    assert.equal(lockedAddr.ward, 'ওয়ার্ড নং ০৮');
+    assert.equal(lockedAddr.village, 'বালিয়াকান্দি পাড়া');
+    const blockedAddrChange = ctx.saveAddressConfig({ village: 'অন্য গ্রাম', postcode: '9999', ward: '1' });
+    assert.equal(blockedAddrChange.village, 'বালিয়াকান্দি পাড়া', `${relPath}: locked address must protect village`);
+    assert.equal(blockedAddrChange.ward, 'ওয়ার্ড নং ০৮', `${relPath}: locked address must protect ward`);
+
+    await ctx.handleSection4Address();
+    assert.equal(colVals.union, 'যশাই');
+    assert.equal(colVals.ward, 'ওয়ার্ড নং ০৮');
+    assert.equal(colVilVal, 'বালিয়াকান্দি পাড়া');
+    assert.equal(colPostVal, '7722');
+    assert.equal(permVals.ward, 'ওয়ার্ড নং ০৮');
+    assert.equal(permVilVal, 'বালিয়াকান্দি পাড়া');
+
+    // 4. Unlocking allows free edits again
+    const unlocked = ctx.saveAddressConfig({ addressLocked: false });
+    assert.equal(unlocked.addressLocked, false);
+    assert.equal(unlocked.wardLocked, false);
+    const changedAfterUnlock = ctx.saveAddressConfig({ ward: '2', village: 'নতুন গ্রাম' });
+    assert.equal(changedAfterUnlock.ward, 'ওয়ার্ড নং ০২');
+    assert.equal(changedAfterUnlock.village, 'নতুন গ্রাম');
+  }
 });
 
 test('Clone App essential field validation checks definite conflicts cleanly without AI supervisor gate', () => {

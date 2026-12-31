@@ -1373,14 +1373,26 @@
             <!-- Section 4 Address Settings -->
             <div style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px;">
               <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
-                <label style="font-size: 12px; font-weight: 700; color: #1c3b68;">📍 সেকশন ৪: তথ্য সংগ্রহের ঠিকানা</label>
+                <label style="font-size: 12px; font-weight: 700; color: #1c3b68;">📍 সেকশন ৪: তথ্য সংগ্রহের ঠিকানা ও ওয়ার্ড (১-৯)</label>
                 <span id="fc-modal-addr-valid-pill" style="font-size: 10.5px; font-weight: 700; color: #15803d;">📮 ৭৭২১ ✅ • স্থায়ী ঠিকানা নিরাপদ</span>
               </div>
               <div class="fc-modal-fields-row">
                 <div class="fc-modal-field">
+                  <label for="fc-modal-ward">🧭 ওয়ার্ড নির্বাচন (১-৯)*</label>
+                  <select id="fc-modal-ward">
+                    ${['ওয়ার্ড নং ০১','ওয়ার্ড নং ০২','ওয়ার্ড নং ০৩','ওয়ার্ড নং ০৪','ওয়ার্ড নং ০৫','ওয়ার্ড নং ০৬','ওয়ার্ড নং ০৭','ওয়ার্ড নং ০৮','ওয়ার্ড নং ০৯'].map(w => `<option value="${escapeHtml(w)}" ${w === 'ওয়ার্ড নং ০৭' ? 'selected' : ''}>${escapeHtml(w)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="fc-modal-field">
                   <label for="fc-modal-postcode">📮 পোস্ট কোড* (৪ সংখ্যা)</label>
                   <input type="text" id="fc-modal-postcode" value="${escapeHtml(savedPostcode)}" placeholder="7721" maxlength="6">
                 </div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="fc-modal-btn-lock-ward" type="button" style="padding:5px 10px; font-size:11px; font-weight:700; background:#fff; color:#0f172a; border:1px solid #cbd5e1; border-radius:8px; cursor:pointer;">🔒 ওয়ার্ড লক করুন</button>
+                <button id="fc-modal-btn-lock-addr" type="button" style="padding:5px 10px; font-size:11px; font-weight:700; background:#fff; color:#0f172a; border:1px solid #cbd5e1; border-radius:8px; cursor:pointer;">🔒 ঠিকানা ও ওয়ার্ড লক করুন</button>
+              </div>
+              <div class="fc-modal-fields-row">
                 <div class="fc-modal-field">
                   <label for="fc-modal-village">🏠 গ্রাম নির্বাচন*</label>
                   <select id="fc-modal-village">
@@ -1702,6 +1714,46 @@
       });
     }
 
+    const selectModalWard = document.getElementById('fc-modal-ward');
+    if (selectModalWard) {
+      selectModalWard.addEventListener('change', () => {
+        const cfg = saveAddressConfig({ ward: selectModalWard.value });
+        handleSection4Address({ force: true });
+        updateSummaryBadge(true);
+        showToast(`✅ ${cfg.ward} নির্বাচন ও ফর্মে বসানো হয়েছে!`);
+      });
+    }
+    const btnModalLockWard = document.getElementById('fc-modal-btn-lock-ward');
+    if (btnModalLockWard) {
+      btnModalLockWard.addEventListener('click', () => {
+        const cur = getSavedAddressConfig();
+        const nextLock = !cur.wardLocked;
+        const cfg = saveAddressConfig({
+          ward: selectModalWard?.value || cur.ward,
+          wardLocked: nextLock,
+          ...(cur.addressLocked && !nextLock ? { addressLocked: false } : {})
+        });
+        handleSection4Address({ force: true });
+        updateSummaryBadge(true);
+        showToast(cfg.wardLocked ? `🔒 ${cfg.ward} লক করা হয়েছে!` : '🔓 ওয়ার্ড আনলক করা হয়েছে!');
+      });
+    }
+    const btnModalLockAddr = document.getElementById('fc-modal-btn-lock-addr');
+    if (btnModalLockAddr) {
+      btnModalLockAddr.addEventListener('click', () => {
+        const cur = getSavedAddressConfig();
+        const nextLock = !cur.addressLocked;
+        const cfg = saveAddressConfig({
+          ward: selectModalWard?.value || cur.ward,
+          postcode: inputPostcode?.value || cur.postcode,
+          village: selectVillage?.value || cur.village,
+          addressLocked: nextLock
+        });
+        handleSection4Address({ force: true });
+        updateSummaryBadge(true);
+        showToast(cfg.addressLocked ? `🔒 ঠিকানা ও ওয়ার্ড লক করা হয়েছে (${cfg.ward} · ${cfg.village})!` : '🔓 ঠিকানা ও ওয়ার্ড আনলক করা হয়েছে!');
+      });
+    }
     if (inputPostcode) {
       inputPostcode.addEventListener('change', () => {
         const cfg = saveAddressConfig({ postcode: inputPostcode.value });
@@ -1733,6 +1785,11 @@
         }
         const pick = e.target.closest('[data-modal-pick-v]');
         if (pick) {
+          const cur = getSavedAddressConfig();
+          if (cur.addressLocked) {
+            showToast(`🔒 ঠিকানা লক করা আছে (${cur.ward} · ${cur.village}) — আগে আনলক করুন।`);
+            return;
+          }
           const chosen = pick.getAttribute('data-modal-pick-v');
           saveAddressConfig({ village: chosen });
           handleSection4Address({ force: true });
@@ -2142,6 +2199,17 @@
   }
 
   function getSavedAddressConfig() {
+    const normWard = (raw, fb = 'ওয়ার্ড নং ০৭') => {
+      const s = String(raw || '').replace(/\s+/g, ' ').trim();
+      if (!s) return fb;
+      const d = normalizeDigits(s).replace(/[^0-9]/g, '');
+      const n = d ? Number(d) : NaN;
+      if (Number.isFinite(n) && n >= 1 && n <= 9) {
+        const bnTwo = String(n).padStart(2, '0').replace(/\d/g, (ch) => '০১২৩৪৫৬৭৮৯'[Number(ch)]);
+        return `ওয়ার্ড নং ${bnTwo}`;
+      }
+      return s;
+    };
     const rawList = safeJsonParse(localStorage.getItem('fc_village_list'), ['বসাকুষ্টিয়া', 'কলিমহর', 'চর কলিমহর']);
     const seen = new Set();
     const villages = [];
@@ -2166,31 +2234,93 @@
       upazila: (savedArea && savedArea.upazila) || baseAddr.upazila,
       subLocation: (savedArea && savedArea.subLocation) || baseAddr.subLocation,
       union: (savedArea && savedArea.union) || baseAddr.union,
-      ward: (savedArea && savedArea.ward) || baseAddr.ward
+      ward: normWard((savedArea && savedArea.ward) || baseAddr.ward, baseAddr.ward)
     };
-    return { ...mergedArea, postcode: savedPostcode, village: savedDefaultVillage, villages: savedVillageList, permSameDefault };
+    const addressLockedRaw = localStorage.getItem('fc_s4_address_locked') === 'true';
+    const savedLockedAddr = addressLockedRaw ? safeJsonParse(localStorage.getItem('fc_s4_locked_address'), null) : null;
+    const addressLocked = Boolean(addressLockedRaw && savedLockedAddr && typeof savedLockedAddr === 'object');
+    const wardLockedRaw = localStorage.getItem('fc_s4_ward_locked') === 'true';
+    const savedLockedWard = wardLockedRaw ? normWard(localStorage.getItem('fc_s4_locked_ward') || '', mergedArea.ward) : '';
+    const wardLocked = Boolean(addressLocked || (wardLockedRaw && savedLockedWard));
+    const effective = addressLocked
+      ? {
+          division: String(savedLockedAddr.division || mergedArea.division).trim(),
+          district: String(savedLockedAddr.district || mergedArea.district).trim(),
+          areaType: String(savedLockedAddr.areaType || mergedArea.areaType).trim(),
+          upazila: String(savedLockedAddr.upazila || mergedArea.upazila).trim(),
+          subLocation: String(savedLockedAddr.subLocation || mergedArea.subLocation).trim(),
+          union: String(savedLockedAddr.union || mergedArea.union).trim(),
+          ward: normWard(savedLockedAddr.ward || mergedArea.ward, mergedArea.ward),
+          postcode: normalizeDigits(savedLockedAddr.postcode || savedPostcode).replace(/[^0-9]/g, '') || savedPostcode,
+          village: String(savedLockedAddr.village || savedDefaultVillage).replace(/\s+/g, ' ').trim() || savedDefaultVillage
+        }
+      : {
+          ...mergedArea,
+          ward: wardLocked ? savedLockedWard : mergedArea.ward,
+          postcode: savedPostcode,
+          village: savedDefaultVillage
+        };
+    if (effective.village && !villages.includes(effective.village)) villages.unshift(effective.village);
+    return {
+      ...effective,
+      villages: savedVillageList,
+      permSameDefault,
+      wardLocked,
+      lockedWard: wardLocked ? effective.ward : '',
+      addressLocked,
+      lockedAddress: addressLocked ? { ...effective } : null
+    };
   }
 
-  function saveAddressConfig({ postcode = null, village = null, addVillage = null, removeVillage = null, permSameDefault = null, division = null, district = null, areaType = null, upazila = null, subLocation = null, union = null, ward = null } = {}) {
+  function saveAddressConfig({ postcode = null, village = null, addVillage = null, removeVillage = null, permSameDefault = null, division = null, district = null, areaType = null, upazila = null, subLocation = null, union = null, ward = null, wardLocked = null, addressLocked = null } = {}) {
+    const normWard = (raw, fb = 'ওয়ার্ড নং ০৭') => {
+      const s = String(raw || '').replace(/\s+/g, ' ').trim();
+      if (!s) return fb;
+      const d = normalizeDigits(s).replace(/[^0-9]/g, '');
+      const n = d ? Number(d) : NaN;
+      if (Number.isFinite(n) && n >= 1 && n <= 9) {
+        const bnTwo = String(n).padStart(2, '0').replace(/\d/g, (ch) => '০১২৩৪৫৬৭৮৯'[Number(ch)]);
+        return `ওয়ার্ড নং ${bnTwo}`;
+      }
+      return s;
+    };
     const cfg = getSavedAddressConfig();
     let list = [...cfg.villages];
     let defV = cfg.village;
     let defP = cfg.postcode;
     let permSame = cfg.permSameDefault;
+    let nextAddrLocked = cfg.addressLocked;
+    let nextWardLocked = cfg.wardLocked;
+
+    if (typeof addressLocked === 'boolean') {
+      nextAddrLocked = addressLocked;
+      if (!addressLocked) {
+        localStorage.setItem('fc_s4_address_locked', 'false');
+        try { localStorage.removeItem('fc_s4_locked_address'); } catch (_) {}
+        if (wardLocked === null) {
+          nextWardLocked = false;
+          localStorage.setItem('fc_s4_ward_locked', 'false');
+          try { localStorage.removeItem('fc_s4_locked_ward'); } catch (_) {}
+        }
+      }
+    }
+    const allowAddrEdit = !nextAddrLocked || addressLocked === true;
+    const allowWardEdit = allowAddrEdit && (!nextWardLocked || wardLocked === true || addressLocked === true);
+
     const areaFields = {
-      division: division !== null && division !== undefined ? (String(division).trim() || cfg.division) : cfg.division,
-      district: district !== null && district !== undefined ? (String(district).trim() || cfg.district) : cfg.district,
-      areaType: areaType !== null && areaType !== undefined ? (String(areaType).trim() || cfg.areaType) : cfg.areaType,
-      upazila: upazila !== null && upazila !== undefined ? (String(upazila).trim() || cfg.upazila) : cfg.upazila,
-      subLocation: subLocation !== null && subLocation !== undefined ? (String(subLocation).trim() || cfg.subLocation) : cfg.subLocation,
-      union: union !== null && union !== undefined ? (String(union).trim() || cfg.union) : cfg.union,
-      ward: ward !== null && ward !== undefined ? (String(ward).trim() || cfg.ward) : cfg.ward
+      division: allowAddrEdit && division !== null && division !== undefined ? (String(division).trim() || cfg.division) : cfg.division,
+      district: allowAddrEdit && district !== null && district !== undefined ? (String(district).trim() || cfg.district) : cfg.district,
+      areaType: allowAddrEdit && areaType !== null && areaType !== undefined ? (String(areaType).trim() || cfg.areaType) : cfg.areaType,
+      upazila: allowAddrEdit && upazila !== null && upazila !== undefined ? (String(upazila).trim() || cfg.upazila) : cfg.upazila,
+      subLocation: allowAddrEdit && subLocation !== null && subLocation !== undefined ? (String(subLocation).trim() || cfg.subLocation) : cfg.subLocation,
+      union: allowAddrEdit && union !== null && union !== undefined ? (String(union).trim() || cfg.union) : cfg.union,
+      ward: allowWardEdit && ward !== null && ward !== undefined ? normWard(ward, cfg.ward) : cfg.ward
     };
     if ([division, district, areaType, upazila, subLocation, union, ward].some(x => x !== null && x !== undefined)) {
       localStorage.setItem('fc_s4_address_defaults', JSON.stringify(areaFields));
     }
 
-    if (postcode !== null && postcode !== undefined) {
+    if (allowAddrEdit && postcode !== null && postcode !== undefined) {
       const cleanP = normalizeDigits(String(postcode)).replace(/[^0-9]/g, '').slice(0, 6);
       if (cleanP) defP = cleanP;
       localStorage.setItem('fc_default_postcode', defP);
@@ -2199,14 +2329,16 @@
       const cleanV = String(addVillage).replace(/\s+/g, ' ').trim();
       if (cleanV) {
         if (!list.includes(cleanV)) list.push(cleanV);
-        defV = cleanV;
         localStorage.setItem('fc_village_list', JSON.stringify(list));
-        localStorage.setItem('fc_default_village', defV);
+        if (allowAddrEdit) {
+          defV = cleanV;
+          localStorage.setItem('fc_default_village', defV);
+        }
       }
     }
     if (removeVillage) {
       const cleanR = String(removeVillage).replace(/\s+/g, ' ').trim();
-      if (list.length > 1) {
+      if (list.length > 1 && !(nextAddrLocked && cleanR === defV)) {
         list = list.filter(v => v !== cleanR);
         localStorage.setItem('fc_village_list', JSON.stringify(list));
         if (defV === cleanR) {
@@ -2215,7 +2347,7 @@
         }
       }
     }
-    if (village !== null && village !== undefined) {
+    if (allowAddrEdit && village !== null && village !== undefined) {
       const cleanSel = String(village).replace(/\s+/g, ' ').trim();
       if (cleanSel) {
         if (!list.includes(cleanSel)) {
@@ -2230,26 +2362,81 @@
       permSame = permSameDefault;
       localStorage.setItem('fc_s4_perm_same_default', permSame ? 'true' : 'false');
     }
+    if (addressLocked === true) {
+      const lockedSnap = { ...areaFields, postcode: defP, village: defV };
+      localStorage.setItem('fc_s4_address_defaults', JSON.stringify(areaFields));
+      localStorage.setItem('fc_s4_address_locked', 'true');
+      localStorage.setItem('fc_s4_locked_address', JSON.stringify(lockedSnap));
+      localStorage.setItem('fc_s4_ward_locked', 'true');
+      localStorage.setItem('fc_s4_locked_ward', areaFields.ward);
+      nextAddrLocked = true;
+      nextWardLocked = true;
+    } else if (typeof wardLocked === 'boolean') {
+      nextWardLocked = wardLocked;
+      if (wardLocked) {
+        localStorage.setItem('fc_s4_ward_locked', 'true');
+        localStorage.setItem('fc_s4_locked_ward', areaFields.ward);
+      } else {
+        localStorage.setItem('fc_s4_ward_locked', 'false');
+        try { localStorage.removeItem('fc_s4_locked_ward'); } catch (_) {}
+      }
+    }
     savedVillageList = list;
     savedDefaultVillage = defV;
     savedPostcode = defP;
     updateModalVillageSelect();
-    return { ...areaFields, postcode: defP, village: defV, villages: list, permSameDefault: permSame };
+    return {
+      ...areaFields,
+      postcode: defP,
+      village: defV,
+      villages: list,
+      permSameDefault: permSame,
+      wardLocked: nextWardLocked,
+      lockedWard: nextWardLocked ? areaFields.ward : '',
+      addressLocked: nextAddrLocked,
+      lockedAddress: nextAddrLocked ? { ...areaFields, postcode: defP, village: defV } : null
+    };
   }
 
   function updateModalVillageSelect() {
     const sel = document.getElementById('fc-modal-village');
     const inpPost = document.getElementById('fc-modal-postcode');
-    const { postcode, village, villages } = getSavedAddressConfig();
+    const selWard = document.getElementById('fc-modal-ward');
+    const btnLockWard = document.getElementById('fc-modal-btn-lock-ward');
+    const btnLockAddr = document.getElementById('fc-modal-btn-lock-addr');
+    const cfg = getSavedAddressConfig();
+    const { postcode, village, villages, ward, wardLocked, addressLocked } = cfg;
     if (inpPost && inpPost.value !== postcode) inpPost.value = postcode;
+    if (inpPost) inpPost.disabled = Boolean(addressLocked);
     if (sel) {
       sel.innerHTML = villages.map(v => `<option value="${escapeHtml(v)}" ${v === village ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('');
+      sel.disabled = Boolean(addressLocked);
+    }
+    if (selWard) {
+      const wardOpts = ['ওয়ার্ড নং ০১','ওয়ার্ড নং ০২','ওয়ার্ড নং ০৩','ওয়ার্ড নং ০৪','ওয়ার্ড নং ০৫','ওয়ার্ড নং ০৬','ওয়ার্ড নং ০৭','ওয়ার্ড নং ০৮','ওয়ার্ড নং ০৯'];
+      if (ward && !wardOpts.includes(ward)) wardOpts.push(ward);
+      selWard.innerHTML = wardOpts.map(w => `<option value="${escapeHtml(w)}" ${w === ward ? 'selected' : ''}>${escapeHtml(w)}</option>`).join('');
+      selWard.value = ward || 'ওয়ার্ড নং ০৭';
+      selWard.disabled = Boolean(wardLocked || addressLocked);
+    }
+    if (btnLockWard) {
+      btnLockWard.textContent = wardLocked ? `🔓 ওয়ার্ড আনলক (${ward})` : '🔒 ওয়ার্ড লক করুন';
+      btnLockWard.style.background = wardLocked ? '#dcfce7' : '#fff';
+      btnLockWard.style.borderColor = wardLocked ? '#16a34a' : '#cbd5e1';
+      btnLockWard.style.color = wardLocked ? '#166534' : '#0f172a';
+    }
+    if (btnLockAddr) {
+      btnLockAddr.textContent = addressLocked ? `🔓 ঠিকানা আনলক (${ward} · ${village})` : '🔒 ঠিকানা ও ওয়ার্ড লক করুন';
+      btnLockAddr.style.background = addressLocked ? '#dcfce7' : '#fff';
+      btnLockAddr.style.borderColor = addressLocked ? '#16a34a' : '#cbd5e1';
+      btnLockAddr.style.color = addressLocked ? '#166534' : '#0f172a';
     }
     const validPill = document.getElementById('fc-modal-addr-valid-pill');
     if (validPill) {
       const okPost = /^\d{4}$/.test(postcode);
+      const lockBadge = addressLocked ? '🔒 ঠিকানা লক • ' : (wardLocked ? '🔒 ওয়ার্ড লক • ' : '');
       validPill.textContent = okPost
-        ? `📮 ${toBnDigits(postcode)} ✅ • ${village}`
+        ? `${lockBadge}📮 ${toBnDigits(postcode)} • ${ward || 'ওয়ার্ড নং ০৭'} • ${village}`
         : `⚠️ ৪ সংখ্যার পোস্ট কোড দিন`;
       validPill.style.color = okPost ? '#15803d' : '#b45309';
     }
@@ -2257,7 +2444,8 @@
     if (chipsWrap) {
       chipsWrap.innerHTML = villages.map((v) => {
         const isAct = v === village;
-        const delBtn = villages.length > 1
+        const canDel = villages.length > 1 && !(addressLocked && v === village);
+        const delBtn = canDel
           ? `<button type="button" class="fc-s4-vdel" data-modal-del-v="${escapeHtml(v)}" title="মুছুন">✕</button>`
           : '';
         return `<span class="fc-s4-vchip ${isAct ? 'active' : ''}" data-modal-pick-v="${escapeHtml(v)}">🏠 ${escapeHtml(v)}${delBtn}</span>`;
@@ -9647,10 +9835,11 @@
       const curPost = normalizeDigits(postCodeInput.value || '').replace(/[^0-9]/g, '').trim();
       const shouldFillPost = force
         ? curPost !== postcode
-        : (!curPost && postCodeInput.dataset.fcS4UserEdited !== 'true' && postCodeInput.dataset.fcS4AutoApplied !== 'true');
+        : ((Boolean(savedCfg.addressLocked) && curPost !== postcode && postCodeInput.dataset.fcS4UserEdited !== 'true')
+          || (!curPost && postCodeInput.dataset.fcS4UserEdited !== 'true' && postCodeInput.dataset.fcS4AutoApplied !== 'true'));
       if (shouldFillPost) {
         delete postCodeInput.dataset.fcS4UserEdited;
-        setReactiveValue(postCodeInput, postcode, { ignoreUserGuard: force });
+        setReactiveValue(postCodeInput, postcode, { ignoreUserGuard: force || Boolean(savedCfg.addressLocked) });
         postCodeInput.dataset.fcS4AutoApplied = 'true';
       }
     }
@@ -9660,10 +9849,11 @@
       const curVil = String(villageInput.value || '').trim();
       const shouldFillVil = force
         ? curVil !== village
-        : (!curVil && villageInput.dataset.fcS4UserEdited !== 'true' && villageInput.dataset.fcS4AutoApplied !== 'true');
+        : ((Boolean(savedCfg.addressLocked) && curVil !== village && villageInput.dataset.fcS4UserEdited !== 'true')
+          || (!curVil && villageInput.dataset.fcS4UserEdited !== 'true' && villageInput.dataset.fcS4AutoApplied !== 'true'));
       if (shouldFillVil) {
         delete villageInput.dataset.fcS4UserEdited;
-        setReactiveValue(villageInput, village, { ignoreUserGuard: force });
+        setReactiveValue(villageInput, village, { ignoreUserGuard: force || Boolean(savedCfg.addressLocked) });
         villageInput.dataset.fcS4AutoApplied = 'true';
       }
     }
@@ -9679,13 +9869,19 @@
       });
     });
 
+    const hasExplicitWardTarget = Boolean(
+      savedCfg.wardLocked ||
+      savedCfg.addressLocked ||
+      (addrDropdownData.ward && normalizeBn(addrDropdownData.ward) !== normalizeBn('ওয়ার্ড নং ০৭'))
+    );
     const missingColKeys = dropKeys.filter((k) => {
       const col = els.colColsByKey?.[k];
       if (!col || col.classList?.contains('v-input--is-disabled') || col.querySelector?.('input[disabled]')) return false;
       if (!force && col.dataset.fcS4UserEdited === 'true') return false;
       const cur = els.colSelects?.[k] || '';
       if (!cur) return true;
-      if (force && addrDropdownData[k]) {
+      const checkMismatch = force || Boolean(savedCfg.addressLocked) || (k === 'ward' && hasExplicitWardTarget);
+      if (checkMismatch && addrDropdownData[k]) {
         const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, addrDropdownData[k]) : [addrDropdownData[k]];
         return !cands.some((c) => normalizeBn(c) === cur);
       }
@@ -9821,11 +10017,15 @@
     if (!scope || !isPanelActiveVisible(scope)) return;
     lastAddressToolbarTab = scope;
 
-    const wrap = scope.querySelector('.v-expansion-panel-content__wrap') || scope;
+    const wrap = scope.querySelector('.v-expansion-panel-content__wrap, .halnagad-step-panel') || scope;
     const cfg = getSavedAddressConfig();
     const villages = listOverride || cfg.villages;
     const curVillage = vilOverride || cfg.village;
     const curPostcode = postOverride || cfg.postcode;
+    const curWard = cfg.ward || 'ওয়ার্ড নং ০৭';
+    const wardOpts = ['ওয়ার্ড নং ০১','ওয়ার্ড নং ০২','ওয়ার্ড নং ০৩','ওয়ার্ড নং ০৪','ওয়ার্ড নং ০৫','ওয়ার্ড নং ০৬','ওয়ার্ড নং ০৭','ওয়ার্ড নং ০৮','ওয়ার্ড নং ০৯'];
+    if (curWard && !wardOpts.includes(curWard)) wardOpts.push(curWard);
+    const wardOptionsHtml = wardOpts.map((w) => `<option value="${escapeHtml(w)}" ${w === curWard ? 'selected' : ''}>${escapeHtml(w)}</option>`).join('');
     const els = elsOverride || getSection4AddressElements(false);
     const s4 = inspectSection4Address(scope);
 
@@ -9843,10 +10043,15 @@
     const permToggleStyle = cfg.permSameDefault
       ? 'background:#15803d; color:#fff;'
       : 'background:#b45309; color:#fff;';
+    const wardLockLabel = cfg.wardLocked ? `🔓 ওয়ার্ড লক (${curWard})` : '🔒 ওয়ার্ড লক';
+    const wardLockStyle = cfg.wardLocked ? 'background:#15803d; color:#fff;' : '';
+    const addrLockLabel = cfg.addressLocked ? `🔓 ঠিকানা লক (${curWard} · ${curVillage})` : '🔒 ঠিকানা+ওয়ার্ড লক';
+    const addrLockStyle = cfg.addressLocked ? 'background:#0f766e; color:#fff;' : '';
 
     const chipsHtml = villages.map((v) => {
       const isAct = v === curVillage;
-      const delBtn = villages.length > 1
+      const canDel = villages.length > 1 && !(cfg.addressLocked && v === cfg.village);
+      const delBtn = canDel
         ? `<button type="button" class="fc-s4-vdel" data-s4-del-v="${escapeHtml(v)}" title="মুছুন">✕</button>`
         : '';
       return `<span class="fc-s4-vchip ${isAct ? 'active' : ''}" data-s4-pick-v="${escapeHtml(v)}">🏠 ${escapeHtml(v)}${delBtn}</span>`;
@@ -9854,21 +10059,28 @@
 
     const html = `
       <div class="fc-s4-head">
-        <span>📍 <b>স্টেপ ৪: পোস্ট ও গ্রাম অটো-ম্যানেজার</b> ${permPill}</span>
+        <span>📍 <b>স্টেপ ৪: ওয়ার্ড (১-৯), পোস্ট ও গ্রাম অটো-ম্যানেজার</b> ${permPill}</span>
         ${statusBadge}
       </div>
       <div class="fc-s4-grid">
         <div class="fc-s4-field">
-          <label for="fc-s4-postcode-inp">📮 পোস্ট কোড (ডিফল্ট)</label>
+          <label for="fc-s4-ward-sel">🧭 ওয়ার্ড (১-৯)</label>
           <div class="fc-s4-inline-row">
-            <input type="text" id="fc-s4-postcode-inp" class="fc-s4-inp" value="${escapeHtml(curPostcode)}" maxlength="6" placeholder="7721">
-            <button type="button" class="fc-s2-btn primary" data-s4-act="save-post">💾</button>
+            <select id="fc-s4-ward-sel" class="fc-s4-inp" ${cfg.wardLocked || cfg.addressLocked ? 'disabled' : ''}>${wardOptionsHtml}</select>
+            <button type="button" class="fc-s2-btn" data-s4-act="toggle-ward-lock" style="${wardLockStyle}">${wardLockLabel}</button>
           </div>
         </div>
         <div class="fc-s4-field">
-          <label>🏠 দ্রুত গ্রাম পরিবর্তন (ট্যাপ করে সিলেক্ট / ✕ মুছুন)</label>
-          <div class="fc-s4-vchips">${chipsHtml}</div>
+          <label for="fc-s4-postcode-inp">📮 পোস্ট কোড (ডিফল্ট)</label>
+          <div class="fc-s4-inline-row">
+            <input type="text" id="fc-s4-postcode-inp" class="fc-s4-inp" value="${escapeHtml(curPostcode)}" maxlength="6" placeholder="7721" ${cfg.addressLocked ? 'disabled' : ''}>
+            <button type="button" class="fc-s2-btn primary" data-s4-act="save-post" ${cfg.addressLocked ? 'disabled' : ''}>💾</button>
+          </div>
         </div>
+      </div>
+      <div class="fc-s4-field" style="margin-top:4px;">
+        <label>🏠 দ্রুত গ্রাম পরিবর্তন (ট্যাপ করে সিলেক্ট / ✕ মুছুন)</label>
+        <div class="fc-s4-vchips">${chipsHtml}</div>
       </div>
       <div class="fc-s4-inline-row">
         <input type="text" id="fc-s4-new-village" class="fc-s4-inp" placeholder="নতুন গ্রামের নাম লিখুন (যেমন: চর ঝিকরী)...">
@@ -9876,6 +10088,7 @@
       </div>
       <div class="fc-s2-actions">
         <button type="button" class="fc-s2-btn primary" data-s4-act="apply">⚡ ফর্মে বসান</button>
+        <button type="button" class="fc-s2-btn" data-s4-act="toggle-addr-lock" style="${addrLockStyle}">${addrLockLabel}</button>
         <button type="button" class="fc-s2-btn" data-s4-act="toggle-perm-same" style="${permToggleStyle}">${permToggleLabel}</button>
         <button type="button" class="fc-s2-btn" data-s4-act="copy-perm">📋 সব ফিল্ড একই কপি</button>
         <button type="button" class="fc-s2-btn" data-s4-act="validate">🔍 স্টেপ ৪ যাচাই</button>
@@ -9893,7 +10106,7 @@
       else wrap.appendChild(bar);
     }
     const activeEl = document.activeElement;
-    const isTypingInBar = activeEl && bar.contains(activeEl) && (activeEl.id === 'fc-s4-postcode-inp' || activeEl.id === 'fc-s4-new-village');
+    const isTypingInBar = activeEl && bar.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName);
     if (!isTypingInBar && bar.dataset.lastHtml !== html) {
       bar.dataset.lastHtml = html;
       bar.innerHTML = html;
@@ -9901,6 +10114,21 @@
 
     if (!bar.__fcS4Bound) {
       bar.__fcS4Bound = true;
+      bar.addEventListener('change', (e) => {
+        if (e.target?.id === 'fc-s4-ward-sel') {
+          const curCfg = getSavedAddressConfig();
+          if (curCfg.wardLocked || curCfg.addressLocked) {
+            e.target.value = curCfg.ward;
+            showToast(`🔒 ${curCfg.ward} লক করা আছে — আগে আনলক করুন।`);
+            return;
+          }
+          const updated = saveAddressConfig({ ward: e.target.value });
+          if (scope) delete scope.dataset.fcS4DropTries;
+          handleSection4Address({ force: true });
+          updateSummaryBadge(true);
+          showToast(`✅ ${updated.ward} নির্বাচন ও ফর্মে বসানো হয়েছে!`);
+        }
+      });
       bar.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && e.target?.id === 'fc-s4-new-village') {
           e.preventDefault();
@@ -9923,6 +10151,11 @@
         }
         const pickChip = e.target.closest('[data-s4-pick-v]');
         if (pickChip) {
+          const curCfg = getSavedAddressConfig();
+          if (curCfg.addressLocked) {
+            showToast(`🔒 ঠিকানা লক করা আছে (${curCfg.ward} · ${curCfg.village}) — আগে আনলক করুন।`);
+            return;
+          }
           const chosen = pickChip.getAttribute('data-s4-pick-v');
           saveAddressConfig({ village: chosen });
           handleSection4Address({ force: true });
@@ -9933,7 +10166,35 @@
         const actBtn = e.target.closest('[data-s4-act]');
         if (!actBtn) return;
         const act = actBtn.getAttribute('data-s4-act');
-        if (act === 'save-post') {
+        if (act === 'toggle-ward-lock') {
+          const curCfg = getSavedAddressConfig();
+          const nextLock = !curCfg.wardLocked;
+          const wardVal = bar.querySelector('#fc-s4-ward-sel')?.value || curCfg.ward;
+          const updated = saveAddressConfig({
+            ward: wardVal,
+            wardLocked: nextLock,
+            ...(curCfg.addressLocked && !nextLock ? { addressLocked: false } : {})
+          });
+          if (scope) delete scope.dataset.fcS4DropTries;
+          handleSection4Address({ force: true });
+          updateSummaryBadge(true);
+          showToast(updated.wardLocked ? `🔒 ${updated.ward} লক করা হয়েছে!` : '🔓 ওয়ার্ড আনলক করা হয়েছে!');
+        } else if (act === 'toggle-addr-lock') {
+          const curCfg = getSavedAddressConfig();
+          const nextLock = !curCfg.addressLocked;
+          const updated = saveAddressConfig({
+            ward: bar.querySelector('#fc-s4-ward-sel')?.value || curCfg.ward,
+            postcode: bar.querySelector('#fc-s4-postcode-inp')?.value || curCfg.postcode,
+            village: curCfg.village,
+            addressLocked: nextLock
+          });
+          if (scope) delete scope.dataset.fcS4DropTries;
+          handleSection4Address({ force: true });
+          updateSummaryBadge(true);
+          showToast(updated.addressLocked
+            ? `🔒 ঠিকানা ও ওয়ার্ড লক করা হয়েছে (${updated.ward} · ${updated.village})!`
+            : '🔓 ঠিকানা ও ওয়ার্ড আনলক করা হয়েছে!');
+        } else if (act === 'save-post') {
           const val = bar.querySelector('#fc-s4-postcode-inp')?.value || '';
           const updated = saveAddressConfig({ postcode: val });
           handleSection4Address({ force: true });
@@ -9950,10 +10211,15 @@
           showToast(`✅ নতুন গ্রাম "${updated.village}" যোগ ও ফর্মে বসানো হলো!`);
         } else if (act === 'apply') {
           const pInpVal = bar.querySelector('#fc-s4-postcode-inp')?.value;
-          if (pInpVal) saveAddressConfig({ postcode: pInpVal });
+          const wSelVal = bar.querySelector('#fc-s4-ward-sel')?.value;
+          const updated = saveAddressConfig({
+            ...(pInpVal ? { postcode: pInpVal } : {}),
+            ...(wSelVal ? { ward: wSelVal } : {})
+          });
+          if (scope) delete scope.dataset.fcS4DropTries;
           handleSection4Address({ force: true });
           updateSummaryBadge(true);
-          showToast(`⚡ পোস্ট কোড ${toBnDigits(savedPostcode)} ও গ্রাম "${savedDefaultVillage}" ফর্মে বসানো হয়েছে!`);
+          showToast(`⚡ ${updated.ward}, পোস্ট কোড ${toBnDigits(updated.postcode)} ও গ্রাম "${updated.village}" ফর্মে বসানো হয়েছে!`);
         } else if (act === 'toggle-perm-same') {
           const curCfg = getSavedAddressConfig();
           const nextOn = !curCfg.permSameDefault;

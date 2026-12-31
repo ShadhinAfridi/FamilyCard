@@ -10,6 +10,29 @@
     return clean.length >= 2 ? clean : 'FC-101';
   }
 
+  const WARD_OPTIONS_1_TO_9 = [
+    'ওয়ার্ড নং ০১',
+    'ওয়ার্ড নং ০২',
+    'ওয়ার্ড নং ০৩',
+    'ওয়ার্ড নং ০৪',
+    'ওয়ার্ড নং ০৫',
+    'ওয়ার্ড নং ০৬',
+    'ওয়ার্ড নং ০৭',
+    'ওয়ার্ড নং ০৮',
+    'ওয়ার্ড নং ০৯'
+  ];
+
+  function normalizeWardOptionValue(rawWard, fallback = 'ওয়ার্ড নং ০৭') {
+    const raw = String(rawWard || '').replace(/\s+/g, ' ').trim();
+    if (!raw) return fallback;
+    const digits = raw.replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/[^0-9]/g, '');
+    const num = digits ? Number(digits) : NaN;
+    if (Number.isFinite(num) && num >= 1 && num <= 9) {
+      return WARD_OPTIONS_1_TO_9[num - 1];
+    }
+    return raw;
+  }
+
   const SAJIB_DEFAULT_ADDRESS = {
     division: 'ঢাকা',
     district: 'রাজবাড়ী',
@@ -44,7 +67,12 @@
     villageList: 'fc_village_list',
     defaultVillage: 'fc_default_village',
     villageLocked: 'fc_oa_village_locked',
-    lockedVillage: 'fc_oa_locked_village'
+    lockedVillage: 'fc_oa_locked_village',
+    defaultWard: 'fc_oa_default_ward',
+    wardLocked: 'fc_oa_ward_locked',
+    lockedWard: 'fc_oa_locked_ward',
+    addressLocked: 'fc_oa_address_locked',
+    lockedAddress: 'fc_oa_locked_address'
   };
 
   function getDeviceSession(room) {
@@ -2293,12 +2321,14 @@
   }
 
   function updatePermAddressVisibility() {
-    const same = $('s4PermSame').checked;
+    const same = $('s4PermSame') ? $('s4PermSame').checked : true;
     const badge = $('s4PermModeBadge');
     if (badge) {
       badge.textContent = same ? 'চালু (একই)' : 'বন্ধ (আলাদা)';
       badge.className = `oa-step-badge ${same ? 'ok' : 'warn'}`;
     }
+    const permBox = $('s4PermBox');
+    if (permBox) permBox.style.display = same ? 'none' : 'block';
     const pairs = [
       ['s4Division', 's4PermDivision'],
       ['s4District', 's4PermDistrict'],
@@ -2315,17 +2345,24 @@
       const dst = $(dstId);
       if (!dst) continue;
       if (same && src) dst.value = src.value;
-      dst.readOnly = true;
+      if (dst.tagName === 'SELECT') {
+        dst.disabled = same;
+      } else {
+        dst.readOnly = same;
+      }
       dst.style.background = same ? '#f1f5f9' : '#fff';
       dst.style.color = same ? '#475569' : '#0f172a';
     }
     const b4 = $('badgeStep4');
     if (b4) {
+      const addrLock = typeof getCloneAddressLockConfig === 'function' ? getCloneAddressLockConfig() : { locked: false };
+      const wardCfg = typeof getCloneWardConfig === 'function' ? getCloneWardConfig() : { locked: false };
       const u = $('s4Union')?.value.trim() || SAJIB_DEFAULT_ADDRESS.union;
       const w = $('s4Ward')?.value.trim() || SAJIB_DEFAULT_ADDRESS.ward;
       const v = $('s4Village')?.value.trim() || SAJIB_DEFAULT_ADDRESS.village;
       const p = normalizeDigits($('s4Postcode')?.value || '').replace(/[^0-9]/g, '');
-      b4.textContent = `${u} • ${w} • ${v}${p ? ` (${toBnDigits(p)})` : ''}`;
+      const lockIcon = (addrLock.locked || wardCfg.locked) ? '🔒 ' : '';
+      b4.textContent = `${lockIcon}${u} • ${w} • ${v}${p ? ` (${toBnDigits(p)})` : ''}`;
       b4.className = `oa-step-badge ${(u && w && v && p.length >= 4) ? 'ok' : 'warn'}`;
     }
     // Auto-derive Step 8 residence_location from Step 4 areaType/subLocation
@@ -2339,7 +2376,253 @@
     }
   }
 
+  function getCloneAddressLockConfig() {
+    let locked = false;
+    let lockedAddress = null;
+    try {
+      locked = localStorage.getItem(STORAGE_KEYS.addressLocked) === 'true';
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.lockedAddress) || 'null');
+      if (raw && typeof raw === 'object') {
+        lockedAddress = {
+          division: String(raw.division || SAJIB_DEFAULT_ADDRESS.division).trim(),
+          district: String(raw.district || SAJIB_DEFAULT_ADDRESS.district).trim(),
+          areaType: String(raw.areaType || SAJIB_DEFAULT_ADDRESS.areaType).trim(),
+          upazila: String(raw.upazila || SAJIB_DEFAULT_ADDRESS.upazila).trim(),
+          subLocation: String(raw.subLocation || SAJIB_DEFAULT_ADDRESS.subLocation).trim(),
+          union: String(raw.union || SAJIB_DEFAULT_ADDRESS.union).trim(),
+          ward: normalizeWardOptionValue(raw.ward, SAJIB_DEFAULT_ADDRESS.ward),
+          postcode: String(raw.postcode || SAJIB_DEFAULT_ADDRESS.postcode).replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/[^0-9]/g, '') || SAJIB_DEFAULT_ADDRESS.postcode,
+          village: String(raw.village || SAJIB_DEFAULT_ADDRESS.village).replace(/\s+/g, ' ').trim()
+        };
+      }
+    } catch (_) {}
+    if (!locked || !lockedAddress) return { locked: false, lockedAddress: null };
+    return { locked: true, lockedAddress };
+  }
+
+  function getCloneWardConfig(fallbackWard = SAJIB_DEFAULT_ADDRESS.ward) {
+    const addrLock = getCloneAddressLockConfig();
+    const fallbackNorm = normalizeWardOptionValue(fallbackWard, SAJIB_DEFAULT_ADDRESS.ward);
+    let requestedDefault = '';
+    let locked = false;
+    let lockedWard = '';
+    try {
+      requestedDefault = String(localStorage.getItem(STORAGE_KEYS.defaultWard) || '').trim();
+      locked = localStorage.getItem(STORAGE_KEYS.wardLocked) === 'true';
+      lockedWard = String(localStorage.getItem(STORAGE_KEYS.lockedWard) || '').trim();
+    } catch (_) {}
+    const defaultWard = requestedDefault ? normalizeWardOptionValue(requestedDefault, fallbackNorm) : fallbackNorm;
+    if (addrLock.locked && addrLock.lockedAddress?.ward) {
+      return {
+        wards: WARD_OPTIONS_1_TO_9.slice(),
+        defaultWard: addrLock.lockedAddress.ward,
+        locked: true,
+        lockedWard: addrLock.lockedAddress.ward,
+        lockedByAddress: true
+      };
+    }
+    const effectiveLockedWard = locked && lockedWard ? normalizeWardOptionValue(lockedWard, defaultWard) : defaultWard;
+    return {
+      wards: WARD_OPTIONS_1_TO_9.slice(),
+      defaultWard,
+      locked,
+      lockedWard: effectiveLockedWard,
+      lockedByAddress: false
+    };
+  }
+
+  function renderCloneWardControls(selectedWard = null) {
+    const select = $('s4Ward');
+    if (!select) return;
+    const cfg = getCloneWardConfig();
+    const selected = normalizeWardOptionValue(selectedWard ?? select.value ?? cfg.lockedWard, cfg.lockedWard);
+    const wards = cfg.wards.includes(selected) ? cfg.wards : [...cfg.wards, selected];
+    select.innerHTML = wards.map((w) =>
+      `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`
+    ).join('');
+    select.value = selected;
+    select.disabled = cfg.locked;
+
+    const chips = $('wardQuickChips');
+    if (chips) {
+      chips.innerHTML = WARD_OPTIONS_1_TO_9.map((w, idx) => {
+        const isCurrent = w === selected;
+        const bnNum = String(idx + 1).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+        return `<button type="button" class="oa-ward-chip${isCurrent ? ' active' : ''}" data-select-ward="${escapeHtml(w)}" ${cfg.locked ? 'disabled' : ''}>${bnNum}</button>`;
+      }).join('');
+    }
+    const lockButton = $('btnToggleWardLock');
+    if (lockButton) {
+      lockButton.textContent = cfg.locked
+        ? `🔓 ওয়ার্ড আনলক (${cfg.lockedWard})`
+        : '🔒 এই ওয়ার্ড লক করুন';
+      lockButton.setAttribute('aria-pressed', cfg.locked ? 'true' : 'false');
+    }
+    const lockStatus = $('wardLockStatus');
+    if (lockStatus) {
+      lockStatus.textContent = cfg.lockedByAddress
+        ? `🔒 সম্পূর্ণ ঠিকানার সাথে ${cfg.lockedWard} লক করা আছে`
+        : (cfg.locked
+          ? `🔒 নতুন আবেদনের জন্য ${cfg.lockedWard} লক করা আছে`
+          : 'ওয়ার্ড ১–৯ যেকোনোটি নির্বাচন বা লক করা যাবে');
+    }
+  }
+
+  function persistCloneWardConfig(defaultWard) {
+    const norm = normalizeWardOptionValue(defaultWard, SAJIB_DEFAULT_ADDRESS.ward);
+    try {
+      localStorage.setItem(STORAGE_KEYS.defaultWard, norm);
+      return true;
+    } catch (error) {
+      showBanner($('oaSaveStatusBanner'), `ওয়ার্ড সেভ করা যায়নি: ${String(error?.message || error)}`, 'err');
+      return false;
+    }
+  }
+
+  function setCloneWardValue(ward) {
+    const norm = normalizeWardOptionValue(ward, SAJIB_DEFAULT_ADDRESS.ward);
+    renderCloneWardControls(norm);
+    const permWard = $('s4PermWard');
+    if (permWard && typeof permWard.appendChild === 'function' && !Array.from(permWard.options || []).some((o) => o.value === norm)) {
+      const opt = document.createElement?.('option');
+      if (opt) { opt.value = norm; opt.textContent = norm; permWard.appendChild(opt); }
+    }
+    if (permWard && (!$('s4PermSame') || $('s4PermSame').checked)) {
+      permWard.value = norm;
+    }
+  }
+
+  function toggleCloneWardLock() {
+    const addrLock = getCloneAddressLockConfig();
+    if (addrLock.locked) {
+      // Unlock full address lock first so ward can be unlocked cleanly
+      try {
+        localStorage.setItem(STORAGE_KEYS.addressLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedAddress);
+        localStorage.setItem(STORAGE_KEYS.wardLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedWard);
+      } catch (error) {
+        showBanner($('oaSaveStatusBanner'), `ওয়ার্ড আনলক করা যায়নি: ${String(error?.message || error)}`, 'err');
+        return;
+      }
+      renderCloneAddressLockControls();
+      renderCloneWardControls($('s4Ward')?.value || addrLock.lockedAddress?.ward);
+      renderCloneVillageControls($('s4Village')?.value || addrLock.lockedAddress?.village);
+      updatePermAddressVisibility();
+      return;
+    }
+    const cfg = getCloneWardConfig();
+    if (cfg.locked) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.wardLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedWard);
+      } catch (error) {
+        showBanner($('oaSaveStatusBanner'), `ওয়ার্ড আনলক করা যায়নি: ${String(error?.message || error)}`, 'err');
+        return;
+      }
+      renderCloneWardControls($('s4Ward')?.value || cfg.lockedWard);
+      updatePermAddressVisibility();
+      return;
+    }
+    const selected = normalizeWardOptionValue($('s4Ward')?.value || cfg.defaultWard, SAJIB_DEFAULT_ADDRESS.ward);
+    if (!persistCloneWardConfig(selected)) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.wardLocked, 'true');
+      localStorage.setItem(STORAGE_KEYS.lockedWard, selected);
+    } catch (error) {
+      showBanner($('oaSaveStatusBanner'), `ওয়ার্ড লক করা যায়নি: ${String(error?.message || error)}`, 'err');
+      return;
+    }
+    renderCloneWardControls(selected);
+    updatePermAddressVisibility();
+  }
+
+  function renderCloneAddressLockControls() {
+    const cfg = getCloneAddressLockConfig();
+    const lockBtn = $('btnToggleAddressLock');
+    const lockStatus = $('addressLockStatus');
+    const lockBar = lockBtn?.closest?.('.oa-addr-lock-bar');
+    const lockedSummary = cfg.lockedAddress
+      ? `${cfg.lockedAddress.union} · ${cfg.lockedAddress.ward} · ${cfg.lockedAddress.village}`
+      : '';
+    if (lockBar) lockBar.classList.toggle('locked', cfg.locked);
+    if (lockBtn) {
+      lockBtn.textContent = cfg.locked
+        ? `🔓 ঠিকানা আনলক (${cfg.lockedAddress.ward} · ${cfg.lockedAddress.village})`
+        : '🔒 ঠিকানা ও ওয়ার্ড লক করুন';
+      lockBtn.setAttribute('aria-pressed', cfg.locked ? 'true' : 'false');
+    }
+    if (lockStatus) {
+      lockStatus.textContent = cfg.locked
+        ? `🔒 সম্পূর্ণ ঠিকানা লক করা আছে: ${lockedSummary} (${cfg.lockedAddress.postcode})`
+        : 'সব ওয়ার্ড (১-৯) ও ঠিকানা আনলক আছে — যেকোনো ঠিকানা ও ওয়ার্ড লক করা যাবে';
+    }
+    const areaIds = ['s4Division', 's4District', 's4AreaType', 's4Upazila', 's4SubLocation', 's4Union', 's4Postcode'];
+    for (const id of areaIds) {
+      const el = $(id);
+      if (!el) continue;
+      el.readOnly = cfg.locked;
+      el.style.background = cfg.locked ? '#f1f5f9' : '#fff';
+    }
+  }
+
+  function toggleCloneAddressLock() {
+    const cfg = getCloneAddressLockConfig();
+    if (cfg.locked) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.addressLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedAddress);
+        localStorage.setItem(STORAGE_KEYS.wardLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedWard);
+        localStorage.setItem(STORAGE_KEYS.villageLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedVillage);
+      } catch (error) {
+        showBanner($('oaSaveStatusBanner'), `ঠিকানা আনলক করা যায়নি: ${String(error?.message || error)}`, 'err');
+        return;
+      }
+      renderCloneAddressLockControls();
+      renderCloneWardControls($('s4Ward')?.value || cfg.lockedAddress?.ward);
+      renderCloneVillageControls($('s4Village')?.value || cfg.lockedAddress?.village);
+      updatePermAddressVisibility();
+      return;
+    }
+    const snapshot = {
+      division: $('s4Division')?.value.trim() || SAJIB_DEFAULT_ADDRESS.division,
+      district: $('s4District')?.value.trim() || SAJIB_DEFAULT_ADDRESS.district,
+      areaType: $('s4AreaType')?.value.trim() || SAJIB_DEFAULT_ADDRESS.areaType,
+      upazila: $('s4Upazila')?.value.trim() || SAJIB_DEFAULT_ADDRESS.upazila,
+      subLocation: $('s4SubLocation')?.value.trim() || SAJIB_DEFAULT_ADDRESS.subLocation,
+      union: $('s4Union')?.value.trim() || SAJIB_DEFAULT_ADDRESS.union,
+      ward: normalizeWardOptionValue($('s4Ward')?.value || SAJIB_DEFAULT_ADDRESS.ward, SAJIB_DEFAULT_ADDRESS.ward),
+      postcode: String($('s4Postcode')?.value || SAJIB_DEFAULT_ADDRESS.postcode).replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/[^0-9]/g, '') || SAJIB_DEFAULT_ADDRESS.postcode,
+      village: String($('s4Village')?.value || SAJIB_DEFAULT_ADDRESS.village).replace(/\s+/g, ' ').trim()
+    };
+    const vCfg = getCloneVillageConfig(snapshot.village);
+    const villages = vCfg.villages.includes(snapshot.village) ? vCfg.villages : [...vCfg.villages, snapshot.village];
+    if (!persistCloneVillageConfig(villages, snapshot.village)) return;
+    if (!persistCloneWardConfig(snapshot.ward)) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.addressLocked, 'true');
+      localStorage.setItem(STORAGE_KEYS.lockedAddress, JSON.stringify(snapshot));
+      localStorage.setItem(STORAGE_KEYS.wardLocked, 'true');
+      localStorage.setItem(STORAGE_KEYS.lockedWard, snapshot.ward);
+      localStorage.setItem(STORAGE_KEYS.villageLocked, 'true');
+      localStorage.setItem(STORAGE_KEYS.lockedVillage, snapshot.village);
+    } catch (error) {
+      showBanner($('oaSaveStatusBanner'), `ঠিকানা লক করা যায়নি: ${String(error?.message || error)}`, 'err');
+      return;
+    }
+    if (typeof saveOaCustomDefaultsFromForm === 'function') {
+      try { saveOaCustomDefaultsFromForm(); } catch (_) {}
+    }
+    renderCloneAddressLockControls();
+    renderCloneWardControls(snapshot.ward);
+    renderCloneVillageControls(snapshot.village);
+    updatePermAddressVisibility();
+  }
+
   function getCloneVillageConfig(fallbackVillage = SAJIB_DEFAULT_ADDRESS.village) {
+    const addrLock = typeof getCloneAddressLockConfig === 'function' ? getCloneAddressLockConfig() : { locked: false, lockedAddress: null };
     const defaults = [SAJIB_DEFAULT_ADDRESS.village, 'কলিমহর', 'চর কলিমহর'];
     let rawList = defaults;
     try {
@@ -2348,7 +2631,7 @@
     } catch (_) {}
     const villages = [];
     const seen = new Set();
-    for (const raw of [...rawList, fallbackVillage]) {
+    for (const raw of [...rawList, fallbackVillage, addrLock.lockedAddress?.village || '']) {
       const name = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 80);
       const key = name.toLocaleLowerCase();
       if (name && !seen.has(key)) {
@@ -2368,12 +2651,17 @@
       locked = localStorage.getItem(STORAGE_KEYS.villageLocked) === 'true';
       lockedVillage = String(localStorage.getItem(STORAGE_KEYS.lockedVillage) || '').trim();
     } catch (_) {}
+    if (addrLock.locked && addrLock.lockedAddress?.village) {
+      locked = true;
+      lockedVillage = addrLock.lockedAddress.village;
+    }
     if (locked && lockedVillage && !villages.includes(lockedVillage)) villages.unshift(lockedVillage);
     return {
       villages,
       defaultVillage,
       locked,
-      lockedVillage: locked && lockedVillage ? lockedVillage : defaultVillage
+      lockedVillage: locked && lockedVillage ? lockedVillage : defaultVillage,
+      lockedByAddress: Boolean(addrLock.locked && addrLock.lockedAddress?.village)
     };
   }
 
@@ -2469,6 +2757,23 @@
   }
 
   function toggleCloneVillageLock() {
+    const addrLock = typeof getCloneAddressLockConfig === 'function' ? getCloneAddressLockConfig() : { locked: false };
+    if (addrLock.locked) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.addressLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedAddress);
+        localStorage.setItem(STORAGE_KEYS.villageLocked, 'false');
+        localStorage.removeItem(STORAGE_KEYS.lockedVillage);
+      } catch (error) {
+        showBanner($('oaSaveStatusBanner'), `গ্রাম আনলক করা যায়নি: ${String(error?.message || error)}`, 'err');
+        return;
+      }
+      if (typeof renderCloneAddressLockControls === 'function') renderCloneAddressLockControls();
+      if (typeof renderCloneWardControls === 'function') renderCloneWardControls($('s4Ward')?.value || addrLock.lockedAddress?.ward);
+      renderCloneVillageControls($('s4Village')?.value || addrLock.lockedAddress?.village);
+      updatePermAddressVisibility();
+      return;
+    }
     const cfg = getCloneVillageConfig();
     if (cfg.locked) {
       try {
@@ -2479,6 +2784,7 @@
         return;
       }
       renderCloneVillageControls($('s4Village')?.value || cfg.lockedVillage);
+      updatePermAddressVisibility();
       return;
     }
     const selected = String($('s4Village')?.value || cfg.defaultVillage).trim();
@@ -2492,6 +2798,7 @@
       return;
     }
     renderCloneVillageControls(selected);
+    updatePermAddressVisibility();
   }
 
   function getOaCustomDefaults() {
@@ -2558,8 +2865,13 @@
 
   function applyDefaultSajibAddressToForm(forcePermanent = true) {
     const saved = getOaCustomDefaults().step4 || {};
-    const addr = { ...SAJIB_DEFAULT_ADDRESS, ...saved };
+    const addrLock = getCloneAddressLockConfig();
+    const addr = addrLock.locked && addrLock.lockedAddress
+      ? { ...SAJIB_DEFAULT_ADDRESS, ...addrLock.lockedAddress }
+      : { ...SAJIB_DEFAULT_ADDRESS, ...saved };
+    const wardConfig = getCloneWardConfig(addr.ward);
     const villageConfig = getCloneVillageConfig(addr.village);
+    addr.ward = wardConfig.locked ? wardConfig.lockedWard : wardConfig.defaultWard;
     addr.village = villageConfig.locked ? villageConfig.lockedVillage : villageConfig.defaultVillage;
     if ($('s4Division')) $('s4Division').value = addr.division;
     if ($('s4District')) $('s4District').value = addr.district;
@@ -2567,9 +2879,10 @@
     if ($('s4Upazila')) $('s4Upazila').value = addr.upazila;
     if ($('s4SubLocation')) $('s4SubLocation').value = addr.subLocation;
     if ($('s4Union')) $('s4Union').value = addr.union;
-    if ($('s4Ward')) $('s4Ward').value = addr.ward;
+    setCloneWardValue(addr.ward);
     if ($('s4Postcode')) $('s4Postcode').value = addr.postcode;
     setCloneVillageValue(addr.village);
+    renderCloneAddressLockControls();
     if (forcePermanent) {
       if ($('s4PermSame')) $('s4PermSame').checked = true;
       if ($('s4PermDivision')) $('s4PermDivision').value = addr.division;
@@ -3694,7 +4007,7 @@
 
     const step1Done = Boolean(canonDoc.length >= 10 && dob);
     const step2Done = Boolean(nameBn && mobile.length === 11);
-    const step4Done = Boolean($('s4Village').value.trim() && $('s4Postcode').value.trim());
+    const step4Done = Boolean($('s4Ward').value.trim() && $('s4Village').value.trim() && $('s4Postcode').value.trim());
     const step5Done = Number($('s5Total')?.value || 0) > 0;
     const step8Done = Number($('s8Rooms')?.value || 0) > 0 && Boolean($('s8TotalLand')?.value);
     const step9Done = Boolean(nameBn && canonDoc.length >= 10) || membersList.length > 0;
@@ -4225,9 +4538,10 @@
       $('s4Upazila').value = s4.upazila || SAJIB_DEFAULT_ADDRESS.upazila;
       if ($('s4SubLocation')) $('s4SubLocation').value = s4.subLocation || SAJIB_DEFAULT_ADDRESS.subLocation;
       $('s4Union').value = s4.union || SAJIB_DEFAULT_ADDRESS.union;
-      $('s4Ward').value = s4.ward || SAJIB_DEFAULT_ADDRESS.ward;
+      setCloneWardValue(s4.ward || SAJIB_DEFAULT_ADDRESS.ward);
       $('s4Postcode').value = s4.postcode || SAJIB_DEFAULT_ADDRESS.postcode;
       setCloneVillageValue(s4.village || app.village || SAJIB_DEFAULT_ADDRESS.village);
+      renderCloneAddressLockControls();
       $('s4PermSame').checked = s4.permSame !== false;
       if ($('s4PermDivision')) $('s4PermDivision').value = s4.permDivision || s4.division || SAJIB_DEFAULT_ADDRESS.division;
       if ($('s4PermDistrict')) $('s4PermDistrict').value = s4.permDistrict || s4.district || SAJIB_DEFAULT_ADDRESS.district;
@@ -4235,7 +4549,7 @@
       if ($('s4PermUpazila')) $('s4PermUpazila').value = s4.permUpazila || s4.upazila || SAJIB_DEFAULT_ADDRESS.upazila;
       if ($('s4PermSubLocation')) $('s4PermSubLocation').value = s4.permSubLocation || s4.subLocation || SAJIB_DEFAULT_ADDRESS.subLocation;
       if ($('s4PermUnion')) $('s4PermUnion').value = s4.permUnion || s4.union || SAJIB_DEFAULT_ADDRESS.union;
-      if ($('s4PermWard')) $('s4PermWard').value = s4.permWard || s4.ward || SAJIB_DEFAULT_ADDRESS.ward;
+      if ($('s4PermWard')) $('s4PermWard').value = normalizeWardOptionValue(s4.permWard || s4.ward || SAJIB_DEFAULT_ADDRESS.ward, SAJIB_DEFAULT_ADDRESS.ward);
       $('s4PermPostcode').value = s4.permPostcode || s4.postcode || SAJIB_DEFAULT_ADDRESS.postcode;
       $('s4PermVillage').value = s4.permVillage || s4.village || app.village || SAJIB_DEFAULT_ADDRESS.village;
 
@@ -7094,6 +7408,78 @@
     $('s4PermSame').addEventListener('change', () => {
       updatePermAddressVisibility();
       collectFormPayload();
+    });
+    if ($('btnToggleAddressLock')) {
+      renderCloneAddressLockControls();
+      $('btnToggleAddressLock').addEventListener('click', toggleCloneAddressLock);
+    }
+    if ($('s4Ward')) {
+      const wardConfig = getCloneWardConfig();
+      renderCloneWardControls(wardConfig.locked ? wardConfig.lockedWard : wardConfig.defaultWard);
+      $('s4Ward').addEventListener('change', () => {
+        const cfg = getCloneWardConfig();
+        const selected = normalizeWardOptionValue($('s4Ward').value, cfg.defaultWard);
+        if (cfg.locked && selected !== cfg.lockedWard) {
+          setCloneWardValue(cfg.lockedWard);
+          return;
+        }
+        if (!persistCloneWardConfig(selected)) return;
+        setCloneWardValue(selected);
+        updatePermAddressVisibility();
+        collectFormPayload();
+      });
+    }
+    if ($('wardQuickChips')) {
+      $('wardQuickChips').addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-select-ward]');
+        if (!btn) return;
+        const cfg = getCloneWardConfig();
+        if (cfg.locked) return;
+        const selected = normalizeWardOptionValue(btn.getAttribute('data-select-ward'), cfg.defaultWard);
+        if (!persistCloneWardConfig(selected)) return;
+        setCloneWardValue(selected);
+        updatePermAddressVisibility();
+        collectFormPayload();
+      });
+    }
+    if ($('btnToggleWardLock')) {
+      $('btnToggleWardLock').addEventListener('click', toggleCloneWardLock);
+    }
+    ['s4Division', 's4District', 's4AreaType', 's4Upazila', 's4SubLocation', 's4Union', 's4Postcode'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      const syncArea = () => {
+        const addrLock = getCloneAddressLockConfig();
+        if (addrLock.locked && addrLock.lockedAddress) {
+          const map = {
+            s4Division: addrLock.lockedAddress.division,
+            s4District: addrLock.lockedAddress.district,
+            s4AreaType: addrLock.lockedAddress.areaType,
+            s4Upazila: addrLock.lockedAddress.upazila,
+            s4SubLocation: addrLock.lockedAddress.subLocation,
+            s4Union: addrLock.lockedAddress.union,
+            s4Postcode: addrLock.lockedAddress.postcode
+          };
+          el.value = map[id] || el.value;
+          return;
+        }
+        updatePermAddressVisibility();
+        if (typeof saveOaCustomDefaultsFromForm === 'function') {
+          try { saveOaCustomDefaultsFromForm(); } catch (_) {}
+        }
+        collectFormPayload();
+      };
+      el.addEventListener('change', syncArea);
+      el.addEventListener('input', () => {
+        updatePermAddressVisibility();
+        collectFormPayload();
+      });
+    });
+    ['s4PermDivision', 's4PermDistrict', 's4PermAreaType', 's4PermUpazila', 's4PermSubLocation', 's4PermUnion', 's4PermWard', 's4PermPostcode', 's4PermVillage'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('change', () => collectFormPayload());
+      el.addEventListener('input', () => collectFormPayload());
     });
     if ($('s4Village')) {
       const villageConfig = getCloneVillageConfig();

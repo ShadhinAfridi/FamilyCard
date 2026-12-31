@@ -1254,3 +1254,59 @@ body[data-wizard-view="submitted"] {
   padding: 4px 8px;
   font-size: 0.95rem;
 }
+.oa-addr-lock-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.oa-addr-lock-bar.locked {
+  border-color: #16a34a;
+  background: #f0fdf4;
+}
+.oa-ward-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.oa-ward-chip {
+  min-width: 38px;
+  min-height: 36px;
+  padding: 4px 9px;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #334155;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.oa-ward-chip.active {
+  border-color: #0f766e;
+  background: #0f766e;
+  color: #ffffff;
+}
+.oa-ward-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.oa-addr-details {
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.oa-addr-details > summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #1e3a8a;
+  user-select: none;
+}

@@ -5220,6 +5220,21 @@ test('Bookmarklet & Extension support Ward 1-9 selection, Ward Lock, Full Addres
     const changedAfterUnlock = ctx.saveAddressConfig({ ward: '2', village: 'নতুন গ্রাম' });
     assert.equal(changedAfterUnlock.ward, 'ওয়ার্ড নং ০২');
     assert.equal(changedAfterUnlock.village, 'নতুন গ্রাম');
+
+    // 5. Live portal parity: when Collection Ward is server-disabled at Ward 07 but Permanent Ward is enabled,
+    // locking Ward 06 MUST apply Ward 06 to Permanent Ward instead of mirroring disabled Ward 07 back!
+    colVals.ward = 'ওয়ার্ড নং ০৭';
+    permVals.ward = 'ওয়ার্ড নং ০৭';
+    const colWardCol = colCols[keys.indexOf('ward')];
+    const origContains = colWardCol.classList.contains;
+    colWardCol.classList.contains = (cls) => cls === 'v-input--is-disabled';
+    ctx.saveAddressConfig({ ward: '6', wardLocked: true });
+    delete fakeTab2.dataset.fcS4DropTries;
+    delete fakeTab2.dataset.fcS4PermTries;
+    await ctx.handleSection4Address({ force: true, preferSaved: true });
+    assert.equal(colVals.ward, 'ওয়ার্ড নং ০৭', `${relPath}: server-disabled Collection Ward must stay untouched`);
+    assert.equal(permVals.ward, 'ওয়ার্ড নং ০৬', `${relPath}: unlocked Permanent Ward must get locked Ward 06 instead of disabled Collection Ward 07`);
+    colWardCol.classList.contains = origContains;
   }
 });
 

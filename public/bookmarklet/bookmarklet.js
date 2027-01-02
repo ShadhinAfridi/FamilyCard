@@ -16186,9 +16186,10 @@ ${JSON.stringify(sourceOnly)}`;
       if (sectionKind === 'perm' && !explicitUserAction && dstCol.dataset?.fcS4UserEdited === 'true') continue;
       if (sectionKind === 'col' && !explicitUserAction && dstCol.dataset?.fcS4UserEdited === 'true') continue;
 
-      const rawVal = sectionKind === 'perm' && mirrorCollection
+      const preferAddrForK = Boolean(opts.preferAddrDataKeys?.[k]) && Boolean(addrData[k]);
+      const rawVal = sectionKind === 'perm' && mirrorCollection && !preferAddrForK
         ? (curEls.colSelects?.[k] || addrData[k] || '')
-        : (addrData[k] || '');
+        : (addrData[k] || curEls.colSelects?.[k] || '');
       if (!rawVal) continue;
 
       const cands = typeof buildAddressSelectCandidates === 'function' ? buildAddressSelectCandidates(k, rawVal) : [rawVal];
@@ -16298,6 +16299,7 @@ ${JSON.stringify(sourceOnly)}`;
       await syncAddressDropdownMap(tab2, 'perm', opts.step4 || {}, {
         includeHidden: opts.includeHidden,
         mirrorCollection: true,
+        preferAddrDataKeys: opts.preferAddrDataKeys || null,
         explicitUserAction,
         waitForOptionsMs: 2200
       });
@@ -16553,10 +16555,26 @@ ${JSON.stringify(sourceOnly)}`;
       }
 
       const afterCheckEls = getSection4AddressElements(false);
+      const preferPermAddrKeys = {};
+      dropKeys.forEach((k) => {
+        const colEl = afterCheckEls.colColsByKey?.[k] || els.colColsByKey?.[k];
+        const colIsDisabled = Boolean(colEl && (colEl.classList?.contains('v-input--is-disabled') || colEl.querySelector?.('input[disabled]')));
+        const hasExplicitForKey = Boolean(
+          savedCfg.addressLocked ||
+          Boolean(opts && opts.fullAddrSaved) ||
+          (k === 'ward' && hasExplicitWardTarget) ||
+          Boolean(activeS4 && String(activeS4[k] || '').trim())
+        );
+        if (colIsDisabled && hasExplicitForKey && addrDropdownData[k]) {
+          preferPermAddrKeys[k] = true;
+        }
+      });
       const missingOrMismatchPermDrop = dropKeys.some((k) => {
         const col = afterCheckEls.permColsByKey?.[k];
         if (!col) return false;
-        const wanted = afterCheckEls.colSelects?.[k] || addrDropdownData[k] || '';
+        const wanted = preferPermAddrKeys[k]
+          ? (addrDropdownData[k] || afterCheckEls.colSelects?.[k] || '')
+          : (afterCheckEls.colSelects?.[k] || addrDropdownData[k] || '');
         const cur = afterCheckEls.permSelects?.[k] || '';
         if (!wanted) return false;
         const isDisabled = col.classList?.contains('v-input--is-disabled') || col.querySelector?.('input[disabled]');
@@ -16587,6 +16605,7 @@ ${JSON.stringify(sourceOnly)}`;
           force,
           explicitUserAction: force,
           step4: addrDropdownData,
+          preferAddrDataKeys: preferPermAddrKeys,
           postcode: postOut,
           village: vilOut
         });
@@ -16635,7 +16654,7 @@ ${JSON.stringify(sourceOnly)}`;
       });
     });
 
-    injectSection4AddressToolbar(tab2, els, savedCfg.villages, village, postcode);
+    injectSection4AddressToolbar(tab2, getSection4AddressElements(false), savedCfg.villages, village, postcode);
     } finally {
       isHandlingSection4 = false;
       if (pendingSection4Force) {
@@ -16661,6 +16680,15 @@ ${JSON.stringify(sourceOnly)}`;
     const wardOptionsHtml = wardList.map((w) => `<option value="${escapeHtml(w)}" ${w === curWard ? 'selected' : ''}>${escapeHtml(w)}</option>`).join('');
     const els = elsOverride || getSection4AddressElements(false);
     const s4 = inspectSection4Address(scope);
+    const domVillage = String(els.villageInput?.value || '').trim();
+    const activeVillageNorm = normalizeBn(curVillage || domVillage);
+    const colWardCol = els.colColsByKey?.ward;
+    const colWardDisabled = Boolean(colWardCol && (colWardCol.classList?.contains('v-input--is-disabled') || colWardCol.querySelector?.('input[disabled]')));
+    const colWardVal = els.colSelects?.ward || '';
+    const permWardVal = els.permSelects?.ward || '';
+    const colWardLockedNoticeHtml = (colWardDisabled && colWardVal && curWard && normalizeBn(colWardVal) !== normalizeBn(curWard))
+      ? `<div style="margin-top:4px; padding:5px 8px; border-radius:6px; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; font-size:11px; font-weight:600;">ℹ️ পোর্টালের "তথ্য সংগ্রহের ওয়ার্ড" সার্ভার থেকে লক করা (${escapeHtml(colWardVal)}) — আপনার নির্বাচিত <b>${escapeHtml(curWard)}</b> ${normalizeBn(permWardVal) === normalizeBn(curWard) ? 'স্থায়ী ঠিকানায় বসানো হয়েছে ✅' : 'স্থায়ী ঠিকানায় বসানো হবে'}।</div>`
+      : '';
 
     const statusBadge = s4.isLoading
       ? '<span class="fc-s2-pill">⏳ পোর্টাল ঠিকানা লোড হচ্ছে...</span>'
@@ -16682,8 +16710,8 @@ ${JSON.stringify(sourceOnly)}`;
     const addrLockStyle = cfg.addressLocked ? 'background:#0f766e; color:#fff;' : '';
 
     const chipsHtml = villages.map((v) => {
-      const isAct = v === curVillage;
-      const canDel = villages.length > 1 && !(cfg.addressLocked && v === cfg.village);
+      const isAct = normalizeBn(v) === activeVillageNorm;
+      const canDel = villages.length > 1 && !(cfg.addressLocked && normalizeBn(v) === normalizeBn(cfg.village));
       const delBtn = canDel
         ? `<button type="button" class="fc-s4-vdel" data-s4-del-v="${escapeHtml(v)}" title="মুছুন">✕</button>`
         : '';
@@ -16711,6 +16739,7 @@ ${JSON.stringify(sourceOnly)}`;
           </div>
         </div>
       </div>
+      ${colWardLockedNoticeHtml}
       <div class="fc-s4-field" style="margin-top:4px;">
         <label>🏠 দ্রুত গ্রাম পরিবর্তন (ট্যাপ করে সিলেক্ট / ✕ মুছুন)</label>
         <div class="fc-s4-vchips">${chipsHtml}</div>
@@ -16878,7 +16907,7 @@ ${JSON.stringify(sourceOnly)}`;
           });
           if (det) det.open = false;
           if (scope) delete scope.dataset.fcS4DropTries;
-          handleSection4Address({ force: true, preferSaved: true });
+          handleSection4Address({ force: true, preferSaved: true, fullAddrSaved: true });
           updateSummaryBadge(true);
           showToast(`✅ নতুন ঠিকানা (${updated.division} · ${updated.district} · ${updated.upazila} · ${updated.union} · ${updated.ward}) সেভ ও ফর্মে বসানো হলো!`);
         } else if (act === 'apply') {
@@ -24294,8 +24323,14 @@ ${JSON.stringify(sourceOnly)}`;
     const fb = savedS4Cfg || {};
     const srvS4 = (lockedApp?.payload && typeof lockedApp.payload.step4 === 'object') ? lockedApp.payload.step4 : {};
     const srvVillage = pickNonEmptyServerStr(srvS4.village || lockedApp?.village || '', '');
-    const pickAddr = (key) => pickNonEmptyServerStr(srvS4[key], pickNonEmptyServerStr(fb[key], sajibAddr[key] || ''));
-    const postcodeRaw = pickNonEmptyServerStr(srvS4.postcode, pickNonEmptyServerStr(fb.postcode, sajibAddr.postcode || '7721'));
+    const pickAddr = (key) => {
+      if (fb.addressLocked && fb[key]) return pickNonEmptyServerStr(fb[key], sajibAddr[key] || '');
+      if (key === 'ward' && fb.wardLocked && fb.ward) return pickNonEmptyServerStr(fb.ward, sajibAddr.ward || '');
+      return pickNonEmptyServerStr(srvS4[key], pickNonEmptyServerStr(fb[key], sajibAddr[key] || ''));
+    };
+    const postcodeRaw = fb.addressLocked && fb.postcode
+      ? pickNonEmptyServerStr(fb.postcode, sajibAddr.postcode || '7721')
+      : pickNonEmptyServerStr(srvS4.postcode, pickNonEmptyServerStr(fb.postcode, sajibAddr.postcode || '7721'));
     const postcode = normalizeDigits(postcodeRaw).replace(/[^0-9]/g, '') || fb.postcode || sajibAddr.postcode || '7721';
     const permSame = (typeof srvS4.permSame === 'boolean') ? srvS4.permSame : (fb.permSameDefault !== false);
     const col = {
@@ -24307,20 +24342,20 @@ ${JSON.stringify(sourceOnly)}`;
       union: pickAddr('union'),
       ward: pickAddr('ward'),
       postcode,
-      village: srvVillage || pickNonEmptyServerStr(fb.village, sajibAddr.village || 'বসাকুষ্টিয়া'),
+      village: (fb.addressLocked && fb.village) ? pickNonEmptyServerStr(fb.village, sajibAddr.village || 'বসাকুষ্টিয়া') : (srvVillage || pickNonEmptyServerStr(fb.village, sajibAddr.village || 'বসাকুষ্টিয়া')),
       permSame
     };
     return {
       ...col,
-      permDivision: pickNonEmptyServerStr(srvS4.permDivision, col.division),
-      permDistrict: pickNonEmptyServerStr(srvS4.permDistrict, col.district),
-      permAreaType: pickNonEmptyServerStr(srvS4.permAreaType, col.areaType),
-      permUpazila: pickNonEmptyServerStr(srvS4.permUpazila, col.upazila),
-      permSubLocation: pickNonEmptyServerStr(srvS4.permSubLocation, col.subLocation),
-      permUnion: pickNonEmptyServerStr(srvS4.permUnion, col.union),
-      permWard: pickNonEmptyServerStr(srvS4.permWard, col.ward),
-      permPostcode: normalizeDigits(pickNonEmptyServerStr(srvS4.permPostcode, col.postcode)).replace(/[^0-9]/g, '') || col.postcode,
-      permVillage: pickNonEmptyServerStr(srvS4.permVillage, col.village)
+      permDivision: fb.addressLocked ? col.division : pickNonEmptyServerStr(srvS4.permDivision, col.division),
+      permDistrict: fb.addressLocked ? col.district : pickNonEmptyServerStr(srvS4.permDistrict, col.district),
+      permAreaType: fb.addressLocked ? col.areaType : pickNonEmptyServerStr(srvS4.permAreaType, col.areaType),
+      permUpazila: fb.addressLocked ? col.upazila : pickNonEmptyServerStr(srvS4.permUpazila, col.upazila),
+      permSubLocation: fb.addressLocked ? col.subLocation : pickNonEmptyServerStr(srvS4.permSubLocation, col.subLocation),
+      permUnion: fb.addressLocked ? col.union : pickNonEmptyServerStr(srvS4.permUnion, col.union),
+      permWard: (fb.addressLocked || (fb.wardLocked && permSame)) ? col.ward : pickNonEmptyServerStr(srvS4.permWard, col.ward),
+      permPostcode: fb.addressLocked ? col.postcode : (normalizeDigits(pickNonEmptyServerStr(srvS4.permPostcode, col.postcode)).replace(/[^0-9]/g, '') || col.postcode),
+      permVillage: fb.addressLocked ? col.village : pickNonEmptyServerStr(srvS4.permVillage, col.village)
     };
   }
 
